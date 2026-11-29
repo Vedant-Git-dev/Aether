@@ -240,10 +240,14 @@ async def test_scheduler_claims_ask_a_datetime_until_something_is_due() -> None:
     assert pool.calls == after_boot
 
 
-def test_panel_source_has_no_interval_pollers() -> None:
+def test_panel_source_only_polls_vault_status() -> None:
     source = (REPO_ROOT / "webapp/src/store.jsx").read_text(encoding="utf-8")
-    assert "setInterval" not in source
-    # and the refresh path exists instead
+    assert source.count("setInterval(") == 1
+    _, _, poll = source.partition("const poll = setInterval(")
+    body, separator, _ = poll.partition("}, STATUS_INTERVAL_MS);")
+    assert separator
+    assert "checkVault()" in body
+    assert "refresh" not in body
     assert "refreshAll" in source
 
 

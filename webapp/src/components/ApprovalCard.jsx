@@ -62,7 +62,7 @@ function PreviewValue({ text, render }) {
         <button
           type="button"
           data-testid="approval-expand"
-          className="text-accent hover:underline"
+          className="text-accent hover:underline max-[900px]:inline-flex max-[900px]:min-h-11 max-[900px]:items-center"
           onClick={() => setExpanded(!expanded)}
         >
           {expanded ? "Show less" : "Read full text"}

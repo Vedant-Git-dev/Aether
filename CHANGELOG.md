@@ -7,6 +7,36 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+### Added
+
+- The web panel now reads the vault connection state before opening private
+  pages: ready, locked, waiting for the phone, offline, loading, unpaired and
+  signed out each get their own plain-language card, and Settings stays
+  reachable in every state.
+- Lock, logout, backgrounding, session expiry and an epoch change drop cached
+  lists, in-flight reads, ETags, media object URLs and chat sockets before any
+  new request runs.
+- Phone layout: bottom navigation with a More button into the full drawer,
+  card layouts for tasks, alerts, audit, memory and traces, safe-area padding,
+  larger touch targets, and focus restoration for the drawer and detail views.
+
+### Fixed
+
+- Private responses, including unhandled 500s, are sent with `Cache-Control:
+  no-store`.
+- A status check that arrives after the tab was hidden is discarded, and a
+  visible tab rechecks the vault on a bounded interval so a lock is noticed
+  without user input. A stalled check times out and clears the private view.
+- A response body that finishes parsing after a lock can no longer return
+  stale content or save its ETag.
+- A route refusal (`category_unavailable`) no longer shows the owner-lock card;
+  only a 423 that carries the locked code does. Settings explains when
+  phone-approved panel sign-in is unavailable.
+- A healthy status recheck no longer empties the activity feed.
+- An epoch change remounts page-local state, and Settings clears private
+  drafts when the vault stops being available. A delayed status response
+  cannot reopen a revoked view.
+
 ## [0.1.0] - 2026-11-21
 
 First tagged release. Aether is a self-hosted personal agent that checks every

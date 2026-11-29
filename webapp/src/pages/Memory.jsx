@@ -178,7 +178,7 @@ export default function MemoryPage() {
                 placeholder="Search memory"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                className="w-full max-w-xs"
+                className="w-full sm:max-w-xs"
                 data-testid="memory-search"
               />
             </div>
@@ -197,10 +197,10 @@ export default function MemoryPage() {
                   <li
                     key={item.id}
                     data-testid={`memory-item-${item.id}`}
-                    className="flex items-center justify-between gap-3 py-2.5"
+                    className="flex flex-col items-start gap-2 py-3 sm:flex-row sm:items-center sm:gap-3"
                   >
                     <div className="min-w-0">
-                      <p className="truncate text-[13px] text-ink">{describeMemoryItem(item)}</p>
+                      <p className="break-words text-[13px] text-ink">{describeMemoryItem(item)}</p>
                       <p className="text-[11.5px] text-ink-3">{fmtTime(item.at)}</p>
                     </div>
                     <ForgetControl
@@ -222,13 +222,13 @@ export default function MemoryPage() {
                   <li
                     key={`${claim.kind}:${claim.id}`}
                     data-testid={`memory-claim-${claim.kind}-${claim.id}`}
-                    className="flex items-center justify-between gap-3 py-2.5"
+                    className="flex flex-col items-start gap-2 py-3 sm:flex-row sm:items-center sm:gap-3"
                   >
                     <div className="min-w-0">
                       <p className="text-[11px] uppercase tracking-wide text-ink-3">
                         {describeClaimKind(claim.kind)}
                       </p>
-                      <p className="truncate text-[13px] text-ink">{claim.plain}</p>
+                      <p className="break-words text-[13px] text-ink">{claim.plain}</p>
                     </div>
                     <ForgetControl
                       id={claim.id}

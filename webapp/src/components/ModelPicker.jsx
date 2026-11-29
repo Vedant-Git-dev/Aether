@@ -107,7 +107,7 @@ export default function ModelPicker({
         data-testid={`settings-field-${field.path}`}
         disabled={disabled}
         onClick={() => setOpen((o) => !o)}
-        className="quiet-field relative flex w-full items-center justify-center px-2.5 py-1.5 text-center text-[13px] text-ink disabled:opacity-50 sm:w-[232px]"
+        className="quiet-field relative flex w-full items-center justify-center px-2.5 py-1.5 text-center text-[13px] text-ink disabled:opacity-50 max-[900px]:min-h-11 sm:w-[232px]"
       >
         <span className="min-w-0 max-w-full truncate px-5">
           {selected.label || <span className="text-ink-3">pick a model</span>}

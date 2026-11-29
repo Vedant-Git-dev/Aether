@@ -132,7 +132,7 @@ def test_trace_row_expands_to_show_its_detail(page, live_server, token) -> None:
     assert page.locator('[data-testid="trace-row"][data-open="1"]').count() == 0
 
 
-def test_no_token_shows_the_honest_empty_state_not_a_crash(page, live_server) -> None:
+def test_signed_out_shows_the_panel_access_state(page, live_server) -> None:
     page.goto(f"{live_server}/#/tasks")
-    page.wait_for_selector("text=No API token set")
+    page.get_by_test_id("vault-state-signed_out").wait_for()
     assert page.locator('[data-testid="proactive-row"]').count() == 0

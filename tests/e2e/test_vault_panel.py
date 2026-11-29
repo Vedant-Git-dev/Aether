@@ -1,0 +1,472 @@
+"""Vault connection states and private-data eviction in a real browser.
+
+The dev fixture supplies an authenticated status endpoint and a test control
+for state, epoch and failure modes. These tests hold real responses open so a
+late 200 cannot repopulate a locked page, and they check that backgrounding,
+session expiry and epoch changes leave no private rows behind.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+
+import pytest
+
+pytestmark = pytest.mark.e2e
+
+
+def _set_token(page, token: str) -> None:
+    page.add_init_script(f"localStorage.setItem('aether_token', '{token}')")
+
+
+def _control(page, live_server: str, **body) -> None:
+    response = page.request.post(f"{live_server}/__e2e/vault-state", data=json.dumps(body))
+    assert response.ok
+
+
+def _wake_status(page) -> None:
+    page.evaluate("window.dispatchEvent(new Event('online'))")
+
+
+def test_loading_holds_private_pages_until_status_arrives(page, live_server, token) -> None:
+    _set_token(page, token)
+    held = []
+
+    def status(route):
+        held.append(route)
+
+    page.route("**/api/v1/vault/status", status)
+    page.goto(f"{live_server}/#/activity")
+    page.wait_for_selector('[data-testid="vault-state-loading"]')
+    assert page.locator('[data-testid="event-row"]').count() == 0
+
+    held[0].fulfill(json={"state": "available", "epoch": 1})
+    page.unroute("**/api/v1/vault/status")
+    page.wait_for_selector('[data-testid="event-row"]')
+
+
+def test_locked_is_an_owner_action_not_a_reconnect(page, live_server, token) -> None:
+    _set_token(page, token)
+    _control(page, live_server, state="locked", epoch=4)
+    page.goto(f"{live_server}/#/activity")
+    page.wait_for_selector('[data-testid="vault-state-locked"]')
+    body = page.locator("body").inner_text()
+    assert "Unlock it on your phone" in body
+    assert page.locator('[data-testid="event-row"]').count() == 0
+    assert page.locator('[data-testid="vault-retry"]').count() == 1
+
+    _control(page, live_server, state="available", epoch=4)
+    page.locator('[data-testid="vault-retry"]').click()
+    page.wait_for_selector('[data-testid="event-row"]')
+
+
+def test_offline_clears_and_resumes_without_showing_old_rows(page, live_server, token) -> None:
+    _set_token(page, token)
+    page.goto(f"{live_server}/#/activity")
+    page.wait_for_selector('[data-testid="event-row"]')
+
+    page.context.set_offline(True)
+    page.evaluate("window.dispatchEvent(new Event('offline'))")
+    page.wait_for_selector('[data-testid="vault-state-offline"]')
+    assert page.locator('[data-testid="event-row"]').count() == 0
+
+    page.context.set_offline(False)
+    _wake_status(page)
+    page.wait_for_selector('[data-testid="event-row"]')
+
+
+def test_delayed_and_signed_out_have_distinct_copy(page, live_server, token) -> None:
+    _set_token(page, token)
+    _control(page, live_server, mode="unavailable")
+    page.goto(f"{live_server}/#/activity")
+    page.wait_for_selector('[data-testid="vault-state-delayed"]')
+    assert "retries on its own" in page.locator("body").inner_text()
+
+    _control(page, live_server, mode="unauthorized")
+    page.locator('[data-testid="vault-retry"]').click()
+    page.wait_for_selector('[data-testid="vault-state-signed_out"]')
+    assert page.locator('a[href="#/settings"]').count() >= 1
+
+
+def test_unpaired_server_is_setup_only(page, live_server, token) -> None:
+    _set_token(page, token)
+    _control(page, live_server, mode="unpaired")
+    page.goto(f"{live_server}/#/activity")
+    page.wait_for_selector('[data-testid="vault-state-unpaired"]')
+    assert page.locator('[data-testid="event-row"]').count() == 0
+    assert "paired with your phone" in page.locator("body").inner_text()
+    page.goto(f"{live_server}/#/settings")
+    page.wait_for_selector('[data-testid="page-title"]:has-text("Settings")')
+
+
+def test_healthy_empty_view_is_not_a_vault_state(page, live_server, token) -> None:
+    _set_token(page, token)
+
+    def empty(route):
+        route.fulfill(json={"events": []})
+
+    page.route("**/api/events*", empty)
+    page.goto(f"{live_server}/#/activity")
+    page.wait_for_selector('[data-testid="empty-state"]')
+    assert "No activity yet." in page.locator('[data-testid="empty-state"]').inner_text()
+    assert page.locator('[data-testid^="vault-state-"]').count() == 0
+
+
+def test_late_200_after_lock_never_renders_private_rows(page, live_server, token) -> None:
+    _set_token(page, token)
+    page.goto(f"{live_server}/#/activity")
+    page.wait_for_selector('[data-testid="event-row"]')
+
+    held = []
+
+    def events(route):
+        held.append(route)
+
+    page.route("**/api/events*", events)
+    page.get_by_role("button", name="Refresh the data on this page").click()
+    page.wait_for_timeout(300)
+    assert held
+
+    _control(page, live_server, state="locked", epoch=5)
+    _wake_status(page)
+    page.wait_for_selector('[data-testid="vault-state-locked"]')
+
+    held[0].fulfill(
+        json={
+            "events": [
+                {
+                    "id": 99,
+                    "source": "mail",
+                    "kind": "poll:unread",
+                    "at": "2026-01-01T00:00:00Z",
+                    "salience": 1,
+                    "memorable": True,
+                    "payload": {"from": "x@example.com", "subject": "Stale private subject"},
+                }
+            ]
+        }
+    )
+    page.wait_for_timeout(400)
+    assert "Stale private subject" not in page.locator("body").inner_text()
+    assert page.locator('[data-testid="event-row"]').count() == 0
+
+
+def test_epoch_change_drops_cached_rows_before_refetch(page, live_server, token) -> None:
+    _set_token(page, token)
+    page.goto(f"{live_server}/#/activity")
+    page.wait_for_selector('[data-testid="event-row"]')
+
+    held = []
+
+    def events(route):
+        held.append(route)
+
+    page.route("**/api/events*", events)
+    _control(page, live_server, epoch=9)
+    _wake_status(page)
+    page.wait_for_timeout(400)
+    assert page.locator('[data-testid="event-row"]').count() == 0
+
+    held[-1].fulfill(
+        json={
+            "events": [
+                {
+                    "id": 100,
+                    "source": "telegram",
+                    "kind": "chat_message",
+                    "at": "2026-01-01T00:00:00Z",
+                    "salience": 1,
+                    "memorable": True,
+                    "payload": {"text": "after the epoch change", "chat_ref": "@sam"},
+                }
+            ]
+        }
+    )
+    page.wait_for_selector('[data-testid="event-row"]')
+    assert "after the epoch change" in page.locator('[data-testid="event-row"]').first.inner_text()
+
+
+def test_background_clears_rows_and_return_refetches(page, live_server, token) -> None:
+    _set_token(page, token)
+    page.goto(f"{live_server}/#/activity")
+    page.wait_for_selector('[data-testid="event-row"]')
+
+    page.evaluate(
+        """() => {
+            Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+            document.dispatchEvent(new Event('visibilitychange'));
+        }"""
+    )
+    page.wait_for_selector('[data-testid="vault-state-loading"]')
+    assert page.locator('[data-testid="event-row"]').count() == 0
+
+    page.evaluate(
+        """() => {
+            Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+            document.dispatchEvent(new Event('visibilitychange'));
+        }"""
+    )
+    page.wait_for_selector('[data-testid="event-row"]')
+
+
+def test_session_expiry_clears_and_shows_signed_out(page, live_server, token) -> None:
+    _set_token(page, token)
+    page.goto(f"{live_server}/#/activity")
+    page.wait_for_selector('[data-testid="event-row"]')
+
+    _control(page, live_server, mode="unauthorized")
+    _wake_status(page)
+    page.wait_for_selector('[data-testid="vault-state-signed_out"]')
+    assert page.locator('[data-testid="event-row"]').count() == 0
+
+
+def test_lock_revokes_media_object_urls(page, live_server, token) -> None:
+    _set_token(page, token)
+    page.add_init_script(
+        """window.__revoked = 0;
+        const original = URL.revokeObjectURL.bind(URL);
+        URL.revokeObjectURL = (url) => { window.__revoked += 1; return original(url); };"""
+    )
+    page.goto(f"{live_server}/#/activity")
+    page.wait_for_selector('[data-testid="media-image"]')
+
+    _control(page, live_server, state="locked", epoch=6)
+    _wake_status(page)
+    page.wait_for_selector('[data-testid="vault-state-locked"]')
+    assert page.locator('[data-testid="media-image"]').count() == 0
+    assert page.evaluate("window.__revoked") > 0
+
+
+def test_lock_closes_the_chat_socket_and_clears_its_fields(page, live_server, token) -> None:
+    _set_token(page, token)
+    page.add_init_script(
+        """window.__wsClosed = 0;
+        const original = WebSocket.prototype.close;
+        WebSocket.prototype.close = function (...args) {
+          window.__wsClosed += 1;
+          return original.apply(this, args);
+        };"""
+    )
+    page.goto(f"{live_server}/#/activity")
+    page.wait_for_selector('[data-testid="event-row"]')
+    page.get_by_text("Send a chat message", exact=True).click()
+    page.get_by_label("Panel session token").fill(token)
+    page.get_by_label("Message", exact=True).fill("Private message that must not survive a lock")
+    page.get_by_role("button", name="Send message").click()
+    page.wait_for_timeout(300)
+
+    _control(page, live_server, state="locked", epoch=7)
+    _wake_status(page)
+    page.wait_for_selector('[data-testid="vault-state-locked"]')
+    assert page.evaluate("window.__wsClosed") > 0
+    assert page.locator("input[type=password]").count() == 0
+
+
+def test_lock_clears_etags_before_the_next_read(page, live_server, token) -> None:
+    _set_token(page, token)
+    page.goto(f"{live_server}/#/activity")
+    page.wait_for_selector('[data-testid="event-row"]')
+
+    seen = []
+
+    def events(route):
+        seen.append({key.lower(): value for key, value in route.request.headers.items()})
+        route.continue_()
+
+    page.route("**/api/events*", events)
+    _control(page, live_server, state="locked", epoch=8)
+    _wake_status(page)
+    page.wait_for_selector('[data-testid="vault-state-locked"]')
+
+    _control(page, live_server, state="available", epoch=8)
+    page.locator('[data-testid="vault-retry"]').click()
+    page.wait_for_selector('[data-testid="event-row"]')
+    assert seen
+    assert all("if-none-match" not in headers for headers in seen)
+
+
+def test_held_mutation_does_not_report_success_after_lock(page, live_server, token) -> None:
+    _set_token(page, token)
+    page.goto(f"{live_server}/#/alerts")
+    page.wait_for_selector('[data-testid="alert-row"]')
+
+    held = []
+
+    def mutation(route):
+        held.append(route)
+
+    page.route("**/api/alerts/1", mutation)
+    page.locator('[data-testid="alert-toggle-1"]').click()
+    page.wait_for_timeout(300)
+    assert held
+
+    _control(page, live_server, state="locked", epoch=10)
+    _wake_status(page)
+    page.wait_for_selector('[data-testid="vault-state-locked"]')
+    with contextlib.suppress(Exception):
+        held[0].fulfill(json={"message": "Paused."})
+    page.wait_for_timeout(300)
+    assert "Paused." not in page.locator("body").inner_text()
+    assert page.locator('[data-testid="alert-toggle-1"]').count() == 0
+
+
+def test_private_responses_are_no_store(page, live_server, token) -> None:
+    for path in ("/api/approvals", "/api/media/1"):
+        response = page.request.get(f"{live_server}{path}", headers={"x-aether-token": token})
+        assert response.ok
+        assert response.headers["cache-control"] == "no-store"
+    rejected = page.request.get(f"{live_server}/api/approvals")
+    assert rejected.status == 401
+    assert rejected.headers["cache-control"] == "no-store"
+
+
+def test_a_healthy_recheck_keeps_the_feed(page, live_server, token) -> None:
+    _set_token(page, token)
+    page.goto(f"{live_server}/#/activity")
+    page.wait_for_selector('[data-testid="event-row"]')
+
+    reads = []
+    page.route("**/api/events*", lambda route: (reads.append(route), route.continue_()))
+    with page.expect_response("**/api/v1/vault/status"):
+        _wake_status(page)
+    page.wait_for_timeout(300)
+    assert page.locator('[data-testid="event-row"]').count() > 0
+    assert not reads
+
+
+def test_idle_foreground_rechecks_a_lock(page, live_server, token) -> None:
+    _set_token(page, token)
+    page.clock.install()
+    page.goto(f"{live_server}/#/activity")
+    page.wait_for_selector('[data-testid="event-row"]')
+
+    _control(page, live_server, state="locked", epoch=5)
+    page.clock.fast_forward(11_000)
+    page.wait_for_selector('[data-testid="vault-state-locked"]')
+
+
+def test_a_status_that_lands_after_background_is_ignored(page, live_server, token) -> None:
+    _set_token(page, token)
+    page.goto(f"{live_server}/#/activity")
+    page.wait_for_selector('[data-testid="event-row"]')
+
+    held = []
+    page.route("**/api/v1/vault/status", lambda route: held.append(route))
+    _wake_status(page)
+    page.wait_for_timeout(300)
+    assert held
+
+    page.evaluate(
+        """() => {
+            Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+            document.dispatchEvent(new Event('visibilitychange'));
+        }"""
+    )
+    page.wait_for_selector('[data-testid="vault-state-loading"]')
+    with contextlib.suppress(Exception):
+        held[0].fulfill(json={"state": "available", "epoch": 1})
+    page.wait_for_timeout(500)
+    assert page.locator('[data-testid="event-row"]').count() == 0
+
+
+def test_an_epoch_change_remounts_page_local_state(page, live_server, token) -> None:
+    _set_token(page, token)
+    page.goto(f"{live_server}/#/alerts")
+    page.wait_for_selector('[data-testid="alert-row"]')
+
+    calls = []
+    page.route("**/api/alerts", lambda route: (calls.append(1), route.continue_()))
+    _control(page, live_server, epoch=9)
+    _wake_status(page)
+    page.wait_for_timeout(600)
+    assert calls, "the alerts page kept its old rows instead of loading again"
+
+
+def test_a_route_refusal_is_not_an_owner_lock(page, live_server, token) -> None:
+    _set_token(page, token)
+    page.route(
+        "**/api/alerts",
+        lambda route: route.fulfill(status=423, json={"code": "category_unavailable"}),
+    )
+    page.goto(f"{live_server}/#/alerts")
+    page.wait_for_selector('[data-testid="empty-state"]')
+    body = page.locator("body").inner_text()
+    assert "Could not load alerts." in body
+    assert "not available for this connection" in body
+    assert page.locator('[data-testid="vault-state-locked"]').count() == 0
+
+
+def test_a_route_lock_still_shows_the_lock_card(page, live_server, token) -> None:
+    _set_token(page, token)
+    page.route(
+        "**/api/alerts",
+        lambda route: route.fulfill(status=423, json={"code": "locked"}),
+    )
+    page.goto(f"{live_server}/#/alerts")
+    page.wait_for_selector('[data-testid="vault-state-locked"]')
+
+
+def test_a_body_that_lands_after_lock_is_discarded(page, live_server, token) -> None:
+    _set_token(page, token)
+    page.add_init_script(
+        """const native = window.fetch;
+        window.fetch = async (...args) => {
+          const res = await native(...args);
+          if (String(args[0]).includes('/api/alerts/1')) {
+            const json = res.json.bind(res);
+            res.json = () => new Promise((resolve) => {
+              setTimeout(() => json().then(resolve), 400);
+            });
+          }
+          return res;
+        };"""
+    )
+    page.goto(f"{live_server}/#/alerts")
+    page.wait_for_selector('[data-testid="alert-row"]')
+    page.locator('[data-testid="alert-toggle-1"]').click()
+    page.wait_for_timeout(150)
+
+    _control(page, live_server, state="locked", epoch=11)
+    _wake_status(page)
+    page.wait_for_selector('[data-testid="vault-state-locked"]')
+    page.wait_for_timeout(800)
+    assert "Paused." not in page.locator("body").inner_text()
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "state"),
+    [(401, "unauthorized", "signed_out"), (423, "locked", "locked")],
+)
+def test_old_status_cannot_reopen_revoked_pages(page, live_server, token, status, code, state):
+    _set_token(page, token)
+    page.goto(f"{live_server}/#/alerts")
+    page.get_by_test_id("alert-row").first.wait_for()
+
+    pending = []
+    followups = []
+    page.route("**/api/v1/vault/status", lambda route: pending.append(route))
+    page.route("**/api/alerts", lambda route: (followups.append(route), route.continue_()))
+    page.route("**/api/alerts/1", lambda route: route.fulfill(status=status, json={"code": code}))
+    with page.expect_request("**/api/v1/vault/status"):
+        _wake_status(page)
+
+    page.get_by_test_id("alert-toggle-1").click()
+    page.get_by_test_id(f"vault-state-{state}").wait_for()
+    assert pending
+    with contextlib.suppress(Exception):
+        pending[0].fulfill(json={"state": "available", "epoch": 1})
+    page.wait_for_timeout(300)
+    assert page.get_by_test_id(f"vault-state-{state}").is_visible()
+    assert page.get_by_test_id("alert-row").count() == 0
+    assert not followups
+
+
+def test_stalled_foreground_status_clears_private_rows(page, live_server, token):
+    _set_token(page, token)
+    page.goto(f"{live_server}/#/activity")
+    page.get_by_test_id("event-row").first.wait_for()
+    page.route("**/api/v1/vault/status", lambda route: None)
+    _wake_status(page)
+    page.get_by_test_id("vault-state-delayed").wait_for(timeout=8_000)
+    assert page.get_by_test_id("event-row").count() == 0

@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import __version__, restart
 from .api import router as api_router
+from .api.headers import PrivateNoStore
 from .chat.ws import router as chat_router
 from .config import BootstrapSettings, Settings
 from .db_resilience import CircuitBreaker
@@ -170,6 +171,7 @@ def create_app(
 
     app = FastAPI(title="Aether", version=__version__, lifespan=lifespan)
     app.add_middleware(PrivateRoutes, config_path=config_path)
+    app.add_middleware(PrivateNoStore)
     app.include_router(api_router)
     app.include_router(chat_router)
     app.include_router(vault_router)

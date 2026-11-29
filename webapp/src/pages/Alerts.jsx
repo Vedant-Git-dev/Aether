@@ -4,11 +4,56 @@ import PageHead from "../components/PageHead.jsx";
 import { Button, Card, SectionLabel } from "../components/ui.jsx";
 import EmptyState, { NoToken } from "../components/EmptyState.jsx";
 import { useToast } from "../components/Toasts.jsx";
-import { api, hasToken } from "../lib/api.js";
+import { useIsMobile } from "../hooks/useMediaQuery.js";
+import { api, currentGeneration, hasToken, isReady } from "../lib/api.js";
 import { useBusyAction } from "../lib/busy.js";
 import { fmtTime } from "../lib/format.js";
 import { statusColor } from "../lib/status.js";
 import { describeAlertStyle } from "../lib/describe.js";
+
+function AlertCard({ row, busy, onToggle, onDelete }) {
+  return (
+    <div data-testid="alert-row" className="p-4">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="text-[13.5px] font-medium text-ink">{row.title || "Untitled"}</div>
+          <div className="mt-0.5 text-[12px] leading-relaxed text-ink-2">
+            {row.kind === "reminder" ? row.when : row.condition}
+          </div>
+        </div>
+        <span className={`shrink-0 text-[11.5px] font-medium capitalize ${statusColor(row.status)}`}>
+          {row.status}
+        </span>
+      </div>
+      <dl className="mt-2 grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-[11.5px]">
+        <dt className="text-ink-3">Style</dt>
+        <dd className="text-ink-2">{describeAlertStyle(row.style)}</dd>
+        <dt className="text-ink-3">Last spoken</dt>
+        <dd className="font-mono tabular-nums text-ink-3">
+          {row.last_notified_at ? fmtTime(row.last_notified_at) : "—"}
+        </dd>
+      </dl>
+      <div className="mt-3 flex flex-wrap items-center gap-1.5">
+        <Button
+          kind="neutral"
+          data-testid={`alert-toggle-${row.id}`}
+          disabled={Boolean(busy[row.id])}
+          onClick={() => onToggle(row)}
+        >
+          {row.status === "active" ? "Pause" : "Resume"}
+        </Button>
+        <Button
+          kind="deny"
+          data-testid={`alert-remove-${row.id}`}
+          disabled={Boolean(busy[row.id])}
+          onClick={() => onDelete(row)}
+        >
+          Remove
+        </Button>
+      </div>
+    </div>
+  );
+}
 
 function Rows({ rows, busy, onToggle, onDelete }) {
   return (
@@ -41,12 +86,18 @@ function Rows({ rows, busy, onToggle, onDelete }) {
               <div className="flex flex-wrap items-center gap-1.5">
                 <Button
                   kind="neutral"
+                  data-testid={`alert-toggle-${row.id}`}
                   disabled={Boolean(busy[row.id])}
                   onClick={() => onToggle(row)}
                 >
                   {row.status === "active" ? "Pause" : "Resume"}
                 </Button>
-                <Button kind="deny" disabled={Boolean(busy[row.id])} onClick={() => onDelete(row)}>
+                <Button
+                  kind="deny"
+                  data-testid={`alert-remove-${row.id}`}
+                  disabled={Boolean(busy[row.id])}
+                  onClick={() => onDelete(row)}
+                >
                   Remove
                 </Button>
               </div>
@@ -60,17 +111,20 @@ function Rows({ rows, busy, onToggle, onDelete }) {
 
 export default function AlertsPage() {
   const toast = useToast();
+  const isMobile = useIsMobile();
   const [rows, setRows] = useState(null);
   const [error, setError] = useState("");
   const [busy, runBusy] = useBusyAction();
 
-  const load = () =>
+  const load = () => {
+    if (!isReady()) return;
     api("/api/alerts")
       .then((d) => {
         setRows(d.alerts);
         setError("");
       })
       .catch((e) => setError(e.message));
+  };
 
   useEffect(() => {
     if (!hasToken()) return;
@@ -79,6 +133,7 @@ export default function AlertsPage() {
 
   const toggle = (row) =>
     runBusy(row.id, "toggle", async () => {
+      const generation = currentGeneration();
       try {
         const d = await api(`/api/alerts/${row.id}`, {
           method: "PATCH",
@@ -87,26 +142,44 @@ export default function AlertsPage() {
         });
         toast(d.message);
       } catch (err) {
-        toast(err.message, "err");
+        if (err.name !== "StaleResponse") toast(err.message, "err");
       } finally {
-        load();
+        if (generation === currentGeneration()) load();
       }
     });
 
   const remove = (row) =>
     runBusy(row.id, "delete", async () => {
+      const generation = currentGeneration();
       try {
         const d = await api(`/api/alerts/${row.id}`, { method: "DELETE" });
         toast(d.message);
       } catch (err) {
-        toast(err.message, "err");
+        if (err.name !== "StaleResponse") toast(err.message, "err");
       } finally {
-        load();
+        if (generation === currentGeneration()) load();
       }
     });
 
   const alerts = (rows || []).filter((row) => row.kind !== "reminder");
   const reminders = (rows || []).filter((row) => row.kind === "reminder");
+
+  const section = (list) =>
+    isMobile ? (
+      <div className="divide-y divide-[var(--aether-hairline)]">
+        {list.map((row) => (
+          <AlertCard
+            key={row.id}
+            row={row}
+            busy={busy}
+            onToggle={toggle}
+            onDelete={remove}
+          />
+        ))}
+      </div>
+    ) : (
+      <Rows rows={list} busy={busy} onToggle={toggle} onDelete={remove} />
+    );
 
   return (
     <div>
@@ -131,20 +204,20 @@ export default function AlertsPage() {
       ) : (
         <>
           <SectionLabel className="mb-2">Alerts</SectionLabel>
-          <Card className="overflow-x-auto">
+          <Card className={isMobile ? "" : "overflow-x-auto"}>
             {alerts.length === 0 ? (
               <EmptyState title="No alerts." sub="Aether isn't keeping an eye on anything yet." />
             ) : (
-              <Rows rows={alerts} busy={busy} onToggle={toggle} onDelete={remove} />
+              section(alerts)
             )}
           </Card>
 
           <SectionLabel className="mt-8 mb-2">Reminders</SectionLabel>
-          <Card className="overflow-x-auto">
+          <Card className={isMobile ? "" : "overflow-x-auto"}>
             {reminders.length === 0 ? (
               <EmptyState title="No reminders." sub="A time you asked Aether to remind you of will appear here." />
             ) : (
-              <Rows rows={reminders} busy={busy} onToggle={toggle} onDelete={remove} />
+              section(reminders)
             )}
           </Card>
         </>

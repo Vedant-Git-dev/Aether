@@ -30,3 +30,11 @@ async def test_models_probe_rejects_query_credentials(tmp_path) -> None:
         response = await client.get("/v1/models?token=synthetic-panel-token")
         assert response.status_code == 401
         assert response.json() == {"code": "unauthorized"}
+
+
+async def test_private_errors_are_no_store(tmp_path) -> None:
+    async with _client(tmp_path, {"provider": "anthropic", "model": "claude-opus-5"}) as client:
+        for path in ("/api/approvals", "/api/media/1"):
+            response = await client.get(path)
+            assert response.status_code == 401
+            assert response.headers["cache-control"] == "no-store"

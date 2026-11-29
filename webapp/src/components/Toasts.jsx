@@ -1,6 +1,7 @@
 // Toast stack: 4500ms lifetime, ok/err kinds, aria-live region. Errors show a
 // red left border, confirmations a green one — no other decoration.
-import { createContext, useCallback, useContext, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { onInvalidate } from "../lib/api.js";
 
 const ToastContext = createContext(() => {});
 
@@ -11,7 +12,10 @@ export function useToast() {
 export function ToastProvider({ children }) {
   const [toasts, setToasts] = useState([]);
 
+  useEffect(() => onInvalidate(() => setToasts([])), []);
+
   const toast = useCallback((message, kind) => {
+    if (!message) return;
     const id = Math.random().toString(36).slice(2);
     setToasts((t) => [...t, { id, message, kind: kind === "err" ? "err" : "ok" }]);
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4500);

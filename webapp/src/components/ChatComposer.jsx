@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Button, Card } from "./ui.jsx";
+import { onInvalidate } from "../lib/api.js";
 
 const RECEIPT_TIMEOUT_MS = 8000;
 const RETRY_LIMIT_MS = 8000;
@@ -21,9 +22,11 @@ export default function ChatComposer() {
       setStatus("");
     };
     const onVisibility = () => { if (document.hidden) suspend(); };
+    const stop = onInvalidate(suspend);
     window.addEventListener("pagehide", suspend);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
+      stop();
       window.removeEventListener("pagehide", suspend);
       document.removeEventListener("visibilitychange", onVisibility);
       outgoing.current?.();
@@ -101,15 +104,15 @@ export default function ChatComposer() {
   return (
     <Card className="mb-4 p-4">
       <details>
-        <summary className="cursor-pointer font-medium">Send a chat message</summary>
+        <summary className="flex min-h-11 cursor-pointer items-center font-medium">Send a chat message</summary>
         <form className="mt-3 flex max-w-lg flex-col gap-3" autoComplete="off" onSubmit={submit}>
           <label className="flex flex-col gap-1">
             Panel session token
-            <input className="rounded border px-3 py-2" type="password" autoComplete="off" value={token} disabled={pending} onChange={(e) => setToken(e.target.value)} required />
+            <input className="rounded border px-3 py-2 max-[900px]:min-h-11" type="password" autoComplete="off" value={token} disabled={pending} onChange={(e) => setToken(e.target.value)} required />
           </label>
           <label className="flex flex-col gap-1">
             Message
-            <textarea className="rounded border px-3 py-2" value={text} disabled={pending} onChange={(e) => setText(e.target.value)} required />
+            <textarea className="rounded border px-3 py-2 max-[900px]:min-h-11" value={text} disabled={pending} onChange={(e) => setText(e.target.value)} required />
           </label>
           <Button className="self-start" type="submit" disabled={pending}>Send message</Button>
           {status && <p role="status">{status}</p>}

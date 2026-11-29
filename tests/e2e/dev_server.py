@@ -14,18 +14,20 @@ real routers, the real static files, just a fake persistence layer.
 from __future__ import annotations
 
 import base64
+import hmac
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from re import compile as _re_compile
 
-from fastapi import FastAPI, Response, WebSocket
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi import FastAPI, Request, Response, WebSocket
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from aether.agent.traces import Trace
 from aether.api import router as api_router
+from aether.api.headers import PrivateNoStore
 from aether.authz.approvals import PENDING, Approval
 from aether.chat.ws import router as chat_router
 from aether.config import (
@@ -54,11 +56,33 @@ from aether.workspace import WorkspaceEntry
 WEB_DIR = Path(__file__).resolve().parents[2] / "src" / "aether" / "web"
 API_TOKEN = "secret"
 
+
+def _fixture_authorized(request: Request) -> bool:
+    # UI fixture only. The production guard admits a bearer panel session and
+    # rejects this legacy header; tests/test_panel_guard.py covers that guard.
+    candidate = request.headers.get("x-aether-token", "")
+    auth = request.headers.get("authorization", "")
+    bearer = auth[7:] if auth.lower().startswith("bearer ") else ""
+    return any(value and hmac.compare_digest(value, API_TOKEN) for value in (candidate, bearer))
+
+
 # the quiet window's shape — the fixture's own plain-words refusal gate
 _QUIET_HOURS_RE = _re_compile(r"\d{2}:\d{2}-\d{2}:\d{2}")
 
 # the apps that carry their own contacts slice, matching the config model
 _APPS_WITH_OWN_LISTS = ("gmail", "telegram", "discord")
+
+
+class FakeVaultStatus:
+    """The connection-state double: authenticated status plus a test control.
+
+    mode is "status" (normal), "unauthorized", "unpaired", "unavailable".
+    """
+
+    def __init__(self) -> None:
+        self.state = "available"
+        self.epoch = 1
+        self.mode = "status"
 
 
 class FakeApprovals:
@@ -1763,6 +1787,7 @@ def build_app() -> FastAPI:
     """A fresh app + fresh in-memory state — call once per test for isolation."""
     now = datetime.now(UTC)
     app = FastAPI(title="Aether (e2e dev fixture)")
+    app.add_middleware(PrivateNoStore)
     app.include_router(api_router)
     app.include_router(chat_router)
     # same unbuilt-panel guard as the real app: the panel is a Vite build
@@ -1843,6 +1868,47 @@ def build_app() -> FastAPI:
     app.state.resolver = FakeResolver(secret_store)
     app.state.model_catalog = FakeModelCatalog()
     app.state.provider_runtime = FakeProviderRuntime()
+    app.state.vault_status = FakeVaultStatus()
+
+    @app.get("/api/v1/vault/status")
+    async def vault_status(request: Request) -> Response:
+        if not _fixture_authorized(request):
+            return JSONResponse(
+                {"code": "unauthorized"},
+                status_code=401,
+                headers={"Cache-Control": "no-store"},
+            )
+        status = app.state.vault_status
+        if status.mode == "unauthorized":
+            return JSONResponse(
+                {"code": "unauthorized"},
+                status_code=401,
+                headers={"Cache-Control": "no-store"},
+            )
+        if status.mode == "unpaired":
+            return JSONResponse({"pairing_required": True}, headers={"Cache-Control": "no-store"})
+        if status.mode == "unavailable":
+            return JSONResponse(
+                {"code": "unavailable"},
+                status_code=503,
+                headers={"Cache-Control": "no-store"},
+            )
+        return JSONResponse(
+            {"state": status.state, "epoch": status.epoch},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/__e2e/vault-state")
+    async def set_vault_state(request: Request) -> dict:
+        body = await request.json()
+        status = app.state.vault_status
+        if body.get("state") in ("available", "locked"):
+            status.state = body["state"]
+        if isinstance(body.get("epoch"), int):
+            status.epoch = body["epoch"]
+        if body.get("mode") in ("status", "unauthorized", "unpaired", "unavailable"):
+            status.mode = body["mode"]
+        return {"state": status.state, "epoch": status.epoch, "mode": status.mode}
 
     @app.get("/healthz")
     @app.get("/health")

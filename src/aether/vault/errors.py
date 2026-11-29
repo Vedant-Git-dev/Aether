@@ -48,8 +48,16 @@ DENIAL_REASONS = (
 
 VAULT_STATES = ("available", "locked")
 
-# Status surfaces add two local, non-wire states the panel may show.
-DISPLAY_STATES = ("available", "locked", "offline", "delayed")
+# Status surfaces add local, non-wire states the panel may show.
+DISPLAY_STATES = (
+    "available",
+    "locked",
+    "offline",
+    "delayed",
+    "loading",
+    "unpaired",
+    "signed_out",
+)
 
 ERROR_CATALOG_KEYS: dict[str, str] = {code: f"vault.error.{code}" for code in sorted(ERROR_CODES)}
 DENIAL_CATALOG_KEYS: dict[str, str] = {

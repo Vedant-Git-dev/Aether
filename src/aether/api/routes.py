@@ -66,7 +66,7 @@ def _page_limit(requested: int | None, default: int = 50) -> int:
 def _conditional(request: Request, etag: str) -> Response | None:
     """A 304 with no body when the caller already has this exact list."""
     if request.headers.get("if-none-match") == etag:
-        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"})
+        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-store"})
     return None
 
 
@@ -273,7 +273,7 @@ async def list_approvals(
     if (not_modified := _conditional(request, etag)) is not None:
         return not_modified
     response.headers["ETag"] = etag
-    response.headers["Cache-Control"] = "no-cache"
+    response.headers["Cache-Control"] = "no-store"
     return {
         "pending": [
             {
@@ -328,7 +328,7 @@ async def events_feed(
     if (not_modified := _conditional(request, etag)) is not None:
         return not_modified
     response.headers["ETag"] = etag
-    response.headers["Cache-Control"] = "no-cache"
+    response.headers["Cache-Control"] = "no-store"
     return {
         "events": [
             {
@@ -906,7 +906,7 @@ async def audit_feed(
     if (not_modified := _conditional(request, etag)) is not None:
         return not_modified
     response.headers["ETag"] = etag
-    response.headers["Cache-Control"] = "no-cache"
+    response.headers["Cache-Control"] = "no-store"
     return {
         "entries": [
             {
@@ -952,7 +952,7 @@ async def traces_feed(
     if (not_modified := _conditional(request, etag)) is not None:
         return not_modified
     response.headers["ETag"] = etag
-    response.headers["Cache-Control"] = "no-cache"
+    response.headers["Cache-Control"] = "no-store"
     return {
         "traces": [
             {

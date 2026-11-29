@@ -25,8 +25,10 @@ function Switch({ on, title, onClick }) {
       aria-checked={on}
       title={title}
       onClick={onClick}
-      className="aether-switch aether-switch-button shrink-0"
-    />
+      className="grid h-11 w-11 shrink-0 place-items-center min-[901px]:h-auto min-[901px]:w-auto"
+    >
+      <span className="aether-switch" data-on={on ? "1" : "0"} aria-hidden="true" />
+    </button>
   );
 }
 
@@ -54,7 +56,7 @@ export default function IntegrationCard({ logo, name, subtitle, enabled, permiss
         <button
           type="button"
           onClick={() => toast(CONFIG_TOAST)}
-          className="inline-flex items-center gap-1 text-xs text-accent hover:underline"
+          className="inline-flex items-center gap-1 text-xs text-accent hover:underline max-[900px]:min-h-11"
         >
           Configure <Icon name="arrow" className="h-3 w-3" />
         </button>
