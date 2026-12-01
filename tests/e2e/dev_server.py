@@ -15,8 +15,11 @@ from __future__ import annotations
 
 import base64
 import hmac
+import secrets
+import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from pathlib import Path
 from re import compile as _re_compile
 
@@ -29,7 +32,6 @@ from aether.agent.traces import Trace
 from aether.api import router as api_router
 from aether.api.headers import PrivateNoStore
 from aether.authz.approvals import PENDING, Approval
-from aether.chat.ws import router as chat_router
 from aether.config import (
     AppConfig,
     AppContacts,
@@ -58,12 +60,13 @@ API_TOKEN = "secret"
 
 
 def _fixture_authorized(request: Request) -> bool:
-    # UI fixture only. The production guard admits a bearer panel session and
-    # rejects this legacy header; tests/test_panel_guard.py covers that guard.
-    candidate = request.headers.get("x-aether-token", "")
+    # UI fixture only. The production guard admits a bearer bound to a live
+    # panel session; tests/test_panel_guard.py covers that guard. Here the
+    # issued session tokens and the seeded test credential are accepted.
     auth = request.headers.get("authorization", "")
     bearer = auth[7:] if auth.lower().startswith("bearer ") else ""
-    return any(value and hmac.compare_digest(value, API_TOKEN) for value in (candidate, bearer))
+    sessions = getattr(request.app.state.vault_status, "sessions", set())
+    return bool(bearer) and (bearer in sessions or hmac.compare_digest(bearer, API_TOKEN))
 
 
 # the quiet window's shape — the fixture's own plain-words refusal gate
@@ -83,6 +86,10 @@ class FakeVaultStatus:
         self.state = "available"
         self.epoch = 1
         self.mode = "status"
+        self.auto_consent = True
+        self.intents: dict[str, str] = {}
+        self.consented: set[str] = set()
+        self.sessions: set[str] = set()
 
 
 class FakeApprovals:
@@ -1661,11 +1668,24 @@ class FakeProviderRuntime:
         self.picker_configured = True
         return await self.picker_recipe(provider)
 
+    async def drive_files(self, app: str, *, query: str, limit: int) -> dict:
+        assert app == "drive" and self.connected
+        file = {
+            "id": "fixture-drive-file",
+            "name": "Planning notes",
+            "mime_type": "application/vnd.google-apps.document",
+        }
+        return {
+            "files": [file] if limit > 0 and query.casefold() in file["name"].casefold() else []
+        }
+
     async def record_picker_selection(self, app: str, files: list[dict]) -> dict:
         assert app == "drive"
         return {"selected": files, "count": len(files)}
 
-    async def connect(self, app: str, *, auth_mode: str | None = None) -> ConnectResult:
+    async def connect(
+        self, app: str, *, auth_mode: str | None = None, surface: str = "panel"
+    ) -> ConnectResult:
         if app == "github":
             if auth_mode == "oauth":
                 return ConnectResult(
@@ -1735,21 +1755,23 @@ class FakeProviderRuntime:
             expires_at=expires_at,
         )
 
-    async def handle_callback(self, provider: str, *, code: str, state: str) -> ProviderConnection:
+    async def handle_callback(
+        self, provider: str, *, code: str, state: str
+    ) -> tuple[ProviderConnection, str]:
         if provider == "github":
             self.github_connected = True
             self.github_identity = "octocat"
-            return ProviderConnection(
+            connection = ProviderConnection(
                 provider="github",
                 auth_mode="oauth",
                 app="github",
                 account_label=self.github_identity,
                 access_token="token",
             )
-        if provider == "linkedin":
+        elif provider == "linkedin":
             self.linkedin_connected = True
             self.linkedin_identity = "ada@example.com"
-            return ProviderConnection(
+            connection = ProviderConnection(
                 provider="linkedin",
                 auth_mode="oauth",
                 app="linkedin",
@@ -1757,15 +1779,17 @@ class FakeProviderRuntime:
                 account_label=self.linkedin_identity,
                 access_token="token",
             )
-        self.connected = True
-        self.identity = "me@example.com"
-        return ProviderConnection(
-            provider=provider,
-            auth_mode="oauth",
-            app="gmail",
-            account_label=self.identity,
-            access_token="token",
-        )
+        else:
+            self.connected = True
+            self.identity = "me@example.com"
+            connection = ProviderConnection(
+                provider=provider,
+                auth_mode="oauth",
+                app="gmail",
+                account_label=self.identity,
+                access_token="token",
+            )
+        return connection, "panel"
 
     async def disconnect(self, app: str) -> None:
         if app == "github":
@@ -1783,13 +1807,55 @@ class FakeProviderRuntime:
         return []
 
 
+class _FixtureState(dict):
+    """Request state that falls back to the fixture's app state."""
+
+    def __init__(self, owner) -> None:
+        super().__init__()
+        self._owner = owner
+
+    def __missing__(self, key):
+        return getattr(self._owner, key)
+
+
+class _FixtureOwner:
+    """The fixture's stand-in for the production panel guard.
+
+    It marks a request as the owner when it carries a bearer issued by the
+    fixture's sign-in exchange (or the seeded test credential). Everything
+    else reaches the real route code unauthenticated, which is what the
+    signed-out states exercise.
+    """
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        path = scope.get("path", "")
+        guarded = scope["type"] == "http" and (path.startswith("/api/") or path.startswith("/v1/"))
+        if (
+            guarded
+            and not path.startswith(("/api/v1/vault/", "/api/workbench/"))
+            and not (scope.get("method") == "GET" and path.startswith("/api/oauth/"))
+        ):
+            headers = dict(scope.get("headers", ()))
+            auth = headers.get(b"authorization", b"").decode()
+            bearer = auth[7:] if auth.lower().startswith("bearer ") else ""
+            sessions = scope["app"].state.vault_status.sessions
+            if bearer and (bearer in sessions or bearer == API_TOKEN):
+                state = _FixtureState(scope["app"].state)
+                state["vault_owner"] = True
+                scope["state"] = state
+        await self.app(scope, receive, send)
+
+
 def build_app() -> FastAPI:
     """A fresh app + fresh in-memory state — call once per test for isolation."""
     now = datetime.now(UTC)
     app = FastAPI(title="Aether (e2e dev fixture)")
     app.add_middleware(PrivateNoStore)
+    app.add_middleware(_FixtureOwner)
     app.include_router(api_router)
-    app.include_router(chat_router)
     # same unbuilt-panel guard as the real app: the panel is a Vite build
     # artifact, and a fresh checkout doesn't have it yet
     panel_built = (WEB_DIR / "index.html").is_file()
@@ -1872,13 +1938,18 @@ def build_app() -> FastAPI:
 
     @app.get("/api/v1/vault/status")
     async def vault_status(request: Request) -> Response:
+        status = app.state.vault_status
+        if not request.headers.get("authorization"):
+            return JSONResponse(
+                {"pairing_required": status.mode == "unpaired"},
+                headers={"Cache-Control": "no-store"},
+            )
         if not _fixture_authorized(request):
             return JSONResponse(
                 {"code": "unauthorized"},
                 status_code=401,
                 headers={"Cache-Control": "no-store"},
             )
-        status = app.state.vault_status
         if status.mode == "unauthorized":
             return JSONResponse(
                 {"code": "unauthorized"},
@@ -1898,6 +1969,84 @@ def build_app() -> FastAPI:
             headers={"Cache-Control": "no-store"},
         )
 
+    def _match_intent(status, intent16: str) -> str | None:
+        for code in status.intents:
+            raw = base64.urlsafe_b64decode(code + "=" * (-len(code) % 4))[:16]
+            if base64.urlsafe_b64encode(raw).rstrip(b"=").decode() == intent16:
+                return code
+        return None
+
+    @app.post("/api/v1/vault/panel-intent")
+    async def panel_intent(request: Request) -> Response:
+        body = await request.json()
+        digest = body.get("challenge_hash") if isinstance(body, dict) else None
+        if not isinstance(digest, str) or not digest or len(digest) > 64:
+            return JSONResponse({"code": "bad_field"}, status_code=400)
+        status = app.state.vault_status
+        code = base64.urlsafe_b64encode(secrets.token_bytes(32)).rstrip(b"=").decode()
+        status.intents[code] = digest
+        if status.auto_consent:
+            status.consented.add(code)
+        return JSONResponse(
+            {"intent": code, "expires": int(time.time()) + 120},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/api/v1/vault/panel-consent")
+    async def panel_consent(request: Request) -> Response:
+        body = await request.json()
+        intent = body.get("intent") if isinstance(body, dict) else None
+        if not isinstance(intent, str):
+            return Response(status_code=400)
+        status = app.state.vault_status
+        code = _match_intent(status, intent)
+        if code is None:
+            return JSONResponse({"code": "conflict"}, status_code=409)
+        status.consented.add(code)
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/v1/vault/panel-token")
+    async def panel_token(request: Request) -> Response:
+        body = await request.json()
+        if not isinstance(body, dict):
+            return Response(status_code=400)
+        intent = body.get("intent")
+        secret = body.get("secret")
+        if not isinstance(intent, str) or not isinstance(secret, str):
+            return Response(status_code=400)
+        status = app.state.vault_status
+        code = _match_intent(status, intent)
+        if code is None or code not in status.consented:
+            return JSONResponse({"code": "unauthorized"}, status_code=401)
+        digest = sha256(base64.urlsafe_b64decode(secret + "=" * (-len(secret) % 4))).digest()
+        if base64.urlsafe_b64encode(digest).rstrip(b"=").decode() != status.intents[code]:
+            return JSONResponse({"code": "unauthorized"}, status_code=401)
+        token = "e2e-" + secrets.token_urlsafe(24)
+        status.sessions.add(token)
+        status.intents.pop(code, None)
+        status.consented.discard(code)
+        return JSONResponse(
+            {"token": token, "expires": int(time.time()) + 900},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/api/v1/vault/sign-out")
+    async def sign_out(request: Request) -> Response:
+        auth = request.headers.get("authorization", "")
+        bearer = auth[7:] if auth.lower().startswith("bearer ") else ""
+        app.state.vault_status.sessions.discard(bearer)
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/v1/vault/ws-ticket")
+    async def ws_ticket(request: Request) -> Response:
+        if not _fixture_authorized(request):
+            return JSONResponse({"code": "unauthorized"}, status_code=401)
+        token = base64.urlsafe_b64encode(secrets.token_bytes(32)).rstrip(b"=").decode()
+        return JSONResponse(
+            {"ticket": token, "expires": int(time.time()) + 30},
+            headers={"Cache-Control": "no-store"},
+        )
+
     @app.post("/__e2e/vault-state")
     async def set_vault_state(request: Request) -> dict:
         body = await request.json()
@@ -1908,6 +2057,12 @@ def build_app() -> FastAPI:
             status.epoch = body["epoch"]
         if body.get("mode") in ("status", "unauthorized", "unpaired", "unavailable"):
             status.mode = body["mode"]
+        if isinstance(body.get("auto_consent"), bool):
+            status.auto_consent = body["auto_consent"]
+        if body.get("sign_out"):
+            status.sessions.clear()
+        if body.get("sessions"):
+            return {"sessions": len(status.sessions)}
         return {"state": status.state, "epoch": status.epoch, "mode": status.mode}
 
     @app.get("/healthz")

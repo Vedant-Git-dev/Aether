@@ -273,13 +273,83 @@ class VaultStore:
 
     # -- one-use credentials ----------------------------------------------
 
-    async def create_ticket(self, *, ticket_hash: bytes, vault_id: bytes, expires_at: Any) -> None:
+    async def create_ticket(
+        self,
+        *,
+        ticket_hash: bytes,
+        vault_id: bytes,
+        expires_at: Any,
+        origin: str | None = None,
+        server_kid: str | None = None,
+    ) -> None:
         await self._pool.execute(
-            "INSERT INTO vault_ticket (ticket_hash, vault_id, expires_at) VALUES ($1, $2, $3)",
+            "INSERT INTO vault_ticket (ticket_hash, vault_id, origin, server_kid, expires_at)"
+            " VALUES ($1, $2, $3, $4, $5)",
             _digest(ticket_hash, "ticket_hash"),
             _id(vault_id, "vault_id"),
+            origin,
+            server_kid,
             expires_at,
         )
+
+    async def pair(
+        self,
+        *,
+        ticket_hash: bytes,
+        vault_id: bytes,
+        device_id: bytes,
+        digest: bytes,
+        manifest: bytes,
+        pins: bytes,
+        origin: str,
+        server_kid: str,
+    ) -> bool:
+        """Install one genesis pairing under a single-use ticket.
+
+        The ticket row is locked, the installation is written and the ticket is
+        burned in one transaction, so two concurrent pairings cannot both win
+        and a crash cannot leave a half-installed vault.
+        """
+        vault_id = _id(vault_id, "vault_id")
+        digest = _digest(digest, "digest")
+        async with self._pool.acquire() as conn, conn.transaction():
+            ticket = await conn.fetchrow(
+                "SELECT vault_id FROM vault_ticket"
+                " WHERE ticket_hash = $1 AND consumed_at IS NULL AND expires_at > now()"
+                " AND vault_id = $2 AND origin = $3 AND server_kid = $4"
+                " FOR UPDATE",
+                _digest(ticket_hash, "ticket_hash"),
+                vault_id,
+                origin,
+                server_kid,
+            )
+            if ticket is None:
+                return False
+            if await conn.fetchval("SELECT EXISTS (SELECT 1 FROM vault_state)"):
+                return False
+            await conn.execute(
+                "INSERT INTO vault_state"
+                " (vault_id, device_id, epoch, revision, digest, manifest, pins, state)"
+                " VALUES ($1, $2, 1, 1, $3, $4, $5, 'locked')",
+                vault_id,
+                _id(device_id, "device_id"),
+                digest,
+                _bytes(manifest, "manifest"),
+                _bytes(pins, "pins"),
+            )
+            await conn.execute(
+                "INSERT INTO vault_manifest"
+                " (vault_id, revision, digest, previous_digest, manifest)"
+                " VALUES ($1, 1, $2, NULL, $3)",
+                vault_id,
+                digest,
+                _bytes(manifest, "manifest"),
+            )
+            await conn.execute(
+                "UPDATE vault_ticket SET consumed_at = now() WHERE ticket_hash = $1",
+                _digest(ticket_hash, "ticket_hash"),
+            )
+            return True
 
     async def consume_ticket(self, ticket_hash: bytes) -> bytes | None:
         row = await self._pool.fetchrow(
@@ -297,31 +367,43 @@ class VaultStore:
         vault_id: bytes,
         device_id: bytes,
         purpose: str,
+        epoch: int,
         expires_at: Any,
     ) -> None:
         await self._pool.execute(
             "INSERT INTO vault_challenge"
-            " (challenge_hash, vault_id, device_id, purpose, expires_at)"
-            " VALUES ($1, $2, $3, $4, $5)",
+            " (challenge_hash, vault_id, device_id, purpose, epoch, expires_at)"
+            " VALUES ($1, $2, $3, $4, $5, $6)",
             _digest(challenge_hash, "challenge_hash"),
             _id(vault_id, "vault_id"),
             _id(device_id, "device_id"),
             purpose,
+            epoch,
             expires_at,
         )
 
     async def consume_challenge(
-        self, challenge_hash: bytes, *, vault_id: bytes, device_id: bytes, purpose: str
+        self,
+        challenge_hash: bytes,
+        *,
+        vault_id: bytes,
+        device_id: bytes,
+        purpose: str,
+        epoch: int,
     ) -> asyncpg.Record | None:
+        # A challenge is bound to the epoch it was minted in, so a control
+        # signed for an older base cannot consume a challenge minted after a
+        # competing transition.
         return await self._pool.fetchrow(
             "UPDATE vault_challenge SET consumed_at = now()"
             " WHERE challenge_hash = $1 AND consumed_at IS NULL AND expires_at > now()"
-            " AND vault_id = $2 AND device_id = $3 AND purpose = $4"
-            " RETURNING vault_id, device_id, purpose",
+            " AND vault_id = $2 AND device_id = $3 AND purpose = $4 AND epoch = $5"
+            " RETURNING vault_id, device_id, purpose, epoch",
             _digest(challenge_hash, "challenge_hash"),
             _id(vault_id, "vault_id"),
             _id(device_id, "device_id"),
             purpose,
+            epoch,
         )
 
     async def create_session(
@@ -359,6 +441,18 @@ class VaultStore:
     async def device_session(self, session_hash: bytes) -> asyncpg.Record | None:
         return await self.active_session(session_hash, "device")
 
+    async def session_was_locked(self, session_hash: bytes) -> bool:
+        return bool(
+            await self._pool.fetchval(
+                "SELECT EXISTS (SELECT 1 FROM vault_session s JOIN vault_state v"
+                " ON v.vault_id = s.vault_id AND v.device_id = s.device_id"
+                " WHERE s.session_hash = $1 AND s.revoked_at IS NULL"
+                " AND s.expires_at > clock_timestamp() AND v.state = 'locked'"
+                " AND s.epoch = v.epoch - 1)",
+                _digest(session_hash, "session_hash"),
+            )
+        )
+
     async def active_session(
         self, session_hash: bytes, kind: str, *, for_delivery: bool = False
     ) -> asyncpg.Record | None:
@@ -373,6 +467,88 @@ class VaultStore:
             " AND s.expires_at > clock_timestamp() AND v.state IN ('locked', 'available')" + lock,
             _digest(session_hash, "session_hash"),
             kind,
+        )
+
+    # -- panel consent and socket tickets ----------------------------------
+
+    async def create_panel_intent(
+        self,
+        *,
+        intent_hash: bytes,
+        vault_id: bytes,
+        epoch: int,
+        challenge_hash: bytes,
+        expires_at: Any,
+    ) -> None:
+        await self._pool.execute(
+            "INSERT INTO vault_panel_intent"
+            " (intent_hash, vault_id, epoch, challenge_hash, expires_at)"
+            " VALUES ($1, $2, $3, $4, $5)",
+            _digest(intent_hash, "intent_hash"),
+            _id(vault_id, "vault_id"),
+            epoch,
+            _digest(challenge_hash, "challenge_hash"),
+            expires_at,
+        )
+
+    async def consent_panel_intent(
+        self, *, intent_hash: bytes, challenge_hash: bytes, vault_id: bytes, epoch: int
+    ) -> bool:
+        row = await self._pool.fetchrow(
+            "UPDATE vault_panel_intent SET state = 'consented', updated_at = now()"
+            " WHERE intent_hash = $1 AND vault_id = $2 AND epoch = $3"
+            " AND challenge_hash = $4 AND state = 'pending' AND expires_at > now()"
+            " RETURNING state",
+            _digest(intent_hash, "intent_hash"),
+            _id(vault_id, "vault_id"),
+            epoch,
+            _digest(challenge_hash, "challenge_hash"),
+        )
+        return row is not None
+
+    async def consume_panel_intent(
+        self, *, intent_hash: bytes, challenge_hash: bytes, vault_id: bytes, epoch: int
+    ) -> bool:
+        row = await self._pool.fetchrow(
+            "UPDATE vault_panel_intent SET state = 'consumed', updated_at = now()"
+            " WHERE intent_hash = $1 AND vault_id = $2 AND epoch = $3"
+            " AND challenge_hash = $4 AND state = 'consented' AND expires_at > now()"
+            " RETURNING state",
+            _digest(intent_hash, "intent_hash"),
+            _id(vault_id, "vault_id"),
+            epoch,
+            _digest(challenge_hash, "challenge_hash"),
+        )
+        return row is not None
+
+    async def create_ws_ticket(
+        self,
+        *,
+        ticket_hash: bytes,
+        session_hash: bytes,
+        vault_id: bytes,
+        epoch: int,
+        origin: str,
+        expires_at: Any,
+    ) -> None:
+        await self._pool.execute(
+            "INSERT INTO vault_ws_ticket"
+            " (ticket_hash, session_hash, vault_id, epoch, origin, expires_at)"
+            " VALUES ($1, $2, $3, $4, $5, $6)",
+            _digest(ticket_hash, "ticket_hash"),
+            _digest(session_hash, "session_hash"),
+            _id(vault_id, "vault_id"),
+            epoch,
+            origin,
+            expires_at,
+        )
+
+    async def consume_ws_ticket(self, ticket_hash: bytes) -> asyncpg.Record | None:
+        return await self._pool.fetchrow(
+            "UPDATE vault_ws_ticket SET consumed_at = now()"
+            " WHERE ticket_hash = $1 AND consumed_at IS NULL AND expires_at > now()"
+            " RETURNING session_hash, vault_id, epoch, origin",
+            _digest(ticket_hash, "ticket_hash"),
         )
 
     # -- ingress queue -----------------------------------------------------

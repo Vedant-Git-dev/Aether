@@ -18,6 +18,7 @@ from starlette.responses import JSONResponse
 
 from aether.vault.http import router as vault_router
 from aether.vault.keyed_work import PrivateRoutes
+from aether.vault.schema import SHELL_ORIGIN
 
 SESSION = base64.urlsafe_b64encode(b"a" * 32).rstrip(b"=").decode()
 
@@ -88,6 +89,29 @@ async def test_the_legacy_header_is_rejected_by_the_real_guard() -> None:
         assert response.headers["cache-control"] == "no-store"
 
 
+async def test_a_query_token_is_not_a_way_in() -> None:
+    async with _client(_guard_app(_session())) as client:
+        response = await client.get(f"/api/audit?token={SESSION}")
+        assert response.status_code == 401
+        assert response.json() == {"code": "unauthorized"}
+
+
+async def test_a_cross_origin_bearer_is_refused_and_the_shell_origin_is_not() -> None:
+    async with _client(_guard_app(_session())) as client:
+        hostile = await client.get(
+            "/api/audit",
+            headers={"authorization": f"Bearer {SESSION}", "origin": "https://evil.example"},
+        )
+        assert hostile.status_code == 401
+        shell = await client.get(
+            "/api/audit",
+            headers={"authorization": f"Bearer {SESSION}", "origin": SHELL_ORIGIN},
+        )
+        # admitted by the origin policy; the route itself is not scoped yet
+        assert shell.status_code == 423
+        assert shell.json() == {"code": "category_unavailable"}
+
+
 async def test_a_scoped_bearer_reaches_the_binding_stage() -> None:
     async with _client(_guard_app(_session())) as client:
         response = await client.get("/api/audit", headers={"authorization": f"Bearer {SESSION}"})
@@ -125,4 +149,5 @@ async def test_status_answers_a_bearer_session_and_ignores_the_legacy_header() -
 
         legacy = await client.get("/api/v1/vault/status", headers={"x-aether-token": SESSION})
         assert legacy.status_code == 200
-        assert legacy.json() == {"pairing_required": True}
+        assert legacy.json()["pairing_required"] is True
+        assert "server_kid" not in legacy.json()

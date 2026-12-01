@@ -13,11 +13,13 @@ import json
 
 import pytest
 
+from .signin import fixture_bearer, sign_in
+
 pytestmark = pytest.mark.e2e
 
 
-def _set_token(page, token: str) -> None:
-    page.add_init_script(f"localStorage.setItem('aether_token', '{token}')")
+def _set_token(page, live_server: str) -> None:
+    sign_in(page, live_server)
 
 
 def _control(page, live_server: str, **body) -> None:
@@ -30,7 +32,6 @@ def _wake_status(page) -> None:
 
 
 def test_loading_holds_private_pages_until_status_arrives(page, live_server, token) -> None:
-    _set_token(page, token)
     held = []
 
     def status(route):
@@ -41,13 +42,14 @@ def test_loading_holds_private_pages_until_status_arrives(page, live_server, tok
     page.wait_for_selector('[data-testid="vault-state-loading"]')
     assert page.locator('[data-testid="event-row"]').count() == 0
 
-    held[0].fulfill(json={"state": "available", "epoch": 1})
+    held[0].fulfill(json={"pairing_required": False})
     page.unroute("**/api/v1/vault/status")
-    page.wait_for_selector('[data-testid="event-row"]')
+    page.wait_for_selector('[data-testid="vault-state-signed_out"]')
+    assert page.locator('[data-testid="event-row"]').count() == 0
 
 
 def test_locked_is_an_owner_action_not_a_reconnect(page, live_server, token) -> None:
-    _set_token(page, token)
+    _set_token(page, live_server)
     _control(page, live_server, state="locked", epoch=4)
     page.goto(f"{live_server}/#/activity")
     page.wait_for_selector('[data-testid="vault-state-locked"]')
@@ -62,7 +64,7 @@ def test_locked_is_an_owner_action_not_a_reconnect(page, live_server, token) -> 
 
 
 def test_offline_clears_and_resumes_without_showing_old_rows(page, live_server, token) -> None:
-    _set_token(page, token)
+    _set_token(page, live_server)
     page.goto(f"{live_server}/#/activity")
     page.wait_for_selector('[data-testid="event-row"]')
 
@@ -77,7 +79,7 @@ def test_offline_clears_and_resumes_without_showing_old_rows(page, live_server, 
 
 
 def test_delayed_and_signed_out_have_distinct_copy(page, live_server, token) -> None:
-    _set_token(page, token)
+    _set_token(page, live_server)
     _control(page, live_server, mode="unavailable")
     page.goto(f"{live_server}/#/activity")
     page.wait_for_selector('[data-testid="vault-state-delayed"]')
@@ -90,7 +92,7 @@ def test_delayed_and_signed_out_have_distinct_copy(page, live_server, token) -> 
 
 
 def test_unpaired_server_is_setup_only(page, live_server, token) -> None:
-    _set_token(page, token)
+    _set_token(page, live_server)
     _control(page, live_server, mode="unpaired")
     page.goto(f"{live_server}/#/activity")
     page.wait_for_selector('[data-testid="vault-state-unpaired"]')
@@ -101,12 +103,11 @@ def test_unpaired_server_is_setup_only(page, live_server, token) -> None:
 
 
 def test_healthy_empty_view_is_not_a_vault_state(page, live_server, token) -> None:
-    _set_token(page, token)
-
     def empty(route):
         route.fulfill(json={"events": []})
 
     page.route("**/api/events*", empty)
+    _set_token(page, live_server)
     page.goto(f"{live_server}/#/activity")
     page.wait_for_selector('[data-testid="empty-state"]')
     assert "No activity yet." in page.locator('[data-testid="empty-state"]').inner_text()
@@ -114,7 +115,7 @@ def test_healthy_empty_view_is_not_a_vault_state(page, live_server, token) -> No
 
 
 def test_late_200_after_lock_never_renders_private_rows(page, live_server, token) -> None:
-    _set_token(page, token)
+    _set_token(page, live_server)
     page.goto(f"{live_server}/#/activity")
     page.wait_for_selector('[data-testid="event-row"]')
 
@@ -153,7 +154,7 @@ def test_late_200_after_lock_never_renders_private_rows(page, live_server, token
 
 
 def test_epoch_change_drops_cached_rows_before_refetch(page, live_server, token) -> None:
-    _set_token(page, token)
+    _set_token(page, live_server)
     page.goto(f"{live_server}/#/activity")
     page.wait_for_selector('[data-testid="event-row"]')
 
@@ -188,7 +189,7 @@ def test_epoch_change_drops_cached_rows_before_refetch(page, live_server, token)
 
 
 def test_background_clears_rows_and_return_refetches(page, live_server, token) -> None:
-    _set_token(page, token)
+    _set_token(page, live_server)
     page.goto(f"{live_server}/#/activity")
     page.wait_for_selector('[data-testid="event-row"]')
 
@@ -211,7 +212,7 @@ def test_background_clears_rows_and_return_refetches(page, live_server, token) -
 
 
 def test_session_expiry_clears_and_shows_signed_out(page, live_server, token) -> None:
-    _set_token(page, token)
+    _set_token(page, live_server)
     page.goto(f"{live_server}/#/activity")
     page.wait_for_selector('[data-testid="event-row"]')
 
@@ -222,12 +223,12 @@ def test_session_expiry_clears_and_shows_signed_out(page, live_server, token) ->
 
 
 def test_lock_revokes_media_object_urls(page, live_server, token) -> None:
-    _set_token(page, token)
     page.add_init_script(
         """window.__revoked = 0;
         const original = URL.revokeObjectURL.bind(URL);
         URL.revokeObjectURL = (url) => { window.__revoked += 1; return original(url); };"""
     )
+    _set_token(page, live_server)
     page.goto(f"{live_server}/#/activity")
     page.wait_for_selector('[data-testid="media-image"]')
 
@@ -239,7 +240,6 @@ def test_lock_revokes_media_object_urls(page, live_server, token) -> None:
 
 
 def test_lock_closes_the_chat_socket_and_clears_its_fields(page, live_server, token) -> None:
-    _set_token(page, token)
     page.add_init_script(
         """window.__wsClosed = 0;
         const original = WebSocket.prototype.close;
@@ -248,11 +248,23 @@ def test_lock_closes_the_chat_socket_and_clears_its_fields(page, live_server, to
           return original.apply(this, args);
         };"""
     )
+    _set_token(page, live_server)
+
+    def socket(route):
+        def receive(data):
+            frame = json.loads(data)
+            # hold the receipt: the socket stays pending until the lock
+            if "id" in frame:
+                return
+
+        route.on_message(receive)
+
+    page.route_web_socket("**/ws", socket)
     page.goto(f"{live_server}/#/activity")
     page.wait_for_selector('[data-testid="event-row"]')
     page.get_by_text("Send a chat message", exact=True).click()
-    page.get_by_label("Panel session token").fill(token)
-    page.get_by_label("Message", exact=True).fill("Private message that must not survive a lock")
+    message = page.get_by_label("Message", exact=True)
+    message.fill("Private message that must not survive a lock")
     page.get_by_role("button", name="Send message").click()
     page.wait_for_timeout(300)
 
@@ -260,11 +272,11 @@ def test_lock_closes_the_chat_socket_and_clears_its_fields(page, live_server, to
     _wake_status(page)
     page.wait_for_selector('[data-testid="vault-state-locked"]')
     assert page.evaluate("window.__wsClosed") > 0
-    assert page.locator("input[type=password]").count() == 0
+    assert page.get_by_label("Message", exact=True).count() == 0
 
 
 def test_lock_clears_etags_before_the_next_read(page, live_server, token) -> None:
-    _set_token(page, token)
+    _set_token(page, live_server)
     page.goto(f"{live_server}/#/activity")
     page.wait_for_selector('[data-testid="event-row"]')
 
@@ -287,7 +299,7 @@ def test_lock_clears_etags_before_the_next_read(page, live_server, token) -> Non
 
 
 def test_held_mutation_does_not_report_success_after_lock(page, live_server, token) -> None:
-    _set_token(page, token)
+    _set_token(page, live_server)
     page.goto(f"{live_server}/#/alerts")
     page.wait_for_selector('[data-testid="alert-row"]')
 
@@ -312,8 +324,11 @@ def test_held_mutation_does_not_report_success_after_lock(page, live_server, tok
 
 
 def test_private_responses_are_no_store(page, live_server, token) -> None:
+    bearer = fixture_bearer(page, live_server)
     for path in ("/api/approvals", "/api/media/1"):
-        response = page.request.get(f"{live_server}{path}", headers={"x-aether-token": token})
+        response = page.request.get(
+            f"{live_server}{path}", headers={"authorization": f"Bearer {bearer}"}
+        )
         assert response.ok
         assert response.headers["cache-control"] == "no-store"
     rejected = page.request.get(f"{live_server}/api/approvals")
@@ -322,7 +337,7 @@ def test_private_responses_are_no_store(page, live_server, token) -> None:
 
 
 def test_a_healthy_recheck_keeps_the_feed(page, live_server, token) -> None:
-    _set_token(page, token)
+    _set_token(page, live_server)
     page.goto(f"{live_server}/#/activity")
     page.wait_for_selector('[data-testid="event-row"]')
 
@@ -336,7 +351,7 @@ def test_a_healthy_recheck_keeps_the_feed(page, live_server, token) -> None:
 
 
 def test_idle_foreground_rechecks_a_lock(page, live_server, token) -> None:
-    _set_token(page, token)
+    _set_token(page, live_server)
     page.clock.install()
     page.goto(f"{live_server}/#/activity")
     page.wait_for_selector('[data-testid="event-row"]')
@@ -347,7 +362,7 @@ def test_idle_foreground_rechecks_a_lock(page, live_server, token) -> None:
 
 
 def test_a_status_that_lands_after_background_is_ignored(page, live_server, token) -> None:
-    _set_token(page, token)
+    _set_token(page, live_server)
     page.goto(f"{live_server}/#/activity")
     page.wait_for_selector('[data-testid="event-row"]')
 
@@ -371,7 +386,7 @@ def test_a_status_that_lands_after_background_is_ignored(page, live_server, toke
 
 
 def test_an_epoch_change_remounts_page_local_state(page, live_server, token) -> None:
-    _set_token(page, token)
+    _set_token(page, live_server)
     page.goto(f"{live_server}/#/alerts")
     page.wait_for_selector('[data-testid="alert-row"]')
 
@@ -384,7 +399,7 @@ def test_an_epoch_change_remounts_page_local_state(page, live_server, token) -> 
 
 
 def test_a_route_refusal_is_not_an_owner_lock(page, live_server, token) -> None:
-    _set_token(page, token)
+    _set_token(page, live_server)
     page.route(
         "**/api/alerts",
         lambda route: route.fulfill(status=423, json={"code": "category_unavailable"}),
@@ -398,7 +413,7 @@ def test_a_route_refusal_is_not_an_owner_lock(page, live_server, token) -> None:
 
 
 def test_a_route_lock_still_shows_the_lock_card(page, live_server, token) -> None:
-    _set_token(page, token)
+    _set_token(page, live_server)
     page.route(
         "**/api/alerts",
         lambda route: route.fulfill(status=423, json={"code": "locked"}),
@@ -408,7 +423,7 @@ def test_a_route_lock_still_shows_the_lock_card(page, live_server, token) -> Non
 
 
 def test_a_body_that_lands_after_lock_is_discarded(page, live_server, token) -> None:
-    _set_token(page, token)
+    _set_token(page, live_server)
     page.add_init_script(
         """const native = window.fetch;
         window.fetch = async (...args) => {
@@ -439,7 +454,7 @@ def test_a_body_that_lands_after_lock_is_discarded(page, live_server, token) -> 
     [(401, "unauthorized", "signed_out"), (423, "locked", "locked")],
 )
 def test_old_status_cannot_reopen_revoked_pages(page, live_server, token, status, code, state):
-    _set_token(page, token)
+    _set_token(page, live_server)
     page.goto(f"{live_server}/#/alerts")
     page.get_by_test_id("alert-row").first.wait_for()
 
@@ -463,7 +478,7 @@ def test_old_status_cannot_reopen_revoked_pages(page, live_server, token, status
 
 
 def test_stalled_foreground_status_clears_private_rows(page, live_server, token):
-    _set_token(page, token)
+    _set_token(page, live_server)
     page.goto(f"{live_server}/#/activity")
     page.get_by_test_id("event-row").first.wait_for()
     page.route("**/api/v1/vault/status", lambda route: None)

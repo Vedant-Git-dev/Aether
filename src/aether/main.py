@@ -15,7 +15,6 @@ from fastapi.staticfiles import StaticFiles
 from . import __version__, restart
 from .api import router as api_router
 from .api.headers import PrivateNoStore
-from .chat.ws import router as chat_router
 from .config import BootstrapSettings, Settings
 from .db_resilience import CircuitBreaker
 from .logging_setup import configure_logging
@@ -26,7 +25,12 @@ from .vault.discord_ingress import watch_discord
 from .vault.errors import VaultProtocolError
 from .vault.http import router as vault_router
 from .vault.ingress import Ingress, sealed_destination, watch_ingress
-from .vault.keyed_work import PrivateRoutes, watch_provider_refresh, watch_schedules
+from .vault.keyed_work import (
+    PrivateRoutes,
+    ShellCors,
+    watch_provider_refresh,
+    watch_schedules,
+)
 from .vault.runtime import VaultRuntime
 from .vault.schema import KEY_BYTES, b64u_decode
 from .vault.signing import RequestSigner
@@ -172,8 +176,9 @@ def create_app(
     app = FastAPI(title="Aether", version=__version__, lifespan=lifespan)
     app.add_middleware(PrivateRoutes, config_path=config_path)
     app.add_middleware(PrivateNoStore)
+    # Outermost: answer the packaged shell's preflight before any gate runs.
+    app.add_middleware(ShellCors)
     app.include_router(api_router)
-    app.include_router(chat_router)
     app.include_router(vault_router)
     # the panel is a Vite build artifact (source lives in webapp/) — serve it
     # when present, and say so plainly when it isn't, so a fresh checkout

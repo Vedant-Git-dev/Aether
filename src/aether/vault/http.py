@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from hashlib import sha256
+from uuid import UUID
 
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
+from ..providers.store import ProviderStore
 from .errors import VaultProtocolError
+from .pairing import panel_origin, pins_of
 from .runtime import STORAGE_ERRORS, VaultRuntime
-from .schema import MEDIA_TYPE, NONCE_BYTES, b64u_decode, loads_strict, vault_path
+from .schema import MEDIA_TYPE, NONCE_BYTES, b64u_decode, b64u_encode, loads_strict, vault_path
 from .scope import VaultError
+from .store import VaultStore
 
 router = APIRouter()
 _HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
@@ -57,10 +62,25 @@ async def status(request: Request) -> Response:
             if session is None:
                 session = await runtime.store.active_session(token, "panel")
             if session is None:
+                # A bearer from before a lock keeps its meaning: the owner
+                # locked the vault, so the panel shows the lock rather than an
+                # ambiguous sign-out. A revoked installation says nothing.
+                if await runtime.store.session_was_locked(token):
+                    raise VaultProtocolError("locked")
                 raise VaultProtocolError("unauthorized")
             body = {"state": session["state"], "epoch": session["epoch"]}
         else:
-            body = {"pairing_required": await runtime.store.installation() is None}
+            row = await runtime.store.installation()
+            body = {"pairing_required": row is None}
+            if row is None:
+                # The enrollment QR asks the phone to verify the fetched
+                # signer against the printed fingerprint; this is the only
+                # pre-pair surface that can carry it.
+                kid = getattr(runtime, "public_signer_kid", None)
+                key = getattr(runtime, "public_signer_key", None)
+                if kid and key:
+                    body["server_kid"] = kid
+                    body["server_public"] = b64u_encode(key)
         return JSONResponse(body, headers=_HEADERS)
     except VaultProtocolError as exc:
         return _error(exc)
@@ -162,3 +182,197 @@ async def grant(request: Request) -> Response:
 @router.post(vault_path("deny"))
 async def deny(request: Request) -> Response:
     return await _callback(request, "lease_denied")
+
+
+async def _json(request: Request) -> object:
+    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != MEDIA_TYPE:
+        raise VaultProtocolError("malformed")
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > _MAX_ENVELOPE_BYTES:
+            raise VaultProtocolError("malformed")
+        raw.extend(chunk)
+    try:
+        return loads_strict(raw.decode("utf-8"))
+    except VaultProtocolError:
+        raise
+    except (ValueError, RecursionError):
+        raise VaultProtocolError("malformed") from None
+
+
+def _runtime(request: Request) -> VaultRuntime:
+    runtime: VaultRuntime | None = getattr(request.app.state, "vault_runtime", None)
+    if runtime is None:
+        raise VaultProtocolError("unavailable")
+    return runtime
+
+
+async def _post(request: Request, action: Callable[[VaultRuntime, object], Awaitable[object]]):
+    try:
+        body = await _json(request)
+        result = await action(_runtime(request), body)
+        if result is None:
+            return Response(status_code=204, headers=_HEADERS)
+        return JSONResponse(result, headers=_HEADERS)
+    except VaultProtocolError as exc:
+        return _error(exc)
+    except RecursionError:
+        return _error(VaultProtocolError("malformed"))
+    except STORAGE_ERRORS:
+        return _error(VaultProtocolError("unavailable"))
+
+
+@router.post(vault_path("pair"))
+async def pair(request: Request) -> Response:
+    return await _post(request, lambda runtime, body: runtime.pairing.pair(body))
+
+
+@router.post(vault_path("challenge"))
+async def challenge(request: Request) -> Response:
+    return await _post(request, lambda runtime, body: runtime.pairing.challenge(body))
+
+
+@router.post(vault_path("device_session"))
+async def device_session(request: Request) -> Response:
+    return await _post(request, lambda runtime, body: runtime.pairing.device_session(body))
+
+
+@router.post(vault_path("control"))
+async def control(request: Request) -> Response:
+    try:
+        body = await _json(request)
+        runtime = _runtime(request)
+        signed, target, (vault_id, epoch, generation), changed = await runtime.pairing.control(body)
+        outcome = await runtime.apply_control(
+            vault_id=vault_id,
+            epoch=epoch,
+            generation=generation,
+            state=target,
+            next_epoch=signed["next_epoch"],
+            duplicate=not changed,
+        )
+        if outcome == "stale":
+            raise VaultProtocolError("stale_generation")
+        current = await runtime.store.installation()
+        if current is None:
+            raise VaultProtocolError("unpaired")
+        return JSONResponse(
+            {"state": current["state"], "epoch": current["epoch"]}, headers=_HEADERS
+        )
+    except VaultProtocolError as exc:
+        return _error(exc)
+    except STORAGE_ERRORS:
+        return _error(VaultProtocolError("unavailable"))
+
+
+@router.post(vault_path("sign_out"))
+async def sign_out(request: Request) -> Response:
+    """End this caller's session on the server, not just in the browser."""
+    try:
+        token = bearer_hash(request)
+        await _runtime(request).store.revoke_session(token)
+        return Response(status_code=204, headers=_HEADERS)
+    except VaultProtocolError as exc:
+        return _error(exc)
+    except STORAGE_ERRORS:
+        return _error(VaultProtocolError("unavailable"))
+
+
+async def _panel_lookup(request: Request, action) -> Response:
+    try:
+        runtime = _runtime(request)
+        session = await runtime.store.active_session(bearer_hash(request), "panel")
+        if session is None:
+            raise VaultProtocolError("unauthorized")
+        if session["state"] != "available":
+            raise VaultProtocolError("locked")
+        panel_origin(request.headers.getlist("origin"), runtime.serving().installation.origin)
+        return JSONResponse(await action(runtime, session, await _json(request)), headers=_HEADERS)
+    except VaultProtocolError as exc:
+        return _error(exc)
+    except STORAGE_ERRORS:
+        return _error(VaultProtocolError("unavailable"))
+
+
+@router.post(vault_path("provider_return"))
+async def provider_return(request: Request) -> Response:
+    async def lookup(runtime, session, body):
+        if not isinstance(body, dict) or body.keys() != {"state"}:
+            raise VaultProtocolError("bad_field")
+        state = body["state"]
+        b64u_decode(state, field="state", length=NONCE_BYTES)
+        result = await ProviderStore.return_status(
+            request.app.state.pool, sha256(state.encode("ascii")).hexdigest(), session["epoch"]
+        )
+        return {"result": result}
+
+    return await _panel_lookup(request, lookup)
+
+
+@router.post(vault_path("panel_receipt"))
+async def panel_receipt(request: Request) -> Response:
+    async def lookup(runtime, session, body):
+        if not isinstance(body, dict) or body.keys() != {"id"} or not isinstance(body["id"], str):
+            raise VaultProtocolError("bad_field")
+        try:
+            message_id = UUID(body["id"])
+        except ValueError:
+            raise VaultProtocolError("bad_field") from None
+        if message_id.version != 4:
+            raise VaultProtocolError("bad_field")
+        token = sha256(b"web:" + message_id.bytes).digest()
+        async with runtime.store.accepting() as conn:
+            vault = session["vault_id"]
+            await runtime.store.lock_ingress_installation(conn, vault)
+            current = await VaultStore(conn).active_session(
+                bearer_hash(request), "panel", for_delivery=True
+            )
+            if current is None or current["state"] != "available":
+                raise VaultProtocolError("unauthorized")
+            receipt = await runtime.store.ingress_receipt(conn, vault, token)
+        return {"received": receipt is not None}
+
+    return await _panel_lookup(request, lookup)
+
+
+@router.post(vault_path("panel_intent"))
+async def panel_intent(request: Request) -> Response:
+    return await _post(
+        request,
+        lambda runtime, body: runtime.pairing.panel_intent(body, request.headers.getlist("origin")),
+    )
+
+
+@router.post(vault_path("panel_consent"))
+async def panel_consent(request: Request) -> Response:
+    return await _post(request, lambda runtime, body: runtime.pairing.panel_consent(body))
+
+
+@router.post(vault_path("panel_token"))
+async def panel_token(request: Request) -> Response:
+    return await _post(
+        request,
+        lambda runtime, body: runtime.pairing.panel_token(body, request.headers.getlist("origin")),
+    )
+
+
+@router.post(vault_path("ws_ticket"))
+async def ws_ticket(request: Request) -> Response:
+    try:
+        runtime = _runtime(request)
+        token = bearer_hash(request)
+        session = await runtime.store.active_session(token, "panel")
+        if session is None:
+            raise VaultProtocolError("unauthorized")
+        row = await runtime.store.installation()
+        if row is None:
+            raise VaultProtocolError("unpaired")
+        origin = panel_origin(request.headers.getlist("origin"), pins_of(row).get("origin"))
+        return JSONResponse(
+            await runtime.pairing.ws_ticket(session_hash=token, row=row, origin=origin),
+            headers=_HEADERS,
+        )
+    except VaultProtocolError as exc:
+        return _error(exc)
+    except STORAGE_ERRORS:
+        return _error(VaultProtocolError("unavailable"))

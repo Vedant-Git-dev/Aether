@@ -15,6 +15,8 @@ import re
 
 import pytest
 
+from .signin import sign_in
+
 pytestmark = pytest.mark.e2e
 
 PAGES = [
@@ -65,7 +67,7 @@ def _scan(text: str, where: str) -> None:
 
 
 def test_no_raw_tokens_on_any_page(page, live_server, token) -> None:
-    page.add_init_script(f"localStorage.setItem('aether_token', '{token}')")
+    sign_in(page, live_server)
     page.goto(f"{live_server}/#/activity")
     page.wait_for_selector('[data-testid="page-title"]')
 
@@ -88,7 +90,7 @@ def test_no_raw_tokens_on_any_page(page, live_server, token) -> None:
 
 
 def test_plain_renderings_against_the_fixture(page, live_server, token) -> None:
-    page.add_init_script(f"localStorage.setItem('aether_token', '{token}')")
+    sign_in(page, live_server)
 
     page.goto(f"{live_server}/#/traces")
     page.wait_for_selector('[data-testid="trace-row"]')
@@ -356,6 +358,8 @@ def test_plain_renderings_against_the_fixture(page, live_server, token) -> None:
         in page.locator('[data-testid="contact-mode-text"]').inner_text()
     )
     page.reload()
+    sign_in(page, live_server)
+    page.goto(f"{live_server}/#/contacts")
     page.wait_for_selector('[data-testid="contact-mode-text"]')
     assert page.locator('[data-testid="contact-everyone"]').get_attribute("aria-pressed") == "true"
     page.locator('[data-testid="contact-everyone"]').click()
@@ -384,8 +388,6 @@ def test_plain_renderings_against_the_fixture(page, live_server, token) -> None:
 def test_empty_surface_sections_stay_clean(page, live_server, token) -> None:
     # A service group with nothing in it is one plain line, not a header-only
     # table, a zero badge, or a "0 of 0 on" footer.
-    page.add_init_script(f"localStorage.setItem('aether_token', '{token}')")
-
     def empty_groups(route):
         response = route.fetch()
         data = response.json()
@@ -399,7 +401,7 @@ def test_empty_surface_sections_stay_clean(page, live_server, token) -> None:
         )
 
     page.route("**/api/settings/fields", empty_groups)
-    page.goto(f"{live_server}/#/settings")
+    sign_in(page, live_server)
     page.wait_for_timeout(800)
 
     for key, message in (
@@ -426,7 +428,7 @@ def test_model_fields_are_pickers_over_the_live_catalog(page, live_server, token
     # free-text entry remains, both configured providers list in one
     # dropdown in the provider-prefixed form, and the sentinel words read
     # as what they mean — never as raw knob values on the screen
-    page.add_init_script(f"localStorage.setItem('aether_token', '{token}')")
+    sign_in(page, live_server)
     page.goto(f"{live_server}/#/settings")
     page.wait_for_selector('[data-testid="settings-field-llm.model"]')
 

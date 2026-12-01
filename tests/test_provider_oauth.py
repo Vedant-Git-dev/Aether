@@ -79,6 +79,7 @@ class FakeStore:
             scopes=kwargs["scopes"],
             code_verifier=kwargs["code_verifier"],
             redirect_uri=kwargs["redirect_uri"],
+            return_mode=kwargs.get("return_mode", "panel"),
         )
 
     async def consume_state(self, state_hash: str):
@@ -171,6 +172,19 @@ async def test_authorization_url_keeps_existing_scopes_when_adding_an_app() -> N
 
 
 @pytest.mark.asyncio
+async def test_the_authorization_url_records_the_shell_surface() -> None:
+    store = FakeStore()
+    engine = _engine(store, _token_handler)
+    url = await engine.authorization_url(
+        PROVIDER, APP, redirect_uri="https://x/cb", return_mode="app"
+    )
+    assert parse_qs(urlparse(url).query)["state"][0]
+    assert len(store.states) == 1
+    row = await store.consume_state(next(iter(store.states)))
+    assert row is not None
+    assert row.return_mode == "app"
+
+
 async def test_exchange_stores_tokens_and_rejects_a_replay() -> None:
     store = FakeStore()
     engine = _engine(store, _token_handler)
@@ -178,7 +192,7 @@ async def test_exchange_stores_tokens_and_rejects_a_replay() -> None:
         PROVIDER, APP, redirect_uri="https://aether.test/api/oauth/demo/callback"
     )
     state = parse_qs(urlparse(url).query)["state"][0]
-    connection = await engine.exchange(PROVIDER, code="code-1", state=state)
+    connection, return_mode = await engine.exchange(PROVIDER, code="code-1", state=state)
     assert connection.access_token == "access-1"
     assert connection.refresh_token == "refresh-1"
     assert connection.account_label == "me@example.com"
@@ -204,7 +218,7 @@ async def test_exchange_replaces_a_static_token_connection() -> None:
         PROVIDER, APP, redirect_uri="https://aether.test/api/oauth/demo/callback"
     )
     state = parse_qs(urlparse(url).query)["state"][0]
-    connection = await engine.exchange(PROVIDER, code="code-1", state=state)
+    connection, return_mode = await engine.exchange(PROVIDER, code="code-1", state=state)
     assert store.deleted == ["demo"]
     assert connection.auth_mode == "oauth"
     assert store.connections["demo"] is connection
@@ -236,7 +250,7 @@ async def test_exchange_normalizes_comma_scopes_and_stores_refresh_expiry() -> N
         PROVIDER, APP, redirect_uri="https://aether.test/api/oauth/demo/callback"
     )
     state = parse_qs(urlparse(url).query)["state"][0]
-    connection = await engine.exchange(PROVIDER, code="code-1", state=state)
+    connection, return_mode = await engine.exchange(PROVIDER, code="code-1", state=state)
     assert connection.scopes == "repo read:user notifications"
     assert connection.refresh_expires_at is not None
     assert connection.refresh_expires_at > connection.expires_at  # type: ignore[operator]
@@ -306,7 +320,7 @@ async def test_exchange_keeps_the_stored_refresh_token_when_google_omits_it() ->
         PROVIDER, APP, redirect_uri="https://aether.test/api/oauth/demo/callback"
     )
     state = parse_qs(urlparse(url).query)["state"][0]
-    connection = await engine.exchange(PROVIDER, code="code-2", state=state)
+    connection, return_mode = await engine.exchange(PROVIDER, code="code-2", state=state)
     assert connection.refresh_token == "refresh-1"
 
 

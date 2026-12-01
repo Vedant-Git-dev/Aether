@@ -9,6 +9,32 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Added
 
+- Phone-approved panel access: a panel shows a short intent code, the owner
+  approves it on the paired phone, and the browser exchanges it once for a
+  memory-only session bearer. The legacy deployment header and the query-token
+  paths are gone, and the panel keeps no credential in web storage.
+- Enrollment and owner controls in the protocol: one single-use ticket installs
+  the genesis pairing atomically, signed challenges mint device sessions,
+  signed controls lock, enable or retire the vault, and a retired or copied
+  configuration cannot re-pair.
+- A one-use WebSocket ticket per chat connection, bound to the panel session,
+  origin and epoch and read under a short timeout before any message.
+- The packaged Android shell loads only its packaged document, reaches only
+  the pinned API destinations, serves a strict content policy before any app
+  script, keeps file access, cache, debugging and OS backup off, seals its
+  credentials under a keystore key, and exposes exactly four bridge methods
+  gated by a per-load nonce. A lock is local first and confirmed remotely
+  after; owner consent and reenabling require the device credential. Provider
+  sign-in opens in the system browser and returns through the app's verified
+  return link.
+- The Drive file picker reads the server-side list from the granted scope; the
+  remote Google Picker scripts and their browser API key are gone.
+- The phone saves pending locks before contacting the server, and browser
+  sign-out clears local access immediately. The panel can check the receipt
+  for an interrupted chat submission before the owner sends again.
+- `python -m aether.vault.operator_pair` issues one enrollment ticket and
+  prints the four pairing values once.
+
 - The web panel now reads the vault connection state before opening private
   pages: ready, locked, waiting for the phone, offline, loading, unpaired and
   signed out each get their own plain-language card, and Settings stays

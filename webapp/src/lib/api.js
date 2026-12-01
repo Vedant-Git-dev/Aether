@@ -1,12 +1,11 @@
-// The one private fetch boundary. A panel session, when present, rides in an
-// Authorization header and lives only in memory; the legacy header remains
-// until the pairing flow supplies that session. Every response is no-store,
-// every request is tied to a generation, and invalidation aborts what is in
-// flight, drops ETags, revokes object URLs and tells mounted views to forget.
+// The one private fetch boundary. A panel session bearer lives only in memory:
+// it is minted by the phone-approved sign-in in lib/pairing.js and is never
+// written to local or session storage. Every response is no-store, every
+// request is tied to a generation, and invalidation aborts what is in flight,
+// drops ETags, revokes object URLs and tells mounted views to forget.
 // A 401 is ambiguous until the protocol reports a lock on a channel that
 // survives revocation, so it gets neutral session-ended copy; only a 423 that
 // carries the locked code is treated as an owner lock.
-export const LEGACY_TOKEN_KEY = "aether_token";
 const ETAGS = new Map();
 const ABORTERS = new Set();
 const OBJECT_URLS = new Set();
@@ -33,22 +32,38 @@ export class StaleResponse extends Error {
   }
 }
 
-function legacyToken() {
-  try {
-    return localStorage.getItem(LEGACY_TOKEN_KEY) || "";
-  } catch {
-    return "";
-  }
+// The packaged shell serves the panel from a local origin and pins the API
+// origin; in a browser the panel is same-origin and this stays empty.
+const API_BASE = (typeof window !== "undefined" && window.__AETHER_ORIGIN__) || "";
+
+export function apiUrl(path) {
+  return `${API_BASE}${path}`;
 }
-export const hasToken = () => Boolean(sessionToken || legacyToken());
+
+export const hasToken = () => Boolean(sessionToken);
 
 export function clearPanelSession() {
-  try {
-    localStorage.removeItem(LEGACY_TOKEN_KEY);
-  } catch {
-    /* local storage is unavailable */
-  }
   invalidate("unauthorized");
+}
+
+// Explicit sign-out ends the session on the server too; the local clear runs
+// even when the request cannot (offline, already expired).
+export async function signOut() {
+  const token = sessionToken;
+  invalidate("unauthorized");
+  if (token) {
+    try {
+      await fetch(apiUrl("/api/v1/vault/sign-out"), {
+        method: "POST",
+        cache: "no-store",
+        credentials: "omit",
+        headers: { authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(5000),
+      });
+    } catch {
+      /* the local clear is what the owner asked for */
+    }
+  }
 }
 
 export function setSessionToken(value) {
@@ -59,10 +74,7 @@ export function setSessionToken(value) {
 }
 
 export function authHeaders(extra) {
-  const legacy = sessionToken ? "" : legacyToken();
-  const auth = sessionToken
-    ? { authorization: `Bearer ${sessionToken}` }
-    : legacy ? { "x-aether-token": legacy } : {};
+  const auth = sessionToken ? { authorization: `Bearer ${sessionToken}` } : {};
   return { ...auth, ...extra };
 }
 
@@ -151,7 +163,7 @@ async function request(path, opts, { blob = false } = {}) {
   ABORTERS.add(controller);
   try {
     const known = method === "GET" ? ETAGS.get(path) : "";
-    const res = await fetch(path, {
+    const res = await fetch(apiUrl(path), {
       ...rest,
       cache: "no-store",
       credentials: "omit",
@@ -185,6 +197,12 @@ async function request(path, opts, { blob = false } = {}) {
 
 export async function api(path, opts) {
   return request(path, opts);
+}
+
+// A one-use ticket for one chat socket: the server binds it to this panel
+// session, origin and epoch and refuses it on any other connection.
+export async function wsTicket() {
+  return request("/api/v1/vault/ws-ticket", { method: "POST" });
 }
 
 // Stored media bytes — same auth and lifetime rule as api(). The caller turns

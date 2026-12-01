@@ -48,7 +48,7 @@ export const VAULT_STATE_TEXT = {
   },
   signed_out: {
     title: "This session is not signed in",
-    body: "Open Settings to check panel access.",
+    body: "Open Settings and sign in with your paired phone.",
   },
 };
 

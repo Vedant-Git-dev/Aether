@@ -46,6 +46,30 @@ def test_lines_without_a_token_pass_through_untouched(caplog) -> None:
     assert "GET /api/health" in caplog.text
 
 
+def test_a_sign_in_return_and_a_file_search_never_log_their_query(caplog) -> None:
+    configure_logging()
+    with caplog.at_level(logging.INFO, logger="uvicorn.access"):
+        logging.getLogger("uvicorn.access").info(
+            '%s - "%s %s HTTP/%s" %d',
+            *(
+                "127.0.0.1",
+                "GET",
+                "/api/oauth/google/callback?code=4/0AY0e&state=0123456789abcdef",
+                "1.1",
+                303,
+            ),
+        )
+        logging.getLogger("uvicorn.access").info(
+            '%s - "%s %s HTTP/%s" %d',
+            *("127.0.0.1", "POST", "/api/providers/drive/files?query=synthetic-marker", "1.1", 200),
+        )
+    assert "4/0AY0e" not in caplog.text
+    assert "0123456789abcdef" not in caplog.text
+    assert "synthetic-marker" not in caplog.text
+    assert "/api/oauth/google/callback" in caplog.text
+    assert "/api/providers/drive/files" in caplog.text
+
+
 def test_installing_twice_stacks_no_second_filter() -> None:
     configure_logging()
     before = _access_log_filters()

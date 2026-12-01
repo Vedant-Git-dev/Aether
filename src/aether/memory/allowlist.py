@@ -183,6 +183,10 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
             "scopes",
             "key_id",
             "redirect_uri",
+            "return_mode",
+            "vault_epoch",
+            "exchange_started_at",
+            "return_result",
             "created_at",
             "expires_at",
             "consumed_at",
@@ -266,7 +270,39 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
     ),
     "vault_aead_budget": frozenset({"vault_id", "category", "version", "reserved"}),
     "vault_ticket": frozenset(
-        {"ticket_hash", "vault_id", "expires_at", "consumed_at", "created_at"}
+        {
+            "ticket_hash",
+            "vault_id",
+            "origin",
+            "server_kid",
+            "expires_at",
+            "consumed_at",
+            "created_at",
+        }
+    ),
+    "vault_panel_intent": frozenset(
+        {
+            "intent_hash",
+            "vault_id",
+            "epoch",
+            "challenge_hash",
+            "state",
+            "expires_at",
+            "created_at",
+            "updated_at",
+        }
+    ),
+    "vault_ws_ticket": frozenset(
+        {
+            "ticket_hash",
+            "session_hash",
+            "vault_id",
+            "epoch",
+            "origin",
+            "expires_at",
+            "consumed_at",
+            "created_at",
+        }
     ),
     "vault_challenge": frozenset(
         {
@@ -274,6 +310,7 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
             "vault_id",
             "device_id",
             "purpose",
+            "epoch",
             "expires_at",
             "consumed_at",
             "created_at",

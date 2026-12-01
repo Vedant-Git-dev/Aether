@@ -9,7 +9,6 @@ import {
   hasToken,
   invalidate,
   isReady,
-  LEGACY_TOKEN_KEY,
   onInvalidate,
   markVerified,
 } from "./lib/api.js";
@@ -178,11 +177,6 @@ export function DataProvider({ children }) {
       pageActive.current = true;
       checkVault();
     };
-    const onStorage = (event) => {
-      if (event.key === LEGACY_TOKEN_KEY || event.key === null) {
-        invalidate(hasToken() ? "session" : "unauthorized");
-      }
-    };
     const poll = setInterval(() => {
       if (!pageActive.current || document.hidden) return;
       const state = vaultRef.current.state;
@@ -197,7 +191,6 @@ export function DataProvider({ children }) {
     window.addEventListener("offline", onOffline);
     window.addEventListener("pagehide", onPageHide);
     window.addEventListener("pageshow", onPageShow);
-    window.addEventListener("storage", onStorage);
     return () => {
       stop();
       cancelProbe();
@@ -207,7 +200,6 @@ export function DataProvider({ children }) {
       window.removeEventListener("offline", onOffline);
       window.removeEventListener("pagehide", onPageHide);
       window.removeEventListener("pageshow", onPageShow);
-      window.removeEventListener("storage", onStorage);
     };
   }, [cancelProbe, checkVault, resetPrivate, updateVault]);
 

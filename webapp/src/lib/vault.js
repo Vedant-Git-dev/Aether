@@ -2,7 +2,7 @@
 // loading, offline, delayed, unpaired and signed-out are local readings of the
 // same authenticated status request. A lock needs the owner's phone; offline
 // and delayed resume on their own.
-import { authHeaders } from "./api.js";
+import { apiUrl, authHeaders } from "./api.js";
 
 export const STATUS_INTERVAL_MS = 10_000;
 
@@ -10,7 +10,7 @@ export async function probeVault(signal) {
   const bounded = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
   let res;
   try {
-    res = await fetch("/api/v1/vault/status", {
+    res = await fetch(apiUrl("/api/v1/vault/status"), {
       headers: authHeaders(),
       cache: "no-store",
       credentials: "omit",

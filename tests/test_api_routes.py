@@ -180,7 +180,9 @@ def _app(
 ) -> FastAPI:
     app = FastAPI()
     app.include_router(router)
-    app.state.settings = settings or Settings.without_env_file(api_token="secret")
+    resolved = settings or Settings.without_env_file(api_token="secret")
+    app.add_middleware(_TestSessionShim, token=resolved.api_token, owner=app.state)
+    app.state.settings = resolved
     app.state.config = config or AppConfig()
     if entities is not None:
         app.state.entities = entities
@@ -223,6 +225,62 @@ def _app(
     if alerts_store is not None:
         app.state.alerts_store = alerts_store
     return app
+
+
+class _OwnerState(dict):
+    """Request state that falls back to the app state a route test populated."""
+
+    def __init__(self, owner) -> None:
+        super().__init__()
+        self._owner = owner
+
+    def __missing__(self, key):
+        return getattr(self._owner, key)
+
+
+class _TestSessionShim:
+    """Test-only stand-in for the production panel guard.
+
+    Production admits only a bearer bound to a live panel session; the real
+    guard and its refusal of every legacy credential are pinned by
+    ``tests/test_panel_guard.py``. Route tests here exercise response shapes,
+    so this shim marks the request as the owner for the historical test
+    credential and refuses everything else.
+    """
+
+    def __init__(self, app, token: str, owner) -> None:
+        self.app = app
+        self.token = token
+        self.owner = owner
+
+    async def __call__(self, scope, receive, send):
+        from urllib.parse import parse_qs
+
+        from starlette.responses import JSONResponse
+
+        path = scope.get("path", "")
+        if scope["type"] != "http" or not (path.startswith("/api/") or path.startswith("/v1/")):
+            await self.app(scope, receive, send)
+            return
+        if path.startswith("/api/workbench/") or (
+            scope["method"] == "GET" and path.startswith("/api/oauth/")
+        ):
+            await self.app(scope, receive, send)
+            return
+        headers = dict(scope.get("headers", ()))
+        candidate = headers.get(b"x-aether-token", b"").decode()
+        if not candidate:
+            candidate = (parse_qs(scope.get("query_string", b"").decode()).get("token") or [""])[0]
+        if not candidate:
+            auth = headers.get(b"authorization", b"").decode()
+            candidate = auth[7:] if auth.startswith("Bearer ") else ""
+        if candidate and candidate == self.token:
+            state = _OwnerState(self.owner)
+            state["vault_owner"] = True
+            scope["state"] = state
+            await self.app(scope, receive, send)
+            return
+        await JSONResponse({"code": "unauthorized"}, status_code=401)(scope, receive, send)
 
 
 def _client(app: FastAPI) -> httpx.AsyncClient:

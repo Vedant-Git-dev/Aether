@@ -29,6 +29,12 @@ PROTOCOL_VERSION = 1
 MEDIA_TYPE = "application/json"
 API_PREFIX = "/api/v1/vault"
 
+# The packaged Android shell serves the panel from a fixed local origin. It is
+# the only origin besides the pinned one a panel request may carry; the native
+# network layer still restricts every request to the pinned server origin.
+SHELL_ORIGIN = "https://appassets.androidplatform.net"
+PANEL_ORIGINS = (SHELL_ORIGIN,)
+
 # ASCII order matters: key refs sort by category name, then version.
 CATEGORIES = ("credentials", "ingress", "media", "memory", "operations", "workspace")
 HISTORICAL_LOOKUP_CATEGORIES = {
@@ -79,6 +85,9 @@ USE_CASES: dict[str, tuple[str, frozenset[str]]] = {
     "panel.models": ("panel_read", frozenset({"operations"})),
     "panel.workspace": ("panel_read", frozenset({"operations", "workspace"})),
     "panel.tasks": ("panel_read", frozenset({"operations"})),
+    "provider.oauth_callback": ("approved_dispatch", frozenset({"credentials", "operations"})),
+    "provider.panel_read": ("approved_dispatch", frozenset({"credentials", "operations"})),
+    "provider.panel_write": ("approved_dispatch", frozenset({"credentials", "operations"})),
     "provider.refresh": ("approved_dispatch", frozenset({"credentials"})),
     "scheduler.local": ("scheduled", frozenset({"operations", "workspace"})),
     "workspace.scaffold": ("scheduled", frozenset({"workspace"})),
@@ -98,6 +107,7 @@ MESSAGE_TYPES = (
 )
 
 CONTROL_OPS = ("enable", "lock", "retire")
+CHALLENGE_PURPOSES = ("control", "device_session", "push_registration", "restore")
 ENTRY_STATUSES = ("active", "read_only")
 WRAP_ALGS = ("android-keystore-aes-gcm", "ios-secure-enclave")
 PUSH_PROVIDERS = ("apns", "fcm")
@@ -130,6 +140,9 @@ PATHS: dict[str, str] = {
     "panel_intent": "/panel-intent",
     "panel_consent": "/panel-consent",
     "panel_token": "/panel-token",
+    "sign_out": "/sign-out",
+    "provider_return": "/provider-return",
+    "panel_receipt": "/panel-receipt",
     "restore": "/restore",
     "ws_ticket": "/ws-ticket",
 }
@@ -402,6 +415,40 @@ def validate_panel_consent(body: Any) -> dict[str, Any]:
     _bytes(data["intent"], "intent", ID_BYTES)
     _digest(data["challenge_hash"], "challenge_hash")
     _int(data["iat"], "iat")
+    return data
+
+
+# ---------------------------------------------------------------------------
+# unsigned request and response bodies
+
+
+def validate_pair_request(body: Any) -> dict[str, Any]:
+    data = _exact(body, ("ticket", "signed", "manifest"), "pair request")
+    _bytes(data["ticket"], "ticket", NONCE_BYTES)
+    validate_envelope(data["signed"])
+    validate_envelope(data["manifest"])
+    return data
+
+
+def validate_challenge_request(body: Any) -> dict[str, Any]:
+    data = _exact(body, ("vault", "device", "purpose"), "challenge request")
+    _bytes(data["vault"], "vault", ID_BYTES)
+    _bytes(data["device"], "device", ID_BYTES)
+    if data["purpose"] not in CHALLENGE_PURPOSES:
+        raise VaultProtocolError("bad_field", "challenge purpose is not in the closed enum")
+    return data
+
+
+def validate_panel_intent_request(body: Any) -> dict[str, Any]:
+    data = _exact(body, ("challenge_hash",), "panel intent request")
+    _digest(data["challenge_hash"], "challenge_hash")
+    return data
+
+
+def validate_panel_token_request(body: Any) -> dict[str, Any]:
+    data = _exact(body, ("intent", "secret"), "panel token request")
+    _bytes(data["intent"], "intent", ID_BYTES)
+    _bytes(data["secret"], "secret", NONCE_BYTES)
     return data
 
 
@@ -690,4 +737,36 @@ def validate_status_payload(payload: Any) -> dict[str, Any]:
     if data["state"] not in VAULT_STATES:
         raise VaultProtocolError("bad_field", "status state is not locked or available")
     _epoch(data["epoch"], "epoch")
+    return data
+
+
+def _token_payload(payload: Any, where: str) -> dict[str, Any]:
+    data = _exact(payload, ("token", "expires"), where)
+    _bytes(data["token"], "token", NONCE_BYTES)
+    _int(data["expires"], "expires")
+    return data
+
+
+def validate_token_payload(payload: Any) -> dict[str, Any]:
+    return _token_payload(payload, "token payload")
+
+
+def validate_ws_ticket_payload(payload: Any) -> dict[str, Any]:
+    return _token_payload(payload, "ws ticket payload")
+
+
+def validate_challenge_payload(payload: Any) -> dict[str, Any]:
+    data = _exact(payload, ("challenge", "expires"), "challenge payload")
+    _bytes(data["challenge"], "challenge", NONCE_BYTES)
+    _int(data["expires"], "expires")
+    return data
+
+
+def validate_intent_payload(payload: Any) -> dict[str, Any]:
+    # The value shown to the owner is the browser's challenge hash, so the
+    # phone can bind its consent to it without any extra lookup: the 16-byte
+    # intent on the wire is that hash's leading bytes.
+    data = _exact(payload, ("intent", "expires"), "intent payload")
+    _bytes(data["intent"], "intent", NONCE_BYTES)
+    _int(data["expires"], "expires")
     return data

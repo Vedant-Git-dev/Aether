@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import pytest
 
+from .signin import sign_in
 from .test_plain_language import PAGES, _scan
 
 pytestmark = pytest.mark.e2e
@@ -35,8 +36,8 @@ VIEWPORTS = [
 ]
 
 
-def _set_token(page, token: str) -> None:
-    page.add_init_script(f"localStorage.setItem('aether_token', '{token}')")
+def _set_token(page, live_server: str) -> None:
+    sign_in(page, live_server)
 
 
 def _no_overflow(page) -> None:
@@ -51,7 +52,7 @@ def _open(page, live_server: str, route: str) -> None:
 
 
 def test_required_widths_have_no_horizontal_overflow(page, live_server, token) -> None:
-    _set_token(page, token)
+    _set_token(page, live_server)
     for width, height in VIEWPORTS:
         page.set_viewport_size({"width": width, "height": height})
         for route in ROUTES:
@@ -60,7 +61,7 @@ def test_required_widths_have_no_horizontal_overflow(page, live_server, token) -
 
 
 def test_mobile_bottom_nav_reaches_every_route(page, live_server, token) -> None:
-    _set_token(page, token)
+    _set_token(page, live_server)
     page.set_viewport_size({"width": 390, "height": 844})
     _open(page, live_server, "activity")
     assert page.locator('[data-testid="bottom-nav"]').is_visible()
@@ -83,7 +84,7 @@ def test_mobile_bottom_nav_reaches_every_route(page, live_server, token) -> None
 
 
 def test_desktop_keeps_the_sidebar_and_hides_the_bottom_nav(page, live_server, token) -> None:
-    _set_token(page, token)
+    _set_token(page, live_server)
     page.set_viewport_size({"width": 1280, "height": 800})
     _open(page, live_server, "activity")
     assert page.locator("#aether-nav-drawer").is_visible()
@@ -91,7 +92,7 @@ def test_desktop_keeps_the_sidebar_and_hides_the_bottom_nav(page, live_server, t
 
 
 def test_touch_targets_are_at_least_44_pixels(page, live_server, token) -> None:
-    _set_token(page, token)
+    _set_token(page, live_server)
     page.set_viewport_size({"width": 390, "height": 844})
     for route in ROUTES:
         _open(page, live_server, route)
@@ -124,7 +125,7 @@ def test_touch_targets_are_at_least_44_pixels(page, live_server, token) -> None:
 
 
 def test_mobile_cards_keep_the_desktop_actions(page, live_server, token) -> None:
-    _set_token(page, token)
+    _set_token(page, live_server)
     page.set_viewport_size({"width": 390, "height": 844})
 
     _open(page, live_server, "tasks")
@@ -151,7 +152,7 @@ def test_mobile_cards_keep_the_desktop_actions(page, live_server, token) -> None
 
 
 def test_plain_language_at_phone_widths(page, live_server, token) -> None:
-    _set_token(page, token)
+    _set_token(page, live_server)
     for width in (320, 390):
         page.set_viewport_size({"width": width, "height": 844})
         for route in PAGES:
@@ -167,7 +168,7 @@ def test_plain_language_at_phone_widths(page, live_server, token) -> None:
 
 
 def test_bottom_nav_does_not_cover_the_last_action(page, live_server, token) -> None:
-    _set_token(page, token)
+    _set_token(page, live_server)
     page.set_viewport_size({"width": 320, "height": 568})
     _open(page, live_server, "tasks")
     button = page.locator('[data-testid="proactive-approve-2"]')
@@ -185,7 +186,7 @@ def test_bottom_nav_does_not_cover_the_last_action(page, live_server, token) -> 
 
 
 def test_drawer_moves_focus_in_and_restores_the_opener(page, live_server, token) -> None:
-    _set_token(page, token)
+    _set_token(page, live_server)
     page.set_viewport_size({"width": 390, "height": 844})
     _open(page, live_server, "activity")
     page.locator('[data-testid="bottom-nav-more"]').focus()
@@ -210,7 +211,7 @@ def test_drawer_moves_focus_in_and_restores_the_opener(page, live_server, token)
 
 
 def test_landscape_and_zoom_keep_the_shell_usable(page, live_server, token) -> None:
-    _set_token(page, token)
+    _set_token(page, live_server)
     page.set_viewport_size({"width": 844, "height": 390})
     _open(page, live_server, "activity")
     assert page.locator('[data-testid="bottom-nav"]').is_visible()
@@ -230,7 +231,7 @@ def test_landscape_and_zoom_keep_the_shell_usable(page, live_server, token) -> N
     ],
 )
 def test_mobile_detail_returns_focus_to_its_card(page, live_server, token, route, card, back_label):
-    _set_token(page, token)
+    _set_token(page, live_server)
     page.set_viewport_size({"width": 390, "height": 844})
     _open(page, live_server, route)
     opener = page.get_by_test_id(card).first.get_by_role("button")

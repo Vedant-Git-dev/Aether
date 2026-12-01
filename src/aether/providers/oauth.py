@@ -10,6 +10,7 @@ from typing import Any
 from urllib.parse import urlencode
 
 import httpx
+from starlette.responses import HTMLResponse
 
 from ..authz.audit import AuditLog
 from ..secret_env import EnvResolver
@@ -39,6 +40,15 @@ def _state_hash(state: str) -> str:
     return hashlib.sha256(state.encode("ascii")).hexdigest()
 
 
+def app_return(*, connected: bool) -> HTMLResponse:
+    message = "The account is connected." if connected else "Sign-in was canceled."
+    return HTMLResponse(
+        f'<html lang="en"><title>Aether sign-in</title><p>{message}</p>'
+        '<p><a href="aether://oauth/return">Return to Aether</a></p></html>',
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+    )
+
+
 class OAuthEngine:
     def __init__(
         self,
@@ -47,11 +57,13 @@ class OAuthEngine:
         resolver: EnvResolver,
         http: httpx.AsyncClient,
         audit: AuditLog,
+        vault_epoch: int | None = None,
     ) -> None:
         self._store = store
         self._resolver = resolver
         self._http = http
         self._audit = audit
+        self._vault_epoch = vault_epoch
 
     async def client(self, provider: ProviderDefinition) -> tuple[str, str] | None:
         if not provider.client_id_name or not provider.client_secret_name:
@@ -73,6 +85,7 @@ class OAuthEngine:
         redirect_uri: str,
         existing_scopes: tuple[str, ...] = (),
         prompt_consent: bool = False,
+        return_mode: str = "panel",
     ) -> str:
         if not provider.authorization_endpoint:
             raise ProviderNotConfigured(f"{provider.name} has no authorization endpoint")
@@ -108,6 +121,8 @@ class OAuthEngine:
             code_verifier=verifier,
             redirect_uri=redirect_uri,
             expires_at=datetime.now(UTC) + _STATE_TTL,
+            return_mode=return_mode,
+            vault_epoch=self._vault_epoch,
         )
         return f"{provider.authorization_endpoint}?{urlencode(params)}"
 
@@ -117,7 +132,7 @@ class OAuthEngine:
         *,
         code: str,
         state: str,
-    ) -> ProviderConnection:
+    ) -> tuple[ProviderConnection, str]:
         state_row = await self._store.consume_state(_state_hash(state))
         if state_row is None:
             raise ProviderAuthError("the sign-in link expired or was already used")
@@ -186,7 +201,9 @@ class OAuthEngine:
             params={"provider": provider.key, "app": state_row.app, "scopes": scopes},
             outcome=f"{provider.name} connected",
         )
-        return connection
+        if self._vault_epoch is not None:
+            await self._store.finish_callback(state_row.state_hash)
+        return connection, state_row.return_mode
 
     async def refresh(
         self, provider: ProviderDefinition, connection: ProviderConnection

@@ -8,10 +8,11 @@ import re
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from hashlib import sha256
 
 import httpx
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..agent import AgentLoop, CaptureRequestBox, SurfaceFanout, register_native_tools
@@ -38,7 +39,8 @@ from ..memory.summaries import Summaries
 from ..memory.vectors import VectorMemory
 from ..memory.views import Views
 from ..providers.catalog import PROVIDERS
-from ..providers.oauth import OAuthEngine
+from ..providers.oauth import OAuthEngine, app_return
+from ..providers.runtime import ProviderRuntime
 from ..providers.store import ProviderStore
 from ..providers.types import ProviderError
 from ..scheduler.jobs import ScheduledAction, Scheduler
@@ -48,11 +50,13 @@ from .errors import VaultProtocolError
 from .http import bearer_hash
 from .lease_work import LeaseWork
 from .runtime import STORAGE_ERRORS, VaultRuntime
+from .schema import PANEL_ORIGINS, SHELL_ORIGIN
 from .scope import KeyScope, VaultError
 from .service import LeaseService
 from .store import VaultStore
 
 _TTL = 30
+_PROVIDER_WRITES = 16
 _SCHEDULE_INTERVAL = 20
 _REFRESH_INTERVAL = 60
 _LOCAL_SCHEDULE_TOOLS = frozenset(
@@ -458,13 +462,29 @@ class PrivateRoutes:
 
             await panel_socket(scope, receive, send)
             return
+        if (
+            scope["type"] == "http"
+            and scope["method"] == "GET"
+            and (scope["path"].startswith("/api/oauth/"))
+        ):
+            # A provider sign-in returns to a browser that holds no panel
+            # session. The single-use OAuth state is the authorization; the
+            # exchange still runs under an owner-granted credential lease.
+            await self._oauth_return(scope, receive, send)
+            return
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
         path = scope["path"]
-        if path.startswith("/api/v1/vault/") or not (
-            path.startswith("/api/") or path.startswith("/v1/")
+        if (
+            path.startswith("/api/v1/vault/")
+            or path.startswith("/api/workbench/")
+            or not (path.startswith("/api/") or path.startswith("/v1/"))
         ):
+            # Vault protocol routes authorize themselves. A workbench transfer
+            # and a provider sign-in return carry their own single-use
+            # capability (unguessable token and validated state), so they are
+            # deliberately outside the panel-session gate.
             await self.app(scope, receive, send)
             return
         await self._private(scope, receive, send)
@@ -491,9 +511,26 @@ class PrivateRoutes:
                 raise VaultProtocolError("locked")
             service = runtime.serving()
             origins = request.headers.getlist("origin")
-            if origins and origins != [service.installation.origin]:
+            if (
+                origins
+                and origins != [service.installation.origin]
+                and origins[0] not in PANEL_ORIGINS
+            ):
                 raise VaultProtocolError("unauthorized")
             _require_panel_binding(session, service)
+
+            if request.url.path == "/api/settings/apps" or request.url.path.startswith(
+                "/api/providers"
+            ):
+                await self._providers(
+                    request,
+                    service,
+                    token,
+                    receive,
+                    send,
+                    write=request.method != "GET" and not request.url.path.endswith("/drive/files"),
+                )
+                return
 
             read = _ROUTES.get(request.url.path) if request.method == "GET" else None
             if request.method == "POST" and request.url.path == "/api/memory/search":
@@ -577,6 +614,189 @@ class PrivateRoutes:
         finally:
             request.scope.pop("state", None)
 
+    async def _provider_runtime(
+        self, request: Request, conn, task: LeaseWork, service: LeaseService, refs
+    ):
+        """A provider runtime over this request's fenced transaction.
+
+        Every provider read and write goes through the scoped stores, so a
+        lock or an epoch change closes the door mid-flight, and the caller
+        commits before the response is sent.
+        """
+        pool = request.app.state.pool
+        tx = TransactionPool(conn)
+        config = await task.step(
+            lambda: scoped_config(pool, task.scope, refs["operations"], self.config_path)
+        )
+        http = httpx.AsyncClient(follow_redirects=False, trust_env=False)
+        store = ProviderStore.scoped(tx, task.scope, ver=refs["credentials"])
+        secrets = SecretStore.scoped(tx, task.scope, ver=refs["credentials"])
+        resolver = _StoredSecrets(secrets)
+        audit = AuditLog.scoped(tx, task.scope, ver=refs["operations"])
+        request.state.provider_config = config
+        runtime = ProviderRuntime(
+            definitions=list(PROVIDERS),
+            store=store,
+            oauth=OAuthEngine(
+                store=store,
+                resolver=resolver,
+                http=http,
+                audit=audit,
+                vault_epoch=service.installation.epoch,
+            ),
+            http=http,
+            registry=ToolRegistry(),
+            audit=audit,
+            resolver=resolver,
+            config=config,
+            public_base_url=service.installation.origin or "",
+            secrets=secrets,
+        )
+        return runtime, http
+
+    async def _providers(
+        self,
+        request: Request,
+        service: LeaseService,
+        token: bytes,
+        receive: Receive,
+        send: Send,
+        *,
+        write: bool,
+    ) -> None:
+        refs = active_refs(service, ("credentials", "operations"))
+        use_case = "provider.panel_write" if write else "provider.panel_read"
+        may_update_credentials = write or request.url.path == "/api/providers/drive/files"
+        writes = (
+            {
+                ("credentials", refs["credentials"]): _PROVIDER_WRITES,
+                ("operations", refs["operations"]): _PROVIDER_WRITES,
+            }
+            if may_update_credentials
+            else None
+        )
+        buffered: list[Message] = []
+
+        async def capture(message: Message) -> None:
+            buffered.append(message)
+
+        async def run(task: LeaseWork) -> None:
+            async with task.transaction() as conn:
+                await _require_delivery_session(conn, token, service)
+                runtime, http = await self._provider_runtime(request, conn, task, service, refs)
+                request.state.vault_owner = True
+                request.state.provider_runtime = runtime
+                try:
+                    await self.app(
+                        request.scope, receive, capture if may_update_credentials else send
+                    )
+                finally:
+                    await http.aclose()
+
+        try:
+            async with service.work(
+                operation="approved_dispatch",
+                use_case=use_case,
+                refs=refs.items(),
+                ttl=_TTL,
+                writes=writes,
+            ) as task:
+                await run(task)
+                if buffered:
+                    async with task.transaction() as conn:
+                        await _require_delivery_session(conn, token, service)
+                        for message in buffered:
+                            await send(message)
+        except* (VaultError, VaultProtocolError, *STORAGE_ERRORS) as exc:
+            for error in exc.exceptions:
+                if isinstance(error, VaultProtocolError):
+                    raise error from None
+            raise VaultProtocolError("category_unavailable") from None
+
+    async def _oauth_return(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """The provider sign-in return, which carries no panel session."""
+        request = Request({**scope, "state": dict(scope.get("state", {}))}, receive)
+        route = re.fullmatch(r"/api/oauth/([a-z][a-z0-9_]*)/callback", scope["path"])
+        state = request.query_params.get("state", "")
+        reject = Response(
+            "The sign-in did not finish. Open Apps and start a new sign-in.",
+            status_code=400,
+            media_type="text/plain",
+        )
+        if route is None or not re.fullmatch(r"[A-Za-z0-9_-]{43}", state):
+            await reject(scope, receive, send)
+            return
+        provider_key = route.group(1)
+        state_hash = sha256(state.encode("ascii")).hexdigest()
+        try:
+            runtime: VaultRuntime | None = getattr(request.app.state, "vault_runtime", None)
+            if runtime is None:
+                raise VaultProtocolError("unavailable")
+            service = runtime.serving()
+            pool = request.app.state.pool
+            epoch = service.installation.epoch
+            if request.query_params.get("error"):
+                mode = await ProviderStore.claim_callback(
+                    pool, state_hash, provider_key, epoch, cancelled=True
+                )
+                response = app_return(connected=False) if mode == "app" else reject
+                await response(scope, receive, send)
+                return
+            if not request.query_params.get("code") or not await ProviderStore.callback_pending(
+                pool, state_hash, provider_key, epoch
+            ):
+                await reject(scope, receive, send)
+                return
+        except VaultProtocolError as exc:
+            await JSONResponse(
+                exc.payload(), status_code=exc.status, headers={"Cache-Control": "no-store"}
+            )(scope, receive, send)
+            return
+        refs = active_refs(service, ("credentials", "operations"))
+        buffered: list[Message] = []
+
+        async def capture(message: Message) -> None:
+            buffered.append(message)
+
+        try:
+            async with service.work(
+                operation="approved_dispatch",
+                use_case="provider.oauth_callback",
+                refs=refs.items(),
+                ttl=_TTL,
+                writes={
+                    ("credentials", refs["credentials"]): _PROVIDER_WRITES,
+                    ("operations", refs["operations"]): _PROVIDER_WRITES,
+                },
+            ) as task:
+                if not await ProviderStore.claim_callback(pool, state_hash, provider_key, epoch):
+                    await reject(scope, receive, send)
+                    return
+                async with task.transaction() as conn:
+                    provider, http = await self._provider_runtime(
+                        request, conn, task, service, refs
+                    )
+                    request.state.vault_owner = True
+                    request.state.provider_runtime = provider
+                    try:
+                        await self.app(request.scope, receive, capture)
+                    finally:
+                        await http.aclose()
+        except VaultError:
+            await JSONResponse(
+                {"code": "category_unavailable"},
+                status_code=423,
+                headers={"Cache-Control": "no-store"},
+            )(scope, receive, send)
+            return
+        except VaultProtocolError as exc:
+            await JSONResponse(
+                exc.payload(), status_code=exc.status, headers={"Cache-Control": "no-store"}
+            )(scope, receive, send)
+            return
+        for message in buffered:
+            await send(message)
+
     def _endpoint(
         self,
         request: Request,
@@ -638,3 +858,57 @@ class PrivateRoutes:
                 pool, scope, config.media, ver=refs["media"]
             )
         return lambda receive, send: self.app(request.scope, receive, send)
+
+
+class ShellCors:
+    """CORS for the packaged shell's fixed local origin and nothing else.
+
+    A browser page served from the shell origin calls the paired server with a
+    bearer, so it needs an explicit allowlist and a preflight answer. No
+    cookies are ever accepted, and every other origin is left untouched.
+    """
+
+    _PREFLIGHT = {
+        "Access-Control-Allow-Origin": SHELL_ORIGIN,
+        "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+        "Access-Control-Allow-Headers": "authorization, content-type, if-none-match",
+        "Access-Control-Max-Age": "0",
+        "Cache-Control": "no-store",
+    }
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        origin = next(
+            (
+                value.decode("latin-1")
+                for key, value in scope.get("headers", ())
+                if key == b"origin"
+            ),
+            None,
+        )
+        if origin != SHELL_ORIGIN:
+            await self.app(scope, receive, send)
+            return
+        if scope["method"] == "OPTIONS":
+            await Response(status_code=204, headers=self._PREFLIGHT)(scope, receive, send)
+            return
+
+        async def send_cors(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                message["headers"] = [
+                    (key, value)
+                    for key, value in message["headers"]
+                    if key not in {b"access-control-allow-origin", b"vary"}
+                ] + [
+                    (b"access-control-allow-origin", SHELL_ORIGIN.encode("ascii")),
+                    (b"access-control-expose-headers", b"etag"),
+                    (b"vary", b"Origin"),
+                ]
+            await send(message)
+
+        await self.app(scope, receive, send_cors)

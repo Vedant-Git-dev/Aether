@@ -15,15 +15,17 @@ from __future__ import annotations
 
 import pytest
 
+from .signin import sign_in
+
 pytestmark = pytest.mark.e2e
 
 
-def _set_token(page, token: str) -> None:
-    page.add_init_script(f"localStorage.setItem('aether_token', '{token}')")
+def _set_token(page, live_server: str) -> None:
+    sign_in(page, live_server)
 
 
 def test_every_nav_route_loads(page, live_server, token) -> None:
-    _set_token(page, token)
+    _set_token(page, live_server)
     # boot the SPA on a real page first, then hop routes
     page.goto(f"{live_server}/#/activity")
     page.wait_for_selector('[data-testid="page-title"]')
@@ -46,7 +48,7 @@ def test_every_nav_route_loads(page, live_server, token) -> None:
 
 
 def test_apps_page_hides_settings_and_the_legacy_hub(page, live_server, token) -> None:
-    _set_token(page, token)
+    _set_token(page, live_server)
     page.goto(f"{live_server}/#/apps")
     page.wait_for_selector('[data-testid="provider-grid"]')
     page.wait_for_selector('[data-testid="integration-s-mail"]')
@@ -70,7 +72,7 @@ def test_apps_page_hides_settings_and_the_legacy_hub(page, live_server, token) -
 
 
 def test_proactive_task_decision_reaches_the_fake_backend(page, live_server, token) -> None:
-    _set_token(page, token)
+    _set_token(page, live_server)
     page.goto(f"{live_server}/#/tasks")
     page.wait_for_selector('[data-testid="proactive-row"]')
     assert page.locator('[data-testid="proactive-approve-2"]').count() == 1
@@ -83,7 +85,7 @@ def test_proactive_task_decision_reaches_the_fake_backend(page, live_server, tok
 
 
 def test_activity_source_filter_actually_filters(page, live_server, token) -> None:
-    _set_token(page, token)
+    _set_token(page, live_server)
     page.goto(f"{live_server}/#/activity")
     page.wait_for_selector('[data-testid="event-row"]')
     assert page.locator('[data-testid="event-row"]').count() == 8
@@ -98,7 +100,7 @@ def test_activity_source_filter_actually_filters(page, live_server, token) -> No
 
 
 def test_personality_text_survives_a_full_reload(page, live_server, token) -> None:
-    _set_token(page, token)
+    _set_token(page, live_server)
     page.goto(f"{live_server}/#/settings")
     page.wait_for_selector('[data-testid="personality-input"]')
 
@@ -108,12 +110,13 @@ def test_personality_text_survives_a_full_reload(page, live_server, token) -> No
     page.wait_for_selector('[data-testid="personality-status"]:has-text("Saved")')
 
     page.reload()
+    sign_in(page, live_server)
     page.wait_for_selector('[data-testid="personality-input"]')
     assert page.input_value('[data-testid="personality-input"]') == text
 
 
 def test_trace_row_expands_to_show_its_detail(page, live_server, token) -> None:
-    _set_token(page, token)
+    _set_token(page, live_server)
     page.goto(f"{live_server}/#/traces")
     page.wait_for_selector('[data-testid="trace-row"]')
     assert page.locator('[data-testid="trace-row"]').count() == 4  # one per kind in the dev fixture

@@ -65,7 +65,21 @@ async def test_offline_boot_never_uses_content_keys_or_starts_private_workers(db
             endpoint = re.sub(r"\{[^}]+\}", "1", path)
             for method in methods:
                 response = await client.request(method, endpoint)
-                assert response.status_code in (401, 423), (method, endpoint)
+                assert response.status_code != 200, (method, endpoint)
+                if path.startswith("/api/v1/vault/"):
+                    # protocol routes close on malformed or unauthenticated input
+                    assert response.status_code in (400, 401, 410, 423, 503), (
+                        method,
+                        endpoint,
+                    )
+                elif path.startswith(("/api/workbench/", "/api/oauth/")):
+                    # single-use capability routes: refused by their own check
+                    assert response.status_code in (400, 401, 403, 404, 422, 503), (
+                        method,
+                        endpoint,
+                    )
+                else:
+                    assert response.status_code in (401, 423), (method, endpoint)
         await asyncio.sleep(0.01)
         assert (await client.get("/v1/models")).status_code == 401
 
@@ -83,6 +97,62 @@ async def test_offline_boot_never_uses_content_keys_or_starts_private_workers(db
             send,
         )
         assert frames == [{"type": "websocket.close", "code": 1008}]
+
+
+@pytest.mark.integration
+async def test_provider_paths_run_through_the_panel_guard(db, paired, monkeypatch):
+    from aether.vault import keyed_work
+
+    _, _, phone = paired
+    calls = []
+
+    async def fake_drive_files(self, app_key, *, query="", limit=25):
+        calls.append((app_key, query, limit))
+        return {"files": [{"id": "f1", "name": "Notes", "mime_type": "text/plain"}]}
+
+    monkeypatch.setattr(keyed_work.ProviderRuntime, "drive_files", fake_drive_files)
+    app = main.create_app(
+        settings=Settings.without_env_file(
+            database_url=os.environ["AETHER_TEST_DATABASE_URL"],
+            vault_request_signing_key=schema.b64u_encode(SERVER_PRIVATE_RAW),
+        )
+    )
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=transport, base_url=phone.origin) as client,
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"d" * 32)
+        ) as device,
+    ):
+        await until(app.state.vault_runtime.serving)
+
+        feed = asyncio.create_task(client.get("/api/providers", headers=headers(b"p" * 32)))
+        proof = await pending(device)
+        assert proof["body"]["operation"] == "approved_dispatch"
+        assert proof["body"]["use_case"] == "provider.panel_read"
+        assert {ref["cat"] for ref in proof["body"]["refs"]} == {"credentials", "operations"}
+        grant = phone.issue(proof, now=int(time.time())).envelope
+        assert (await device.post(GRANT, json=grant)).status_code == 204
+        response = await asyncio.wait_for(feed, timeout=5)
+        assert response.status_code == 200, response.text
+        assert "apps" in response.json()
+
+        listing = asyncio.create_task(
+            client.post(
+                "/api/providers/drive/files",
+                headers=headers(b"p" * 32),
+                json={"query": "notes", "limit": 5},
+            )
+        )
+        proof = await pending(device)
+        assert proof["body"]["use_case"] == "provider.panel_read"
+        grant = phone.issue(proof, now=int(time.time())).envelope
+        assert (await device.post(GRANT, json=grant)).status_code == 204
+        response = await asyncio.wait_for(listing, timeout=5)
+        assert response.status_code == 200, response.text
+        assert response.json()["files"][0]["id"] == "f1"
+        assert calls == [("drive", "notes", 5)]
 
 
 @pytest.mark.integration
@@ -624,7 +694,6 @@ async def test_private_routes_reject_wrong_surface_and_expired_panel_before_scop
         ("GET", "/api/audit"),
         ("GET", "/api/traces/1"),
         ("POST", "/api/workspace/export"),
-        ("POST", "/api/workbench/input/opaque-token"),
         ("PUT", "/api/settings/credentials/telegram_bot_token"),
         ("GET", "/v1/models"),
     )
@@ -642,6 +711,10 @@ async def test_private_routes_reject_wrong_surface_and_expired_panel_before_scop
                 response = await client.request(method, route, headers=request_headers)
                 assert (response.status_code, response.json()) == (401, {"code": "unauthorized"})
                 assert response.headers["cache-control"] == "no-store"
+        # A workbench transfer carries its own single-use capability token and
+        # is refused by that check, not by a panel session.
+        transfer = await client.post("/api/workbench/input/opaque-token", json={})
+        assert transfer.status_code in (404, 422, 503)
 
 
 @pytest.mark.integration
@@ -652,15 +725,26 @@ async def test_panel_socket_acknowledges_durable_receipt_and_revalidates_session
     app = main.create_app(
         settings=Settings.without_env_file(database_url=os.environ["AETHER_TEST_DATABASE_URL"])
     )
-    token = schema.b64u_encode(b"p" * 32)
     message = '{"id":"41fba788-d5e1-4c33-b540-5a0a9530de7d","text":"synthetic panel message"}'
     sent = []
+
+    async def mint() -> str:
+        ticket = os.urandom(32)
+        await store.create_ws_ticket(
+            ticket_hash=sha256(ticket).digest(),
+            session_hash=sha256(b"p" * 32).digest(),
+            vault_id=phone.vault_id,
+            epoch=phone.epoch,
+            origin=phone.origin,
+            expires_at=datetime.now(UTC) + timedelta(seconds=30),
+        )
+        return '{"ticket":"' + schema.b64u_encode(ticket) + '"}'
 
     async def exchange(origin):
         frames = iter(
             [
                 {"type": "websocket.connect"},
-                {"type": "websocket.receive", "text": f'{{"token":"{token}"}}'},
+                {"type": "websocket.receive", "text": await mint()},
                 {"type": "websocket.receive", "text": message},
                 {"type": "websocket.receive", "text": message},
                 {"type": "websocket.receive", "text": message},

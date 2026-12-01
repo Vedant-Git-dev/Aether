@@ -13,6 +13,7 @@ import asyncpg
 
 from ..db_resilience import DatabaseUnavailable
 from .errors import VaultProtocolError
+from .pairing import PairingService
 from .schema import (
     DIGEST_BYTES,
     P256_PUBLIC_BYTES,
@@ -95,6 +96,7 @@ class VaultRuntime:
         ingress_identity_key: bytes | None = None,
     ) -> None:
         self.store = store
+        self.pairing = PairingService(store, signer.kid if signer is not None else None)
         self.pending_wait = pending_wait
         self.pending_poll = asyncio.Lock()
         self._signer = signer
@@ -121,6 +123,14 @@ class VaultRuntime:
             self._worker.cancel()
             with suppress(asyncio.CancelledError):
                 await self._worker
+
+    @property
+    def public_signer_kid(self) -> str | None:
+        return self._signer.kid if self._signer is not None else None
+
+    @property
+    def public_signer_key(self) -> bytes | None:
+        return self._signer.public if self._signer is not None else None
 
     def serving(self) -> LeaseService:
         if self._stopping or self._service is None or self._service.closed:
@@ -163,6 +173,54 @@ class VaultRuntime:
             ),
             fence_epoch=state in {"locked", "revoked"},
         )
+
+    async def apply_control(
+        self,
+        *,
+        vault_id: bytes,
+        epoch: int,
+        generation: int,
+        state: str,
+        next_epoch: int,
+        duplicate: bool = False,
+    ) -> str:
+        """Apply a verified control, or confirm one that already landed.
+
+        The compare-and-swap uses the exact snapshot the device signature was
+        verified against, so an enable and a lock that overlap cannot apply a
+        transition to a state the owner did not sign. A duplicate is
+        acknowledged only after the first request's cleanup has been joined,
+        because both run under the same transition lock.
+        """
+        if self._stopping:
+            raise VaultProtocolError("unavailable")
+        async with self._updates:
+            boot = self._leader
+            if boot is None:
+                raise VaultProtocolError("unavailable")
+            await boot.check()
+            row = await self.store.installation()
+            if row is None or bytes(row["vault_id"]) != vault_id:
+                return "stale"
+            if not duplicate and (row["epoch"], row["generation"]) == (epoch, generation):
+                if state in {"locked", "revoked"}:
+                    self._fenced_epoch = (vault_id, epoch)
+                    self._start_retirement()
+                try:
+                    applied = await self.store.set_state(
+                        vault_id,
+                        state,
+                        expected_epoch=epoch,
+                        expected_generation=generation,
+                        boot=boot,
+                    )
+                    return "applied" if applied else "stale"
+                finally:
+                    await self._retire()
+            if row["epoch"] == next_epoch and row["state"] == state:
+                await self._retire()
+                return "confirmed"
+            return "stale"
 
     async def publish_verified_manifest(
         self,

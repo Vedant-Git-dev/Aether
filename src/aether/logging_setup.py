@@ -31,6 +31,10 @@ _FILENAME = re.compile(
 )
 _SNIPPET = re.compile(r'"[^"\n]{25,}"|\'[^\'\n]{25,}\'')
 
+# A sign-in return carries a one-use code and state; a file search carries the
+# owner's text. Neither belongs in an access line, whole or in part.
+_SENSITIVE_QUERY_PATHS = ("/api/oauth/", "/api/providers/drive/")
+
 
 class _NoTokensInLogs(logging.Filter):
     """Rewrites tokens in URLs and user content on the record itself, before
@@ -41,6 +45,8 @@ class _NoTokensInLogs(logging.Filter):
     # same structure with every value rewritten
     def _scrub(self, value: Any) -> Any:
         if isinstance(value, str):
+            if "?" in value and value.startswith(_SENSITIVE_QUERY_PATHS):
+                value = value.split("?", 1)[0]
             value = _TOKEN_IN_URL.sub(r"\1***", value)
             value = _CONTACT_LINK.sub("[contact]", value)
             value = _EMAIL.sub("[address]", value)

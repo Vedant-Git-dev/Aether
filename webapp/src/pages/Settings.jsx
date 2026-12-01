@@ -23,10 +23,11 @@ import {
   SettingsWorkspace,
 } from "../components/SettingsFrame.jsx";
 import { useToast } from "../components/Toasts.jsx";
+import PanelSignIn from "../components/PanelSignIn.jsx";
 import { VAULT_STATE_TEXT } from "../lib/describe.js";
 import { useData } from "../store.jsx";
 import { useTheme } from "../hooks/useTheme.js";
-import { api, clearPanelSession, hasToken } from "../lib/api.js";
+import { api, hasToken, signOut } from "../lib/api.js";
 import {
   CHOICE_LABELS,
   GROUP_ORDER,
@@ -643,14 +644,21 @@ export default function SettingsPage() {
           key="access"
           id="access"
           title="Access"
-          note="Panel access requires a session approved on your paired phone. Phone-approved sign-in is not available in this build."
+          note="Panel access requires a session approved on your paired phone. Signing in shows a code here; approving it on the phone opens private pages."
         >
           <SettingsRow label="Panel connection">
             <div className="flex flex-wrap items-center justify-end gap-2">
               {vault.state !== "loading" && <Button onClick={retryVault}>Check again</Button>}
-              {authed && <Button onClick={clearPanelSession}>Sign out</Button>}
+              {authed && <Button onClick={signOut}>Sign out</Button>}
             </div>
           </SettingsRow>
+          {!authed && (
+            <SettingsRow label="Sign in">
+              <div className="flex w-full flex-col items-end gap-2 sm:max-w-md">
+                <PanelSignIn onSignedIn={retryVault} />
+              </div>
+            </SettingsRow>
+          )}
         </SettingsSection>
       );
     }

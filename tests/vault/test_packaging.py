@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import ast
+import os
+import zipfile
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src" / "aether"
@@ -57,3 +61,26 @@ def test_vault_package_is_the_only_wire_definition() -> None:
         if path.is_file() and "src/aether/vault" not in path.as_posix() and ".git" not in path.parts
     ]
     assert duplicates == []
+
+
+def test_release_apk_carries_the_panel_and_no_test_code() -> None:
+    apk = os.environ.get("AETHER_TEST_ANDROID_APK", "")
+    if not apk or not Path(apk).is_file():
+        pytest.skip("set AETHER_TEST_ANDROID_APK to a built release APK")
+    with zipfile.ZipFile(apk) as bundle:
+        names = bundle.namelist()
+        assert "assets/index.html" in names
+        assert "assets/origin.js" in names
+        assert "assets/theme.js" in names
+        panel = [
+            name for name in names if name.startswith("assets/index-") and name.endswith(".js")
+        ]
+        assert panel
+        assert not [
+            name
+            for name in names
+            if "vectors" in name or name.endswith((".jks", ".p12", ".keystore"))
+        ]
+        bundle_bytes = bundle.read(panel[0])
+    for needle in (b"aether_token", b"x-aether-token", b"apis.google.com", b"gsi/client"):
+        assert needle not in bundle_bytes
