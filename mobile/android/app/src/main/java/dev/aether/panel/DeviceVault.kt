@@ -13,7 +13,11 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
         val ledger = store.leaseLedger()
         LeaseExchange(
             policy = store.policy,
-            consume = { marker, stamp -> store.whileIssuing(marker.epoch) { ledger.consume(marker, stamp) } },
+            consume = { marker, stamp ->
+                issuanceCall.get()?.whileLive {
+                    store.whileIssuing(marker.epoch) { ledger.consume(marker, stamp) }
+                }
+            },
             clock = ::leaseTime,
             active = ::issuing,
             fetch = ::fetchPending,
@@ -25,18 +29,23 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
             deny = { request, reason, at -> crypto.signedBytes(request.denial(at, reason)) },
             post = { epoch, path, bytes, live ->
                 val call = issuanceCall.get()
-                call != null && api.callback(path, bytes, call) { issuing(epoch) && live() }.code == 204
+                val accepted = call != null && api.callback(path, bytes, call) { issuing(epoch) && live() }.code == 204
+                if (accepted && path.endsWith("/grant")) runCatching { store.rememberGrant() }
+                accepted
             },
         )
     }
 
     /** One native fetch. Wake delivery and scheduling are independent of the request contents. */
-    internal fun processPending() {
-        val call = VaultApi.Call()
-        if (!issuanceCall.compareAndSet(null, call)) return
-        try {
+    internal fun processPending(call: VaultApi.Call = VaultApi.Call()): LeaseExchange.Poll {
+        if (!issuanceCall.compareAndSet(null, call)) return LeaseExchange.Poll.BUSY
+        return try {
             val epoch = store.issuanceEpoch()
-            if (issuing(epoch) && renew()) exchange.poll(epoch)
+            when {
+                !call.live() || !issuing(epoch) -> LeaseExchange.Poll.IDLE
+                !renew() -> LeaseExchange.Poll.RETRY
+                else -> exchange.poll(epoch, call::live)
+            }
         } finally {
             issuanceCall.compareAndSet(call, null)
         }
@@ -58,8 +67,27 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
         return when (reply.code) {
             204 -> null
             200 -> checkNotNull(reply.body)
-            else -> throw trouble(reply)
+            else -> {
+                if (reply.code == 401) store.expireSession(epoch)
+                throw trouble(reply)
+            }
         }
+    }
+
+    internal fun registerPush(epoch: Long, topic: String, call: VaultApi.Call): Boolean {
+        if (!call.live() || !issuing(epoch) || !renew()) return false
+        val vault = checkNotNull(store.vaultId)
+        val device = checkNotNull(store.deviceId)
+        val challenge = api.post(
+            "/api/v1/vault/challenge",
+            JSONObject().put("vault", vault).put("device", device).put("purpose", "push_registration"),
+        )
+        val body = mapOf(
+            "v" to 1, "type" to "push_registration", "vault" to vault, "device" to device,
+            "epoch" to epoch, "challenge" to readChallenge(challenge), "iat" to now(),
+            "provider" to "fcm", "registration" to topic,
+        )
+        return api.registerPush(crypto.signedBytes(body), call) { issuing(epoch) }.code == 204
     }
 
     private fun verifyPending(envelope: JSONObject): LeaseRequest {
@@ -74,12 +102,16 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
         if (!store.useCases.permits(request.operation, request.useCase, request.refs)) {
             throw LeaseExchange.Denied("bad_scope")
         }
+        val call = issuanceCall.get() ?: return null
+        if (!call.live()) return null
         val pin = store.whileIssuing(request.epoch, store::manifestPin) ?: return null
         if (pin.digest != request.manifest) throw LeaseExchange.Denied("manifest")
         val header = request.grantHeader(b64u(crypto.randomBytes(VaultCrypto.ID_BYTES)), at)
         return try {
             val context = VaultCrypto.grantContext(request.recipient)
-            val grant = prepareIssuance(request.epoch, request.manifest, request.refs, request.ttl, request.operation) { keys ->
+            val grant = prepareIssuance(
+                request.epoch, request.manifest, request.refs, request.ttl, request.operation, call::live,
+            ) { keys ->
                 val box = VaultCrypto.grantBox(context, header, request.refs, keys)
                 crypto.signedBytes(header + ("box" to box))
             }
@@ -330,8 +362,10 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
         refs: List<VaultKeyRef>,
         ttl: Int,
         operation: String = "panel_read",
+        live: () -> Boolean = { true },
         encrypt: (List<ByteArray>) -> ByteArray,
     ): ByteArray? {
+        if (!live()) return null
         val pin = store.whileIssuing(epoch, store::manifestPin) ?: return null
         if (pin.digest != manifestDigest) return null
         store.policy.checkTtl(ttl)
@@ -360,12 +394,14 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
             crypto.requireCustody()
             for (ref in refs) {
                 val key = store.whileIssuing(epoch) {
+                    if (!live()) return@whileIssuing null
                     crypto.openWrap(wrapHeader(vaultId, ref), wraps.getValue(ref))
                 } ?: return null
                 keys.add(key)
             }
+            if (!live()) return null
             val result = encrypt(keys)
-            return store.whileIssuing(epoch) { result }
+            return store.whileIssuing(epoch) { result.takeIf { live() } }
         } finally {
             keys.forEach { it.fill(0) }
         }

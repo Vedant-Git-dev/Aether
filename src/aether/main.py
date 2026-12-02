@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager, suppress
 from functools import partial
 from pathlib import Path
 
+import httpx
 from fastapi import FastAPI, Response
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
@@ -23,6 +24,7 @@ from .memory.db import create_pool, run_migrations
 from .memory.storage import StorageGuardError, enforce_schema
 from .vault.discord_ingress import watch_discord
 from .vault.errors import VaultProtocolError
+from .vault.fcm import FcmWakeSender
 from .vault.http import router as vault_router
 from .vault.ingress import Ingress, sealed_destination, watch_ingress
 from .vault.keyed_work import (
@@ -83,6 +85,7 @@ def create_app(
             database_url=settings.database_url,
             vault_request_signing_key=settings.vault_request_signing_key,
             vault_pending_wait_seconds=settings.vault_pending_wait_seconds,
+            vault_fcm_service_account=settings.vault_fcm_service_account,
             vault_ingress_quota_bytes=settings.vault_ingress_quota_bytes,
             vault_ingress_identity_key=settings.vault_ingress_identity_key,
             telegram_bot_token=settings.telegram_bot_token,
@@ -146,28 +149,38 @@ def create_app(
                         bootstrap.discord_ingress_owners,
                     )
                 )
-            async with VaultRuntime(
-                VaultStore(pool),
-                signer,
-                pending_wait=bootstrap.vault_pending_wait_seconds,
-                leader_workers=tuple(provider_workers),
-                ingress_identity_key=identity_key,
-            ) as runtime:
-                app.state.pool = pool
-                app.state.vault_runtime = runtime
-                app.state.ingress = ingress
-                schedules = asyncio.create_task(watch_schedules(runtime, pool, config_path))
-                refreshes = asyncio.create_task(watch_provider_refresh(runtime, pool))
-                drain = asyncio.create_task(watch_ingress(runtime, ingress))
-                workers = (schedules, refreshes, drain)
+            async with httpx.AsyncClient(timeout=8, trust_env=False) as push_http:
                 try:
-                    yield
-                finally:
-                    for worker in workers:
-                        worker.cancel()
-                    for worker in workers:
-                        with suppress(asyncio.CancelledError):
-                            await worker
+                    send_wake = (
+                        FcmWakeSender(bootstrap.vault_fcm_service_account, push_http)
+                        if bootstrap.vault_fcm_service_account
+                        else None
+                    )
+                except (ValueError, TypeError, KeyError, AttributeError):
+                    raise StartupError("AETHER_VAULT_FCM_SERVICE_ACCOUNT is invalid.") from None
+                async with VaultRuntime(
+                    VaultStore(pool),
+                    signer,
+                    pending_wait=bootstrap.vault_pending_wait_seconds,
+                    send_wake=send_wake,
+                    leader_workers=tuple(provider_workers),
+                    ingress_identity_key=identity_key,
+                ) as runtime:
+                    app.state.pool = pool
+                    app.state.vault_runtime = runtime
+                    app.state.ingress = ingress
+                    schedules = asyncio.create_task(watch_schedules(runtime, pool, config_path))
+                    refreshes = asyncio.create_task(watch_provider_refresh(runtime, pool))
+                    drain = asyncio.create_task(watch_ingress(runtime, ingress))
+                    workers = (schedules, refreshes, drain)
+                    try:
+                        yield
+                    finally:
+                        for worker in workers:
+                            worker.cancel()
+                        for worker in workers:
+                            with suppress(asyncio.CancelledError):
+                                await worker
         except StorageGuardError as exc:
             raise StartupError(str(exc)) from exc
         finally:

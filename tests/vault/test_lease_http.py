@@ -244,6 +244,8 @@ async def test_pending_wait_wakes_for_work_and_revocation(paired):
         try:
             await until(runtime.pending_poll.locked)
             assert (await client.get(PENDING)).status_code == 409
+            assert (await client.get(PENDING, headers={"Prefer": "wait=0"})).status_code == 204
+            assert not polling.done()
             ticket = await service.begin(
                 task=b"t" * 16,
                 operation="turn",

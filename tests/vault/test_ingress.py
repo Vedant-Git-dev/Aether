@@ -357,6 +357,9 @@ async def test_crash_after_drain_settlement_rolls_back_destination_and_queue(
 
 
 async def test_production_drain_quarantines_invalid_source_and_advances(db, paired, tmp_path):
+    from test_lease_http import PENDING
+
+    from aether.vault import schema
     from aether.vault.ingress import sealed_destination
 
     store, signer, phone = paired
@@ -386,11 +389,21 @@ async def test_production_drain_quarantines_invalid_source_and_advances(db, pair
     bad = await accept("mode", b"a")
     await accept("telegram", b"b")
     await accept("telegram", b"c")
-    async with VaultRuntime(store, signer) as runtime, http(runtime) as client:
+    topic = schema.b64u_encode(b"t" * 32)
+    await db.execute("UPDATE vault_state SET fcm_topic = $1", topic)
+    wakes = asyncio.Queue()
+    async with (
+        VaultRuntime(store, signer, send_wake=wakes.put) as runtime,
+        http(runtime) as client,
+        http(runtime, authenticated=False) as anonymous,
+    ):
         service = await until(runtime.serving)
+        assert (await anonymous.get(PENDING)).status_code == 401
+        assert wakes.empty()
 
         async def drain():
             running = asyncio.create_task(ingress.drain_pending(service))
+            assert await asyncio.wait_for(wakes.get(), timeout=5) == topic
             proof = await pending(client)
             issued = phone.issue(proof, now=int(time.time())).envelope
             assert (await client.post(GRANT, json=issued)).status_code == 204

@@ -18,7 +18,7 @@ internal class VaultApi(
 ) {
     data class Reply(val code: Int, val body: JSONObject?)
 
-    internal class Call {
+    internal class Call(val longPoll: Boolean = false) {
         private val lock = Any()
         @Volatile private var cancelled = false
         private var connection: HttpsURLConnection? = null
@@ -39,6 +39,10 @@ internal class VaultApi(
         }
 
         fun live(): Boolean = !cancelled
+
+        fun <T> whileLive(action: () -> T): T? = synchronized(lock) {
+            if (cancelled) null else action()
+        }
     }
 
     fun post(path: String, body: JSONObject, bearer: Boolean = false): Reply =
@@ -63,6 +67,9 @@ internal class VaultApi(
         require(path == "$PREFIX/grant" || path == "$PREFIX/deny")
         return send("POST", path, body, true, null, call, live)
     }
+
+    internal fun registerPush(body: ByteArray, call: Call, live: () -> Boolean): Reply =
+        send("POST", "$PREFIX/push-registration", body, true, null, call, live)
 
     internal fun consent(body: ByteArray, call: Call, live: () -> Boolean): Reply =
         send("POST", "$PREFIX/panel-consent", body, false, null, call, live)
@@ -95,6 +102,9 @@ internal class VaultApi(
             connection.useCaches = false
             connection.setRequestProperty("Cache-Control", "no-store")
             connection.setRequestProperty("Accept", "application/json")
+            if (path == "$PREFIX/pending" && call?.longPoll == false) {
+                connection.setRequestProperty("Prefer", "wait=0")
+            }
             if (bearer) {
                 val value = requestToken ?: token() ?: throw IOException("The device session ended.")
                 connection.setRequestProperty("Authorization", "Bearer $value")
@@ -148,7 +158,7 @@ internal class VaultApi(
         private val PRE_PAIR_POSTS = setOf("$PREFIX/pair", "$PREFIX/challenge", "$PREFIX/device-session")
         private val PATHS = PRE_PAIR_POSTS + listOf(
             "$PREFIX/status", "$PREFIX/manifest", "$PREFIX/pending", "$PREFIX/grant", "$PREFIX/deny",
-            "$PREFIX/control", "$PREFIX/panel-consent",
+            "$PREFIX/control", "$PREFIX/panel-consent", "$PREFIX/push-registration",
         )
 
         fun url(origin: String, path: String): URL {

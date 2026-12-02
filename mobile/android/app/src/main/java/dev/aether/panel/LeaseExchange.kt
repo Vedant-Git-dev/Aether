@@ -21,6 +21,8 @@ internal class LeaseExchange(
         }
     }
 
+    enum class Poll { IDLE, MORE, FOLLOW_UP, RETRY, BUSY }
+
     internal class Denied(val reason: String) : Exception()
 
     private data class Response(
@@ -31,46 +33,81 @@ internal class LeaseExchange(
         val deadline: Long,
     )
 
+    private data class FollowUp(val marker: LeaseLedger.Marker, val boot: Int, val deadline: Long)
+
     private val polling = Any()
+    @Volatile private var followUp: FollowUp? = null
     @Volatile private var retry: Response? = null
 
     fun cancel() {
+        followUp = null
         retry = null
     }
 
-    fun poll(epoch: Long) = synchronized(polling) {
+    fun poll(epoch: Long, live: () -> Boolean = { true }) = synchronized(polling) {
+        val canIssue = { live() && active(epoch) }
         try {
-            exchange(epoch)
+            exchange(epoch, canIssue)
         } catch (_: Exception) {
-            // Transport and storage failures stay local. Never quote input, URLs, or key material.
+            if (canIssue()) Poll.RETRY else stopped(epoch)
         }
     }
 
-    private fun exchange(epoch: Long) {
-        if (!active(epoch)) return cancel()
+    private fun idle(): Poll {
+        cancel()
+        return Poll.IDLE
+    }
+
+    private fun stopped(epoch: Long): Poll = if (active(epoch)) Poll.IDLE else idle()
+
+    private fun watchReplacement(request: LeaseRequest, received: Time) {
+        if (followUp?.marker == request.marker) return
+        val deadline = minOf(request.acceptUntil, request.iat + request.ttl)
+        // Allow for clock skew and the server's next queue sweep after expiry.
+        val remaining = deadline - received.wall + policy.clockSkew + 3
+        followUp = FollowUp(request.marker, received.stamp.boot, received.stamp.elapsed + remaining * 1000)
+    }
+
+    private fun waitForReplacement(epoch: Long): Poll {
+        retry = null
+        val watch = followUp ?: return Poll.IDLE
+        val stamp = clock().stamp
+        return if (watch.marker.epoch == epoch && active(epoch) &&
+            watch.boot == stamp.boot && stamp.elapsed < watch.deadline
+        ) Poll.FOLLOW_UP else idle()
+    }
+
+    private fun exchange(epoch: Long, canIssue: () -> Boolean): Poll {
+        if (!canIssue()) return stopped(epoch)
         val started = clock()
-        val envelope = fetch(epoch) ?: return cancel()
-        if (!active(epoch)) return cancel()
+        val envelope = fetch(epoch)
+        if (!canIssue()) return stopped(epoch)
+        if (envelope == null) return waitForReplacement(epoch)
         val request = verify(envelope)
         val received = clock()
-        if (request.epoch != epoch || !received.continuesFrom(started) || !request.fresh(received.wall, policy)) {
-            return cancel()
-        }
+        if (request.epoch != epoch || !received.continuesFrom(started)) return idle()
+        if (!request.fresh(received.wall, policy)) return waitForReplacement(epoch)
+        if (!canIssue()) return stopped(epoch)
         val cached = retry
         if (cached != null && cached.marker == request.marker) {
-            send(epoch, cached)
-            return
+            return send(epoch, cached, canIssue)
         }
-        cancel()
+        retry = null
         policy.checkTtl(request.ttl)
         val now = received.wall
         val exp = request.expires(now)
-        if (exp <= now) return
-        val result = consume(request.marker, received.stamp) ?: return
-        if (result in setOf(LeaseLedger.Result.REPLAY, LeaseLedger.Result.FULL) || !active(epoch)) return
+        if (exp <= now) {
+            watchReplacement(request, received)
+            return waitForReplacement(epoch)
+        }
+        val result = consume(request.marker, received.stamp) ?: return stopped(epoch)
+        if (result == LeaseLedger.Result.FULL) return waitForReplacement(epoch)
+        watchReplacement(request, received)
+        if (!canIssue()) return stopped(epoch)
+        if (result == LeaseLedger.Result.REPLAY) return waitForReplacement(epoch)
         val response = try {
             if (result == LeaseLedger.Result.RATE) throw Denied("rate")
-            val body = prepare(request, now) ?: return
+            val body = prepare(request, now) ?: return Poll.IDLE
             Response(request.marker, body, "/api/v1/vault/grant", received, minOf(exp, request.acceptUntil))
         } catch (rejected: Denied) {
             Response(
@@ -78,19 +115,30 @@ internal class LeaseExchange(
                 "/api/v1/vault/deny", received, request.acceptUntil,
             )
         }
+        if (!canIssue()) return Poll.IDLE
         record(request, if (response.path == "/api/v1/vault/grant") "granted" else "denied")
+        if (!canIssue()) return Poll.IDLE
         retry = response
-        send(epoch, response)
+        return send(epoch, response, canIssue)
     }
 
-    private fun send(epoch: Long, response: Response) {
+    private fun send(epoch: Long, response: Response, canIssue: () -> Boolean): Poll {
         val live = {
             val current = clock()
-            active(epoch) && current.continuesFrom(response.started) &&
+            canIssue() && current.continuesFrom(response.started) &&
                 current.wall < response.deadline &&
                 current.stamp.elapsed - response.started.stamp.elapsed <
                 (response.deadline - response.started.wall) * 1000
         }
-        if (!live() || post(epoch, response.path, response.body, live) || !live()) cancel()
+        if (!live()) return if (canIssue()) waitForReplacement(epoch) else stopped(epoch)
+        if (post(epoch, response.path, response.body, live)) {
+            cancel()
+            return Poll.MORE
+        }
+        return when {
+            live() -> Poll.RETRY
+            !canIssue() -> stopped(epoch)
+            else -> waitForReplacement(epoch)
+        }
     }
 }

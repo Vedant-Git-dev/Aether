@@ -95,7 +95,7 @@ async def _disconnected(request: Request) -> None:
 
 async def _pending_body(request: Request) -> bytes | None:
     runtime, service = await _device(request)
-    if not runtime.pending_wait:
+    if not runtime.pending_wait or request.headers.get("prefer") == "wait=0":
         return await service.pending()
     if runtime.pending_poll.locked():
         raise VaultProtocolError("conflict")
@@ -235,6 +235,16 @@ async def challenge(request: Request) -> Response:
 @router.post(vault_path("device_session"))
 async def device_session(request: Request) -> Response:
     return await _post(request, lambda runtime, body: runtime.pairing.device_session(body))
+
+
+@router.post(vault_path("push_registration"))
+async def push_registration(request: Request) -> Response:
+    return await _post(
+        request,
+        lambda runtime, body: runtime.pairing.push_registration(
+            body, bearer_hash(request), request.headers.getlist("origin")
+        ),
+    )
 
 
 @router.post(vault_path("control"))

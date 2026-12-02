@@ -99,3 +99,46 @@ After the first unlock, lock the screen and run the headless issuance test
 with the panel closed. Check the signed release build's logcat, backup and
 device-transfer artifacts, screenshots and task-switcher preview using
 synthetic enrollment and content only.
+
+## Background connection and push
+
+For FCM, register the Android application ID in a Firebase project and supply
+these Gradle properties from its Android app configuration. The Android build
+can omit the properties to use the foreground connection and scheduled retry
+without Firebase.
+
+| Gradle property | Firebase Android value |
+|---|---|
+| `aetherFirebaseAppId` | Mobile SDK app ID |
+| `aetherFirebaseApiKey` | Android app API key |
+| `aetherFirebaseSenderId` | Project number |
+| `aetherFirebaseProjectId` | Project ID |
+
+Enable FCM HTTP v1 for that project. Set `AETHER_VAULT_FCM_SERVICE_ACCOUNT` in
+the serving environment to the JSON of a service account restricted to sending
+FCM messages for the project. Each push carries a separate random wake ID.
+The phone treats the push as a signal and fetches pending work from its pinned
+origin. The server receives the phone's random topic
+through signed device registration. Device registration tokens stay with
+Firebase and the Android SDK.
+
+The owner can opt into the foreground connection from the native vault during
+setup. Android may stop the data sync service or restrict when it can start.
+Network-constrained work and opaque FCM wake hints provide later opportunities.
+When the owner locks the vault, it stops issuing grants immediately and keeps
+trying to deliver the signed lock until acknowledged. A notification is
+informational. The next permitted wake resumes eligible queued work without
+opening the panel.
+
+For physical acceptance, use a disposable vault and Firebase project on each
+supported OEM and OS version. Confirm Doze, reboot before first unlock, true
+force-stop, killed WebView, denied notifications, foreground-service timeout and
+registration rotation. Restore connectivity with the WebView closed and
+without tapping the phone. Observe both grant confirmation and a single queue
+drain in supported states. Record OS-blocked states separately, along with the
+device, OS, target SDK, latency and any foreground-service store approval.
+
+The release build strips logging from Firebase Messaging. For the device
+check, enable the `FirebaseMessaging` DEBUG log tag, register a disposable
+topic, then verify that its value is absent from Logcat after Firebase
+acknowledges the subscription.

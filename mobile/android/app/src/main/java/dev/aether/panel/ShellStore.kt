@@ -58,6 +58,47 @@ class ShellStore(
             true
         } ?: false
 
+    internal fun expireSession(epoch: Long) = whileIssuing(epoch) {
+        persist(prefs.edit().remove("token_expires"))
+    }
+
+    internal var foregroundConnection: Boolean
+        get() = prefs.getBoolean("foreground_connection", false)
+        set(value) { persist(prefs.edit().putBoolean("foreground_connection", value)) }
+
+    internal fun wakeTopic(): String? = readSealed("wake_topic")
+    internal fun storeWakeTopic(topic: String) =
+        persist(prefs.edit().putString("wake_topic", crypto.sealText(topic, "wake_topic")))
+
+    internal val wakeRegisteredAt: Long get() = prefs.getLong("wake_registered_at", 0)
+
+    internal fun expireWakeRegistration() = synchronized(state) {
+        persist(prefs.edit().remove("wake_registered_at"))
+    }
+
+    internal fun confirmWakeRegistration(epoch: Long) = whileIssuing(epoch) {
+        persist(prefs.edit().putLong("wake_registered_at", System.currentTimeMillis()))
+    }
+
+    private var statusListener: SharedPreferences.OnSharedPreferenceChangeListener? = null
+
+    internal fun observeStatus(listener: () -> Unit) {
+        val observer = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key in setOf("locked", "remote_lock_pending", "last_grant", "device_id", "foreground_connection")) {
+                listener()
+            }
+        }
+        statusListener = observer
+        prefs.registerOnSharedPreferenceChangeListener(observer)
+    }
+
+    internal fun rememberGrant() =
+        persist(prefs.edit().putString("last_grant", crypto.sealText(
+            System.currentTimeMillis().toString(), "last_grant",
+        )))
+
+    internal fun lastGrant(): Long? = readSealed("last_grant")?.toLongOrNull()
+
     fun beginLock() = synchronized(state) {
         if (!paired || remoteLockPending) return@synchronized false
         persist(prefs.edit().putBoolean("locked", true).putBoolean("remote_lock_pending", true)
@@ -148,7 +189,7 @@ class ShellStore(
             .putLong("epoch", genesisEpoch).putLong("issuance_epoch", genesisEpoch).putBoolean("locked", true)
             .putBoolean("remote_lock_pending", false)
             .putString("token_sealed", crypto.sealText(token, "token_sealed")).putLong("token_expires", expires)
-            .remove("pending_sealed"))
+            .remove("pending_sealed").remove("wake_topic").remove("wake_registered_at").remove("last_grant"))
     }
 
     internal data class ManifestPin(val digest: String, val signed: JSONObject)

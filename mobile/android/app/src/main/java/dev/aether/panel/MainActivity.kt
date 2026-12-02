@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.app.KeyguardManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -21,6 +22,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -42,19 +44,22 @@ import org.json.JSONObject
 class MainActivity : Activity() {
     private lateinit var store: ShellStore
     private lateinit var vault: DeviceVault
+    private lateinit var background: VaultBackground
     private lateinit var loader: WebViewAssetLoader
     private lateinit var webView: WebView
     private val worker = Executors.newSingleThreadExecutor()
     private val lockWorker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
+    private var vaultDialog: AlertDialog? = null
     private var pendingOwner: (() -> Unit)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) setRecentsScreenshotEnabled(false)
-        store = ShellStore(this)
-        vault = DeviceVault(store)
+        background = VaultBackground.get(this)
+        store = background.store
+        vault = background.vault
         loader =
             WebViewAssetLoader.Builder()
                 .setDomain(ShellPolicy.HOST)
@@ -151,6 +156,8 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        background.schedule()
+        background.startConnection()
         worker.execute {
             vault.renew()
             if (store.remoteLockPending) vault.retryPendingLock()
@@ -162,6 +169,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        vaultDialog?.dismiss()
         worker.shutdown()
         lockWorker.shutdown()
         webView.destroy()
@@ -269,6 +277,8 @@ class MainActivity : Activity() {
 
     private fun lockEverything(refresh: () -> Unit = {}) {
         val saved = runCatching { vault.lockLocal() }
+        background.stopConnection()
+        background.schedule()
         load()
         refresh()
         if (saved.isFailure) Toast.makeText(this, "Could not save the vault lock.", Toast.LENGTH_LONG).show()
@@ -283,6 +293,7 @@ class MainActivity : Activity() {
     }
 
     private fun showVaultDialog(prefill: String) {
+        vaultDialog?.dismiss()
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 24, 48, 0)
@@ -290,16 +301,49 @@ class MainActivity : Activity() {
         val status = TextView(this)
         box.addView(status)
 
-        fun refresh() {
-            status.text =
-                when {
-                    !vault.enrolled() -> "Not paired. Enter the enrollment values from the operator screen."
-                    store.remoteLockPending -> "Locked here. Waiting for the server to confirm."
-                    store.locked -> "Paired and locked here. Confirm it's you to enable it again."
-                    else -> "Paired with ${store.origin}. Approve a matching panel sign-in code below."
-                }
+        val connection = CheckBox(this).apply {
+            setText(R.string.vault_connection_option)
+            isChecked = store.foregroundConnection
         }
-        refresh()
+        connection.setOnCheckedChangeListener { _, checked ->
+            store.foregroundConnection = checked
+            if (checked) {
+                if (Build.VERSION.SDK_INT >= 33 &&
+                    checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                ) requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 2)
+                background.startConnection()
+            } else {
+                background.stopConnection()
+            }
+        }
+
+        var visible = false
+        var revision = 0
+        fun refresh() {
+            if (!visible) return
+            val current = ++revision
+            val state = when {
+                !vault.enrolled() -> R.string.vault_setup_needed
+                store.remoteLockPending -> R.string.vault_revoke_pending
+                store.locked -> R.string.vault_enable_needed
+                !background.online() -> R.string.vault_offline
+                background.serverDelayed -> R.string.vault_waiting
+                store.foregroundConnection && !background.connectionRunning -> R.string.vault_background_retry
+                else -> R.string.vault_available
+            }
+            status.setText(state)
+            if (vault.enrolled()) worker.execute {
+                val last = runCatching { store.lastGrant() }.getOrNull()
+                val grant = if (last == null) getString(R.string.vault_no_grant) else getString(
+                    R.string.vault_last_grant, java.text.DateFormat.getDateTimeInstance().format(java.util.Date(last)),
+                )
+                ui {
+                    if (visible && current == revision) {
+                        status.text = listOf(getString(state), grant).joinToString("\n")
+                    }
+                }
+            }
+        }
         worker.execute {
             runCatching { vault.reconcile() }
             vault.renew()
@@ -335,6 +379,7 @@ class MainActivity : Activity() {
             val enable = Button(this).apply { text = "Enable the vault" }
             val lock = Button(this).apply { text = "Lock the vault" }
             box.addView(approve)
+            box.addView(connection)
             box.addView(enable)
             box.addView(lock)
             approve.setOnClickListener {
@@ -346,19 +391,30 @@ class MainActivity : Activity() {
             }
             enable.setOnClickListener {
                 requireOwner("enabling the vault") {
-                    work({ vault.enable() }) { refresh() }
+                    work({ vault.enable() }) {
+                        background.schedule()
+                        background.startConnection()
+                        refresh()
+                    }
                 }
             }
             lock.setOnClickListener { lockEverything(::refresh) }
         }
 
-        AlertDialog.Builder(this)
+        vaultDialog = AlertDialog.Builder(this)
             .setTitle("Phone vault")
             .setView(ScrollView(this).apply { addView(box) })
             .setNegativeButton("Close") { dialog, _ -> dialog.dismiss() }
             .create().apply {
+                val unsubscribe = background.observeStatus { ui { refresh() } }
+                setOnDismissListener {
+                    visible = false
+                    unsubscribe()
+                }
                 window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 show()
+                visible = true
+                refresh()
             }
     }
 

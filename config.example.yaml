@@ -5,6 +5,7 @@
 #
 # Every field is marked REQUIRED or optional with its default. Structure
 # only: agent cadence, thresholds and budgets default in code.
+# For Android wake delivery, set AETHER_VAULT_FCM_SERVICE_ACCOUNT in the server environment.
 
 llm:
   # REQUIRED one of: anthropic | openai | gemini | ollama | nvidia | groq

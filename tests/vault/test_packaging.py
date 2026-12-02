@@ -86,3 +86,31 @@ def test_release_apk_carries_the_panel_and_no_test_code() -> None:
         bundle_bytes = bundle.read(panel[0])
     for needle in (b"aether_token", b"x-aether-token", b"apis.google.com", b"gsi/client"):
         assert needle not in bundle_bytes
+
+
+def test_release_firebase_messaging_has_no_logcat_calls() -> None:
+    from shutil import which
+    from subprocess import PIPE, Popen
+
+    apk = Path(os.environ.get("AETHER_TEST_ANDROID_APK", ""))
+    if not apk.is_file():
+        pytest.skip("set AETHER_TEST_ANDROID_APK to a built release APK")
+    sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
+    dexdump = which("dexdump") or (Path(sdk) / "build-tools/35.0.0/dexdump" if sdk else None)
+    if dexdump is None or not Path(dexdump).is_file():
+        pytest.skip("set ANDROID_HOME to an SDK with build-tools 35.0.0")
+    firebase_classes = set()
+    log_callers = set()
+    current = ""
+    with Popen([dexdump, "-d", apk], stdout=PIPE, text=True, errors="replace") as process:
+        assert process.stdout is not None
+        for line in process.stdout:
+            if line.startswith("  Class descriptor"):
+                current = line.split("'")[1]
+                if current.startswith("Lcom/google/firebase/messaging/"):
+                    firebase_classes.add(current)
+            elif current in firebase_classes and "invoke-" in line and "Landroid/util/Log;" in line:
+                log_callers.add(current)
+        assert process.wait() == 0
+    assert "Lcom/google/firebase/messaging/TopicsSubscriber;" in firebase_classes
+    assert not log_callers

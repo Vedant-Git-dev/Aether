@@ -257,6 +257,28 @@ class PairingService:
             raise VaultProtocolError("expired_challenge")
         return await self._session("device", row)
 
+    async def push_registration(self, envelope: Any, token: bytes, origins: list[str]) -> None:
+        session = await self._store.device_session(token)
+        if session is None:
+            raise VaultProtocolError("unauthorized")
+        row = await self._installation()
+        pins = pins_of(row)
+        device_origin(origins, pins.get("origin"))
+        body = verify_es256(
+            envelope, pinned_public=_phone_public(pins), expected_type="push_registration"
+        )
+        if (
+            body["vault"] != b64u_encode(session["vault_id"])
+            or body["device"] != b64u_encode(session["device_id"])
+            or body["epoch"] != session["epoch"]
+        ):
+            raise VaultProtocolError("stale_generation")
+        if body["provider"] != "fcm":
+            raise VaultProtocolError("bad_field")
+        self._fresh(body)
+        challenge = sha256(b64u_decode(body["challenge"], field="challenge", length=NONCE_BYTES))
+        await self._store.register_fcm(token, session, challenge.digest(), body["registration"])
+
     # -- owner controls ----------------------------------------------------
 
     async def control(

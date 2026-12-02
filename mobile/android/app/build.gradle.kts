@@ -35,12 +35,26 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
+        val firebaseResources = mapOf(
+            "google_app_id" to "aetherFirebaseAppId",
+            "google_api_key" to "aetherFirebaseApiKey",
+            "gcm_defaultSenderId" to "aetherFirebaseSenderId",
+            "project_id" to "aetherFirebaseProjectId",
+        )
+        val firebaseValues = firebaseResources.mapValues { providers.gradleProperty(it.value).orNull }
+        if (firebaseValues.values.any { it != null }) {
+            require(firebaseValues.values.all { !it.isNullOrBlank() }) {
+                "Provide all four Aether Firebase build properties."
+            }
+            firebaseValues.forEach { (resource, value) -> resValue("string", resource, value!!) }
+        }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             isDebuggable = false
         }
     }
@@ -73,6 +87,8 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
 }
 
 dependencies {
+    implementation("androidx.work:work-runtime:2.10.1")
+    implementation("com.google.firebase:firebase-messaging:24.1.1")
     implementation("androidx.webkit:webkit:1.12.1")
     implementation("org.bouncycastle:bcprov-jdk18on:1.80")
     implementation("com.nimbusds:nimbus-jose-jwt:9.40")

@@ -86,12 +86,28 @@ def _installation(row: asyncpg.Record) -> Installation:
 
 
 class VaultRuntime:
+    async def _wake_installation(self, item: Installation) -> None:
+        send = self._send_wake
+        row = await self.store.installation()
+        if (
+            send is not None
+            and row is not None
+            and row["state"] == "available"
+            and row["vault_id"] == item.vault_id
+            and row["device_id"] == item.device_id
+            and row["epoch"] == item.epoch
+            and row["generation"] == item.generation
+            and row["fcm_topic"] is not None
+        ):
+            await send(row["fcm_topic"])
+
     def __init__(
         self,
         store: VaultStore,
         signer: RequestSigner | None,
         *,
         pending_wait: float = 0,
+        send_wake: Callable[[str], Awaitable[None]] | None = None,
         leader_workers: tuple[Callable[[bytes], Awaitable[None]], ...] = (),
         ingress_identity_key: bytes | None = None,
     ) -> None:
@@ -100,6 +116,7 @@ class VaultRuntime:
         self.pending_wait = pending_wait
         self.pending_poll = asyncio.Lock()
         self._signer = signer
+        self._send_wake = send_wake
         self._leader_workers = leader_workers
         self._ingress_identity_key = ingress_identity_key
         self._service: LeaseService | None = None
@@ -382,7 +399,13 @@ class VaultRuntime:
             signer = self._signer
             assert signer is not None
             with suppress(VaultLocked, ValueError, RecursionError):
-                self._service = LeaseService(self.store, boot, _installation(row), signer)
+                self._service = LeaseService(
+                    self.store,
+                    boot,
+                    _installation(row),
+                    signer,
+                    wake=self._wake_installation if self._send_wake is not None else None,
+                )
         return row
 
     def _start_retirement(self) -> None:

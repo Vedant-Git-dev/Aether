@@ -23,6 +23,9 @@ class BootstrapSettings(BaseSettings):
     vault_pending_wait_seconds: int = Field(
         default=15, ge=0, le=30, validation_alias="AETHER_VAULT_PENDING_WAIT_SECONDS"
     )
+    vault_fcm_service_account: str = Field(
+        default="", validation_alias="AETHER_VAULT_FCM_SERVICE_ACCOUNT", repr=False
+    )
     vault_ingress_quota_bytes: int = Field(
         default=64 * 1024 * 1024, gt=0, validation_alias="AETHER_VAULT_INGRESS_QUOTA_BYTES"
     )

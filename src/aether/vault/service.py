@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from hashlib import sha256
@@ -85,6 +86,7 @@ class LeaseService:
         installation: Installation,
         signer: RequestSigner,
         *,
+        wake: Callable[[Installation], Awaitable[None]] | None = None,
         wall: Callable[[], float] = time.time,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -111,6 +113,9 @@ class LeaseService:
         self._renewals: dict[bytes, LeaseTicket] = {}
         self._owners: dict[bytes, tuple[asyncio.Task, asyncio.Event]] = {}
         self._pending_changed = asyncio.Event()
+        self._wake = wake
+        self._wake_requested = False
+        self._wake_task: asyncio.Task | None = None
         self._receipts: dict[str, tuple[bytes, int, float]] = {}
         self._callbacks = asyncio.Lock()
         self._closed = False
@@ -252,7 +257,19 @@ class LeaseService:
         )
         (self._tickets if previous is None else self._renewals)[task] = ticket
         self._notify_pending()
+        if self._wake is not None:
+            self._wake_requested = True
+            if self._wake_task is None or self._wake_task.done():
+                self._wake_task = asyncio.create_task(self._send_wake(self._wake))
         return ticket
+
+    async def _send_wake(self, wake: Callable[[Installation], Awaitable[None]]) -> None:
+        while self._wake_requested and not self._closed:
+            self._wake_requested = False
+            try:
+                await wake(self._installation)
+            except Exception:
+                logging.getLogger(__name__).warning("Could not send a vault wake hint.")
 
     @asynccontextmanager
     async def work(
@@ -535,10 +552,14 @@ class LeaseService:
             self._finish(task, "stale_generation")
         for task in self._owners:
             self._cancel_owner(task)
+        if self._wake_task is not None:
+            self._wake_task.cancel()
         self._receipts.clear()
         self._recipient.close()
 
     async def drain(self) -> None:
         """Fence immediately, then wait for owned tasks and their resources to settle."""
         self.close()
+        if self._wake_task is not None:
+            await asyncio.gather(self._wake_task, return_exceptions=True)
         await asyncio.gather(*(done.wait() for _, done in self._owners.values()))

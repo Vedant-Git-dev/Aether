@@ -130,7 +130,7 @@ class VaultStore:
 
     async def installation(self) -> asyncpg.Record | None:
         return await self._pool.fetchrow(
-            "SELECT vault_id, device_id, epoch, revision, digest, manifest, pins, state, generation"
+            "SELECT vault_id, device_id, epoch, revision, digest, manifest, pins, state, generation, fcm_topic"
             " FROM vault_state"
         )
 
@@ -220,7 +220,8 @@ class VaultStore:
         async with self._mutation(boot) as conn:
             row = await conn.fetchrow(
                 "UPDATE vault_state SET state = $1, epoch = epoch + 1,"
-                " generation = generation + 1, updated_at = now()"
+                " generation = generation + 1, updated_at = now(),"
+                " fcm_topic = CASE WHEN $1 = 'revoked' THEN NULL ELSE fcm_topic END"
                 " WHERE vault_id = $2 AND epoch = $3 AND generation = $4"
                 " AND state = ANY($5::text[]) RETURNING generation",
                 state,
@@ -437,6 +438,40 @@ class VaultStore:
             _digest(session_hash, "session_hash"),
         )
         return row is not None
+
+    async def register_fcm(
+        self, session_hash: bytes, snapshot: Any, challenge: bytes, topic: str
+    ) -> None:
+        vault, device, epoch, generation = (
+            snapshot[key] for key in ("vault_id", "device_id", "epoch", "generation")
+        )
+        async with self._pool.acquire() as conn, conn.transaction():
+            if not await conn.fetchval(
+                "SELECT 1 FROM vault_state WHERE vault_id = $1 AND device_id = $2"
+                " AND epoch = $3 AND generation = $4 FOR UPDATE",
+                vault,
+                device,
+                epoch,
+                generation,
+            ):
+                raise VaultProtocolError("stale_generation")
+            store = VaultStore(conn)
+            if await store.active_session(session_hash, "device", for_delivery=True) is None:
+                raise VaultProtocolError("unauthorized")
+            if (
+                await store.consume_challenge(
+                    challenge,
+                    vault_id=vault,
+                    device_id=device,
+                    epoch=epoch,
+                    purpose="push_registration",
+                )
+                is None
+            ):
+                raise VaultProtocolError("expired_challenge")
+            await conn.execute(
+                "UPDATE vault_state SET fcm_topic = $2 WHERE vault_id = $1", vault, topic
+            )
 
     async def device_session(self, session_hash: bytes) -> asyncpg.Record | None:
         return await self.active_session(session_hash, "device")

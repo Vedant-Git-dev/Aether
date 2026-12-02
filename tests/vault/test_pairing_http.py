@@ -701,3 +701,50 @@ async def test_ws_ticket_requires_a_live_panel_session_and_the_pinned_origin(pai
         assert first is not None
         assert first["origin"] == ORIGIN
         assert await runtime.store.consume_ws_ticket(sha256(raw).digest()) is None
+
+
+async def test_push_registration_requires_current_device_and_a_fresh_signature(pairing):
+    runtime, store, vault, ticket = pairing
+    device = (await pair(runtime, vault, ticket)).json()
+
+    async with client(runtime) as http:
+
+        async def registration(topic, *, purpose="push_registration"):
+            challenge = await http.post(
+                schema.vault_path("challenge"),
+                json={
+                    "vault": schema.b64u_encode(vault.vault_id),
+                    "device": schema.b64u_encode(vault.device_id),
+                    "purpose": purpose,
+                },
+            )
+            assert challenge.status_code == 200
+            return signed(
+                vault,
+                common(
+                    vault,
+                    "push_registration",
+                    challenge=challenge.json()["challenge"],
+                    provider="fcm",
+                    registration=topic,
+                    iat=int(time.time()),
+                ),
+            )
+
+        path = schema.vault_path("push_registration")
+        first, second = (schema.b64u_encode(token_bytes(32)) for _ in range(2))
+        body = await registration(first)
+        assert (await http.post(path, json=body)).status_code == 401
+        assert (await http.post(path, json=body, headers=bearer(device))).status_code == 204
+        assert (await http.post(path, json=body, headers=bearer(device))).status_code == 410
+        wrong = await registration(second, purpose="device_session")
+        assert (await http.post(path, json=wrong, headers=bearer(device))).status_code == 410
+        assert (await store.installation())["fcm_topic"] == first
+        body = await registration(second)
+        response = await http.post(path, json=body, headers=bearer(device))
+        assert response.status_code == 204 and not response.content
+        assert (await store.installation())["fcm_topic"] == second
+        stale = await registration(first)
+        assert (await enable(runtime, vault, device)).status_code == 200
+        assert (await http.post(path, json=stale, headers=bearer(device))).status_code == 401
+        assert (await store.installation())["fcm_topic"] == second

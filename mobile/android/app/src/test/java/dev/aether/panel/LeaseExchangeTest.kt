@@ -48,6 +48,7 @@ class LeaseExchangeTest {
         val envelope = fixture.getJSONObject("envelope")
         val request = VaultWire.request(envelope.getJSONObject("body"))
         val policy = sharedPolicy()
+        var pending: LeaseRequest? = request
         var saved: String? = null
         var unlocked = true
         var failWrite = false
@@ -56,6 +57,8 @@ class LeaseExchangeTest {
         var prepares = 0
         var afterPrepare: () -> Unit = {}
         var afterFetch: () -> Unit = {}
+        var afterVerify: () -> Unit = {}
+        var afterConsume: () -> Unit = {}
         var afterRecord: () -> Unit = {}
         var atPost: () -> Unit = {}
         var acknowledge = false
@@ -69,14 +72,15 @@ class LeaseExchangeTest {
             consume = LeaseLedger(policy, { saved }, {
                 check(!failWrite)
                 saved = it
+                afterConsume()
             })::consume,
             clock = {
                 val ms = second * 1000
                 LeaseExchange.Time(second, LeaseLedger.Stamp(1, ms), ms - suspendMillis)
             },
             active = { unlocked },
-            fetch = { envelope.also { afterFetch() } },
-            verify = { request },
+            fetch = { envelope.takeIf { pending != null }.also { afterFetch() } },
+            verify = { checkNotNull(pending).also { afterVerify() } },
             record = { _, decision -> decisions.add(decision); afterRecord() },
             prepare = { _, _ ->
                 reason?.let { throw LeaseExchange.Denied(it) }
@@ -97,11 +101,12 @@ class LeaseExchangeTest {
     fun lostAcknowledgementRetriesIdenticalBytesUntilAcknowledged() {
         val h = Harness()
         val exchange = h.exchange()
-        exchange.poll(h.request.epoch)
+        assertEquals(LeaseExchange.Poll.RETRY, exchange.poll(h.request.epoch))
         h.second++
         h.acknowledge = true
-        exchange.poll(h.request.epoch)
-        exchange.poll(h.request.epoch)
+        assertEquals(LeaseExchange.Poll.MORE, exchange.poll(h.request.epoch))
+        h.pending = null
+        assertEquals(LeaseExchange.Poll.IDLE, exchange.poll(h.request.epoch))
         assertEquals(1, h.prepares)
         assertEquals(2, h.posted.size)
         assertArrayEquals(h.posted[0], h.posted[1])
@@ -113,7 +118,7 @@ class LeaseExchangeTest {
         val h = Harness()
         val exchange = h.exchange()
         exchange.poll(h.request.epoch)
-        h.exchange().poll(h.request.epoch)
+        assertEquals(LeaseExchange.Poll.FOLLOW_UP, h.exchange().poll(h.request.epoch))
         h.second = h.request.acceptUntil
         exchange.poll(h.request.epoch)
         assertEquals(1, h.prepares)
@@ -135,6 +140,87 @@ class LeaseExchangeTest {
             assertTrue(h.posted.isEmpty())
             if (step == 0) assertEquals(0, h.prepares)
         }
+    }
+
+    @Test
+    fun cancelledPollStopsBeforeTheNextIssuanceStep() {
+        for (step in 0..2) {
+            val h = Harness()
+            var polling = true
+            val cancel = { polling = false }
+            when (step) {
+                0 -> h.afterFetch = cancel
+                1 -> h.afterVerify = cancel
+                2 -> h.afterConsume = cancel
+            }
+            assertEquals(LeaseExchange.Poll.IDLE, h.exchange().poll(h.request.epoch) { polling })
+            assertEquals(0, h.prepares)
+            assertTrue(h.posted.isEmpty())
+            assertEquals(step == 2, h.saved != null)
+        }
+    }
+
+    @Test
+    fun replacementFollowsAnAbandonedReplayThroughTheGapBeforeFreshWork() {
+        val h = Harness()
+        val exchange = h.exchange()
+        var polling = true
+        h.afterConsume = { polling = false }
+        assertEquals(LeaseExchange.Poll.IDLE, exchange.poll(h.request.epoch) { polling })
+        val marker = h.saved
+        assertNotNull(marker)
+        assertEquals(LeaseExchange.Poll.FOLLOW_UP, exchange.poll(h.request.epoch))
+        assertEquals(marker, h.saved)
+        assertEquals(0, h.prepares)
+        assertTrue(h.posted.isEmpty())
+
+        h.second = h.request.acceptUntil
+        h.pending = null
+        assertEquals(LeaseExchange.Poll.FOLLOW_UP, exchange.poll(h.request.epoch))
+
+        h.second++
+        h.pending = h.request.copy(
+            identity = h.request.identity + mapOf("request" to "fresh-request", "nonce" to "fresh-nonce"),
+            iat = h.second, acceptUntil = h.second + h.policy.acceptWindow,
+        )
+        h.acknowledge = true
+        assertEquals(LeaseExchange.Poll.MORE, exchange.poll(h.request.epoch))
+        assertEquals(1, h.prepares)
+        assertEquals(1, h.posted.size)
+        h.pending = null
+        assertEquals(LeaseExchange.Poll.IDLE, exchange.poll(h.request.epoch))
+    }
+
+    @Test
+    fun abandonedReplayFollowUpEndsWithoutFreshWorkOrAfterLock() {
+        for (lock in listOf(false, true)) {
+            val h = Harness()
+            val exchange = h.exchange()
+            var polling = true
+            h.afterConsume = { polling = false }
+            exchange.poll(h.request.epoch) { polling }
+            assertEquals(LeaseExchange.Poll.FOLLOW_UP, exchange.poll(h.request.epoch))
+            h.pending = null
+            if (lock) h.unlocked = false else h.second = h.request.acceptUntil + h.policy.clockSkew + 5
+            assertEquals(LeaseExchange.Poll.IDLE, exchange.poll(h.request.epoch))
+            assertTrue(h.posted.isEmpty())
+        }
+    }
+
+    @Test
+    fun replacementCanPostTheAlreadyPreparedResponseAfterTransportCancellation() {
+        val h = Harness()
+        val exchange = h.exchange()
+        var polling = true
+        h.atPost = { polling = false }
+        assertEquals(LeaseExchange.Poll.IDLE, exchange.poll(h.request.epoch) { polling })
+        assertEquals(1, h.prepares)
+        assertTrue(h.posted.isEmpty())
+
+        h.acknowledge = true
+        assertEquals(LeaseExchange.Poll.MORE, exchange.poll(h.request.epoch))
+        assertEquals(1, h.prepares)
+        assertEquals(1, h.posted.size)
     }
 
     @Test
