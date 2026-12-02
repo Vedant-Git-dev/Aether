@@ -1,33 +1,62 @@
 package dev.aether.panel
 
+import android.app.KeyguardManager
+import android.content.Context
+import android.os.Build
+import android.os.UserManager
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
+import java.security.KeyFactory
 import java.security.KeyPairGenerator
+import java.security.PrivateKey
 import java.security.KeyStore
 import java.security.SecureRandom
-import java.security.Signature
 import java.security.spec.ECGenParameterSpec
+import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.Mac
 import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import org.bouncycastle.crypto.hpke.HPKE
+import org.bouncycastle.crypto.hpke.HPKEContextWithEncapsulation
 import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
 import org.bouncycastle.crypto.params.X25519PrivateKeyParameters
+import org.json.JSONObject
 
-/**
- * The device's non-exportable signer and wrap key, RFC 9180 recovery wraps,
- * and the deterministic byte encodings the protocol signs. Every secret that
- * leaves this class is ciphertext or a public key.
- */
-class VaultCrypto {
+/** Hardware custody for the device signer, vault master and local sealed state. */
+class VaultCrypto(private val context: Context) {
     private val random = SecureRandom()
 
-    // -- device signer ------------------------------------------------------
+    fun availableAfterFirstUnlock(): Boolean =
+        context.getSystemService(UserManager::class.java).isUserUnlocked &&
+            context.getSystemService(KeyguardManager::class.java).isDeviceSecure
+
+    private fun requireAvailable() {
+        check(availableAfterFirstUnlock()) {
+            "Set a screen lock and unlock this phone after restart to use the vault."
+        }
+    }
+
+    internal fun ensureCustody() = synchronized(keyCreation) {
+        requireAvailable()
+        if (!keyStore().containsAlias(SIGNER_ALIAS)) createSigner()
+        if (!keyStore().containsAlias(MASTER_ALIAS)) createAesKey(MASTER_ALIAS)
+        if (!keyStore().containsAlias(STORE_ALIAS)) createAesKey(STORE_ALIAS)
+        requireCustody()
+    }
+
+    internal fun requireCustody() {
+        signer()
+        aesKey(MASTER_ALIAS)
+        aesKey(STORE_ALIAS)
+    }
 
     fun signerPublic(): ByteArray {
+        signer()
         val certificate = keyStore().getCertificate(SIGNER_ALIAS)
             ?: throw IllegalStateException("the device signer is not enrolled")
         val encoded = certificate.publicKey.encoded
@@ -37,7 +66,7 @@ class VaultCrypto {
         return encoded.copyOfRange(encoded.size - 65, encoded.size)
     }
 
-    fun createSigner() {
+    private fun createSigner() {
         val generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
         val spec = KeyGenParameterSpec.Builder(
             SIGNER_ALIAS,
@@ -52,130 +81,148 @@ class VaultCrypto {
 
     fun signerId(public: ByteArray): String = b64u(sha256(public))
 
-    fun sign(input: ByteArray): ByteArray {
-        val key = keyStore().getKey(SIGNER_ALIAS, null) as? java.security.PrivateKey
-            ?: throw IllegalStateException("the device signer is not enrolled")
-        val signature = Signature.getInstance("SHA256withECDSA")
-        signature.initSign(key)
-        signature.update(input)
-        return derToRaw(signature.sign())
+    private fun signer(): PrivateKey {
+        requireAvailable()
+        val key = keyStore().getKey(SIGNER_ALIAS, null) as? PrivateKey
+            ?: error("The phone vault signer is unavailable.")
+        val info = KeyFactory.getInstance("EC", "AndroidKeyStore").getKeySpec(key, KeyInfo::class.java)
+        requireHardware(info, key.encoded)
+        check(info.keySize == 256 && info.purposes and KeyProperties.PURPOSE_SIGN != 0)
+        return key
     }
 
-    // -- hardware master and device wraps -----------------------------------
-
-    fun hasSigner(): Boolean = keyStore().containsAlias(SIGNER_ALIAS)
-
-    fun hasMaster(): Boolean = keyStore().containsAlias(MASTER_ALIAS)
-
-    /** App-private strings (device bearer, recovery entropy, pending
-        enrollment) are sealed under a non-exportable keystore key. */
-    fun sealText(value: String): String {
-        val iv = ByteArray(12).also(random::nextBytes)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, storeKey(), GCMParameterSpec(128, iv))
-        return b64u(iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8)))
+    fun sealText(value: String, purpose: String): String {
+        val plaintext = value.toByteArray(Charsets.UTF_8)
+        val sealed = try {
+            encrypt(aesKey(STORE_ALIAS), purpose.toByteArray(Charsets.UTF_8), plaintext)
+        } finally {
+            plaintext.fill(0)
+        }
+        return "v1." + b64u(sealed)
     }
 
-    fun openText(value: String?): String? {
-        if (value.isNullOrBlank()) return null
+    fun openText(value: String?, purpose: String, legacy: Boolean = false): String? {
+        if (value == null) return null
+        val prefixed = value.startsWith("v1.")
+        require(prefixed || legacy) { "Invalid vault storage envelope." }
+        val aad = if (prefixed) purpose.toByteArray(Charsets.UTF_8) else byteArrayOf()
+        val plaintext = decrypt(aesKey(STORE_ALIAS), aad, unb64u(value.removePrefix("v1.")))
         return try {
-            val blob = unb64u(value)
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, storeKey(), GCMParameterSpec(128, blob.copyOfRange(0, 12)))
-            String(cipher.doFinal(blob.copyOfRange(12, blob.size)), Charsets.UTF_8)
-        } catch (_: Exception) {
-            null
+            plaintext.toString(Charsets.UTF_8)
+        } finally {
+            plaintext.fill(0)
         }
     }
 
-    fun createMaster() {
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-        val spec = KeyGenParameterSpec.Builder(
-            MASTER_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-        )
-            .setKeySize(256)
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setRandomizedEncryptionRequired(false)
-            .build()
-        generator.init(spec)
-        generator.generateKey()
-    }
-
-    private fun storeKey(): SecretKey {
-        keyStore().getKey(STORE_ALIAS, null)?.let { return it as SecretKey }
+    private fun createAesKey(alias: String) {
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         generator.init(
-            KeyGenParameterSpec.Builder(
-                STORE_ALIAS,
-                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-            )
+            KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setKeySize(256)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setRandomizedEncryptionRequired(false)
-                .build()
+                .build(),
         )
-        return generator.generateKey()
+        generator.generateKey()
     }
 
-    private fun master(): SecretKey =
-        keyStore().getKey(MASTER_ALIAS, null) as? SecretKey
-            ?: throw IllegalStateException("the device wrap key is not enrolled")
+    private fun aesKey(alias: String): SecretKey {
+        requireAvailable()
+        val key = keyStore().getKey(alias, null) as? SecretKey
+            ?: error("A phone vault storage key is unavailable.")
+        val factory = SecretKeyFactory.getInstance("AES", "AndroidKeyStore")
+        val info = factory.getKeySpec(key, KeyInfo::class.java) as KeyInfo
+        requireHardware(info, key.encoded)
+        check(info.keySize == 256 && KeyProperties.BLOCK_MODE_GCM in info.blockModes)
+        return key
+    }
 
-    fun wrap(header: Map<String, Any?>, key: ByteArray): Map<String, String> {
-        val aad = Jcs.encode(header)
-        val plaintext = Jcs.encode(mapOf("header" to header, "key" to b64u(key)))
-        val iv = ByteArray(12).also(random::nextBytes)
+    @Suppress("DEPRECATION")
+    private fun requireHardware(info: KeyInfo, encoded: ByteArray?) {
+        val hardwareBacked = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            info.securityLevel == KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT ||
+                info.securityLevel == KeyProperties.SECURITY_LEVEL_STRONGBOX
+        } else {
+            info.isInsideSecureHardware
+        }
+        VaultPolicy.requireHardware(hardwareBacked && info.origin == KeyProperties.ORIGIN_GENERATED, encoded)
+    }
+
+    private fun encrypt(key: SecretKey, aad: ByteArray, plaintext: ByteArray): ByteArray {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, master(), GCMParameterSpec(128, iv))
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        require(cipher.iv.size == IV_BYTES)
         cipher.updateAAD(aad)
-        val ciphertext = cipher.doFinal(plaintext)
-        return mapOf("alg" to "android-keystore-aes-gcm", "blob" to b64u(iv + ciphertext))
+        return cipher.iv + cipher.doFinal(plaintext)
     }
 
-    // -- recovery authority -------------------------------------------------
+    private fun decrypt(key: SecretKey, aad: ByteArray, blob: ByteArray): ByteArray {
+        require(blob.size > IV_BYTES + 16) { "Invalid vault ciphertext." }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, blob, 0, IV_BYTES))
+        if (aad.isNotEmpty()) cipher.updateAAD(aad)
+        return cipher.doFinal(blob, IV_BYTES, blob.size - IV_BYTES)
+    }
+
+    internal fun wrap(header: Map<String, Any?>, key: ByteArray): Map<String, String> {
+        require(key.size == KEY_BYTES)
+        val aad = Jcs.encode(header)
+        val prefix = wrapPrefix(aad)
+        val encoded = Base64.getUrlEncoder().withoutPadding().encode(key)
+        val plaintext = ByteArray(prefix.size + encoded.size + WRAP_SUFFIX.size)
+        prefix.copyInto(plaintext)
+        encoded.copyInto(plaintext, prefix.size)
+        WRAP_SUFFIX.copyInto(plaintext, prefix.size + encoded.size)
+        encoded.fill(0)
+        return try {
+            mapOf("alg" to WRAP_ALGORITHM, "blob" to b64u(encrypt(aesKey(MASTER_ALIAS), aad, plaintext)))
+        } finally {
+            plaintext.fill(0)
+        }
+    }
+
+    internal fun openWrap(header: Map<String, Any?>, wrap: JSONObject): ByteArray {
+        require(wrap.length() == 2 && wrap.getString("alg") == WRAP_ALGORITHM)
+        val aad = Jcs.encode(header)
+        val plaintext = decrypt(aesKey(MASTER_ALIAS), aad, unb64u(wrap.getString("blob")))
+        val prefix = wrapPrefix(aad)
+        try {
+            require(plaintext.size == prefix.size + ENCODED_KEY_BYTES + WRAP_SUFFIX.size &&
+                prefix.indices.all { plaintext[it] == prefix[it] } &&
+                WRAP_SUFFIX.indices.all { plaintext[plaintext.size - WRAP_SUFFIX.size + it] == WRAP_SUFFIX[it] }) {
+                "The wrapped vault key does not match its expected header."
+            }
+            val encoded = plaintext.copyOfRange(prefix.size, prefix.size + ENCODED_KEY_BYTES)
+            return try {
+                Base64.getUrlDecoder().decode(encoded)
+            } finally {
+                encoded.fill(0)
+            }
+        } finally {
+            plaintext.fill(0)
+        }
+    }
+
+    private fun wrapPrefix(aad: ByteArray): ByteArray =
+        "{\"header\":".toByteArray(Charsets.US_ASCII) + aad + ",\"key\":\"".toByteArray(Charsets.US_ASCII)
 
     data class Recovery(val hpkePublic: ByteArray, val signPublic: ByteArray)
 
-    fun recovery(vaultId: ByteArray, entropy: ByteArray): Recovery {
-        val hpkeSeed = hkdf(entropy, vaultId, "aether/v1/recovery-hpke")
-        val signSeed = hkdf(entropy, vaultId, "aether/v1/recovery-sign")
-        val hpke = X25519PrivateKeyParameters(hpkeSeed, 0).generatePublicKey().encoded
-        val sign = Ed25519PrivateKeyParameters(signSeed, 0).generatePublicKey().encoded
-        return Recovery(hpke, sign)
-    }
-
     fun backupWrap(recoveryPublic: ByteArray, header: Map<String, Any?>, key: ByteArray): Map<String, String> {
-        val hpke = HPKE(
-            HPKE.mode_base,
-            HPKE.kem_X25519_SHA256,
-            HPKE.kdf_HKDF_SHA256,
-            HPKE.aead_AES_GCM256,
-        )
+        val hpke = hpkeSuite()
         val recipient = hpke.deserializePublicKey(recoveryPublic)
         val context = hpke.setupBaseS(recipient, "aether/v1/recovery".toByteArray(Charsets.UTF_8))
         val ciphertext = context.seal(Jcs.encode(header), key)
         return mapOf("enc" to b64u(context.encapsulation), "ct" to b64u(ciphertext))
     }
 
-    // -- encodings ----------------------------------------------------------
+    fun envelopeJson(body: Map<String, Any?>): JSONObject =
+        JSONObject(signedBytes(body).toString(Charsets.UTF_8))
 
-    fun envelopeJson(body: Map<String, Any?>): org.json.JSONObject =
-        org.json.JSONObject.wrap(envelope(body)) as org.json.JSONObject
+    internal fun signedBytes(body: Map<String, Any?>): ByteArray =
+        VaultWire.sign(body, signerPublic(), signer())
 
-    fun envelope(body: Map<String, Any?>): Map<String, Any> {
-        val protected = b64u(Jcs.encode(mapOf("alg" to "ES256", "kid" to signerId(signerPublic()))))
-        val input = "$protected.${b64u(Jcs.encode(body))}"
-        return mapOf(
-            "body" to body,
-            "protected" to protected,
-            "signature" to b64u(sign(input.toByteArray(Charsets.US_ASCII))),
-        )
-    }
-
-    fun bodyDigest(body: Map<String, Any?>): String = b64u(sha256(Jcs.encode(body)))
+    fun bodyDigest(body: Any): String = VaultWire.digest(body)
 
     fun randomBytes(size: Int): ByteArray = ByteArray(size).also(random::nextBytes)
 
@@ -183,6 +230,11 @@ class VaultCrypto {
         X25519PrivateKeyParameters(privateKey, 0).generatePublicKey().encoded
 
     companion object {
+        private val keyCreation = Any()
+        private const val IV_BYTES = 12
+        private const val ENCODED_KEY_BYTES = 43
+        private const val WRAP_ALGORITHM = "android-keystore-aes-gcm"
+        private val WRAP_SUFFIX = "\"}".toByteArray(Charsets.US_ASCII)
         private const val SIGNER_ALIAS = "aether-signer-v1"
         private const val MASTER_ALIAS = "aether-master-v1"
         private const val STORE_ALIAS = "aether-store-v1"
@@ -203,6 +255,46 @@ class VaultCrypto {
         fun sha256(raw: ByteArray): ByteArray =
             java.security.MessageDigest.getInstance("SHA-256").digest(raw)
 
+        internal fun recovery(vaultId: ByteArray, entropy: ByteArray): Recovery {
+            val hpkeSeed = hkdf(entropy, vaultId, "aether/v1/recovery-hpke")
+            val signSeed = hkdf(entropy, vaultId, "aether/v1/recovery-sign")
+            return try {
+                val hpke = hpkeSuite()
+                val public = hpke.serializePublicKey(hpke.deriveKeyPair(hpkeSeed).public)
+                val sign = Ed25519PrivateKeyParameters(signSeed, 0).generatePublicKey().encoded
+                Recovery(public, sign)
+            } finally {
+                hpkeSeed.fill(0)
+                signSeed.fill(0)
+            }
+        }
+
+        internal fun hpkeSuite() = HPKE(
+            HPKE.mode_base,
+            HPKE.kem_X25519_SHA256,
+            HPKE.kdf_HKDF_SHA256,
+            HPKE.aead_AES_GCM256,
+        )
+
+        internal fun grantContext(recipient: ByteArray): HPKEContextWithEncapsulation {
+            val hpke = hpkeSuite()
+            return hpke.setupBaseS(hpke.deserializePublicKey(recipient), "aether/v1/grant".toByteArray(Charsets.US_ASCII))
+        }
+
+        internal fun grantBox(
+            context: HPKEContextWithEncapsulation,
+            header: Map<String, Any>,
+            refs: List<VaultKeyRef>,
+            keys: List<ByteArray>,
+        ): Map<String, String> {
+            val plaintext = VaultWire.grantPlaintext(refs, keys)
+            return try {
+                mapOf("enc" to b64u(context.encapsulation), "ct" to b64u(context.seal(Jcs.encode(header), plaintext)))
+            } finally {
+                plaintext.fill(0)
+            }
+        }
+
         fun hkdf(ikm: ByteArray, salt: ByteArray, info: String, length: Int = 32): ByteArray {
             val mac = Mac.getInstance("HmacSHA256")
             mac.init(SecretKeySpec(salt, "HmacSHA256"))
@@ -222,32 +314,10 @@ class VaultCrypto {
                 offset += take
                 counter += 1
             }
+            previous.fill(0)
+            prk.fill(0)
             return output
         }
 
-        /** P-256 DER signatures become the JWS raw r || s form. */
-        fun derToRaw(der: ByteArray): ByteArray {
-            require(der.size >= 8 && der[0] == 0x30.toByte()) { "not a DER signature" }
-            var index = 2
-            if (der[1].toInt() and 0x80 != 0) {
-                index = 2 + (der[1].toInt() and 0x7f)
-            }
-            require(der[index] == 0x02.toByte()) { "not a DER integer" }
-            val rLength = der[index + 1].toInt()
-            val r = der.copyOfRange(index + 2, index + 2 + rLength)
-            index += 2 + rLength
-            require(der[index] == 0x02.toByte()) { "not a DER integer" }
-            val sLength = der[index + 1].toInt()
-            val s = der.copyOfRange(index + 2, index + 2 + sLength)
-            return leftPad(r) + leftPad(s)
-        }
-
-        private fun leftPad(value: ByteArray): ByteArray {
-            val trimmed = if (value.size > 32 && value[0] == 0.toByte()) value.copyOfRange(1, value.size) else value
-            require(trimmed.size <= 32) { "signature component too long" }
-            val out = ByteArray(32)
-            trimmed.copyInto(out, 32 - trimmed.size)
-            return out
-        }
     }
 }

@@ -74,17 +74,40 @@ object ShellPolicy {
     fun normalizedOrigin(value: String?): String? {
         if (value.isNullOrBlank()) return null
         return try {
-            val uri = URI(value.trim())
-            val host = uri.host ?: return null
-            if (uri.scheme != "https" || uri.rawPath?.isNotEmpty() == true || uri.rawQuery != null ||
-                uri.rawFragment != null || uri.userInfo != null || uri.port == 0
-            ) {
-                return null
-            }
-            if (uri.port == -1 || uri.port == 443) "https://$host" else "https://$host:${uri.port}"
+            val input = value.trim()
+            if (input.any { it.code !in 33..126 || it in "?#\\%@" }) return null
+            val uri = URI(input)
+            val host = uri.host?.lowercase(java.util.Locale.ROOT) ?: return null
+            if (!uri.scheme.equals("https", ignoreCase = true) || !uri.rawPath.isNullOrEmpty() ||
+                uri.rawAuthority.endsWith(':') || uri.port != -1 && uri.port !in 1..65535 || host.length > 253 ||
+                host.endsWith('.') || host.split('.').any { it.length > 63 && !host.startsWith('[') }
+            ) return null
+            val canonicalHost = if (host.startsWith('[')) normalizedIpV6(host) else host
+            if (uri.port == -1 || uri.port == 443) "https://$canonicalHost" else "https://$canonicalHost:${uri.port}"
         } catch (_: Exception) {
             null
         }
+    }
+
+    private fun normalizedIpV6(host: String): String {
+        val raw = java.net.InetAddress.getByName(host).address
+        val address = if (raw.size == 4) ByteArray(10) + byteArrayOf(-1, -1) + raw else raw
+        val words = address.toList().chunked(2).map { (high, low) ->
+            ((high.toInt() and 255) shl 8) + (low.toInt() and 255)
+        }
+        var longest = IntRange.EMPTY
+        var firstZero = 0
+        for (index in 0..words.size) {
+            if (words.getOrNull(index) == 0) continue
+            val zeros = firstZero until index
+            if (zeros.count() > longest.count()) longest = zeros
+            firstZero = index + 1
+        }
+        val shown = words.map { it.toString(16) }
+        if (longest.count() <= 1) return "[${shown.joinToString(":")}]"
+        val prefix = shown.take(longest.first).joinToString(":")
+        val suffix = shown.drop(longest.last + 1).joinToString(":")
+        return "[$prefix::$suffix]"
     }
 
     /** 32 bytes in canonical unpadded base64url, as shown by the panel. */

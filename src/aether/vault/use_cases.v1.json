@@ -1,0 +1,162 @@
+{
+  "v": 1,
+  "operations": {
+    "approved_dispatch": [
+      "credentials",
+      "media",
+      "memory",
+      "operations",
+      "workspace"
+    ],
+    "credential_write": [
+      "credentials"
+    ],
+    "drain": [
+      "ingress",
+      "media",
+      "memory",
+      "operations"
+    ],
+    "index": [
+      "memory"
+    ],
+    "maintenance": [
+      "credentials",
+      "ingress",
+      "media",
+      "memory",
+      "operations",
+      "workspace"
+    ],
+    "panel_read": [
+      "media",
+      "memory",
+      "operations",
+      "workspace"
+    ],
+    "panel_write": [
+      "media",
+      "memory",
+      "operations",
+      "workspace"
+    ],
+    "scheduled": [
+      "memory",
+      "operations",
+      "workspace"
+    ],
+    "turn": [
+      "memory",
+      "operations",
+      "workspace"
+    ]
+  },
+  "use_cases": {
+    "ingress.drain": {
+      "operation": "drain",
+      "categories": [
+        "ingress",
+        "media",
+        "memory",
+        "operations"
+      ]
+    },
+    "memory.embed_query": {
+      "operation": "approved_dispatch",
+      "categories": [
+        "credentials"
+      ]
+    },
+    "memory.search_index": {
+      "operation": "index",
+      "categories": [
+        "memory"
+      ]
+    },
+    "panel.approvals": {
+      "operation": "panel_read",
+      "categories": [
+        "operations"
+      ]
+    },
+    "panel.events": {
+      "operation": "panel_read",
+      "categories": [
+        "memory"
+      ]
+    },
+    "panel.media": {
+      "operation": "panel_read",
+      "categories": [
+        "media",
+        "operations"
+      ]
+    },
+    "panel.memory_search": {
+      "operation": "panel_read",
+      "categories": [
+        "memory",
+        "operations"
+      ]
+    },
+    "panel.models": {
+      "operation": "panel_read",
+      "categories": [
+        "operations"
+      ]
+    },
+    "panel.tasks": {
+      "operation": "panel_read",
+      "categories": [
+        "operations"
+      ]
+    },
+    "panel.workspace": {
+      "operation": "panel_read",
+      "categories": [
+        "operations",
+        "workspace"
+      ]
+    },
+    "provider.oauth_callback": {
+      "operation": "approved_dispatch",
+      "categories": [
+        "credentials",
+        "operations"
+      ]
+    },
+    "provider.panel_read": {
+      "operation": "approved_dispatch",
+      "categories": [
+        "credentials",
+        "operations"
+      ]
+    },
+    "provider.panel_write": {
+      "operation": "approved_dispatch",
+      "categories": [
+        "credentials",
+        "operations"
+      ]
+    },
+    "provider.refresh": {
+      "operation": "approved_dispatch",
+      "categories": [
+        "credentials"
+      ]
+    },
+    "scheduler.local": {
+      "operation": "scheduled",
+      "categories": [
+        "operations",
+        "workspace"
+      ]
+    },
+    "workspace.scaffold": {
+      "operation": "scheduled",
+      "categories": [
+        "workspace"
+      ]
+    }
+  }
+}

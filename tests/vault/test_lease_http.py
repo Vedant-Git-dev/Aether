@@ -161,12 +161,18 @@ async def test_vault_http_authenticates_only_current_device_and_never_returns_gr
         assert response.status_code == 400
         assert response.json() == {"code": "duplicate_field"}
         grant = phone.issue(proof, now=int(time.time())).envelope
-        for _ in range(2):
-            response = await client.post(GRANT, headers=token, json=grant)
+        payload = schema.canonical_bytes(grant)
+        callback_headers = token | {"Content-Type": "application/json"}
+        # The phone may lose the first acknowledgement after the scope is installed.
+        first = await client.post(GRANT, headers=callback_headers, content=payload)
+        scope = await ticket.wait()
+        retry = await client.post(GRANT, headers=callback_headers, content=payload)
+        for response in (first, retry):
             assert response.status_code == 204
             assert response.content == b""
             assert response.headers["cache-control"] == "no-store"
-        assert (await ticket.wait()).refs == (REF,)
+        assert scope.refs == (REF,)
+        assert (await ticket.wait()) is scope
         denied = await service.begin(
             task=b"n" * 16, operation="turn", use_case="turn", refs=[REF], ttl=60
         )

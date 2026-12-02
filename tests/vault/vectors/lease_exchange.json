@@ -1,0 +1,39 @@
+{
+  "digest": "-wVvMHRZGo4q3VUTaODmi_AdxYLxUk1UHEJxRnaxEiY",
+  "envelope": {
+    "body": {
+      "accept_until": 1700000230,
+      "boot": "ICEiIyQlJicoKSorLC0uLw",
+      "device": "EBESExQVFhcYGRobHB0eHw",
+      "epk": "2J47rXlDfb7Z-ENBgwT0YP8Fx_6B_kqVd6gEy5Nn_2Y",
+      "epoch": 3,
+      "iat": 1700000200,
+      "manifest_digest": "oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8",
+      "nonce": "UFFSU1RVVldYWVpbXF1eX2BhYmNkZWZnaGlqa2xtbm8",
+      "operation": "panel_read",
+      "refs": [
+        {
+          "cat": "memory",
+          "ver": 1
+        },
+        {
+          "cat": "operations",
+          "ver": 1
+        }
+      ],
+      "request": "QEFCQ0RFRkdISUpLTE1OTw",
+      "task": "MDEyMzQ1Njc4OTo7PD0-Pw",
+      "ttl": 60,
+      "type": "lease_request",
+      "use_case": "panel.memory_search",
+      "v": 1,
+      "vault": "AAECAwQFBgcICQoLDA0ODw"
+    },
+    "protected": "eyJhbGciOiJFUzI1NiIsImtpZCI6IlFtbUlsREhqRXhsbV9LOXFSWEZCbEQ3U3cxdGJrWHJtTExNNVZHOVNOVkUifQ",
+    "signature": "Jq91pa3GGFhDuWCdBzgwuri8Q8sh14iCkFDHom8h6cCD7C6IKH2HHRw25EfmS-pBT_yBreaMexjAMFMy5lQ43A"
+  },
+  "phone_public": "BFFcPW6545a5BNP-yn9U_c0MwemXvzddylFa0KbDtANfRTa-OlDzGPv5pUdZAqIhUCvvDVfgjFOyzApW8X2fk1Q",
+  "recipient_private": "EBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8",
+  "server_kid": "QmmIlDHjExlm_K9qRXFBlD7Sw1tbkXrmLLM5VG9SNVE",
+  "server_public": "BFFcPW6545a5BNP-yn9U_c0MwemXvzddylFa0KbDtANfRTa-OlDzGPv5pUdZAqIhUCvvDVfgjFOyzApW8X2fk1Q"
+}

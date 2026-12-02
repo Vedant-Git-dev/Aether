@@ -115,6 +115,7 @@ async def test_provider_paths_run_through_the_panel_guard(db, paired, monkeypatc
         settings=Settings.without_env_file(
             database_url=os.environ["AETHER_TEST_DATABASE_URL"],
             vault_request_signing_key=schema.b64u_encode(SERVER_PRIVATE_RAW),
+            vault_pending_wait_seconds=0,
         )
     )
     transport = httpx.ASGITransport(app=app)
@@ -126,6 +127,17 @@ async def test_provider_paths_run_through_the_panel_guard(db, paired, monkeypatc
         ) as device,
     ):
         await until(app.state.vault_runtime.serving)
+
+        for method, path in (
+            ("PUT", "/api/providers/google/client"),
+            ("POST", "/api/providers/github/token"),
+        ):
+            response = await asyncio.wait_for(
+                client.request(method, path, headers=headers(b"p" * 32), json={}), timeout=1
+            )
+            assert response.status_code == 423
+            assert response.json() == {"code": "category_unavailable"}
+            assert (await device.get(schema.vault_path("pending"))).status_code == 204
 
         feed = asyncio.create_task(client.get("/api/providers", headers=headers(b"p" * 32)))
         proof = await pending(device)

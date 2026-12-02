@@ -1,5 +1,8 @@
 package dev.aether.panel
 
+import org.json.JSONArray
+import org.json.JSONObject
+
 /**
  * RFC 8785 canonical JSON for the small closed shapes the protocol signs:
  * objects with string keys, strings, integers, booleans, null and arrays.
@@ -15,6 +18,9 @@ object Jcs {
             is Int -> out.append(value)
             is Long -> out.append(value)
             is String -> string(value, out)
+            JSONObject.NULL -> out.append("null")
+            is JSONObject -> objectValue(value.keys().asSequence().associateWith(value::get), out)
+            is JSONArray -> listValue(List(value.length(), value::get), out)
             is Map<*, *> -> objectValue(value, out)
             is List<*> -> listValue(value, out)
             else -> throw IllegalArgumentException("unsupported canonical value")

@@ -17,6 +17,7 @@ import json
 import re
 from collections.abc import Iterable
 from ipaddress import IPv6Address
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -46,52 +47,20 @@ HISTORICAL_LOOKUP_CATEGORIES = {
     "inbound.message": "operations",
 }
 
-OPERATIONS = (
-    "approved_dispatch",
-    "credential_write",
-    "drain",
-    "index",
-    "maintenance",
-    "panel_read",
-    "panel_write",
-    "scheduled",
-    "turn",
-)
-
-# The maximum category set an operation may ask for. The use-case registry may
-# ask for a strict subset of this.
+# The same versioned registry is packaged as an Android asset.
+_registry = json.loads(Path(__file__).with_name("use_cases.v1.json").read_text(encoding="utf-8"))
+if _registry["v"] != PROTOCOL_VERSION:
+    raise ValueError("unsupported vault use-case registry version")
 OPERATION_CATEGORIES: dict[str, frozenset[str]] = {
-    "turn": frozenset({"memory", "workspace", "operations"}),
-    "panel_read": frozenset({"memory", "workspace", "operations", "media"}),
-    "panel_write": frozenset({"memory", "workspace", "operations", "media"}),
-    "approved_dispatch": frozenset({"operations", "credentials", "media", "workspace", "memory"}),
-    "drain": frozenset({"ingress", "operations", "memory", "media"}),
-    "index": frozenset({"memory"}),
-    "scheduled": frozenset({"operations", "memory", "workspace"}),
-    "maintenance": frozenset(CATEGORIES),
-    "credential_write": frozenset({"credentials"}),
+    name: frozenset(categories) for name, categories in _registry["operations"].items()
 }
-
-# Serving callers must supply the approved, shared registry. Entries are
-# added when the corresponding serving entry points are approved.
+OPERATIONS = tuple(OPERATION_CATEGORIES)
 USE_CASES: dict[str, tuple[str, frozenset[str]]] = {
-    "ingress.drain": ("drain", OPERATION_CATEGORIES["drain"]),
-    "memory.search_index": ("index", frozenset({"memory"})),
-    "memory.embed_query": ("approved_dispatch", frozenset({"credentials"})),
-    "panel.approvals": ("panel_read", frozenset({"operations"})),
-    "panel.events": ("panel_read", frozenset({"memory"})),
-    "panel.media": ("panel_read", frozenset({"media", "operations"})),
-    "panel.memory_search": ("panel_read", frozenset({"memory", "operations"})),
-    "panel.models": ("panel_read", frozenset({"operations"})),
-    "panel.workspace": ("panel_read", frozenset({"operations", "workspace"})),
-    "panel.tasks": ("panel_read", frozenset({"operations"})),
-    "provider.oauth_callback": ("approved_dispatch", frozenset({"credentials", "operations"})),
-    "provider.panel_read": ("approved_dispatch", frozenset({"credentials", "operations"})),
-    "provider.panel_write": ("approved_dispatch", frozenset({"credentials", "operations"})),
-    "provider.refresh": ("approved_dispatch", frozenset({"credentials"})),
-    "scheduler.local": ("scheduled", frozenset({"operations", "workspace"})),
-    "workspace.scaffold": ("scheduled", frozenset({"workspace"})),
+    name: (entry["operation"], frozenset(entry["categories"]))
+    for name, entry in _registry["use_cases"].items()
 }
+del _registry
+
 
 MESSAGE_TYPES = (
     "control",

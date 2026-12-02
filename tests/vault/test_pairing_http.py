@@ -154,7 +154,7 @@ async def pair(runtime, vault, ticket, **overrides) -> httpx.Response:
         )
 
 
-async def enable(runtime, vault, *, expected: int = 1) -> httpx.Response:
+async def enable(runtime, vault, device, *, expected: int = 1) -> httpx.Response:
     async with client(runtime) as http:
         challenge = await http.post(
             schema.vault_path("challenge"),
@@ -174,7 +174,9 @@ async def enable(runtime, vault, *, expected: int = 1) -> httpx.Response:
             challenge=schema.b64u_encode(raw),
             iat=int(time.time()),
         )
-        return await http.post(schema.vault_path("control"), json=signed(vault, body))
+        return await http.post(
+            schema.vault_path("control"), headers=bearer(device), json=signed(vault, body)
+        )
 
 
 async def test_pair_installs_once_and_burns_the_ticket(pairing) -> None:
@@ -287,10 +289,51 @@ async def test_device_session_rejects_replay_and_a_stale_epoch(pairing) -> None:
     assert paired["token"]
 
 
+async def test_enable_requires_current_device_bearer_but_lock_reconciles_lost_enable(
+    pairing,
+) -> None:
+    runtime, store, vault, ticket = pairing
+    device = (await pair(runtime, vault, ticket)).json()
+    vault_id, device_id = map(schema.b64u_encode, (vault.vault_id, vault.device_id))
+    async with client(runtime) as http:
+
+        async def control(op: str, epoch: int, headers=None):
+            challenge = await http.post(
+                schema.vault_path("challenge"),
+                json={"vault": vault_id, "device": device_id, "purpose": "control"},
+            )
+            envelope = signed(
+                vault,
+                common(
+                    vault,
+                    "control",
+                    epoch=epoch,
+                    op=op,
+                    next_epoch=epoch + 1,
+                    challenge=challenge.json()["challenge"],
+                    iat=int(time.time()),
+                ),
+            )
+            response = await http.post(schema.vault_path("control"), headers=headers, json=envelope)
+            return response, envelope
+
+        assert (await control("enable", 1))[0].status_code == 401
+        assert (await store.installation())["state"] == "locked"
+        assert (await control("enable", 1, bearer(device)))[0].status_code == 200
+        # The phone still believes the installation is at epoch 1 when the enable response is lost.
+        stale, _ = await control("lock", 1)
+        assert stale.status_code == 409
+        assert stale.json() == {"code": "stale_generation"}
+        lock, envelope = await control("lock", 2)
+        assert lock.json() == {"state": "locked", "epoch": 3}
+        assert (await http.post(schema.vault_path("control"), json=envelope)).json() == lock.json()
+        assert (await store.installation())["epoch"] == 3
+
+
 async def test_enable_then_lock_advances_the_epoch_and_retires_sessions(pairing) -> None:
     runtime, store, vault, ticket = pairing
     device = (await pair(runtime, vault, ticket)).json()
-    enabled = await enable(runtime, vault)
+    enabled = await enable(runtime, vault, device)
     assert enabled.status_code == 200, enabled.text
     assert enabled.json() == {"state": "available", "epoch": 2}
 
@@ -374,8 +417,9 @@ async def test_enable_then_lock_advances_the_epoch_and_retires_sessions(pairing)
 
 async def test_a_control_signed_for_an_old_base_never_applies(pairing) -> None:
     runtime, store, vault, ticket = pairing
-    assert (await pair(runtime, vault, ticket)).status_code == 200
-    assert (await enable(runtime, vault)).status_code == 200
+    paired = await pair(runtime, vault, ticket)
+    assert paired.status_code == 200, paired.text
+    assert (await enable(runtime, vault, paired.json())).status_code == 200
     vault.enable()
 
     async with client(runtime) as http:
@@ -408,8 +452,9 @@ async def test_a_control_signed_for_an_old_base_never_applies(pairing) -> None:
 
 async def test_panel_consent_and_token_are_bound_to_one_intent(pairing) -> None:
     runtime, _, vault, ticket = pairing
-    assert (await pair(runtime, vault, ticket)).status_code == 200
-    assert (await enable(runtime, vault)).status_code == 200
+    paired = await pair(runtime, vault, ticket)
+    assert paired.status_code == 200, paired.text
+    assert (await enable(runtime, vault, paired.json())).status_code == 200
     vault.enable()
 
     secret = token_bytes(32)
@@ -507,8 +552,9 @@ async def test_panel_consent_and_token_are_bound_to_one_intent(pairing) -> None:
 
 async def test_consent_after_a_lock_cannot_mint_a_session(pairing) -> None:
     runtime, store, vault, ticket = pairing
-    assert (await pair(runtime, vault, ticket)).status_code == 200
-    assert (await enable(runtime, vault)).status_code == 200
+    paired = await pair(runtime, vault, ticket)
+    assert paired.status_code == 200, paired.text
+    assert (await enable(runtime, vault, paired.json())).status_code == 200
     vault.enable()
 
     secret = token_bytes(32)
@@ -561,8 +607,9 @@ async def test_consent_after_a_lock_cannot_mint_a_session(pairing) -> None:
 
 async def test_sign_out_revokes_the_session_it_was_issued_against(pairing) -> None:
     runtime, store, vault, ticket = pairing
-    assert (await pair(runtime, vault, ticket)).status_code == 200
-    assert (await enable(runtime, vault)).status_code == 200
+    paired = await pair(runtime, vault, ticket)
+    assert paired.status_code == 200, paired.text
+    assert (await enable(runtime, vault, paired.json())).status_code == 200
     vault.enable()
     async with client(runtime) as http:
         challenge = (
@@ -601,8 +648,9 @@ async def test_sign_out_revokes_the_session_it_was_issued_against(pairing) -> No
 
 async def test_ws_ticket_requires_a_live_panel_session_and_the_pinned_origin(pairing) -> None:
     runtime, _, vault, ticket = pairing
-    assert (await pair(runtime, vault, ticket)).status_code == 200
-    assert (await enable(runtime, vault)).status_code == 200
+    paired = await pair(runtime, vault, ticket)
+    assert paired.status_code == 200, paired.text
+    assert (await enable(runtime, vault, paired.json())).status_code == 200
     vault.enable()
 
     secret = token_bytes(32)

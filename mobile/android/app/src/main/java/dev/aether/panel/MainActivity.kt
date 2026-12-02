@@ -5,10 +5,14 @@ import android.app.AlertDialog
 import android.app.KeyguardManager
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -41,11 +45,14 @@ class MainActivity : Activity() {
     private lateinit var loader: WebViewAssetLoader
     private lateinit var webView: WebView
     private val worker = Executors.newSingleThreadExecutor()
+    private val lockWorker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private var pendingOwner: (() -> Unit)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) setRecentsScreenshotEnabled(false)
         store = ShellStore(this)
         vault = DeviceVault(store)
         loader =
@@ -58,7 +65,10 @@ class MainActivity : Activity() {
         configure()
         installBridge()
         load()
-        worker.execute { vault.reconcile() }
+        worker.execute {
+            runCatching { store.migrateAccessLog() }
+            runCatching { vault.reconcile() }
+        }
     }
 
     private fun configure() {
@@ -153,6 +163,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         worker.shutdown()
+        lockWorker.shutdown()
         webView.destroy()
         super.onDestroy()
     }
@@ -171,6 +182,7 @@ class MainActivity : Activity() {
 
     /** Pairing, consent and reenabling wait for the device credential. */
     private fun requireOwner(what: String, action: () -> Unit) {
+        if (pendingOwner != null) return
         val keyguard = getSystemService(KeyguardManager::class.java)
         if (keyguard == null || !keyguard.isDeviceSecure) {
             Toast.makeText(
@@ -236,21 +248,38 @@ class MainActivity : Activity() {
                     if (code.isEmpty() || ShellPolicy.validIntentCode(code)) showVaultDialog(code)
                 }
                 "lockEverything" -> {
-                    vault.lockLocal()
-                    load()
-                    worker.execute { vault.retryPendingLock() }
-                    reply.postMessage(JSONObject().put("locked", true).put("remote", "pending").toString())
+                    lockEverything()
+                    reply.postMessage(JSONObject().put("locked", store.locked)
+                        .put("remote", if (store.remoteLockPending) "pending" else "confirmed").toString())
                 }
                 "status" -> worker.execute {
                     val status = vault.statusJson()
                     ui { reply.postMessage(status) }
                 }
-                "accessLog" -> worker.execute {
-                    val log = vault.accessLog(request.optInt("cursor", 0).coerceAtLeast(0))
-                    ui { reply.postMessage(log) }
+                "accessLog" -> requireOwner("opening the access log") {
+                    worker.execute {
+                        val cursor = request.optLong("cursor", 0).coerceAtLeast(0)
+                        val log = runCatching { vault.accessLog(cursor) }.getOrNull()
+                        if (log != null) ui { reply.postMessage(log) }
+                    }
                 }
             }
         }
+    }
+
+    private fun lockEverything(refresh: () -> Unit = {}) {
+        val saved = runCatching { vault.lockLocal() }
+        load()
+        refresh()
+        if (saved.isFailure) Toast.makeText(this, "Could not save the vault lock.", Toast.LENGTH_LONG).show()
+        lockWorker.execute {
+            val result = vault.retryPendingLock()
+            ui {
+                if (result != null) Toast.makeText(this, result, Toast.LENGTH_LONG).show()
+                refresh()
+            }
+        }
+        if (saved.getOrDefault(false)) worker.execute { vault.recordLocalLock() }
     }
 
     private fun showVaultDialog(prefill: String) {
@@ -272,7 +301,7 @@ class MainActivity : Activity() {
         }
         refresh()
         worker.execute {
-            vault.reconcile()
+            runCatching { vault.reconcile() }
             vault.renew()
             vault.retryPendingLock()
             ui { refresh() }
@@ -309,8 +338,10 @@ class MainActivity : Activity() {
             box.addView(enable)
             box.addView(lock)
             approve.setOnClickListener {
+                val approvedCode = code.text.toString()
+                val approvalEpoch = store.issuanceEpoch()
                 requireOwner("approving a sign-in") {
-                    work({ vault.approveIntent(code.text.toString()) }) { refresh() }
+                    work({ vault.approveIntent(approvedCode, approvalEpoch) }) { refresh() }
                 }
             }
             enable.setOnClickListener {
@@ -318,19 +349,25 @@ class MainActivity : Activity() {
                     work({ vault.enable() }) { refresh() }
                 }
             }
-            lock.setOnClickListener { work({ vault.lockEverything() }) { refresh() } }
+            lock.setOnClickListener { lockEverything(::refresh) }
         }
 
         AlertDialog.Builder(this)
             .setTitle("Phone vault")
             .setView(ScrollView(this).apply { addView(box) })
             .setNegativeButton("Close") { dialog, _ -> dialog.dismiss() }
-            .show()
+            .create().apply {
+                window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                show()
+            }
     }
 
     private fun field(parent: LinearLayout, hint: String, value: String): EditText {
         val input = EditText(this)
         input.hint = hint
+        input.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        input.isSaveEnabled = false
+        input.imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         input.setText(value)
         input.layoutParams =
             LinearLayout.LayoutParams(

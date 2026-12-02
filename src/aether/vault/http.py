@@ -242,7 +242,13 @@ async def control(request: Request) -> Response:
     try:
         body = await _json(request)
         runtime = _runtime(request)
-        signed, target, (vault_id, epoch, generation), changed = await runtime.pairing.control(body)
+        origins = request.headers.getlist("origin")
+        if len(origins) > 1:
+            raise VaultProtocolError("unauthorized")
+        token = bearer_hash(request) if request.headers.getlist("authorization") else None
+        signed, target, (vault_id, epoch, generation), changed = await runtime.pairing.control(
+            body, token_hash=token, origin=origins[0] if origins else None
+        )
         outcome = await runtime.apply_control(
             vault_id=vault_id,
             epoch=epoch,

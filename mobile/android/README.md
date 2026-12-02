@@ -66,11 +66,12 @@ gradle :vectors:test              # cross-language wire vectors
    screen and press "Approve sign-in". Pressing "Approve on this phone" in the
    shell passes the code to the native dialog directly.
 
-Device custody is the platform keystore: a non-exportable P-256 signer, a
-non-exportable AES-256-GCM wrap key, and a non-exportable storage key that
-seals the device bearer, recovery entropy and any interrupted enrollment.
-Hardware isolation gating, the encrypted access log, the native pending
-verifier and background wake are separate vault work.
+The phone requires hardware-backed Android Keystore keys and a device
+credential. The independent P-256 signer and AES-256-GCM master are
+non-exportable. A separate hardware key encrypts the device bearer, manifest
+pin, pending enrollment and on-device access log. Local lock disables
+issuance before the app contacts the server. The owner confirms sensitive
+actions through Android's credential screen.
 
 The desktop sign-in screen encodes its displayed code as a local QR.
 The phone vault shows the paired origin during consent. The setup uses the
@@ -85,3 +86,16 @@ because its current adapter uses the provider's confidential-client flow.
 
 The fixtures live in `tests/vault/vectors`. `generateVectors` writes the
 Kotlin side under `tests/vault/vectors/kotlin`; the Python suite verifies it.
+
+Run the vault custody instrumentation on a disposable physical phone or
+Android profile with a device credential set.
+
+```bash
+gradle :app:connectedDebugAndroidTest
+```
+
+Reboot the phone to verify availability before and after the first unlock.
+After the first unlock, lock the screen and run the headless issuance test
+with the panel closed. Check the signed release build's logcat, backup and
+device-transfer artifacts, screenshots and task-switcher preview using
+synthetic enrollment and content only.

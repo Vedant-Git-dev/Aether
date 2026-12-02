@@ -1,6 +1,6 @@
 {
   "backup": {
-    "ct": "rrwQhbimKbYd-BngPw793P01lqtoJAqwd31KbehrulENe0L4o2BXW7hdhSozyfWT",
+    "ct": "4z6-exJs9Fo_x0V-ei9Vkv4gVjhqwAkPCCr_m_8u5OUQtoAmSplxbuuCdM58VX3b",
     "enc": "EUS5qKSCGGs7eCYeDLT05MKu_QxlVr3NtaqYRuY4olU"
   },
   "cat": "memory",
@@ -12,8 +12,8 @@
   "iv": "YGFiY2RlZmdoaWpr",
   "key": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8",
   "master": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
-  "recovery_private": "7W9nlXvr-4NYLdsOMk8zZcOWfuwMnLB8s3V_Z0azw5M",
-  "recovery_public": "hpBYSsjrZa-offMd9iqhDFKDg64-u8FiU7cS6Tt24RU",
+  "recovery_private": "yjGaps1kV_SCaHjb66xsrb02-EsEmZ4F8Z4mp3S7DnY",
+  "recovery_public": "7yl0DP-2IDD7f3_mUkl8m_wn0jNl1XomMFpUJyQy82M",
   "vault": "AAECAwQFBgcICQoLDA0ODw",
   "ver": 1
 }

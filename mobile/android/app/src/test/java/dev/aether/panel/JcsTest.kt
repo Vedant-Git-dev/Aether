@@ -2,7 +2,6 @@ package dev.aether.panel
 
 import java.nio.file.Files
 import java.nio.file.Path
-import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -18,7 +17,7 @@ class JcsTest {
         for (index in 0 until cases.length()) {
             val case = cases.getJSONObject(index)
             val canonical = case.getString("canonical")
-            val encoded = String(Jcs.encode(convert(case.get("value"))), Charsets.UTF_8)
+            val encoded = String(Jcs.encode(case.get("value")), Charsets.UTF_8)
             assertEquals("case $index", canonical, encoded)
         }
     }
@@ -38,16 +37,4 @@ class JcsTest {
             assertTrue(true)
         }
     }
-
-    private fun convert(value: Any?): Any? =
-        when {
-            value === JSONObject.NULL -> null
-            else -> when (value) {
-                is JSONObject ->
-                    value.keys().asSequence().associateWith { convert(value.get(it)) }
-                is JSONArray -> (0 until value.length()).map { convert(value.get(it)) }
-                is Int, is Long, is Boolean, is String -> value
-                else -> throw IllegalArgumentException("unexpected fixture value")
-            }
-        }
 }

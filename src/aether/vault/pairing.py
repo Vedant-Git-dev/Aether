@@ -260,12 +260,23 @@ class PairingService:
     # -- owner controls ----------------------------------------------------
 
     async def control(
-        self, envelope: Any
+        self, envelope: Any, *, token_hash: bytes | None, origin: str | None
     ) -> tuple[dict[str, Any], str, tuple[bytes, int, int], bool]:
         row = await self._installation()
         body = verify_es256(
             envelope, pinned_public=_phone_public(pins_of(row)), expected_type="control"
         )
+        if origin is not None and origin != pins_of(row).get("origin"):
+            raise VaultProtocolError("unauthorized")
+        if body["op"] != "lock":
+            session = (
+                await self._store.device_session(token_hash) if token_hash is not None else None
+            )
+            if session is None or any(
+                session[field] != row[field]
+                for field in ("vault_id", "device_id", "epoch", "generation")
+            ):
+                raise VaultProtocolError("unauthorized")
         target = _CONTROL_STATES[body["op"]]
         snapshot = (bytes(row["vault_id"]), row["epoch"], row["generation"])
         if body["vault"] != b64u_encode(row["vault_id"]) or body["device"] != b64u_encode(

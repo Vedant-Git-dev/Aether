@@ -38,7 +38,7 @@ def test_no_test_double_or_fixtures_are_packaged() -> None:
     assert not list(SRC.rglob("reference_wire.py"))
     assert not list(SRC.rglob("vectors"))
     assert not list(SRC.rglob("*.json")) or all(
-        path.name == "policy.v1.json" for path in SRC.rglob("*.json")
+        path.name in {"policy.v1.json", "use_cases.v1.json"} for path in SRC.rglob("*.json")
     )
 
 
@@ -72,6 +72,8 @@ def test_release_apk_carries_the_panel_and_no_test_code() -> None:
         assert "assets/index.html" in names
         assert "assets/origin.js" in names
         assert "assets/theme.js" in names
+        for name in ("policy.v1.json", "use_cases.v1.json"):
+            assert bundle.read(f"assets/{name}") == (SRC / "vault" / name).read_bytes()
         panel = [
             name for name in names if name.startswith("assets/index-") and name.endswith(".js")
         ]

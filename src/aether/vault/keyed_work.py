@@ -664,6 +664,13 @@ class PrivateRoutes:
         *,
         write: bool,
     ) -> None:
+        path = request.url.path.rstrip("/").split("/")
+        if (
+            len(path) == 5
+            and path[1:3] == ["api", "providers"]
+            and (request.method, path[4]) in {("PUT", "client"), ("POST", "token")}
+        ):
+            raise VaultProtocolError("category_unavailable")
         refs = active_refs(service, ("credentials", "operations"))
         use_case = "provider.panel_write" if write else "provider.panel_read"
         may_update_credentials = write or request.url.path == "/api/providers/drive/files"

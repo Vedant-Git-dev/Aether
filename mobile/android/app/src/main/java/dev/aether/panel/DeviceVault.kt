@@ -1,19 +1,98 @@
 package dev.aether.panel
 
+import android.os.SystemClock
 import java.io.IOException
+import java.security.GeneralSecurityException
+import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONObject
 
-/**
- * The phone's side of enrollment, owner consent and controls.
- *
- * Keystore custody: a non-exportable P-256 signer, a non-exportable wrap key
- * and a non-exportable storage key. The device bearer, recovery entropy and
- * any interrupted enrollment are sealed under the storage key. The protected
- * hardware master, the encrypted access log and the native pending verifier
- * belong to the later vault work.
- */
-class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto = VaultCrypto()) {
-    private val api = VaultApi(store) { store.token }
+/** The phone's native enrollment, controls and local key issuance boundary. */
+class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto = store.crypto) {
+    private val api = VaultApi({ store.origin }, { store.token })
+    private val exchange by lazy {
+        val ledger = store.leaseLedger()
+        LeaseExchange(
+            policy = store.policy,
+            consume = { marker, stamp -> store.whileIssuing(marker.epoch) { ledger.consume(marker, stamp) } },
+            clock = ::leaseTime,
+            active = ::issuing,
+            fetch = ::fetchPending,
+            verify = ::verifyPending,
+            record = { request, decision ->
+                store.record(request.refs.map(VaultKeyRef::category).distinct(), decision, request.ttl)
+            },
+            prepare = ::prepareGrant,
+            deny = { request, reason, at -> crypto.signedBytes(request.denial(at, reason)) },
+            post = { epoch, path, bytes, live ->
+                val call = issuanceCall.get()
+                call != null && api.callback(path, bytes, call) { issuing(epoch) && live() }.code == 204
+            },
+        )
+    }
+
+    /** One native fetch. Wake delivery and scheduling are independent of the request contents. */
+    internal fun processPending() {
+        val call = VaultApi.Call()
+        if (!issuanceCall.compareAndSet(null, call)) return
+        try {
+            val epoch = store.issuanceEpoch()
+            if (issuing(epoch) && renew()) exchange.poll(epoch)
+        } finally {
+            issuanceCall.compareAndSet(call, null)
+        }
+    }
+
+    private fun issuing(epoch: Long): Boolean = store.whileIssuing(epoch) { true } == true
+
+    private fun leaseTime(): LeaseExchange.Time {
+        val millis = System.currentTimeMillis()
+        return LeaseExchange.Time(
+            millis / 1000, LeaseLedger.Stamp(store.bootCount(), SystemClock.elapsedRealtime()),
+            SystemClock.uptimeMillis(), millis,
+        )
+    }
+
+    private fun fetchPending(epoch: Long): JSONObject? {
+        val call = issuanceCall.get() ?: return null
+        val reply = api.pending(call) { issuing(epoch) }
+        return when (reply.code) {
+            204 -> null
+            200 -> checkNotNull(reply.body)
+            else -> throw trouble(reply)
+        }
+    }
+
+    private fun verifyPending(envelope: JSONObject): LeaseRequest {
+        val kid = checkNotNull(store.serverKid())
+        val public = VaultWire.bytes(checkNotNull(store.serverPublic()), 65)
+        val request = VaultWire.request(VaultWire.verify(envelope, public, kid))
+        require(request.matches(store.vaultId, store.deviceId, store.epoch))
+        return request
+    }
+
+    private fun prepareGrant(request: LeaseRequest, at: Long): ByteArray? {
+        if (!store.useCases.permits(request.operation, request.useCase, request.refs)) {
+            throw LeaseExchange.Denied("bad_scope")
+        }
+        val pin = store.whileIssuing(request.epoch, store::manifestPin) ?: return null
+        if (pin.digest != request.manifest) throw LeaseExchange.Denied("manifest")
+        val header = request.grantHeader(b64u(crypto.randomBytes(VaultCrypto.ID_BYTES)), at)
+        return try {
+            val context = VaultCrypto.grantContext(request.recipient)
+            val grant = prepareIssuance(request.epoch, request.manifest, request.refs, request.ttl, request.operation) { keys ->
+                val box = VaultCrypto.grantBox(context, header, request.refs, keys)
+                crypto.signedBytes(header + ("box" to box))
+            }
+            if (grant == null && issuing(request.epoch)) throw LeaseExchange.Denied("unavailable")
+            grant
+        } catch (error: GeneralSecurityException) {
+            throw LeaseExchange.Denied("unavailable")
+        } catch (error: IllegalArgumentException) {
+            throw LeaseExchange.Denied("unavailable")
+        } catch (error: IllegalStateException) {
+            throw LeaseExchange.Denied("unavailable")
+        }
+    }
 
     data class Enrollment(
         val origin: String,
@@ -43,7 +122,7 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
             }
         return JSONObject()
             .put("paired", store.paired)
-            .put("state", state)
+            .put("state", if (store.paired && store.locked) "locked" else state)
             .put("origin", store.origin ?: "")
             .put("epoch", store.epoch)
             .put("locked", store.locked)
@@ -73,8 +152,9 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
             }
             if (reconcile()) return "Paired. The earlier reply was recovered."
         }
-        verifySigner(origin, expectedSigner)
-        val pending = existing ?: build(origin, vault, input).also(store::setPending)
+        val serverPublic = verifySigner(origin, expectedSigner)
+        val pending = (existing ?: buildGenesis(origin, vault, input.ticket.trim(), expectedSigner))
+            .put("server_public", b64u(serverPublic)).also(store::setPending)
 
         val request = pending.getJSONObject("request")
         val reply = api.postAt(origin, "/api/v1/vault/pair", request)
@@ -94,7 +174,7 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
      */
     fun reconcile(): Boolean {
         val pending = store.pending() ?: return false
-        if (store.paired && store.token != null) return true
+        if (store.paired) return true
         val epoch = pending.optLong("epoch", 1)
         return try {
             val challenge = api.postAt(
@@ -105,8 +185,7 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
                     .put("device", pending.getString("device"))
                     .put("purpose", "device_session"),
             )
-            val raw = challenge.body?.optString("challenge").orEmpty()
-            if (challenge.code != 200 || raw.isBlank()) return false
+            val raw = readChallenge(challenge)
             val body =
                 mapOf(
                     "v" to 1,
@@ -133,59 +212,64 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
     /** A fresh device bearer from the pinned signer once the old one lapsed. */
     fun renew(): Boolean {
         if (!store.paired || store.locked) return false
-        if (store.tokenExpires > now() + 30 && store.token != null) return true
+        val epoch = store.epoch
         return try {
-            val challenge = api.post(
-                "/api/v1/vault/challenge",
-                JSONObject()
-                    .put("vault", store.vaultId)
-                    .put("device", store.deviceId)
-                    .put("purpose", "device_session"),
-            )
-            val raw = challenge.body?.optString("challenge").orEmpty()
-            if (challenge.code != 200 || raw.isBlank()) return false
-            val body =
-                mapOf(
-                    "v" to 1,
-                    "type" to "device_session",
-                    "vault" to store.vaultId,
-                    "device" to store.deviceId,
-                    "epoch" to store.epoch,
-                    "challenge" to raw,
-                    "iat" to now(),
-                )
-            val reply = api.post("/api/v1/vault/device-session", crypto.envelopeJson(body))
+            if (store.tokenExpires > now() + 30 && store.token != null) return true
+            val reply = deviceSession(epoch)
             if (reply.code != 200 || reply.body == null) return false
-            store.setSession(reply.body.getString("token"), reply.body.getLong("expires"))
-            true
+            val (token, expires) = readSession(reply.body)
+            store.setSession(epoch, token, expires)
         } catch (_: Exception) {
             false
         }
     }
 
-    private fun build(origin: String, vault: String, input: Enrollment): JSONObject {
-        if (!crypto.hasSigner()) crypto.createSigner()
-        if (!crypto.hasMaster()) crypto.createMaster()
+    private fun deviceSession(epoch: Long): VaultApi.Reply {
+        val vault = checkNotNull(store.vaultId)
+        val device = checkNotNull(store.deviceId)
+        val challenge = api.post(
+            "/api/v1/vault/challenge",
+            JSONObject().put("vault", vault).put("device", device).put("purpose", "device_session"),
+        )
+        val body = mapOf(
+            "v" to 1, "type" to "device_session", "vault" to vault, "device" to device,
+            "epoch" to epoch, "challenge" to readChallenge(challenge), "iat" to now(),
+        )
+        return api.post("/api/v1/vault/device-session", crypto.envelopeJson(body))
+    }
+
+    private fun controlSession(base: Long): String {
+        var reply = deviceSession(base)
+        if (stale(reply) && store.possibleEnable() && !store.remoteLockPending) {
+            reply = deviceSession(base + 1)
+        }
+        if (reply.code != 200 || reply.body == null) throw trouble(reply)
+        return readSession(checkNotNull(reply.body)).first
+    }
+
+    private fun stale(reply: VaultApi.Reply): Boolean =
+        reply.code == 409 && reply.body?.optString("code") == "stale_generation"
+
+    internal fun buildGenesis(origin: String, vault: String, ticket: String, serverKid: String): JSONObject {
+        crypto.ensureCustody()
         val deviceId = crypto.randomBytes(VaultCrypto.ID_BYTES)
         val public = crypto.signerPublic()
         val device = b64u(deviceId)
         val recoveryEntropy = crypto.randomBytes(32)
-        val recovery = crypto.recovery(decodeField(vault, VaultCrypto.ID_BYTES, "vault"), recoveryEntropy)
         val keys = VaultCrypto.CATEGORIES.associateWith { crypto.randomBytes(VaultCrypto.KEY_BYTES) }
-        val entries =
-            VaultCrypto.CATEGORIES.map { category ->
-                val header = mapOf("v" to 1, "vault" to vault, "cat" to category, "ver" to 1)
+        try {
+            val recovery = VaultCrypto.recovery(decodeField(vault, VaultCrypto.ID_BYTES, "vault"), recoveryEntropy)
+            val entries = keys.map { (category, key) ->
+                val header = wrapHeader(vault, VaultKeyRef(category, 1))
                 mapOf(
                     "cat" to category,
                     "ver" to 1,
                     "status" to "active",
-                    "wrap" to crypto.wrap(header, keys.getValue(category)),
-                    "backup" to
-                        crypto.backupWrap(recovery.hpkePublic, header, keys.getValue(category)),
+                    "wrap" to crypto.wrap(header, key),
+                    "backup" to crypto.backupWrap(recovery.hpkePublic, header, key),
                 )
             }
-        val manifest =
-            mapOf(
+            val manifest = mapOf(
                 "v" to 1,
                 "type" to "manifest",
                 "vault" to vault,
@@ -193,52 +277,107 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
                 "epoch" to 1,
                 "revision" to 1,
                 "previous_digest" to null,
-                "ingress_public" to
-                    listOf(
-                        mapOf(
-                            "ver" to 1,
-                            "public" to b64u(crypto.x25519Public(keys.getValue("ingress"))),
-                        )
-                    ),
+                "ingress_public" to listOf(
+                    mapOf("ver" to 1, "public" to b64u(crypto.x25519Public(keys.getValue("ingress")))),
+                ),
                 "recovery_public" to b64u(recovery.hpkePublic),
                 "recovery_verify" to b64u(recovery.signPublic),
                 "entries" to entries,
             )
-        val pairBody =
-            mapOf(
-                "v" to 1,
-                "type" to "pair",
-                "vault" to vault,
-                "device" to device,
-                "epoch" to 1,
-                "origin" to origin,
-                "server_kid" to input.serverKid.trim(),
-                "phone_pub" to b64u(public),
-                "manifest_digest" to crypto.bodyDigest(manifest),
-                "nonce" to b64u(crypto.randomBytes(VaultCrypto.NONCE_BYTES)),
-                "iat" to now(),
-            )
-        val request =
-            JSONObject()
-                .put("ticket", input.ticket.trim())
-                .put("signed", crypto.envelopeJson(pairBody))
-                .put("manifest", crypto.envelopeJson(manifest))
-        return JSONObject()
-            .put("origin", origin)
-            .put("vault", vault)
-            .put("device", device)
-            .put("server_kid", input.serverKid.trim())
-            .put("epoch", 1)
-            .put("request", request)
-            .put("recovery", b64u(recoveryEntropy))
+            val pairBody =
+                mapOf(
+                    "v" to 1,
+                    "type" to "pair",
+                    "vault" to vault,
+                    "device" to device,
+                    "epoch" to 1,
+                    "origin" to origin,
+                    "server_kid" to serverKid,
+                    "phone_pub" to b64u(public),
+                    "manifest_digest" to crypto.bodyDigest(manifest),
+                    "nonce" to b64u(crypto.randomBytes(VaultCrypto.NONCE_BYTES)),
+                    "iat" to now(),
+                )
+            val request =
+                JSONObject()
+                    .put("ticket", ticket)
+                    .put("signed", crypto.envelopeJson(pairBody))
+                    .put("manifest", crypto.envelopeJson(manifest))
+            return JSONObject()
+                .put("origin", origin)
+                .put("vault", vault)
+                .put("device", device)
+                .put("server_kid", serverKid)
+                .put("epoch", 1)
+                .put("request", request)
+                .put("recovery", b64u(recoveryEntropy))
+        } finally {
+            keys.values.forEach { it.fill(0) }
+            recoveryEntropy.fill(0)
+        }
+    }
+
+    private fun wrapHeader(vault: String, ref: VaultKeyRef): Map<String, Any> =
+        mapOf("v" to 1, "vault" to vault, "cat" to ref.category, "ver" to ref.version)
+
+    /**
+     * For an already admitted request, use only local pinned wraps. The encoder runs off the
+     * state lock and returns an encrypted result. A concurrent local lock discards that result.
+     */
+    internal fun prepareIssuance(
+        epoch: Long,
+        manifestDigest: String,
+        refs: List<VaultKeyRef>,
+        ttl: Int,
+        operation: String = "panel_read",
+        encrypt: (List<ByteArray>) -> ByteArray,
+    ): ByteArray? {
+        val pin = store.whileIssuing(epoch, store::manifestPin) ?: return null
+        if (pin.digest != manifestDigest) return null
+        store.policy.checkTtl(ttl)
+        require(refs.isNotEmpty() && refs == refs.distinct().sortedWith(
+            compareBy(VaultKeyRef::category, VaultKeyRef::version),
+        )) { "The requested vault keys must be in canonical order." }
+
+        val deviceSigner = crypto.signerPublic()
+        val body = VaultWire.verify(pin.signed, deviceSigner, crypto.signerId(deviceSigner))
+        val vaultId = store.vaultId ?: return null
+        if (crypto.bodyDigest(body) != pin.digest || body.getString("vault") != vaultId ||
+            body.getString("device") != store.deviceId ||
+            body.getLong("revision") != 1L || !body.has("previous_digest") || !body.isNull("previous_digest")
+        ) return null
+        val entries = body.getJSONArray("entries")
+        val wraps = (0 until entries.length()).map(entries::getJSONObject).filter { entry ->
+            val status = entry.getString("status")
+            status == "active" || status == "read_only" && operation in setOf("drain", "panel_read")
+        }.associate { entry ->
+            VaultKeyRef(entry.getString("cat"), entry.getLong("ver")) to entry.getJSONObject("wrap")
+        }
+        if (!wraps.keys.containsAll(refs) || body.has("historical_lookups")) return null
+
+        val keys = mutableListOf<ByteArray>()
+        try {
+            crypto.requireCustody()
+            for (ref in refs) {
+                val key = store.whileIssuing(epoch) {
+                    crypto.openWrap(wrapHeader(vaultId, ref), wraps.getValue(ref))
+                } ?: return null
+                keys.add(key)
+            }
+            val result = encrypt(keys)
+            return store.whileIssuing(epoch) { result }
+        } finally {
+            keys.forEach { it.fill(0) }
+        }
     }
 
     private fun finalize(pending: JSONObject, reply: JSONObject) {
-        store.finishEnrollment(pending, reply.getString("token"), reply.getLong("expires"))
-        store.record("paired", "accepted")
+        val (token, expires) = readSession(reply)
+        store.finishEnrollment(pending, token, expires)
+        audit("pairing", "accepted")
     }
 
-    private fun verifySigner(origin: String, expected: String) {
+    private fun verifySigner(origin: String, expected: String): ByteArray {
         val reply =
             try {
                 api.getAt(origin, "/api/v1/vault/status")
@@ -247,45 +386,48 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
             }
         if (reply.code != 200) throw IllegalStateException("the server did not answer the setup check")
         val public = decodeField(reply.body?.optString("server_public").orEmpty(), 65, "server key")
-        if (public[0] != 4.toByte() || crypto.signerId(public) != expected.trim()) {
+        if (crypto.signerId(public) != expected.trim()) {
             throw IllegalStateException("the server key does not match the enrollment code")
         }
+        VaultWire.publicKey(public)
+        return public
     }
 
     // -- owner actions -----------------------------------------------------
 
-    fun approveIntent(code: String): String {
+    internal fun approveIntent(code: String, epoch: Long): String {
         require(store.paired) { "pair this phone first" }
-        require(!store.locked) { "the vault is locked on this phone" }
+        check(issuing(epoch)) { "The vault is locked on this phone." }
         val trimmed = code.trim()
         require(ShellPolicy.validIntentCode(trimmed)) { "that is not a sign-in code" }
-        val body =
-            mapOf(
-                "v" to 1,
-                "type" to "panel_consent",
-                "vault" to store.vaultId,
-                "device" to store.deviceId,
-                "epoch" to store.epoch,
-                "intent" to ShellPolicy.intentFromCode(trimmed),
-                "challenge_hash" to trimmed,
-                "iat" to now(),
+        val call = VaultApi.Call()
+        check(consentCall.compareAndSet(null, call)) { "A sign-in approval is already in progress." }
+        try {
+            check(issuing(epoch)) { "The vault is locked on this phone." }
+            val body = mapOf(
+                "v" to 1, "type" to "panel_consent", "vault" to store.vaultId, "device" to store.deviceId,
+                "epoch" to epoch, "intent" to ShellPolicy.intentFromCode(trimmed),
+                "challenge_hash" to trimmed, "iat" to now(),
             )
-        val reply = api.post("/api/v1/vault/panel-consent", crypto.envelopeJson(body))
-        if (reply.code != 204) throw trouble(reply)
-        store.record("panel sign-in", "approved")
-        return "Approved. The panel can open now."
+            val reply = api.consent(crypto.signedBytes(body), call) { issuing(epoch) }
+            if (reply.code != 204) throw trouble(reply)
+            audit("panel sign-in", "approved")
+            return "Approved. The panel can open now."
+        } finally {
+            consentCall.compareAndSet(call, null)
+        }
     }
 
     fun enable(): String {
         require(store.paired) { "pair this phone first" }
-        require(!store.remoteLockPending) { "Wait for the server to confirm the lock before enabling." }
+        crypto.requireCustody()
         controlReply("enable")
         if (store.remoteLockPending) {
             retryPendingLock()
             return "Locked on this phone."
         }
         renew()
-        store.record("enabled", "available")
+        audit("vault control", "enabled")
         return "The vault is open."
     }
 
@@ -294,19 +436,23 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
      * then the signed transition is attempted, and an unconfirmed remote
      * side is retried rather than reported as done.
      */
-    fun lockLocal() {
-        store.beginLock()
-        store.record("lock", "local")
+    fun lockLocal(): Boolean {
+        return try {
+            store.beginLock()
+        } finally {
+            if (store.locked) {
+                runCatching { issuanceCall.get()?.cancel() }
+                runCatching { enableCall.get()?.cancel() }
+                runCatching { consentCall.get()?.cancel() }
+                exchange.cancel()
+            }
+        }
     }
 
-    fun lockEverything(): String {
-        lockLocal()
-        return try {
-            controlReply("lock")
-            "The vault is locked here and on the server."
-        } catch (_: Exception) {
-            "Locked on this phone. The server has not confirmed yet; it retries automatically."
-        }
+    internal fun recordLocalLock() = audit("vault control", "locked")
+
+    private fun audit(category: String, decision: String) {
+        runCatching { store.record(category, decision) }
     }
 
     fun retryPendingLock(): String? {
@@ -319,38 +465,69 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
         }
     }
 
-    fun accessLog(cursor: Int): String = store.accessLog(cursor)
+    fun accessLog(cursor: Long): String = store.accessLog(cursor)
 
-    private fun controlReply(op: String): JSONObject {
-        val request =
-            JSONObject()
-                .put("vault", store.vaultId)
-                .put("device", store.deviceId)
-                .put("purpose", "control")
-        val challenge = api.post("/api/v1/vault/challenge", request)
-        val raw = challenge.body?.optString("challenge").orEmpty()
-        if (challenge.code != 200 || raw.isBlank()) throw trouble(challenge)
-        val body =
-            mapOf(
-                "v" to 1,
-                "type" to "control",
-                "vault" to store.vaultId,
-                "device" to store.deviceId,
-                "epoch" to store.epoch,
-                "op" to op,
-                "next_epoch" to store.epoch + 1,
-                "challenge" to raw,
-                "iat" to now(),
-            )
-        val reply = api.post("/api/v1/vault/control", crypto.envelopeJson(body))
-        if (reply.code != 200 || reply.body == null) throw trouble(reply)
-        val expectedState = if (op == "lock") "locked" else "available"
-        val epoch = reply.body.getLong("epoch")
-        require(reply.body.getString("state") == expectedState && epoch == store.epoch + 1) {
+    private fun controlReply(op: String) = synchronized(controls) {
+        if (op == "lock") {
+            if (store.remoteLockPending) {
+                check(transitionLock(store.epoch, store.possibleEnable()) { sendControl(op, it) }) {
+                    "The server did not confirm the lock."
+                }
+            }
+        } else {
+            check(!store.remoteLockPending && sendControl(op, store.epoch)) {
+                "The server did not confirm the enable request."
+            }
+        }
+    }
+
+    private fun sendControl(op: String, baseEpoch: Long): Boolean {
+        val vault = checkNotNull(store.vaultId)
+        val device = checkNotNull(store.deviceId)
+        val enabling = op == "enable"
+        val session = if (enabling) controlSession(baseEpoch) else null
+        val request = JSONObject().put("vault", vault).put("device", device).put("purpose", "control")
+        val raw = readChallenge(api.post("/api/v1/vault/challenge", request))
+        val body = VaultWire.control(vault, device, baseEpoch, op, raw, now())
+        val signed = crypto.signedBytes(body)
+        if (!store.recordControl(VaultWire.parse(signed.toString(Charsets.UTF_8)), enabling, baseEpoch)) return false
+        val call = if (enabling) VaultApi.Call() else null
+        if (call != null) check(enableCall.compareAndSet(null, call))
+        val reply = try {
+            api.control(signed, session, call) { !enabling || !store.remoteLockPending && store.epoch == baseEpoch }
+        } finally {
+            if (call != null) enableCall.compareAndSet(call, null)
+        }
+        val receipt = reply.body
+        if (stale(reply)) return false
+        if (reply.code != 200 || receipt == null) throw trouble(reply)
+        VaultWire.exact(receipt, setOf("state", "epoch"))
+        val expectedState = if (enabling) "available" else "locked"
+        val epoch = VaultWire.number(receipt, "epoch", 1)
+        require(receipt.getString("state") == expectedState && epoch == baseEpoch + 1) {
             "The server did not confirm the requested transition."
         }
-        store.confirmControl(epoch, op == "lock")
-        return reply.body
+        store.confirmControl(epoch, !enabling, receipt)
+        return true
+    }
+
+    private fun readChallenge(reply: VaultApi.Reply): String {
+        val body = reply.body
+        if (reply.code != 200 || body == null) throw trouble(reply)
+        VaultWire.exact(body, setOf("challenge", "expires"))
+        val now = now()
+        require(VaultWire.number(body, "expires") in (now + 1)..(now + store.policy.challengeSeconds + store.policy.clockSkew))
+        return body.getString("challenge").also { VaultWire.bytes(it, 32) }
+    }
+
+    private fun readSession(body: JSONObject): Pair<String, Long> {
+        VaultWire.exact(body, setOf("token", "expires"))
+        val token = body.getString("token")
+        VaultWire.bytes(token, 32)
+        val expires = VaultWire.number(body, "expires")
+        val now = now()
+        require(expires in (now + 1)..(now + store.policy.deviceSessionSeconds + store.policy.clockSkew))
+        return token to expires
     }
 
     private fun trouble(reply: VaultApi.Reply): Exception {
@@ -381,4 +558,14 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
     private fun b64u(raw: ByteArray): String = VaultCrypto.b64u(raw)
 
     private fun now(): Long = System.currentTimeMillis() / 1000
+
+    internal companion object {
+        private val controls = Any()
+        private val issuanceCall = AtomicReference<VaultApi.Call?>()
+        private val enableCall = AtomicReference<VaultApi.Call?>()
+        private val consentCall = AtomicReference<VaultApi.Call?>()
+
+        fun transitionLock(base: Long, possibleEnable: Boolean, transition: (Long) -> Boolean): Boolean =
+            transition(base) || possibleEnable && transition(base + 1)
+    }
 }
