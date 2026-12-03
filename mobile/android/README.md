@@ -62,8 +62,9 @@ gradle :vectors:test              # cross-language wire vectors
 3. Press "Enable the vault" in the same screen (it asks the server for a
    challenge and posts a signed control).
 4. To sign the panel in, press "Sign in with your phone" in Settings. The
-   panel shows a 43-character code; type or paste it into the phone's vault
-   screen and press "Approve sign-in". Pressing "Approve on this phone" in the
+   panel shows a 43-character code. Enter it under "Approve a sign-in" in Phone
+   Vault and press "Approve sign-in". After approval, the field clears and is
+   ready for the next browser's code. Pressing "Approve on this phone" in the
    shell passes the code to the native dialog directly.
 
 The phone requires hardware-backed Android Keystore keys and a device
@@ -77,6 +78,12 @@ The desktop sign-in screen encodes its displayed code as a local QR.
 The phone vault shows the paired origin during consent. The setup uses the
 operator-supplied enrollment values, and production use requires the separate
 recovery confirmation gate.
+
+Use the Android keyboard to confirm or restore the recovery phrase. You can
+take a screenshot on the first words screen. A screenshot contains all 24
+words and may sync with your photos. Store the phrase separately from the
+encrypted kit. During confirmation, "Review recovery words" lets you check the
+words in the app with capture blocked.
 
 Provider sign-in opens the system browser. The result page offers a return to
 the already open app. The link conveys no result or credentials. The panel

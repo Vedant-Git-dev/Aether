@@ -3,53 +3,95 @@ package dev.aether.panel
 import android.app.Activity
 import android.app.AlertDialog
 import android.os.Build
+import android.text.InputType
+import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
-import android.widget.Button
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.TextView
+import android.widget.Toast
+import java.util.Locale
 
-/** Keeps phrase display and confirmation in native views with no system text input. */
 internal class RecoveryDialog(
     private val activity: Activity,
     private val origin: String,
     private val restore: Boolean = false,
     private val verified: (ByteArray) -> Unit,
 ) {
+    private val style = VaultDialogStyle(activity)
     private val ceremony = if (restore) null else VaultRecovery.Confirmation()
-    private val entered = mutableListOf<String>()
-    private val phrase = TextView(activity).apply {
-        text = ceremony?.reveal()?.mapIndexed { index, word -> "${index + 1}. $word" }?.joinToString("\n").orEmpty()
-        textSize = 18f
-        setTextIsSelectable(false)
+    private var words = ceremony?.reveal().orEmpty()
+    private var capture: RecoveryCaptureActivity.Request? = null
+    private val input = object : EditText(activity) {
+        override fun onTextContextMenuItem(id: Int): Boolean = false
+    }.apply {
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
+            InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_FLAG_NO_EXTRACT_UI
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        isSaveEnabled = false
+        isLongClickable = false
+        filterTouchesWhenObscured = true
+        setHint(R.string.recovery_input_hint)
+        textSize = 16f
+        gravity = Gravity.TOP or Gravity.START
+        minLines = 4
+        style.field(this)
+    }
+    private val error = style.label("", 14f).apply {
+        setTextColor(0xFFB3261E.toInt())
+        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
     private val content = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(40, 16, 40, 16)
+        setPadding(style.dp(24), style.dp(8), style.dp(24), style.dp(16))
+        isFocusableInTouchMode = true
         isSaveFromParentEnabled = false
         importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         if (Build.VERSION.SDK_INT >= 29) {
             importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
         }
-        addView(TextView(activity).apply { text = activity.getString(R.string.recovery_write_words, origin) })
-        addView(phrase)
-        addView(button(activity.getString(R.string.recovery_confirm_words)) { confirmWords() })
     }
+    private val scroll = ScrollView(activity).apply { addView(content) }
     private val dialog = AlertDialog.Builder(activity)
         .setTitle(R.string.recovery_title)
-        .setView(ScrollView(activity).apply { addView(content) })
+        .setView(scroll)
         .setNegativeButton(android.R.string.cancel, null)
         .create().apply {
             setOnDismissListener { clear() }
             window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
             if (Build.VERSION.SDK_INT >= 31) window?.setHideOverlayWindows(true)
         }
 
-    fun show() {
-        if (restore) confirmWords()
+    fun show(): AlertDialog {
+        if (restore) {
+            showConfirmation()
+        } else {
+            val request = RecoveryCaptureActivity.Request(origin, words)
+            capture = request
+            if (runCatching { RecoveryCaptureActivity.launch(activity, request) }.isFailure) {
+                cancel()
+                Toast.makeText(activity, R.string.recovery_prepare_failed, Toast.LENGTH_LONG).show()
+            }
+        }
+        return dialog
+    }
+
+    fun captureFinished() {
+        val request = capture ?: return
+        capture = null
+        request.cancel()
+        showConfirmation()
+    }
+
+    private fun showConfirmation() {
+        confirmWords()
         dialog.show()
+        dialog.window?.clearFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
     }
 
     fun cancel() {
@@ -57,74 +99,68 @@ internal class RecoveryDialog(
         dialog.dismiss()
     }
 
+    private fun secure() {
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
+
     private fun clear() {
+        secure()
+        capture?.cancel()
+        capture = null
         ceremony?.close()
-        entered.clear()
-        phrase.text = ""
+        words = emptyList()
+        input.text.clear()
         content.removeAllViews()
+    }
+
+    private fun add(view: View, gap: Int = 8) {
+        content.addView(view, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = style.dp(gap) })
+    }
+
+    private fun reviewWords() {
+        secure()
+        activity.getSystemService(InputMethodManager::class.java)
+            ?.hideSoftInputFromWindow(input.windowToken, 0)
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
+        content.removeAllViews()
+        add(style.label(activity.getString(R.string.recovery_write_words, origin)), gap = 0)
+        add(style.recoveryWords(words), gap = 12)
+        add(style.action(R.string.recovery_confirm_words, primary = true) { confirmWords() })
+        resetScroll()
     }
 
     private fun confirmWords() {
-        phrase.text = ""
+        secure()
+        dialog.window?.clearFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
         content.removeAllViews()
-        val prompt = TextView(activity)
-        val choices = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        var prefix = ""
-        var retry = false
-
-        fun refresh() {
-            prompt.text = if (retry) activity.getString(R.string.recovery_words_mismatch) else
-                activity.getString(R.string.recovery_enter_word, entered.size + 1, prefix)
-            choices.removeAllViews()
-            for (word in VaultRecovery.suggestions(prefix)) {
-                choices.addView(button(word) {
-                    entered.add(word)
-                    prefix = ""
-                    if (entered.size == VaultRecovery.WORD_COUNT) {
-                        val entropy = if (restore) runCatching { VaultRecovery.entropy(entered) }.getOrNull()
-                            else ceremony?.confirm(entered)
-                        entered.clear()
-                        if (entropy != null) {
-                            cancel()
-                            verified(entropy)
-                            return@button
-                        }
-                        retry = true
-                    }
-                    refresh()
-                }.apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO })
-            }
-        }
-
-        if (restore) content.addView(TextView(activity).apply {
-            text = activity.getString(R.string.recovery_restore_words, origin)
-        })
-        content.addView(prompt)
-        for (letters in ('a'..'z').chunked(6)) {
-            val row = LinearLayout(activity)
-            for (letter in letters) {
-                row.addView(button(letter.toString()) {
-                    retry = false
-                    if (prefix.length < 8) prefix += letter
-                    refresh()
-                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            }
-            content.addView(row)
-        }
-        content.addView(button(activity.getString(R.string.recovery_erase_letter)) {
-            retry = false
-            prefix = prefix.dropLast(1)
-            refresh()
-        })
-        content.addView(choices)
-        prompt.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        refresh()
-        (content.parent as? ScrollView)?.scrollTo(0, 0)
+        add(style.label(activity.getString(
+            if (restore) R.string.recovery_restore_words else R.string.recovery_enter_words,
+            origin,
+        )), gap = 0)
+        add(input, gap = 12)
+        add(error)
+        add(style.action(R.string.recovery_verify_words, primary = true) { verify() })
+        if (!restore) add(style.action(R.string.recovery_review_words) { reviewWords() })
+        resetScroll()
     }
 
-    private fun button(label: String, action: () -> Unit) = Button(activity).apply {
-        text = label
-        filterTouchesWhenObscured = true
-        setOnClickListener { action() }
+    private fun resetScroll() {
+        content.requestFocus()
+        scroll.scrollTo(0, 0)
+    }
+
+    private fun verify() {
+        val entered = input.text.toString().trim().lowercase(Locale.ROOT).split(Regex("\\s+"))
+        val entropy = if (restore) runCatching { VaultRecovery.entropy(entered) }.getOrNull()
+            else ceremony?.confirm(entered)
+        if (entropy == null) {
+            error.setText(if (entered.size == VaultRecovery.WORD_COUNT) R.string.recovery_words_mismatch
+                else R.string.recovery_word_count)
+            return
+        }
+        cancel()
+        verified(entropy)
     }
 }

@@ -53,9 +53,6 @@ internal object VaultRecovery {
         }
     }
 
-    fun suggestions(prefix: String): List<String> = if (prefix.length < 2) emptyList() else
-        MnemonicCode.INSTANCE.wordList.asSequence().filter { it.startsWith(prefix) }.take(8).toList()
-
     fun exported(draft: JSONObject, digest: String): Boolean =
         draft.optString("kit_digest") == digest && draft.optString("receipt_digest") == digest
 

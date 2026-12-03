@@ -61,12 +61,16 @@ for a database that already contains Aether data.
    restart local setup or rerun hosted setup in a private terminal. Enter the
    new value in the phone's replacement ticket field and keep the existing
    recovery kit.
-2. Confirm your recovery phrase and save the encrypted recovery kit and receipt
-   as directed by the app. Store the phrase separately from the kit. Select
-   **Enable the vault**.
+2. Save the 24 recovery words in order. You can take a screenshot directly on
+   the first words screen. Store it separately from the encrypted kit and check
+   whether your photos sync to the cloud. Continue to verification and use your
+   phone's keyboard to enter the words. You can switch to Photos and return to
+   the entry screen while your phone stays awake. Save the encrypted recovery
+   kit and receipt, then select **Enable the vault**.
 3. Open the HTTPS address shown by setup in your browser. Choose **Sign in with
-   your phone**. Use the displayed code or QR to approve the matching request on
-   the phone.
+   your phone**. On the phone, enter the displayed code under **Approve a
+   sign-in** in Phone Vault. To connect another browser, start a fresh sign-in
+   there, then enter its code in the same field on your phone.
 
 The paired panel is the current setup milestone. In the sealed release, the
 panel cannot yet save a model credential, and captured chat messages do not

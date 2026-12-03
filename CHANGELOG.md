@@ -9,6 +9,10 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Changed
 
+- Android recovery uses the phone keyboard, allows screenshots on the first
+  recovery words screen, and keeps progress when switching apps. Phone Vault
+  keeps a dedicated field for approving the next browser sign-in.
+
 - Deploy with a bootstrap-only environment. Setup no longer creates storage keys, shared
   panel credentials, or build-time configuration. Existing Render services require a
   clean deployment configuration before automated updates.

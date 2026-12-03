@@ -20,6 +20,15 @@ function bridgeCall(method, intent) {
   nativeBridge()?.postMessage(JSON.stringify({ method, intent }));
 }
 
+export function OpenPhoneVaultButton() {
+  if (!nativeBridge()) return null;
+  return (
+    <Button onClick={() => bridgeCall("pair", "")}>
+      Open phone vault
+    </Button>
+  );
+}
+
 // Sign in to the panel by showing this browser's intent code and approving it
 // on the paired phone. The code is public; the secret it pairs with never
 // leaves this tab's memory. Each attempt has its own identity, so a response
@@ -117,28 +126,40 @@ export default function PanelSignIn({ onSignedIn }) {
   }
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className="min-w-0">
       {phase === "waiting" ? (
-        <div className="flex flex-col gap-2">
-          <p>Approve this code on your paired phone.</p>
-          {qr && <img src={qr} alt="QR for this phone sign-in" width={176} height={176} />}
-          <code
-            data-testid="panel-intent-code"
-            className="select-all break-all rounded border px-3 py-2 font-mono text-base"
-          >
-            {intent}
-          </code>
-          <p role="status" className="text-sm">
-            Waiting for the phone.
-          </p>
-          <div className="flex flex-wrap gap-2">
-            {nativeBridge() && (
-              <Button kind="primary" onClick={() => bridgeCall("pair", intent)}>
-                Approve on this phone
-              </Button>
+        <div className="flex flex-col items-start gap-4 rounded-xl border border-line bg-subtle p-4 sm:flex-row sm:items-center sm:p-5">
+          <div className="flex min-w-0 flex-1 flex-col gap-3">
+            <div>
+              <p role="status" className="text-xs font-medium text-accent">
+                {intent ? "Waiting for your phone" : "Preparing your sign-in code"}
+              </p>
+              <h3 className="mt-2 text-base font-medium text-ink">Approve this browser</h3>
+              <p className="mt-1 text-sm text-ink-2">
+                In Aether on your paired phone, open Phone Vault and enter this code.
+              </p>
+            </div>
+            {intent && (
+              <code
+                data-testid="panel-intent-code"
+                aria-label="Panel sign-in code"
+                className="select-all break-all rounded-lg border border-line bg-card px-3 py-2 font-mono text-sm leading-relaxed text-ink"
+              >
+                {intent}
+              </code>
             )}
-            <Button onClick={cancel}>Cancel sign-in</Button>
+            <div className="flex flex-wrap gap-2">
+              {nativeBridge() && intent && (
+                <Button kind="primary" onClick={() => bridgeCall("pair", intent)}>
+                  Approve on this phone
+                </Button>
+              )}
+              <Button onClick={cancel}>Cancel sign-in</Button>
+            </div>
           </div>
+          {qr && (
+            <img className="rounded-lg border border-line" src={qr} alt="QR for this phone sign-in" width={176} height={176} />
+          )}
         </div>
       ) : (
         <div className="flex flex-col gap-2">
@@ -146,11 +167,7 @@ export default function PanelSignIn({ onSignedIn }) {
             <Button onClick={begin} kind="primary">
               Sign in with your phone
             </Button>
-            {nativeBridge() && (
-              <Button kind="neutral" onClick={() => bridgeCall("pair", "")}>
-                Open phone vault
-              </Button>
-            )}
+            <OpenPhoneVaultButton />
           </div>
           {(phase === "expired" || phase === "error") && (
             <p role="status" className="text-sm">

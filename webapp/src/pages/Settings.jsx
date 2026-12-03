@@ -23,7 +23,7 @@ import {
   SettingsWorkspace,
 } from "../components/SettingsFrame.jsx";
 import { useToast } from "../components/Toasts.jsx";
-import PanelSignIn from "../components/PanelSignIn.jsx";
+import PanelSignIn, { OpenPhoneVaultButton } from "../components/PanelSignIn.jsx";
 import { VAULT_STATE_TEXT } from "../lib/describe.js";
 import { useData } from "../store.jsx";
 import { useTheme } from "../hooks/useTheme.js";
@@ -644,21 +644,27 @@ export default function SettingsPage() {
           key="access"
           id="access"
           title="Access"
-          note="Panel access requires a session approved on your paired phone. Signing in shows a code here; approving it on the phone opens private pages."
+          note="Use your paired phone to approve access to the panel."
         >
-          <SettingsRow label="Panel connection">
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              {vault.state !== "loading" && <Button onClick={retryVault}>Check again</Button>}
-              {authed && <Button onClick={signOut}>Sign out</Button>}
-            </div>
-          </SettingsRow>
-          {!authed && (
-            <SettingsRow label="Sign in">
-              <div className="flex w-full flex-col items-end gap-2 sm:max-w-md">
-                <PanelSignIn onSignedIn={retryVault} />
+          <div className="settings-row space-y-3 py-4">
+            {authed ? (
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <p className="text-sm font-medium text-ink">This browser is signed in.</p>
+                  <p className="text-sm text-ink-2">
+                    To sign in on another browser, open Aether there and approve its new code on your phone.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <OpenPhoneVaultButton />
+                  {vault.state !== "loading" && <Button onClick={retryVault}>Check again</Button>}
+                  <Button onClick={signOut}>Sign out</Button>
+                </div>
               </div>
-            </SettingsRow>
-          )}
+            ) : (
+              <PanelSignIn onSignedIn={retryVault} />
+            )}
+          </div>
         </SettingsSection>
       );
     }

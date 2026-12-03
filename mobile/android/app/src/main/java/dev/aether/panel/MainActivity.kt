@@ -3,7 +3,10 @@ package dev.aether.panel
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.KeyguardManager
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -28,6 +31,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 import androidx.webkit.WebViewAssetLoader
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -56,6 +60,11 @@ class MainActivity : Activity() {
     private var recoveryCall: VaultApi.Call? = null
     private var recoveryExport: RecoveryExport? = null
     private var restoreKit: VaultRecovery.Kit? = null
+    private val screenOff = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            endRecoveryInteraction()
+        }
+    }
 
     private data class RecoveryExport(
         val bytes: ByteArray, val pendingDigest: String?, val receiptOnly: Boolean, val rotation: Boolean, val restoration: Boolean,
@@ -77,6 +86,8 @@ class MainActivity : Activity() {
         setContentView(webView)
         configure()
         installBridge()
+        ContextCompat.registerReceiver(this, screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF),
+            ContextCompat.RECEIVER_NOT_EXPORTED)
         load()
         worker.execute {
             runCatching { store.migrateAccessLog() }
@@ -175,7 +186,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
-        endRecoveryInteraction()
+        cancelRecoveryWork()
         super.onPause()
     }
 
@@ -184,6 +195,8 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        unregisterReceiver(screenOff)
+        endRecoveryInteraction()
         vaultDialog?.dismiss()
         worker.shutdown()
         lockWorker.shutdown()
@@ -193,6 +206,11 @@ class MainActivity : Activity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == RecoveryCaptureActivity.REQUEST_CODE) {
+            if (resultCode == RESULT_OK) recoveryDialog?.captureFinished()
+            else endRecoveryInteraction()
+            return
+        }
         if (requestCode == RECOVERY_EXPORT_REQUEST) {
             val export = recoveryExport
             recoveryExport = null
@@ -272,8 +290,18 @@ class MainActivity : Activity() {
     private fun endRecoveryInteraction() {
         recoveryDialog?.cancel()
         recoveryDialog = null
+        cancelRecoveryWork()
+    }
+
+    private fun cancelRecoveryWork() {
         recoveryCall?.cancel()
         recoveryCall = null
+    }
+
+    internal fun showRecoveryDialog(dialog: RecoveryDialog): AlertDialog {
+        recoveryDialog?.cancel()
+        recoveryDialog = dialog
+        return dialog.show()
     }
 
     private fun <T> recoveryWork(
@@ -299,14 +327,13 @@ class MainActivity : Activity() {
     private fun beginRecovery(input: DeviceVault.Enrollment) {
         requireOwner(getString(R.string.recovery_title)) {
             recoveryWork(R.string.recovery_check_failed, block = { vault.verifyEnrollment(input, it) }) { verified ->
-                recoveryDialog?.cancel()
-                recoveryDialog = RecoveryDialog(this, verified.origin) { entropy ->
+                showRecoveryDialog(RecoveryDialog(this, verified.origin) { entropy ->
                     recoveryDialog = null
                     recoveryWork(R.string.recovery_prepare_failed, cleanup = { entropy.fill(0) },
                         block = { vault.prepareEnrollment(verified, entropy, it) }) {
                         showVaultDialog("")
                     }
-                }.also(RecoveryDialog::show)
+                })
             }
         }
     }
@@ -350,7 +377,7 @@ class MainActivity : Activity() {
             VaultRecovery.parseReceipt(read()).also { require(it == kit.receipt) }
         }) { receipt ->
             requireOwner(getString(R.string.recovery_restore)) {
-                recoveryDialog = RecoveryDialog(this, receipt.origin, restore = true) { entropy ->
+                showRecoveryDialog(RecoveryDialog(this, receipt.origin, restore = true) { entropy ->
                     recoveryDialog = null
                     recoveryWork(R.string.recovery_restore_failed, cleanup = { entropy.fill(0) },
                         block = { vault.restore(kit, receipt, entropy, it) }) { committed ->
@@ -359,7 +386,7 @@ class MainActivity : Activity() {
                         Toast.makeText(this, if (committed) R.string.recovery_restore_done else R.string.recovery_restore_save,
                             Toast.LENGTH_LONG).show()
                     }
-                }.also(RecoveryDialog::show)
+                })
             }
         }
     }
@@ -466,11 +493,11 @@ class MainActivity : Activity() {
             box.addView(recoveryButton(R.string.recovery_authority_replace) {
                 requireOwner(getString(R.string.recovery_authority_replace)) {
                     val origin = checkNotNull(store.origin)
-                    recoveryDialog = RecoveryDialog(this, origin) { entropy ->
+                    showRecoveryDialog(RecoveryDialog(this, origin) { entropy ->
                         recoveryDialog = null
                         recoveryWork(R.string.vault_rotation_failed, cleanup = { entropy.fill(0) },
                             block = { vault.prepareRecoveryAuthority(entropy, it) }) { showVaultDialog("") }
-                    }.also(RecoveryDialog::show)
+                    })
                 }
             })
             return
@@ -615,9 +642,11 @@ class MainActivity : Activity() {
     private fun showVaultDialog(prefill: String) {
         endRecoveryInteraction()
         vaultDialog?.dismiss()
+        val style = VaultDialogStyle(this)
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(48, 24, 48, 0)
+            setPadding(style.dp(24), style.dp(8), style.dp(24), style.dp(16))
+            isFocusableInTouchMode = true
         }
         val status = TextView(this)
         box.addView(status)
@@ -685,27 +714,49 @@ class MainActivity : Activity() {
         } else if (!store.recoveryConfirmed) {
             box.addView(recoveryButton(R.string.recovery_lock) { lockEverything(::refresh) })
         } else {
+            val signIn = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = style.surface()
+                setPadding(style.dp(16), style.dp(16), style.dp(16), style.dp(16))
+            }
+            box.addView(signIn, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { setMargins(0, style.dp(16), 0, style.dp(16)) })
+            signIn.addView(style.label(getString(R.string.vault_approve_sign_in), 18f, heading = true))
+            signIn.addView(style.label(getString(R.string.vault_sign_in_help)))
+            val code = field(signIn, getString(R.string.vault_sign_in_code), prefill).apply {
+                inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                setSingleLine(true)
+                (layoutParams as LinearLayout.LayoutParams).topMargin = style.dp(12)
+                style.field(this)
+            }
+            signIn.addView(style.action(R.string.vault_sign_in_approve, primary = true) {
+                val approvedCode = code.text.toString().trim()
+                if (!ShellPolicy.validIntentCode(approvedCode)) {
+                    code.error = getString(R.string.vault_sign_in_invalid)
+                } else {
+                    val approvalEpoch = store.issuanceEpoch()
+                    requireOwner("approving a sign-in") {
+                        if (visible) work({ vault.approveIntent(approvedCode, approvalEpoch) }) {
+                            if (visible && code.text.toString().trim() == approvedCode) code.text.clear()
+                            refresh()
+                        }
+                    }
+                }
+            }, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = style.dp(8) })
             if (store.rotation() == null) {
                 box.addView(recoveryButton(R.string.recovery_save_kit) { selectRecoveryExport(receiptOnly = false) })
                 box.addView(recoveryButton(R.string.recovery_save_receipt) { selectRecoveryExport(receiptOnly = true) })
             }
             addRotationControls(box)
             box.addView(recoveryButton(R.string.migration_approve) { showMigrationConsent() })
-            val code = field(box, "Panel sign-in code", prefill)
-            val approve = Button(this).apply { text = "Approve sign-in" }
             val enable = Button(this).apply { text = "Enable the vault" }
             val lock = Button(this).apply { text = "Lock the vault" }
-            box.addView(approve)
             box.addView(connection)
             box.addView(enable)
             box.addView(lock)
-            approve.setOnClickListener {
-                val approvedCode = code.text.toString()
-                val approvalEpoch = store.issuanceEpoch()
-                requireOwner("approving a sign-in") {
-                    work({ vault.approveIntent(approvedCode, approvalEpoch) }) { refresh() }
-                }
-            }
             enable.setOnClickListener {
                 requireOwner("enabling the vault") {
                     work({ vault.enable() }) {
@@ -715,7 +766,10 @@ class MainActivity : Activity() {
                     }
                 }
             }
-            lock.setOnClickListener { lockEverything(::refresh) }
+            lock.setOnClickListener {
+                code.text.clear()
+                lockEverything(::refresh)
+            }
         }
 
         vaultDialog = AlertDialog.Builder(this)

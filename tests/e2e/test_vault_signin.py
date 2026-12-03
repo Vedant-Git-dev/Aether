@@ -82,6 +82,33 @@ def test_cancel_leaves_the_panel_signed_out(page, live_server, token) -> None:
     page.wait_for_selector('[data-testid="vault-state-signed_out"]')
 
 
+def test_signing_in_another_browser_keeps_the_first_session_open(
+    page, browser, live_server, token
+) -> None:
+    _control(page, live_server, auto_consent=False)
+    page.add_init_script(
+        "window.aether = { postMessage: (msg) => { window.lastPhoneAction = JSON.parse(msg); } };"
+    )
+    first = _start(page, live_server)
+    _approve(page, live_server, first)
+    expect(page.get_by_text("This browser is signed in.")).to_be_visible()
+    expect(page.get_by_text("To sign in on another browser", exact=False)).to_be_visible()
+    expect(page.get_by_test_id("panel-intent-code")).to_have_count(0)
+    page.get_by_role("button", name="Open phone vault").click()
+    assert page.evaluate("window.lastPhoneAction") == {"method": "pair", "intent": ""}
+
+    other = browser.new_page()
+    try:
+        second = _start(other, live_server)
+        assert first != second
+        _approve(other, live_server, second)
+        expect(other.get_by_text("This browser is signed in.")).to_be_visible()
+        page.goto(f"{live_server}/#/activity")
+        page.wait_for_selector('[data-testid="event-row"]')
+    finally:
+        other.close()
+
+
 def test_an_approval_opens_only_the_code_that_was_approved(page, live_server, token) -> None:
     _control(page, live_server, auto_consent=False)
     first = _start(page, live_server)
