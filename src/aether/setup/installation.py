@@ -18,6 +18,7 @@ from ..vault.operator_pair import issue
 from ..vault.policy import policy
 from ..vault.schema import KEY_BYTES, b64u_encode, normalize_origin
 from ..vault.signing import RequestSigner
+from . import links
 from .artifacts import build_subprocess_env
 from .plan import BOOTSTRAP_KEYS
 from .wizard import SetupResult
@@ -85,7 +86,7 @@ def guide_pairing(
     origin: str,
     result: SetupResult,
     *,
-    show_ticket: bool,
+    interactive: bool,
 ) -> None:
     try:
         origin = normalize_origin(origin)
@@ -106,23 +107,29 @@ def guide_pairing(
     if status["pairing_required"]:
         if status.get("server_kid") != signer_id:
             raise InstallationError("The HTTPS address reports a different request signer.")
-        if not show_ticket:
+        if not interactive:
             console.print("Run setup in a private terminal to get a first-phone enrollment ticket.")
-            return
-        try:
-            values = asyncio.run(
-                issue(
-                    result.secrets["DATABASE_URL"],
-                    origin,
-                    signer,
-                    policy().pair_ticket_seconds // 60,
+        else:
+            try:
+                values = asyncio.run(
+                    issue(
+                        result.secrets["DATABASE_URL"],
+                        origin,
+                        signer,
+                        policy().pair_ticket_seconds // 60,
+                    )
                 )
-            )
-        except (Exception, SystemExit):
-            raise InstallationError("Could not issue a first-phone enrollment ticket.") from None
-        console.print("On Android, open Settings > Access > Open phone vault.")
-        console.print("Enter these short-lived values in the app from this private terminal.")
-        for key, value in values.items():
-            console.print(f"  {key}  {value}", markup=False, highlight=False)
-        console.print("Confirm the recovery phrase and encrypted kit, then enable the vault.")
-    console.print(f"Open {origin} and choose Sign in with your phone.", markup=False)
+            except (Exception, SystemExit):
+                raise InstallationError(
+                    "Could not issue a first-phone enrollment ticket."
+                ) from None
+            console.print("On Android, open Settings > Access > Open phone vault.")
+            console.print("Enter these short-lived values in the app from this private terminal.")
+            for key, value in values.items():
+                console.print(f"  {key}  {value}", markup=False, highlight=False)
+            console.print("Confirm the recovery phrase and encrypted kit, then enable the vault.")
+    panel_url = f"{origin}/#/settings"
+    console.print("Open the panel and choose Sign in with your phone.")
+    console.print(panel_url, markup=False, highlight=False, soft_wrap=True)
+    if interactive:
+        links.open_link(panel_url)

@@ -6,7 +6,7 @@ import httpx
 import pytest
 from rich.console import Console
 
-from aether.setup import installation
+from aether.setup import installation, links
 from aether.setup.plan import SetupPlan
 from aether.setup.wizard import SetupResult
 from aether.vault.signing import RequestSigner
@@ -52,16 +52,15 @@ def test_local_setup_starts_in_a_clean_directory_with_only_bootstrap_secrets(tmp
     assert not {"AETHER_TOKEN", "OPENAI_API_KEY", "RENDER_API_KEY"} & serving["env"].keys()
 
 
-@pytest.mark.parametrize("matching", [False, True])
-def test_pairing_ticket_is_only_issued_for_a_healthy_endpoint_with_the_saved_signer(
-    matching, monkeypatch
-):
+@pytest.mark.parametrize(("matching", "interactive"), [(False, True), (True, False), (True, True)])
+def test_pairing_and_browser_use_the_verified_origin(matching, interactive, monkeypatch):
     result = SetupResult(SetupPlan(), {"DATABASE_URL": "test-database"})
     installation.ensure_signer(result.secrets)
     signer = result.secrets["AETHER_VAULT_REQUEST_SIGNING_KEY"]
     kid = RequestSigner.from_scalar(signer).kid
     paths = []
     issued = []
+    opened = []
 
     def endpoint(request):
         paths.append(request.url.path)
@@ -75,8 +74,15 @@ def test_pairing_ticket_is_only_issued_for_a_healthy_endpoint_with_the_saved_sig
         issued.append(args)
         return {"ticket": "private-ticket-canary"}
 
-    monkeypatch.setattr(installation, "issue", issue)
     buffer = io.StringIO()
+
+    def open_link(url):
+        opened.append(url)
+        assert url in buffer.getvalue().splitlines()
+        return False
+
+    monkeypatch.setattr(installation, "issue", issue)
+    monkeypatch.setattr(links, "open_link", open_link)
     with httpx.Client(transport=httpx.MockTransport(endpoint)) as client:
         if matching:
             installation.guide_pairing(
@@ -84,7 +90,7 @@ def test_pairing_ticket_is_only_issued_for_a_healthy_endpoint_with_the_saved_sig
                 client,
                 "https://test.example",
                 result,
-                show_ticket=True,
+                interactive=interactive,
             )
         else:
             with pytest.raises(installation.InstallationError, match="signer"):
@@ -93,10 +99,13 @@ def test_pairing_ticket_is_only_issued_for_a_healthy_endpoint_with_the_saved_sig
                     client,
                     "https://test.example",
                     result,
-                    show_ticket=True,
+                    interactive=interactive,
                 )
 
     assert paths == ["/healthz", "/", "/api/v1/vault/status"]
-    assert bool(issued) == matching
-    assert ("private-ticket-canary" in buffer.getvalue()) == matching
+    assert bool(issued) == (matching and interactive)
+    assert ("private-ticket-canary" in buffer.getvalue()) == (matching and interactive)
+    panel_url = "https://test.example/#/settings"
+    assert opened == ([panel_url] if matching and interactive else [])
+    assert (panel_url in buffer.getvalue().splitlines()) == matching
     assert signer not in buffer.getvalue()

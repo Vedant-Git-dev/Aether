@@ -114,7 +114,7 @@ def _launch(
     state_dir: Path,
     *,
     force: bool,
-    show_ticket: bool,
+    interactive: bool,
 ) -> int:
     process = None
     try:
@@ -139,7 +139,7 @@ def _launch(
                     if error or code:
                         raise installation.InstallationError(error or deploy_failure(code))
                 origin = installation.deployed_origin(state_dir)
-            installation.guide_pairing(console, client, origin, result, show_ticket=show_ticket)
+            installation.guide_pairing(console, client, origin, result, interactive=interactive)
             if process is not None:
                 console.print(
                     "Leave this terminal open to keep Aether running. Press Ctrl+C to stop."
@@ -224,7 +224,7 @@ def main(argv: Sequence[str] | None = None, *, stream: TextIO | None = None) -> 
                     existing_plan, existing_secrets, env_answers_path=state_dir / "answers.env"
                 )
                 return _launch(
-                    console, result, root, state_dir, force=args.force, show_ticket=interactive
+                    console, result, root, state_dir, force=args.force, interactive=interactive
                 )
         plan = plan or existing_plan
         secrets = {**existing_secrets, **secrets}
@@ -286,7 +286,7 @@ def main(argv: Sequence[str] | None = None, *, stream: TextIO | None = None) -> 
     if root is None:
         console.print("Run the setup script from an Aether source checkout.")
         return 1
-    return _launch(console, result, root, state_dir, force=args.force, show_ticket=interactive)
+    return _launch(console, result, root, state_dir, force=args.force, interactive=interactive)
 
 
 def run() -> None:

@@ -682,7 +682,8 @@ def test_retry_reuses_the_saved_render_service_and_signer(tmp_path, monkeypatch)
     persist(ctx, state)
     launched = []
 
-    def launch(console, result, root, state_dir, *, force, show_ticket):
+    def launch(console, result, root, state_dir, *, force, interactive):
+        assert not interactive
         launched.append((result, state_dir, force))
         return 0
 
