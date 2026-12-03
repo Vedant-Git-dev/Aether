@@ -1,5 +1,8 @@
 # Deploying Aether
 
+For a fresh installation, start with the [Quickstart](docs/quickstart.md).
+The steps here cover manual hosting and operator procedures.
+
 Use a clean release and a dedicated Postgres database. The serving environment holds the database connection and a request signer. The signer authenticates lease requests to the phone. It cannot decrypt stored data or authorize a panel session.
 
 ## Fresh installation
@@ -18,7 +21,7 @@ Use a clean release and a dedicated Postgres database. The serving environment h
    python -m aether.vault.operator_pair --origin https://aether.example
    ```
 
-   Present the ticket payload as a QR on the trusted workstation. Keep it out of shared terminals, recordings and deployment logs. In the native app, confirm the origin and signer fingerprint, enroll, and confirm the recovery phrase and encrypted kit before accepting data. Enable the vault on the phone and approve the panel sign-in there. Configure private settings and processor credentials in the paired panel.
+   Enter the ticket values in the native app from a trusted workstation. Keep them out of shared terminals, recordings and deployment logs. Confirm the origin and signer fingerprint, enroll, and confirm the recovery phrase and encrypted kit before accepting data. Enable the vault on the phone and approve the panel sign-in there. See the [Quickstart](docs/quickstart.md#3-pair-your-phone-and-sign-in) for current model setup availability.
 4. Reboot the service and check that health stays available and private reads require the paired phone and scoped authorization. Verify the selected messenger and processor paths with synthetic content before enabling them for the owner.
 
 Render exposes configured service environment variables to the build, so use the reviewed build command and reviewed source. Check direct settings, linked environment groups, secret files, build cache, attached volumes and inherited runtime variables. Use one serving instance for this deployment, with the public origin pinned on the phone. For a self-managed service, build before injecting runtime credentials. [Render environment variables](https://render.com/docs/configure-environment-variables)

@@ -30,6 +30,7 @@ _SESSION_KINDS = ("device", "panel")
 _JOURNAL_STATES = ("pending", "done", "failed")
 _SERVING_LOCK = (0x41455448, 1)
 _INGRESS_LOCK = (0x41455448, 2)
+_PAIR_LOCK = (0x41455448, 3)
 
 
 def _id(value: Any, name: str) -> bytes:
@@ -299,8 +300,10 @@ class VaultStore:
         expires_at: Any,
         origin: str | None = None,
         server_kid: str | None = None,
+        connection: asyncpg.Connection | None = None,
     ) -> None:
-        await self._pool.execute(
+        executor = self._pool if connection is None else connection
+        await executor.execute(
             "INSERT INTO vault_ticket (ticket_hash, vault_id, origin, server_kid, expires_at)"
             " VALUES ($1, $2, $3, $4, $5)",
             _digest(ticket_hash, "ticket_hash"),
@@ -309,6 +312,44 @@ class VaultStore:
             server_kid,
             expires_at,
         )
+
+    async def issue_pair_ticket(
+        self,
+        *,
+        ticket_hash: bytes,
+        vault_id: bytes,
+        expires_at: Any,
+        origin: str,
+        server_kid: str,
+    ) -> bytes | None:
+        async with self._pool.acquire() as conn, conn.transaction():
+            await conn.execute("SELECT pg_advisory_xact_lock($1, $2)", *_PAIR_LOCK)
+            if await conn.fetchval("SELECT EXISTS (SELECT 1 FROM vault_state)"):
+                return None
+            previous = await conn.fetchval(
+                "SELECT vault_id FROM vault_ticket"
+                " WHERE origin = $1 AND server_kid = $2 AND consumed_at IS NULL"
+                " ORDER BY created_at DESC, ticket_hash DESC LIMIT 1",
+                origin,
+                server_kid,
+            )
+            if previous is not None:
+                vault_id = bytes(previous)
+                await conn.execute(
+                    "UPDATE vault_ticket SET consumed_at = now()"
+                    " WHERE origin = $1 AND server_kid = $2 AND consumed_at IS NULL",
+                    origin,
+                    server_kid,
+                )
+            await self.create_ticket(
+                ticket_hash=ticket_hash,
+                vault_id=vault_id,
+                expires_at=expires_at,
+                origin=origin,
+                server_kid=server_kid,
+                connection=conn,
+            )
+            return vault_id
 
     async def pair(
         self,
@@ -331,6 +372,7 @@ class VaultStore:
         vault_id = _id(vault_id, "vault_id")
         digest = _digest(digest, "digest")
         async with self._pool.acquire() as conn, conn.transaction():
+            await conn.execute("SELECT pg_advisory_xact_lock($1, $2)", *_PAIR_LOCK)
             ticket = await conn.fetchrow(
                 "SELECT vault_id FROM vault_ticket"
                 " WHERE ticket_hash = $1 AND consumed_at IS NULL AND expires_at > now()"

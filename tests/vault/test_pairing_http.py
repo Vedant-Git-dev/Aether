@@ -9,6 +9,7 @@ epoch binding and rate limits are the production code paths.
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -24,6 +25,7 @@ from software_vault import SoftwareVault
 
 from aether.vault import schema
 from aether.vault.http import router
+from aether.vault.operator_pair import issue
 from aether.vault.runtime import VaultRuntime
 from aether.vault.signing import RequestSigner
 from aether.vault.store import VaultStore
@@ -192,6 +194,15 @@ async def test_pair_installs_once_and_burns_the_ticket(pairing) -> None:
     second = await pair(runtime, vault, ticket)
     assert second.status_code == 409
     assert second.json() == {"code": "conflict"}
+
+
+async def test_reissued_ticket_uses_the_vault_from_the_saved_recovery_kit(db):
+    database_url = os.environ["AETHER_TEST_DATABASE_URL"]
+    first = await issue(database_url, ORIGIN, SERVER_SEED, 0)
+    refreshed = await issue(database_url, ORIGIN, SERVER_SEED, 5)
+    assert refreshed["vault"] == first["vault"]
+    assert refreshed["ticket"] != first["ticket"]
+    assert await db.fetchval("SELECT count(*) FROM vault_ticket WHERE consumed_at IS NULL") == 1
 
 
 async def test_pair_refuses_a_foreign_signer_origin_or_digest(pairing) -> None:

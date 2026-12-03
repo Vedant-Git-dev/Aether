@@ -118,18 +118,26 @@ jobs:
           python ../scripts/check_release_canaries.py --markers "$RUNNER_TEMP/aether-canaries" ../src/aether/web "$RUNNER_TEMP/aether-release"
 
   deployment-launchers:
-    name: Deployment launchers (${{ matrix.os }})
+    name: Setup and deployment launchers (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 8
+    timeout-minutes: 10
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            launcher: ./scripts/setup.sh
+          - os: windows-latest
+            launcher: .\scripts\setup.bat
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      - name: Bootstrap the installer from source
+        run: ${{ matrix.launcher }} --help
       - run: pip install -e ".[dev]"
+      - run: python -m pytest tests/test_setup_installation.py -q
       - run: python -m pytest tests/test_canary.py -q -k "deployment_launcher or deployment_blueprint"
 
   e2e-tests:

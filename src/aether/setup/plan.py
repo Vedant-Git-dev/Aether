@@ -26,6 +26,7 @@ _DEPLOYMENT_FIELDS = {
     "uptime_mode": "UPTIME_MODE",
     "alert_email": "ALERT_EMAIL",
     "local_copy": "LOCAL_COPY",
+    "public_origin": "PUBLIC_ORIGIN",
 }
 _FIELD_TO_ENV = {
     **_DEPLOYMENT_FIELDS,
@@ -93,6 +94,7 @@ class SetupPlan:
     uptime_mode: str = "skip"
     alert_email: str = ""
     local_copy: bool = False
+    public_origin: str = ""
     image_provider: str = "none"
     workbench_provider: str = "none"
 

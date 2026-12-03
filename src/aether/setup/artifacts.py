@@ -6,9 +6,21 @@ credentials. Setup keeps credential values on the operator workstation.
 
 from __future__ import annotations
 
-from .plan import BOOTSTRAP_KEYS, SetupPlan
+import os
+
+from ..config import LEGACY_SERVING_ENV
+from .plan import BOOTSTRAP_KEYS, SECRET_KEYS, SetupPlan
 
 BUILD_COMMAND = "cd webapp && npm ci && npm run build && cd .. && pip install ."
+
+
+def build_subprocess_env() -> dict[str, str]:
+    return {
+        name: value
+        for name, value in os.environ.items()
+        if name.upper() not in (*SECRET_KEYS, *LEGACY_SERVING_ENV)
+        and not name.upper().startswith(("AETHER_ENCRYPTION_KEY", "AETHER_TOKEN_ENCRYPTION_KEY"))
+    }
 
 
 def build_env(secrets: dict[str, str]) -> dict[str, str]:

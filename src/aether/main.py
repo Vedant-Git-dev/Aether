@@ -252,7 +252,11 @@ def main() -> None:
             port = int(os.environ.get("PORT", "8000"))
             server = uvicorn.Server(
                 uvicorn.Config(
-                    create_app(), host="0.0.0.0", port=port, log_config=None, access_log=False
+                    create_app(),
+                    host=os.environ.get("AETHER_LISTEN_HOST", "0.0.0.0"),
+                    port=port,
+                    log_config=None,
+                    access_log=False,
                 )
             )
         except StartupError as exc:

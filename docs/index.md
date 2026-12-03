@@ -23,7 +23,7 @@ vendor in the middle; everything runs on your machine or in your own cloud accou
 
 | Goal | Start here |
 | --- | --- |
-| Install Aether and send the first message | [Getting started](quickstart.md) |
+| Install Aether and pair your phone | [Getting started](quickstart.md) |
 | Look at the panel before connecting anything | [Try the panel with no database](quickstart.md#path-1-try-the-panel-with-no-database) |
 | Run the setup wizard or deploy to Render | [Setup wizard](start/setup-wizard.md) |
 | Understand the trust case and the limits | [Why Aether](start/why-aether.md) |

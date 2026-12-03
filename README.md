@@ -161,11 +161,10 @@ The rules and the built-in ladder are in [Policy](docs/concepts/policy.md).
 
 ## Install
 
-Aether needs **Python 3.12+** and a **Postgres** database. A free
-[Neon](https://neon.tech) database works, and so does a local one. **Node 22+** is only
-needed when you build the panel yourself; the deploy engine builds it on Render.
+Clone Aether, then run the setup script for your computer. The same script handles
+setup and retries.
 
-### Linux/macOS:
+### Linux and macOS
 
 ```bash
 git clone https://github.com/Vedant-Git-dev/Aether.git
@@ -173,7 +172,7 @@ cd Aether
 ./scripts/setup.sh
 ```
 
-### Windows PowerShell:
+### Windows PowerShell
 
 ```powershell
 git clone https://github.com/Vedant-Git-dev/Aether.git
@@ -181,28 +180,26 @@ cd Aether
 .\scripts\setup.bat
 ```
 
-**Just want to look around first?** Run the real panel against fake in-memory data. No
-database, no API key, nothing saved:
+Have **Python 3.12 or newer**, a **dedicated Postgres database**, and **one
+Android phone** with a screen lock, hardware-backed Keystore, and a signed Aether
+APK. On Linux you can host locally with Node, the native vault libraries and an
+HTTPS reverse proxy. On macOS and Windows the installer deploys to Linux through
+Render. See the [Quickstart](docs/quickstart.md) for the hosting requirements and
+what the installer asks for.
 
-```bash
-git clone https://github.com/Vedant-Git-dev/Aether.git && cd Aether
-python -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
-cd webapp && npm ci && npm run build && cd ..
-python tests/e2e/dev_server.py
-```
+The installer prepares its own Python environment and checks the HTTPS endpoint
+before it gives you an enrollment ticket. Use the ticket on your phone, save
+your recovery material, enable the vault, and approve your first panel sign-in.
+The current sealed release supports this sign-in flow. Saving a model credential
+and getting an agent reply are still pending.
 
-Open `http://127.0.0.1:8731` and choose **Sign in with your phone**. The local fixture approves the session automatically.
-
-The full question list, `--answers`, `--yes`, `--dry-run`, and the manual install are in
-[Getting started](docs/quickstart.md); the wizard and the Render deploy engine are in
-[Setup wizard](docs/start/setup-wizard.md).
+[Setup options](docs/start/setup-wizard.md) · [Try the panel with sample data](docs/quickstart.md#try-the-panel-with-sample-data)
 
 ## Documentation
 
 | Goal | Start here |
 | --- | --- |
-| Install Aether and send the first message | [Getting started](docs/quickstart.md) |
+| Install Aether and pair your phone | [Getting started](docs/quickstart.md) |
 | Run the wizard or deploy to Render | [Setup wizard](docs/start/setup-wizard.md) |
 | Understand the trust case and the limits | [Why Aether](docs/start/why-aether.md) |
 | Set a model or a modality slot | [Models](docs/models/index.md) |

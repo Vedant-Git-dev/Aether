@@ -13,6 +13,7 @@ explains why a feature exists.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -285,7 +286,9 @@ def build_flow(ctx: SetupContext) -> list[Stage]:
         choice_stage(
             "setup_target",
             "Where should Aether run?",
-            _state_choices(catalogs.SETUP_TARGETS),
+            _state_choices(
+                catalogs.SETUP_TARGETS if sys.platform == "linux" else catalogs.SETUP_TARGETS[1:]
+            ),
             attribute="setup_target",
         ),
         choice_stage(
@@ -355,13 +358,6 @@ def build_flow(ctx: SetupContext) -> list[Stage]:
             hint="  Paste the connection string from Neon, Render, or your own server.",
             required=True,
             validate=database_error,
-        ),
-        secret_stage(
-            "request_signer",
-            "AETHER_VAULT_REQUEST_SIGNING_KEY",
-            "Vault request signing key",
-            hint="  Generate the request signer on your workstation as described in DEPLOYMENT.md.",
-            required=True,
         ),
     ]
     return flow

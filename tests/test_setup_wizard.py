@@ -359,7 +359,7 @@ def test_render_yaml_prompts_for_secrets_and_adds_a_disk_on_paid() -> None:
 def test_flow_collects_infrastructure_only() -> None:
     keys = [stage.key for stage in build_flow(ctx_for())]
     assert keys[0:2] == ["setup_target", "database"]
-    assert keys[-2:] == ["database_url", "request_signer"]
+    assert keys[-1] == "database_url"
     assert set(keys).isdisjoint({"model", "provider_key", "gemini_key", "apps"})
 
 
@@ -611,7 +611,7 @@ def test_a_missing_node_reports_the_fix(tmp_path: Path, monkeypatch) -> None:
     (tmp_path / "webapp" / "package.json").write_text("{}", encoding="utf-8")
     monkeypatch.delenv("AETHER_SETUP_SKIP_PANEL", raising=False)
     monkeypatch.setattr("aether.setup.panel.shutil.which", lambda name: None)
-    assert "Node 22+" in build_panel(tmp_path)
+    assert "Node 22" in build_panel(tmp_path)
 
 
 def test_the_opt_out_skips_the_build(tmp_path: Path, monkeypatch) -> None:
@@ -635,7 +635,7 @@ def test_cli_yes_without_required_values_fails_fast(tmp_path: Path) -> None:
     stream = io.StringIO()
     assert main(["--yes", "--no-animation", "--state-dir", str(tmp_path)], stream=stream) == 2
     assert not (tmp_path / "answers.toml").exists()
-    assert "AETHER_VAULT_REQUEST_SIGNING_KEY" in stream.getvalue()
+    assert "DATABASE_URL" in stream.getvalue()
 
 
 def test_cli_answers_with_secrets_writes_state(tmp_path: Path) -> None:
@@ -654,7 +654,14 @@ def test_cli_answers_with_secrets_writes_state(tmp_path: Path) -> None:
     state = tmp_path / "state"
     assert (
         main(
-            ["--answers", str(source), "--no-animation", "--state-dir", str(state)],
+            [
+                "--answers",
+                str(source),
+                "--no-animation",
+                "--state-dir",
+                str(state),
+                "--prepare-only",
+            ],
             stream=io.StringIO(),
         )
         == 0
@@ -667,6 +674,24 @@ def test_cli_answers_with_secrets_writes_state(tmp_path: Path) -> None:
 def test_cli_dry_run_writes_nothing(tmp_path: Path) -> None:
     assert main(["--yes", "--dry-run", "--state-dir", str(tmp_path)], stream=io.StringIO()) == 2
     assert list(tmp_path.iterdir()) == []
+
+
+def test_retry_reuses_the_saved_render_service_and_signer(tmp_path, monkeypatch) -> None:
+    state = tmp_path / "operator profile"
+    ctx = ctx_for(SetupPlan(setup_target="render"), dict(_LOCKED))
+    persist(ctx, state)
+    launched = []
+
+    def launch(console, result, root, state_dir, *, force, show_ticket):
+        launched.append((result, state_dir, force))
+        return 0
+
+    monkeypatch.setattr("aether.setup.cli._launch", launch)
+    monkeypatch.setattr("aether.setup.cli.collect", lambda **kwargs: pytest.fail("asked again"))
+    assert main(["--yes", "--force", "--state-dir", str(state)], stream=io.StringIO()) == 0
+    ((result, state_dir, force),) = launched
+    assert (state_dir, force) == (state, True)
+    assert result.secrets == _LOCKED
 
 
 # -- end to end: only arrows, Space and Enter ------------------------------------

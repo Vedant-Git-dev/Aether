@@ -1,6 +1,6 @@
 ---
 title: "Setup wizard and deployment"
-summary: "The keyboard-driven setup wizard, the answers file, and the deploy engine for a local or Render instance."
+summary: "The guided installer, saved setup state, and scripted deployment options."
 read_when:
   - You are running scripts/setup.sh or scripts/setup.bat
   - You are deploying to Render
@@ -9,14 +9,40 @@ read_when:
 
 # Setup wizard and deployment
 
-Run `scripts/setup.sh` on Unix or `scripts\setup.bat` on Windows. Setup needs Python 3.12 or newer. It uses pip for Python dependencies and Node to build the panel in a local source checkout. Use the arrow keys to navigate, Enter to accept, Backspace to go back, and Ctrl+C to cancel.
+Start with the [Quickstart](../quickstart.md). Run `./scripts/setup.sh` on Linux
+or macOS. Run `.\scripts\setup.bat` from PowerShell on Windows. The wizard uses
+the arrow keys to select, Enter to accept, Backspace to go back, and Ctrl+C to
+cancel.
 
-Choose a local or Render service and provide its dedicated Postgres connection and request signer. For Render, choose the service name, region, source and optional uptime monitor. Generate the signer on the operator workstation as described in the deployment guide. [Deployment guide](../../DEPLOYMENT.md)
+The installer uses pip in its own Python environment. Local hosting runs on
+Linux. The setup script builds the panel and launches the server on
+`127.0.0.1:8000`. With Render, the script calls the deployment engine for your
+platform. Use a fork containing the intended release for API deployment.
 
-The wizard saves `answers.toml`, a compatibility `answers.env`, workstation-only `deployment.env`, and a public `render.yaml` blueprint. Keep the operator directory private. Deploy only the serving environment listed in `.env.example`. The panel requests the owner's consent on the paired phone before it opens a session. Set model, connector and workbench credentials in the paired panel.
+On a fresh installation, interactive setup checks the HTTPS address and the
+request signer before it issues a short-lived enrollment ticket. Keep the ticket
+in the private terminal and enter it in the Android app. Scripted runs keep
+tickets out of their output.
+
+## Saved setup and retries
+
+The default state directory is `~/.aether-setup` on Linux and macOS, or
+`%USERPROFILE%\.aether-setup` on Windows. It contains the setup choices, a
+deployment blueprint, and a private `deployment.env` with infrastructure
+credentials. Keep that directory private. Retain the same database and signer
+when restarting. Run the same setup script to retry after a failed start or
+request a fresh ticket while the service is unpaired.
 
 ## Scripted setup
 
-Use `--answers FILE` for a TOML or older `KEY=value` answer file. `--yes` accepts defaults and requires the database and signer through the environment or answers file. `--dry-run` shows the plan. `--state-dir DIR` chooses the operator directory. Re-running a previous deployment requires `--force`. Keep retired key material isolated for the upgrade and rollback window.
+| Option | What it does |
+| --- | --- |
+| `--answers FILE` | Reads TOML or the legacy key-value answers file and disables prompts. |
+| `--yes` | Accepts defaults and reads the required infrastructure credentials from the environment. |
+| `--origin https://aether.example.org` | Gives scripted local Linux setup the stable HTTPS address of its reverse proxy. |
+| `--state-dir DIR` | Uses a separate operator directory for an independent installation. |
+| `--dry-run` | Shows the proposed deployment without writing setup state or starting Aether. |
+| `--prepare-only` | Saves the settings without starting a local service or deploying to Render. |
+| `--force` | Redeploys the saved Render service or revisits local deployment choices. Use the upgrade procedure to change an existing database or signer. |
 
-For the dashboard route, use the checked-in blueprint and enter the two requested runtime settings. For an existing service, complete the migration and hosting review before deploying the new release. [Migration and rollback](../../DEPLOYMENT.md#upgrade-and-rollback)
+See the [deployment guide](../../DEPLOYMENT.md) for manual hosting and upgrades.

@@ -32,21 +32,20 @@ from ..vault.store import VaultStore
 async def issue(database_url: str, origin: str, signing_key: str, minutes: int) -> dict[str, str]:
     normalized = normalize_origin(origin)
     signer = RequestSigner.from_scalar(signing_key)
-    vault_id = token_bytes(ID_BYTES)
     ticket = token_bytes(NONCE_BYTES)
     pool = await create_pool(database_url)
     try:
         await run_migrations(pool)
         store = VaultStore(pool)
-        if await store.installation() is not None:
-            raise SystemExit("This database already has a paired vault.")
-        await store.create_ticket(
+        vault_id = await store.issue_pair_ticket(
             ticket_hash=sha256(ticket).digest(),
-            vault_id=vault_id,
+            vault_id=token_bytes(ID_BYTES),
             expires_at=datetime.now(UTC) + timedelta(minutes=minutes),
             origin=normalized,
             server_kid=signer.kid,
         )
+        if vault_id is None:
+            raise SystemExit("This database already has a paired vault.")
     finally:
         await pool.close()
     return {

@@ -29,6 +29,9 @@ SETUP_PACKAGES: dict[str, str] = {
     "pydantic": "pydantic",
     "pydantic-settings": "pydantic_settings",
     "pyyaml": "yaml",
+    "cryptography>=44": "cryptography",
+    "joserfc>=1.7.4": "joserfc",
+    "rfc8785>=0.1.4": "rfc8785",
 }
 
 DEPLOY_COMMANDS: tuple[str, ...] = ("curl",)
@@ -287,6 +290,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     out = print
     if args.bootstrap:
+        if not python_ok():
+            _report(Missing(python_too_old=True), out)
+            return 1
         interpreter = bootstrap_venv(args.bootstrap, out=out)
         if interpreter is None:
             return 1

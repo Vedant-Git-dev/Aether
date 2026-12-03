@@ -148,7 +148,7 @@ def collect(
 def persist(ctx: SetupContext, state_dir: str | Path) -> SetupResult:
     """Write answers.toml, the owner-only infrastructure credentials and blueprint."""
     directory = Path(state_dir).expanduser()
-    directory.mkdir(parents=True, exist_ok=True)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     result = SetupResult(
         plan=ctx.plan,
         secrets={
