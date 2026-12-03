@@ -44,7 +44,7 @@ vendor in the middle; everything runs on your machine or in your own cloud accou
 | [Models](models/index.md) | Providers, model names, and the reasoning, image, audio, video, salience, and embedding slots. |
 | [Workbench](tools/workbench.md) | Where sandbox jobs run and the provider ladder. |
 | [Batch queue](tools/batch-queue.md) | Running background jobs in your own GitHub Actions queue. |
-| [Configuration](reference/configuration.md) | Every environment variable and `config.yaml` field. |
+| [Configuration](reference/configuration.md) | Serving bootstrap and private configuration settings. |
 | [Evaluation](reference/evaluation.md) | The golden set and the decisions it justifies. |
 | [Troubleshooting](help/troubleshooting.md) | Boot failures, panel errors, channel problems, resetting. |
 

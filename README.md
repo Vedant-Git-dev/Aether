@@ -152,7 +152,7 @@ The rules and the built-in ladder are in [Policy](docs/concepts/policy.md).
 
 - **Model per role.** Route images, audio, video, the first pass, and embeddings
   separately. See [models](docs/models/index.md).
-- **Three ways to configure.** `config.yaml`, the Settings panel, or `/config` in chat.
+- **Private settings.** Configure Aether from the paired panel or authorized chat.
   Chat changes persist and can be reset to the YAML baseline.
 - **Self-host anywhere.** One asyncio process and Postgres. A Render blueprint is
   included.
@@ -192,8 +192,7 @@ cd webapp && npm ci && npm run build && cd ..
 python tests/e2e/dev_server.py
 ```
 
-Open `http://127.0.0.1:8731`, paste the token `secret` under **Settings > Access**, and
-inspect the live panel state.
+Open `http://127.0.0.1:8731` and choose **Sign in with your phone**. The local fixture approves the session automatically.
 
 The full question list, `--answers`, `--yes`, `--dry-run`, and the manual install are in
 [Getting started](docs/quickstart.md); the wizard and the Render deploy engine are in
@@ -283,14 +282,14 @@ Aether asks for a lot of access, so it states plainly where the guarantees end.
 
 | Area | What you get |
 | --- | --- |
-| **Encryption at rest** | AES-256-GCM with a server-held key. Protects stored history against a database-level compromise such as a leaked backup. Does **not** protect against a compromised server process. |
-| **Secrets** | The same encrypted store. Provider tokens use a separate keyring so they can be rotated. The audit log stores a parameter digest, never values. |
+| **Encryption at rest** | The phone holds the vault keys and grants short-lived access to the categories an authorized task needs. |
+| **Secrets** | Provider tokens and private credentials stay sealed in the vault. The audit chain records a digest of action parameters. |
 | **Model providers** | They see prompts, recent context, tool results, and files in a perception call. Choose a provider and retention policy you accept; there is no end-to-end encryption. |
 | **Sandboxes** | Receive only the files a job needs, never the database URL, encryption key, or provider tokens. |
 | **Web content** | Fetched pages and searches cannot change policy. They reach the profile only as a proposal you confirm. |
 | **Screen capture** | Perception only. A screenshot is described, and no action tools are registered for the screen. |
 | **Free-tier hosting** | Schedules persist and re-arm on boot, but do not fire while the process is asleep. |
-| **Single owner** | `AETHER_TOKEN` is shared by the API, and companion. Aether is not multi-tenant. |
+| **Single owner** | The paired phone approves short-lived panel sessions. |
 
 **What we do not claim:** no independent security audit, no end-to-end encryption, no
 protection from a compromised host, no guarantee that a model provider excludes your

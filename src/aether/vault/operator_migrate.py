@@ -6,6 +6,8 @@ import hashlib
 import hmac
 import json
 import warnings
+from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from getpass import GetPassWarning, getpass
 from pathlib import Path
@@ -24,7 +26,7 @@ from ..authz.audit import (
 from ..connectors.processed import update_token_input
 from ..memory.allowlist import SEALED_COLUMNS, classify
 from ..memory.crypto import Cipher, CryptoError
-from ..memory.storage import ScopedStore
+from ..memory.storage import ScopedStore, upsert_workspace_file, workspace_row
 from ..providers.crypto import TokenKeyError, TokenKeyring
 from ..workspace.store import _ENC_MAGIC, _FILE_BY_KEY, Workspace
 from .scope import KeyScope, VaultLocked, historical_challenge
@@ -154,6 +156,19 @@ def stable_id(table: str, pk: Any) -> bytes:
     return hashlib.sha256(f"{table}:{pk}".encode()).digest()
 
 
+MigrationFence = Callable[[asyncpg.Connection], Awaitable[None]]
+
+
+@asynccontextmanager
+async def _write_transaction(connection: asyncpg.Connection, fence: MigrationFence | None):
+    async with connection.transaction():
+        if fence is not None:
+            await fence(connection)
+        yield
+        if fence is not None:
+            await fence(connection)
+
+
 async def migrate_workspace_disk(
     target: asyncpg.Pool,
     root: str | Path,
@@ -161,6 +176,7 @@ async def migrate_workspace_disk(
     scope: KeyScope,
     keys: LegacyKeys,
     job_id: bytes,
+    fence: MigrationFence | None = None,
 ) -> TableReport:
     """Copy a legacy disk workspace into the encrypted shadow, retaining files."""
     _check_scope(scope, [SPECS["workspace_files"]])
@@ -210,34 +226,46 @@ async def migrate_workspace_disk(
                 except UnicodeDecodeError:
                     raise MaintenanceRefused("a legacy workspace file is not UTF-8") from None
                 stable = scope.token("workspace.name", name)
-                entry = await journal.journal_entry(
-                    vault_id=scope.vault_id,
-                    job_id=job_id,
-                    table_name="workspace_files",
-                    stable_id=stable,
-                    connection=connection,
-                )
-                row = await workspace._row(name)
-                if row is not None:
-                    if await workspace._read_name(name) != content:
-                        raise MaintenanceRefused("a workspace file conflicts with the shadow")
-                    report.resumed += 1
-                else:
-                    if entry is not None:
-                        raise MaintenanceRefused("a workspace journal entry has no matching row")
-                    await workspace._put(name, content)
-                    if await workspace._read_name(name) != content:
-                        raise MaintenanceRefused("a workspace file failed its round trip")
-                    report.migrated += 1
-                _check_scope(scope, [SPECS["workspace_files"]])
-                await journal.journal(
-                    vault_id=scope.vault_id,
-                    job_id=job_id,
-                    table_name="workspace_files",
-                    stable_id=stable,
-                    state="done",
-                    connection=connection,
-                )
+                async with _write_transaction(connection, fence):
+                    args = {
+                        "vault_id": scope.vault_id,
+                        "job_id": job_id,
+                        "table_name": "workspace_files",
+                        "stable_id": stable,
+                        "connection": connection,
+                    }
+                    entry = await journal.journal_entry(**args)
+                    row = await workspace_row(connection, stable)
+                    new_row = row is None
+                    if new_row:
+                        if entry is not None:
+                            raise MaintenanceRefused(
+                                "a workspace journal entry has no matching row"
+                            )
+                        await upsert_workspace_file(
+                            target,
+                            workspace._rows,
+                            token=stable,
+                            name=name,
+                            content=content,
+                            connection=connection,
+                        )
+                        row = await workspace_row(connection, stable)
+                        report.migrated += 1
+                    else:
+                        report.resumed += 1
+                    if row is None or (
+                        workspace._open_text(row["name_enc"], "name_enc", row["id"]) != name
+                        or workspace._open_text(row["content_enc"], "content_enc", row["id"])
+                        != content
+                    ):
+                        raise MaintenanceRefused(
+                            "a workspace file failed its round trip"
+                            if new_row
+                            else "a workspace file conflicts with the shadow"
+                        )
+                    _check_scope(scope, [SPECS["workspace_files"]])
+                    await journal.journal(**args, state="done")
         finally:
             await connection.fetchval(
                 "SELECT pg_advisory_unlock(hashtextextended(current_schema(), 41307))"
@@ -343,6 +371,7 @@ async def migrate(
     audit_signer: Ed25519PublicKey | None = None,
     audit_signature: bytes | None = None,
     historical_source_complete: bool = False,
+    fence: MigrationFence | None = None,
 ) -> MigrationReport:
     """Copy supported records with atomic row/journal writes and verified resume.
 
@@ -400,6 +429,7 @@ async def migrate(
                         inventory - set(registry) - {"schema_migrations", "forgotten_events"}
                     ):
                         await _refuse_rows(old, table, "has no approved conversion")
+                    await _check_shadow_pairing(new, scope.vault_id)
                     for table in sorted(
                         target_inventory
                         - set(registry)
@@ -409,6 +439,9 @@ async def migrate(
                             "vault_state",
                             "vault_manifest",
                             "vault_aead_budget",
+                            "vault_ticket",
+                            "vault_session",
+                            "vault_challenge",
                             "historical_lookup_requirements",
                             "forgotten_events",
                         }
@@ -416,7 +449,15 @@ async def migrate(
                         await _refuse_rows(new, table, "is outside the conversion")
                 if "forgotten_events" in companions:
                     await _migrate_forgotten(
-                        old, new, scope, keys, historical_source_complete, report, journal, job_id
+                        old,
+                        new,
+                        scope,
+                        keys,
+                        historical_source_complete,
+                        report,
+                        journal,
+                        job_id,
+                        fence,
                     )
                 if "audit_log" in names:
                     await _archive_audit(
@@ -428,6 +469,7 @@ async def migrate(
                         report.for_table("audit_log"),
                         signer=audit_signer,
                         signature=audit_signature,
+                        fence=fence,
                     )
                 for spec in specs:
                     if spec.table == "audit_log":
@@ -443,6 +485,7 @@ async def migrate(
                         report.for_table(spec.table),
                         exists=spec.table in inventory,
                         history_confirmed=historical_source_complete,
+                        fence=fence,
                     )
                 _check_scope(scope, specs)
         finally:
@@ -450,6 +493,25 @@ async def migrate(
                 "SELECT pg_advisory_unlock(hashtextextended(current_schema(), 41307))"
             )
     return report
+
+
+async def _check_shadow_pairing(connection: asyncpg.Connection, vault_id: bytes) -> None:
+    unexpected = await connection.fetchval(
+        "WITH pairing AS (SELECT vault_id, device_id, epoch FROM vault_state"
+        " WHERE vault_id = $1 AND state = 'locked' AND revision = 1)"
+        " SELECT EXISTS (SELECT 1 FROM vault_ticket AS ticket WHERE NOT EXISTS"
+        " (SELECT 1 FROM pairing WHERE pairing.vault_id = ticket.vault_id))"
+        " OR EXISTS (SELECT 1 FROM vault_session AS session WHERE session.kind <> 'device'"
+        " OR NOT EXISTS (SELECT 1 FROM pairing WHERE pairing.vault_id = session.vault_id"
+        " AND pairing.device_id = session.device_id AND pairing.epoch = session.epoch))"
+        " OR EXISTS (SELECT 1 FROM vault_challenge AS challenge"
+        " WHERE challenge.purpose <> 'device_session' OR NOT EXISTS"
+        " (SELECT 1 FROM pairing WHERE pairing.vault_id = challenge.vault_id"
+        " AND pairing.device_id = challenge.device_id AND pairing.epoch = challenge.epoch))",
+        vault_id,
+    )
+    if unexpected:
+        raise MaintenanceRefused("the shadow has credentials outside the migration pairing")
 
 
 async def _refuse_rows(conn: asyncpg.Connection, table: str, reason: str) -> None:
@@ -466,6 +528,7 @@ async def _migrate_forgotten(
     report: MigrationReport,
     journal: VaultStore,
     job_id: bytes,
+    fence: MigrationFence | None,
 ) -> None:
     query = "SELECT dedup_mac, source_token, forgotten_at FROM forgotten_events ORDER BY dedup_mac"
     rows = await old.fetch(query)
@@ -478,7 +541,7 @@ async def _migrate_forgotten(
 
     info = report.for_table("forgotten_events")
     info.rows = len(rows)
-    async with new.transaction():
+    async with _write_transaction(new, fence):
         await _save_proofs(new, "event.dedup", proofs)
         current = await new.fetch(query)
         if current:
@@ -565,6 +628,7 @@ async def _migrate_table(
     *,
     exists: bool,
     history_confirmed: bool,
+    fence: MigrationFence | None,
 ) -> None:
     # All identifiers here belong to the checked registry.
     table = spec.table
@@ -711,7 +775,7 @@ async def _migrate_table(
             continue
 
         placeholders = ", ".join(f"${index}" for index in range(1, len(copied) + 1))
-        async with new.transaction():
+        async with _write_transaction(new, fence):
             for domain, proofs in retained.items():
                 await _save_proofs(new, domain, proofs)
             await new.execute(
@@ -735,9 +799,10 @@ async def _migrate_table(
             )
             highest = max(source_last or 0, max((int(row[pk_name]) for row in rows), default=0))
             if highest:
-                await new.fetchval(
-                    "SELECT setval($1::text::regclass, $2::bigint)", sequence, highest
-                )
+                async with _write_transaction(new, fence):
+                    await new.fetchval(
+                        "SELECT setval($1::text::regclass, $2::bigint)", sequence, highest
+                    )
 
 
 async def _archive_audit(
@@ -750,6 +815,7 @@ async def _archive_audit(
     *,
     signer: Ed25519PublicKey | None,
     signature: bytes | None,
+    fence: MigrationFence | None,
 ) -> None:
     rows = await old.fetch("SELECT * FROM audit_log ORDER BY seq")
     existing = await new.fetch("SELECT * FROM audit_log ORDER BY seq")
@@ -818,7 +884,7 @@ async def _archive_audit(
         report.resumed = len(rows)
         return
     prev_hash = GENESIS_HASH
-    async with new.transaction():
+    async with _write_transaction(new, fence):
         for seq, created_at, entry in records:
             sealed = storage.seal(entry, table="audit_log", column="payload_enc", row_id=seq)
             if storage.unseal(sealed, table="audit_log", column="payload_enc", row_id=seq) != entry:

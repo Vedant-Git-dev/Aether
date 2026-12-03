@@ -134,6 +134,18 @@ class VaultStore:
             " FROM vault_state"
         )
 
+    async def locked_snapshot(self, snapshot, *, connection: asyncpg.Connection) -> bool:
+        return bool(
+            await connection.fetchval(
+                "SELECT true FROM vault_state WHERE vault_id = $1 AND device_id = $2"
+                " AND epoch = $3 AND digest = $4 AND generation = $5 AND state = 'locked' FOR SHARE",
+                *(
+                    snapshot[name]
+                    for name in ("vault_id", "device_id", "epoch", "digest", "generation")
+                ),
+            )
+        )
+
     @asynccontextmanager
     async def _mutation(
         self, boot: ServingBoot | None, *, check: Callable[[], None] | None = None

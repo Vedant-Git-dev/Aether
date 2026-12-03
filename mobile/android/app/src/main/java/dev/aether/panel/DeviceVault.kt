@@ -126,6 +126,79 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
         }
     }
 
+    internal data class MigrationPin(val origin: String, val kid: String, val task: String)
+
+    private fun migrationLive(epoch: Long): Boolean =
+        store.whileMaintaining(epoch) { store.locked && store.rotation() == null } == true
+
+    internal fun approveMigration(pin: MigrationPin, call: VaultApi.Call) {
+        val epoch = store.epoch
+        fun live() = call.live() && migrationLive(epoch)
+        require(live() && pin.origin != store.origin)
+        val reply = api.migrationRequest(pin.origin, pin.task, call, ::live)
+        require(reply.code == 200)
+        val grant = migrationGrant(pin, checkNotNull(reply.body), call)
+        require(api.migrationGrant(pin.origin, grant, call, ::live).code == 204)
+        audit("migration", "accepted")
+    }
+
+    internal fun migrationGrant(pin: MigrationPin, wire: JSONObject, call: VaultApi.Call): ByteArray {
+        require(ShellPolicy.normalizedOrigin(pin.origin) == pin.origin && pin.origin != store.origin)
+        require(pin.kid != store.serverKid())
+        VaultWire.bytes(pin.task, 16)
+        VaultWire.exact(wire, setOf("signer", "request"))
+        val signer = VaultWire.bytes(wire.getString("signer"), 65)
+        val request = VaultWire.request(VaultWire.verify(wire.getJSONObject("request"), signer, pin.kid))
+        require(request.operation == "maintenance" && request.useCase == "vault.migration")
+        require(request.identity["task"] == pin.task)
+        require(request.identity["nonce"] == VaultWire.digest(listOf(pin.origin, request.identity["boot"], pin.task)))
+        require(request.refs.all { it.category != "ingress" })
+        val pinManifest = checkNotNull(store.manifestPin())
+        require(request.manifest == pinManifest.digest && request.matches(store.vaultId, store.deviceId, store.epoch))
+        val deviceSigner = crypto.signerPublic()
+        val body = VaultWire.verify(pinManifest.signed, deviceSigner, crypto.signerId(deviceSigner))
+        require(VaultWire.digest(body) == pinManifest.digest && body.getLong("revision") == 1L)
+        val entries = body.getJSONArray("entries")
+        val wraps = (0 until entries.length()).map(entries::getJSONObject)
+            .filter { it.getString("status") == "active" }
+            .associate { VaultKeyRef(it.getString("cat"), it.getLong("ver")) to it.getJSONObject("wrap") }
+        require(wraps.keys.containsAll(request.refs))
+        val received = leaseTime()
+        fun live(): Boolean {
+            val current = leaseTime()
+            return call.live() && migrationLive(request.epoch) && current.continuesFrom(received) &&
+                request.fresh(current.wall, store.policy) && current.wall < request.expires(received.wall)
+        }
+        store.policy.checkTtl(request.ttl)
+        require(call.whileLive {
+            store.whileMaintaining(request.epoch) {
+                check(live())
+                ledger.consume(request.marker, received.stamp)
+            }
+        } == LeaseLedger.Result.ACCEPTED)
+        val keys = mutableListOf<ByteArray>()
+        try {
+            for (ref in request.refs) {
+                keys.add(checkNotNull(call.whileLive {
+                    store.whileMaintaining(request.epoch) {
+                        check(live())
+                        crypto.openWrap(wrapHeader(checkNotNull(store.vaultId), ref), wraps.getValue(ref))
+                    }
+                }))
+            }
+            val header = request.grantHeader(b64u(crypto.randomBytes(VaultCrypto.ID_BYTES)), received.wall)
+            val box = VaultCrypto.grantBox(VaultCrypto.grantContext(request.recipient), header, request.refs, keys)
+            return checkNotNull(call.whileLive {
+                store.whileMaintaining(request.epoch) {
+                    check(live())
+                    crypto.signedBytes(header + ("box" to box))
+                }
+            })
+        } finally {
+            keys.forEach { it.fill(0) }
+        }
+    }
+
     data class Enrollment(
         val origin: String,
         val vaultId: String,

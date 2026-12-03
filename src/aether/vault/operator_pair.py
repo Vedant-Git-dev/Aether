@@ -1,7 +1,7 @@
 """Issue one enrollment ticket for the first phone.
 
-Run by the operator on the serving host, against its own database. The tool
-prints the four public enrollment values once (origin, vault id, ticket,
+Run on a trusted operator workstation with access to the target database. The tool
+prints the four enrollment values once (origin, vault id, ticket,
 request-signer fingerprint) and stores only the ticket's SHA-256 verifier.
 It refuses when an installation already exists, so a used or leaked ticket
 can never re-pair a vault.

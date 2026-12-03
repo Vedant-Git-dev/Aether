@@ -10,6 +10,28 @@ import yaml
 from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+LEGACY_SERVING_ENV = frozenset(
+    {
+        "AETHER_CONFIG",
+        "AETHER_CONFIG_B64",
+        "AETHER_DEV_EPHEMERAL_KEY",
+        "AETHER_TOKEN",
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "NVIDIA_API_KEY",
+        "GROQ_API_KEY",
+        "TAVILY_API_KEY",
+        "MODAL_TOKEN_ID",
+        "MODAL_TOKEN_SECRET",
+        "VERCEL_TOKEN",
+        "GITHUB_ACTIONS_TOKEN",
+        "GOOGLE_CLIENT_SECRET",
+        "GITHUB_CLIENT_SECRET",
+        "LINKEDIN_CLIENT_SECRET",
+    }
+)
+
 
 class BootstrapSettings(BaseSettings):
     """Only the infrastructure inputs needed before scoped work is admitted."""
@@ -76,7 +98,6 @@ class Settings(BootstrapSettings):
         default="", validation_alias="AETHER_TOKEN_ENCRYPTION_KEY_PREVIOUS_ID"
     )
     api_token: str = Field(default="", validation_alias="AETHER_TOKEN")
-    dev_ephemeral_key: bool = Field(default=False, validation_alias="AETHER_DEV_EPHEMERAL_KEY")
 
     port: int = 8000
 

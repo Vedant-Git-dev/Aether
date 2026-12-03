@@ -476,7 +476,8 @@ validated owner session; `credential_write` is a separate explicit operation.
 `/api/media/{id}` and binary downloads must resolve one concrete item under
 `panel_read` and never return a generic decrypt handle. `/api/workspace/export`
 is an explicit owner gesture. `/api/workbench/{kind}/{token}` keeps the
-single-use capability token distinct from panel auth.
+single-use capability token distinct from panel auth in legacy tooling. The
+vault service leaves workbench transfers disabled.
 
 ### Network sinks
 
@@ -491,6 +492,21 @@ Every sink is authorised by destination and payload, not by model intent.
 | Workbench sandboxes | `workbench/` sandbox adapters | `approved_dispatch`, job payload version pinned |
 | Image service | `media/generate.py` | `approved_dispatch`, prompt only, no private context |
 | Provider APIs | `providers/*` | `approved_dispatch`/`credential_write` per declared app |
+
+### Release processor exposure
+
+| Processor | Data the serving service can send | Storage and retention |
+|---|---|---|
+| Google Gemini embeddings | Owner-initiated search query and embedding model through an authorized dispatch to Google's fixed endpoint | Review the configured Google account's terms and retention before enabling private queries. |
+| Google Drive, GitHub, LinkedIn | Explicit OAuth and connection operations. Drive file lookup also sends the owner-entered search and retains the owner's existing provider scopes. | Provider account policies govern retention. Verify those policies and the granted scopes in the release environment. |
+| Telegram and Discord | Configured owner capture, including retrieval of source attachments, and a generic lock notice where supported | The provider retains the original conversation and attachments under its account policies. |
+| Firebase Cloud Messaging | Opaque wake hint for the registered random topic | Confirm the configured push project's retention. No attachment, prompt, or conversation content is sent. |
+| Generic LLM, web/MCP, workbench, Groq transcription and image generation | Disabled for private tasks | No private payload is authorized on these paths. |
+
+Release evidence should cover the panel bundle, device storage and backups,
+database backups, upload temporary files, proxy telemetry, and serving-process
+logs using synthetic markers. Provider retention varies by account and needs
+independent evidence for each enabled processor.
 
 ### Per-source acknowledgement contract
 

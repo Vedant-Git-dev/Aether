@@ -86,7 +86,7 @@ Full setup, including the two workflow files and the one-time URL exchange, is i
 A job is a named script plus its files. It never receives:
 
 - `DATABASE_URL`
-- `AETHER_ENCRYPTION_KEY`
+- Vault keys and recovery material
 - provider API keys
 - bot tokens
 - the Postgres credentials

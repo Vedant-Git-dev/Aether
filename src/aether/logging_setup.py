@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import sys
 from typing import Any
 
 # any token riding a URL — the WebSocket handshake (browsers can't set
@@ -34,6 +35,48 @@ _SNIPPET = re.compile(r'"[^"\n]{25,}"|\'[^\'\n]{25,}\'')
 # A sign-in return carries a one-use code and state; a file search carries the
 # owner's text. Neither belongs in an access line, whole or in part.
 _SENSITIVE_QUERY_PATHS = ("/api/oauth/", "/api/providers/drive/")
+
+_SERVING_LEVELS = {
+    logging.DEBUG: "DEBUG",
+    logging.INFO: "INFO",
+    logging.WARNING: "WARNING",
+    logging.ERROR: "ERROR",
+    logging.CRITICAL: "CRITICAL",
+}
+_SERVING_EVENTS = {
+    "Started server process [%d]",
+    "Waiting for application startup.",
+    "Application startup complete.",
+    "Application startup failed. Exiting.",
+    "Application shutdown complete.",
+    "Serving startup failed.",
+    "unhandled private request error",
+    "Could not send a vault wake hint.",
+    "A provider capture worker stopped unexpectedly.",
+}
+
+
+class ServingLogFormatter(logging.Formatter):
+    """Project standard record metadata without formatting untrusted fields."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        root = record.name.partition(".")[0]
+        source = root if root in {"aether", "uvicorn", "httpx", "asyncpg"} else "dependency"
+        level = _SERVING_LEVELS.get(record.levelno, "OTHER")
+        header = f"{self.formatTime(record)} {level} {source}"
+        if isinstance(record.msg, str) and record.msg in _SERVING_EVENTS:
+            return f"{header} {record.msg.partition(' [')[0]}"
+        return header
+
+
+def configure_serving_logging() -> None:
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(ServingLogFormatter())
+    logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)
+    for logger in logging.Logger.manager.loggerDict.values():
+        if isinstance(logger, logging.Logger):
+            logger.handlers.clear()
+            logger.propagate = True
 
 
 class _NoTokensInLogs(logging.Filter):

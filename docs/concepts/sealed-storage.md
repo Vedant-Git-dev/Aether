@@ -54,55 +54,16 @@ another, and the same master key serves independent purposes without reusing
 one key for two jobs. Values written by the older code (a bare nonce followed
 by ciphertext) still decrypt; the sealer upgrades them.
 
-## Sealing existing history
+## Existing history
 
-The expand migration (`017_sealed_storage.sql`) adds the sealed columns. The
-cutover (`018_sealed_cutover.sql`) drops the plaintext originals. A deploy does
-both in one boot: `run_migrations` invokes the sealer after `017` and before
-`018`, so no manual step is required. If the sealer cannot seal a row the boot
-stops and `018` never runs — a bad key cannot erase data. On a fresh database
-the sealer finds nothing and the cutover applies immediately.
+Migrate legacy data to a separate shadow database using a phone-approved
+maintenance scope. Verify the complete history and a replacement-phone restore
+before switching traffic. [Migration and rollback](../../DEPLOYMENT.md#upgrade-and-rollback)
 
-`018` also refuses to drop anything while a sealed copy is missing, so the
-same guarantee holds if the SQL is ever applied by hand. The startup audit
-default is now `enforce`: a column outside the registry stops the boot.
-
-The CLI remains for a manual pass or a pre-deploy check. Run it with the same
-`AETHER_ENCRYPTION_KEY` and key id the application uses.
-
-```bash
-# how much is left
-python -m aether.memory.seal_migrate
-
-# seal every table, 100 rows at a time, 50 ms between batches
-python -m aether.memory.seal_migrate --apply
-
-# one table only
-python -m aether.memory.seal_migrate --apply --table events
-
-# a resumable check; exits non-zero while anything is pending
-python -m aether.memory.seal_migrate --verify-only
-```
-
-The sealer is idempotent and resumable: each job selects rows whose sealed
-target is still null, so a crash or a failed row is retried on the next run.
-A row whose plaintext cannot be decrypted is left untouched and counted as
-failed; it is never replaced with a guess. Nothing is printed but table names
-and counts.
-
-## What is not guaranteed
-
-The ciphertext protects a leaked database dump, a stolen backup or a breached
-storage provider. It does not protect the running process: whoever can read
-`AETHER_ENCRYPTION_KEY` and query the database can read the same rows the app
-does.
-
-Historical copies can outlive the cutover. A database backup, a WAL segment, a
-provider snapshot or a Neon point-in-time restore taken before `018` may keep
-the old plaintext columns until that retention window expires. Re-encrypting
-the live tables does not rewrite those copies. For a clean boundary, take a
-fresh database after the cutover and retire the old restore points; there is
-no way to reach into an existing provider snapshot and rewrite it.
+Private rows are encrypted with keys wrapped to the owner's phone and recovery
+authority. The backend opens only the categories granted to its current task.
+The serving process and authorized processors handle plaintext while performing
+that task. A forensic RAM erasure guarantee does not follow from lease cleanup.
 
 ## Workspace files
 
@@ -208,24 +169,7 @@ never contain it, and the sealed payload must still decrypt to contain it.
 
 ## Key rotation
 
-Set the new key as `AETHER_ENCRYPTION_KEY` with a new `AETHER_ENCRYPTION_KEY_ID`,
-and move the old value to `AETHER_ENCRYPTION_KEY_PREVIOUS` with its id. Old
-sealed values stay readable; new writes use the new version.
-
-Blind-index tokens and dedup tags are derived from the active key, so lookups
-stop matching rows written under the previous key until they are rewritten.
-Run the re-tokenize pass while both keys are configured:
-
-```bash
-python -m aether.memory.seal_migrate --retokenize
-```
-
-It rewrites the derived token columns for workspace files, events (including
-their dedup tags), handles, chat surfaces, chunk model filters, proactive
-tasks, and media origins and content tags, and exits non-zero if any row could
-not be re-derived. The pass re-tokenizes
-indexes, not ciphertext: sealed blobs written under the previous key keep
-opening only while that key stays configured, so keep it set until a
-re-encryption pass exists. Chunks sealed before the model name was recorded in
-their sealed metadata cannot be re-tokenized; they are counted as failures and
-should be re-embedded.
+The phone adds a new data-key version, seals it under hardware and recovery
+wraps, then signs the successor manifest. Retain old wraps until references
+are reconciled and recovery is verified. Keep the latest encrypted recovery kit
+and receipt after every rotation. [Custody and recovery](../../DEPLOYMENT.md#custody-and-recovery)

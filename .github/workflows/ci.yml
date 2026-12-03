@@ -106,6 +106,31 @@ jobs:
           cache-dependency-path: webapp/package-lock.json
       - run: npm ci
       - run: npm run build # outputs to src/aether/web/ — the FastAPI-served panel
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Build and scan release artifacts
+        run: |
+          pip install build
+          mkdir "$RUNNER_TEMP/aether-release"
+          python -m build --wheel --outdir "$RUNNER_TEMP/aether-release" .. > "$RUNNER_TEMP/aether-release/build.log" 2>&1
+          printf '%s\n' AETHER-CANARY-7f3a91 'private transfer marker' 'private-upgrade-canary-7b3ff' > "$RUNNER_TEMP/aether-canaries"
+          python ../scripts/check_release_canaries.py --markers "$RUNNER_TEMP/aether-canaries" ../src/aether/web "$RUNNER_TEMP/aether-release"
+
+  deployment-launchers:
+    name: Deployment launchers (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]"
+      - run: python -m pytest tests/test_canary.py -q -k "deployment_launcher or deployment_blueprint"
 
   e2e-tests:
     name: e2e tests (Chromium)

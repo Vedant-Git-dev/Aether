@@ -11,12 +11,39 @@ from __future__ import annotations
 
 import logging
 
+from fastapi import Request
+from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from starlette.datastructures import MutableHeaders
-from starlette.responses import PlainTextResponse
+from starlette.exceptions import HTTPException
+from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 _PRIVATE_PREFIXES = ("/api/", "/v1/")
 log = logging.getLogger("aether.api")
+
+_HTTP_CODES = {
+    400: "bad_field",
+    401: "unauthorized",
+    403: "denied",
+    409: "conflict",
+    423: "locked",
+    429: "rate_limited",
+    503: "unavailable",
+}
+
+
+async def private_http_error(request: Request, exc: HTTPException):
+    if not request.url.path.startswith(_PRIVATE_PREFIXES):
+        return await http_exception_handler(request, exc)
+    code = _HTTP_CODES.get(exc.status_code, "bad_field")
+    return JSONResponse({"code": code}, status_code=exc.status_code)
+
+
+async def private_validation_error(request: Request, exc: RequestValidationError):
+    if not request.url.path.startswith(_PRIVATE_PREFIXES):
+        return await request_validation_exception_handler(request, exc)
+    return JSONResponse({"code": "bad_field"}, status_code=400)
 
 
 class PrivateNoStore:
@@ -39,11 +66,11 @@ class PrivateNoStore:
 
         try:
             await self.app(scope, receive, stamp)
-        except Exception as exc:
+        except Exception:
             if started:
                 raise
-            log.error("unhandled private request error (%s)", type(exc).__name__)
-            response = PlainTextResponse(
-                "Internal Server Error", status_code=500, headers={"Cache-Control": "no-store"}
+            log.error("unhandled private request error")
+            response = JSONResponse(
+                {"code": "unavailable"}, status_code=500, headers={"Cache-Control": "no-store"}
             )
             await response(scope, receive, send)

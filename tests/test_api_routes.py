@@ -2416,3 +2416,83 @@ async def test_pool_creation_releases_idle_connections(monkeypatch) -> None:
     assert captured["max_inactive_connection_lifetime"] == 60.0
     # the MeteredPool wrapper is what main.py then stores
     assert PANEL_PAGE_SIZE == 100
+
+
+async def test_upload_is_rejected_before_parsing_an_unauthorized_body(monkeypatch) -> None:
+    from starlette.formparsers import MultiPartParser
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("unauthorized request reached the multipart parser")
+
+    monkeypatch.setattr(MultiPartParser, "parse", unexpected)
+    async with _client(_app()) as client:
+        response = await client.post("/api/media", files={"file": ("fixture.bin", b"private")})
+    assert response.status_code == 401
+
+
+async def test_large_valid_upload_never_rolls_over_to_disk(monkeypatch) -> None:
+    from tempfile import SpooledTemporaryFile
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("private multipart data reached disk")
+
+    monkeypatch.setattr(SpooledTemporaryFile, "rollover", unexpected)
+    agent = FakeAgent()
+    async with _client(_app(agent=agent)) as client:
+        response = await client.post(
+            "/api/media",
+            headers={"x-aether-token": "secret"},
+            files={"file": ("fixture.bin", b"a" * (2 * 1024 * 1024))},
+        )
+    assert response.status_code == 202
+
+
+@pytest.mark.integration
+async def test_workspace_import_validates_all_names_before_any_write(db) -> None:
+    workspace = Workspace(db, cipher=Cipher.from_b64(generate_key_b64()))
+    await workspace.import_files({"USER.md": "original"}, trusted=True)
+    with pytest.raises(ValueError):
+        await workspace.import_files(
+            {"USER.md": "should not persist", "invalid.bin": "invalid"}, trusted=True
+        )
+    assert (await workspace.export_files())["USER.md"] == "original"
+
+
+@pytest.mark.parametrize("failure", ["oversized", "truncated", "disconnected"])
+async def test_failed_upload_leaves_no_spool_or_delivery(failure, monkeypatch) -> None:
+    from tempfile import SpooledTemporaryFile
+
+    from aether.api import uploads
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("private upload reached disk")
+
+    monkeypatch.setattr(SpooledTemporaryFile, "rollover", unexpected)
+    monkeypatch.setattr(uploads, "_MAX_FORM_BYTES", 1024)
+    attempted = FakeAgent()
+    data = (
+        b'--boundary\r\nContent-Disposition: form-data; name="file"; filename="private"\r\n\r\n'
+        b"private attachment marker"
+    )
+
+    async def stream():
+        yield data
+        if failure == "oversized":
+            yield b"z" * 1024
+        if failure == "disconnected":
+            from starlette.requests import ClientDisconnect
+
+            raise ClientDisconnect
+
+    async with _client(_app(agent=attempted)) as client:
+        response = await client.post(
+            "/api/media",
+            content=stream(),
+            headers={
+                "x-aether-token": "secret",
+                "content-type": "multipart/form-data; boundary=boundary",
+            },
+        )
+    assert response.status_code == (413 if failure == "oversized" else 400)
+    assert attempted.submitted == []
+    assert "private attachment marker" not in response.text

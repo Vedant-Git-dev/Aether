@@ -60,6 +60,12 @@ internal class VaultApi(
         return send("POST", path, Jcs.encode(body), false, origin, call)
     }
 
+    internal fun migrationRequest(origin: String, task: String, call: Call, live: () -> Boolean): Reply =
+        send("POST", "$PREFIX/migration-request", Jcs.encode(mapOf("task" to task)), false, origin, call, live)
+
+    internal fun migrationGrant(origin: String, bytes: ByteArray, call: Call, live: () -> Boolean): Reply =
+        send("POST", "$PREFIX/migration-grant", bytes, false, origin, call, live)
+
     internal fun pending(call: Call, live: () -> Boolean): Reply =
         send("GET", "$PREFIX/pending", null, true, null, call, live)
 
@@ -167,6 +173,7 @@ internal class VaultApi(
         private val PRE_PAIR_POSTS = setOf("$PREFIX/pair", "$PREFIX/challenge", "$PREFIX/device-session", "$PREFIX/restore")
         private val PATHS = PRE_PAIR_POSTS + listOf(
             "$PREFIX/status", "$PREFIX/manifest", "$PREFIX/pending", "$PREFIX/grant", "$PREFIX/deny",
+            "$PREFIX/migration-request", "$PREFIX/migration-grant",
             "$PREFIX/control", "$PREFIX/panel-consent", "$PREFIX/push-registration", "$PREFIX/rotation", "$PREFIX/recovery-authority",
         )
 

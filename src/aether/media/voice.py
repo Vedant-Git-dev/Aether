@@ -15,6 +15,8 @@ from typing import Any
 
 import httpx
 
+from ..vault.egress import require_unscoped
+
 log = logging.getLogger("aether.media.voice")
 
 # Groq's OpenAI-compatible audio endpoint — whisper-large-v3, free tier
@@ -36,6 +38,7 @@ class GroqTranscriber:
     async def transcribe(self, data: bytes, filename: str, media_type: str = "") -> str | None:
         """The spoken words, or None when transcription can't happen — a
         missing key, a failed request, or an empty answer. Never raises."""
+        require_unscoped()
         key = await self._resolver.resolve("GROQ_API_KEY")
         if not key:
             return None
@@ -51,9 +54,7 @@ class GroqTranscriber:
             text = (response.json().get("text") or "").strip()
             return text or None
         except Exception:
-            log.warning(
-                "transcription of %s failed — the note stays unread", filename, exc_info=True
-            )
+            log.warning("transcription failed")
             return None
         finally:
             if self._client is None:

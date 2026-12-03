@@ -418,6 +418,35 @@ class MainActivity : Activity() {
         setOnClickListener { action() }
     }
 
+    private fun showMigrationConsent() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 24, 48, 0)
+        }
+        val origin = field(box, getString(R.string.migration_origin), "")
+        val signer = field(box, getString(R.string.migration_signer), "")
+        val task = field(box, getString(R.string.migration_job), "")
+        AlertDialog.Builder(this)
+            .setTitle(R.string.migration_approve)
+            .setMessage(R.string.migration_explanation)
+            .setView(box)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.migration_approve) { _, _ ->
+                val pin = DeviceVault.MigrationPin(
+                    origin.text.toString().trim(), signer.text.toString().trim(), task.text.toString().trim(),
+                )
+                requireOwner(getString(R.string.migration_confirm, pin.origin)) {
+                    recoveryWork(R.string.migration_failed, block = { vault.approveMigration(pin, it) }) {
+                        Toast.makeText(this, R.string.migration_approved, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            .create().apply {
+                window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                show()
+            }
+    }
+
     private fun addRotationControls(box: LinearLayout) {
         val draft = store.rotation()
         if (draft == null) {
@@ -661,6 +690,7 @@ class MainActivity : Activity() {
                 box.addView(recoveryButton(R.string.recovery_save_receipt) { selectRecoveryExport(receiptOnly = true) })
             }
             addRotationControls(box)
+            box.addView(recoveryButton(R.string.migration_approve) { showMigrationConsent() })
             val code = field(box, "Panel sign-in code", prefill)
             val approve = Button(this).apply { text = "Approve sign-in" }
             val enable = Button(this).apply { text = "Enable the vault" }

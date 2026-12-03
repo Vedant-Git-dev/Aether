@@ -12,7 +12,14 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
+from urllib.parse import quote, urlencode
+
+import httpx
+
+from .artifacts import BUILD_COMMAND
+from .plan import BOOTSTRAP_KEYS
 
 
 def windows_command(script: Path, args: list[str]) -> list[str]:
@@ -49,7 +56,9 @@ def deploy_engine(
     if not script.is_file():
         return 1, f"deploy engine not found: {script}"
     try:
-        completed = subprocess.run(command)
+        completed = subprocess.run(
+            command, env={**os.environ, "AETHER_SETUP_PYTHON": sys.executable}
+        )
     except OSError as exc:
         return 1, f"could not start the deploy engine: {exc}"
     return completed.returncode, ""
@@ -57,3 +66,61 @@ def deploy_engine(
 
 def deploy_failure(code: int) -> str:
     return f"Deployment stopped with exit code {code}. Nothing was changed after that point."
+
+
+def check_existing_service(get, service_id: str, desired: Mapping[str, str]) -> None:
+    """Verify operator cutover before the deploy engines mutate a service."""
+    service_path = f"/services/{quote(service_id, safe='')}"
+    service = get(service_path)
+    details = service["serviceDetails"]
+    commands = details["envSpecificDetails"]
+    if (
+        commands["buildCommand"] != BUILD_COMMAND
+        or commands["startCommand"] != "aether"
+        or commands.get("preDeployCommand")
+        or details.get("preDeployCommand")
+        or details.get("disk")
+        or service.get("buildSourceId")
+    ):
+        raise ValueError("Existing service has unreviewed build or storage settings.")
+
+    remote = get(f"{service_path}/env-vars?limit=100")
+    if not isinstance(remote, list) or len(remote) >= 100:
+        raise ValueError("Could not verify all existing environment variables.")
+    values = {row["envVar"]["key"]: row["envVar"]["value"] for row in remote}
+    if set(values) - set(BOOTSTRAP_KEYS) - {"PYTHON_VERSION", "NODE_VERSION", "AETHER_PUBLIC_URL"}:
+        raise ValueError("Existing service has unreviewed environment variables.")
+    for key in ("DATABASE_URL", "AETHER_VAULT_REQUEST_SIGNING_KEY"):
+        if not values.get(key) or values[key] != desired.get(key):
+            raise ValueError("Use the operator cutover procedure to change database or signer.")
+
+    if get(f"{service_path}/secret-files?limit=1") != []:
+        raise ValueError("Existing service has secret files.")
+
+    query = urlencode({"ownerId": service["ownerId"], "limit": 100})
+    groups = get(f"/env-groups?{query}")
+    if not isinstance(groups, list) or len(groups) >= 100:
+        raise ValueError("Could not verify all environment groups.")
+    if any(link["id"] == service_id for group in groups for link in group["serviceLinks"]):
+        raise ValueError("Existing service has a linked environment group.")
+
+
+def _preflight(service_id: str) -> None:
+    base = os.environ.get("AETHER_RENDER_API", "https://api.render.com/v1").rstrip("/")
+    headers = {"Authorization": f"Bearer {os.environ['RENDER_API_KEY']}"}
+
+    with httpx.Client(base_url=base, headers=headers, timeout=30, trust_env=False) as client:
+
+        def get(path: str):
+            return client.get(path).raise_for_status().json()
+
+        check_existing_service(get, service_id, os.environ)
+
+
+if __name__ == "__main__":
+    try:
+        if len(sys.argv) != 2:
+            raise ValueError
+        _preflight(sys.argv[1])
+    except (httpx.HTTPError, KeyError, OSError, TypeError, ValueError):
+        sys.exit("Could not verify the existing service. Follow DEPLOYMENT.md.")

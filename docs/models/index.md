@@ -166,7 +166,7 @@ If a stored model id is not in the catalog, the picker keeps it selected and lab
 /status
 ```
 
-reports the resolved model per role, which settings differ from `config.yaml`, pending
+reports the resolved model per role, which settings differ from the defaults, pending
 approvals, and queue depth. It is deterministic and costs no tokens.
 
 ## Prompt caching and usage

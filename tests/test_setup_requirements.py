@@ -68,13 +68,13 @@ def test_check_deploy_only_looks_at_commands() -> None:
         find_spec=lambda module: None,
         which=lambda name: None,
     )
-    assert result.commands == ["curl", "base64"]
+    assert result.commands == ["curl"]
     assert result.packages == []
 
 
 def test_windows_deploy_does_not_require_base64() -> None:
     assert requirements.deploy_commands("win32") == ("curl",)
-    assert requirements.deploy_commands("linux") == ("curl", "base64")
+    assert requirements.deploy_commands("linux") == ("curl",)
     result = requirements.check(
         "deploy",
         version_info=(3, 12),
@@ -130,7 +130,7 @@ def test_install_system_command_picks_the_first_manager() -> None:
     assert seen == [["sudo", "-n", "apt-get", "install", "-y", "curl"]]
 
 
-def test_install_system_command_maps_base64_to_coreutils() -> None:
+def test_install_system_command_uses_the_package_name() -> None:
     seen: list[list[str]] = []
 
     def which(name: str) -> str | None:
@@ -140,8 +140,8 @@ def test_install_system_command_maps_base64_to_coreutils() -> None:
         seen.append(command)
         return _proc(0)
 
-    assert requirements.install_system_command("base64", which=which, run=run) is True
-    assert seen == [["sudo", "-n", "apt-get", "install", "-y", "coreutils"]]
+    assert requirements.install_system_command("curl", which=which, run=run) is True
+    assert seen == [["sudo", "-n", "apt-get", "install", "-y", "curl"]]
 
 
 def test_install_system_command_without_a_manager_fails() -> None:

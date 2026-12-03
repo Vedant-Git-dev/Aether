@@ -3,23 +3,29 @@
 from __future__ import annotations
 
 import asyncio
+import faulthandler
 import logging
+import os
+import sys
+import threading
+import tracemalloc
 from contextlib import asynccontextmanager, suppress
 from functools import partial
 from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException
 
 from . import __version__, restart
 from .api import router as api_router
-from .api.headers import PrivateNoStore
-from .config import BootstrapSettings, Settings
+from .api.headers import PrivateNoStore, private_http_error, private_validation_error
+from .config import LEGACY_SERVING_ENV, BootstrapSettings, Settings
 from .db_resilience import CircuitBreaker
-from .logging_setup import configure_logging
-from .memory.crypto import Cipher, CryptoError, generate_key_b64
+from .logging_setup import configure_logging, configure_serving_logging
 from .memory.db import create_pool, run_migrations
 from .memory.storage import StorageGuardError, enforce_schema
 from .vault.discord_ingress import watch_discord
@@ -48,29 +54,19 @@ class StartupError(RuntimeError):
     """Fatal misconfiguration — boot refuses to continue."""
 
 
-def _build_cipher(settings: Settings) -> Cipher:
-    if settings.encryption_key:
-        try:
-            return Cipher.from_b64(
-                settings.encryption_key,
-                key_id=settings.encryption_key_id or "k1",
-                previous_b64=settings.encryption_key_previous,
-                previous_id=settings.encryption_key_previous_id,
-            )
-        except CryptoError as exc:
-            raise StartupError(f"AETHER_ENCRYPTION_KEY is invalid: {exc}") from exc
-    if settings.dev_ephemeral_key:
-        log.warning(
-            "AETHER_ENCRYPTION_KEY not set — using an EPHEMERAL key. "
-            "Encrypted data will be unreadable after a restart. "
-            "Set AETHER_DEV_EPHEMERAL_KEY=0 and configure a real key for anything real."
-        )
-        return Cipher.from_b64(generate_key_b64(), key_id="dev")
-    raise StartupError(
-        "AETHER_ENCRYPTION_KEY is not set. Generate one with:\n"
-        '  python -c "from aether.memory.crypto import generate_key_b64; print(generate_key_b64())"\n'
-        "(or set AETHER_DEV_EPHEMERAL_KEY=1 for a throwaway dev instance)"
+def _release_bootstrap() -> BootstrapSettings:
+    obsolete = sorted(
+        name
+        for name in os.environ
+        if name.upper() in LEGACY_SERVING_ENV
+        or name.upper().startswith(("AETHER_ENCRYPTION_KEY", "AETHER_TOKEN_ENCRYPTION_KEY"))
     )
+    obsolete.extend(
+        name for name in (".env", "config.yaml", "config.generated.yaml") if os.path.lexists(name)
+    )
+    if obsolete:
+        raise StartupError("Remove legacy serving inputs before startup: " + ", ".join(obsolete))
+    return BootstrapSettings()
 
 
 def create_app(
@@ -79,7 +75,7 @@ def create_app(
 ) -> FastAPI:
     configure_logging()
     if settings is None:
-        bootstrap = BootstrapSettings()
+        bootstrap = _release_bootstrap()
     else:
         bootstrap = BootstrapSettings(
             database_url=settings.database_url,
@@ -187,6 +183,8 @@ def create_app(
             await pool.close()
 
     app = FastAPI(title="Aether", version=__version__, lifespan=lifespan)
+    app.add_exception_handler(HTTPException, private_http_error)
+    app.add_exception_handler(RequestValidationError, private_validation_error)
     app.add_middleware(PrivateRoutes, config_path=config_path)
     app.add_middleware(PrivateNoStore)
     # Outermost: answer the packaged shell's preflight before any gate runs.
@@ -218,6 +216,25 @@ def create_app(
     return app
 
 
+def _harden_serving_process() -> None:
+    faulthandler.disable()
+    tracemalloc.stop()
+    sys.setprofile(None)
+    sys.settrace(None)
+    threading.setprofile(None)
+    threading.settrace(None)
+    if sys.platform != "win32":
+        import resource
+
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    if sys.platform == "linux":
+        import ctypes
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(4, 0, 0, 0, 0) != 0:  # PR_SET_DUMPABLE
+            raise StartupError("Could not disable serving-process dumps.")
+
+
 def main() -> None:
     """Console entry point (`aether` / `uv run aether`). A serve loop, not a
     single run: a chat-made llm.* change arms restart.request(), which flips
@@ -226,15 +243,24 @@ def main() -> None:
     merge) without the process ever leaving the container — nobody restarts
     Aether by hand. A real SIGINT/SIGTERM never arms a restart, so the loop
     exits."""
-    import os
-
     import uvicorn
 
-    port = int(os.environ.get("PORT", "8000"))
+    _harden_serving_process()
+    configure_serving_logging()
     while True:
-        server = uvicorn.Server(
-            uvicorn.Config(create_app(), host="0.0.0.0", port=port, log_level="info")
-        )
+        try:
+            port = int(os.environ.get("PORT", "8000"))
+            server = uvicorn.Server(
+                uvicorn.Config(
+                    create_app(), host="0.0.0.0", port=port, log_config=None, access_log=False
+                )
+            )
+        except StartupError as exc:
+            log.error("%s", exc)
+            raise SystemExit(1) from None
+        except Exception:
+            log.error("Serving startup failed.")
+            raise SystemExit(1) from None
         restart.register(server)
         server.run()
         if not restart.take_pending():

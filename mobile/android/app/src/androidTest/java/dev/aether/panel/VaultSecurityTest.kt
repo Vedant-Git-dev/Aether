@@ -197,9 +197,49 @@ class VaultSecurityTest {
         val refs = listOf(VaultKeyRef("memory", 1))
         assertNull(vault.prepareIssuance(2, "missing", refs, 12) { fail("opened unpinned keys"); byteArrayOf() })
 
+        assertTrue(context.getSharedPreferences("aether-shell", 0).edit().clear().commit())
         finishTestEnrollment()
         store.confirmControl(2, locked = false)
         assertNull(vault.prepareIssuance(2, "wrong", refs, 12) { fail("opened unpinned keys"); byteArrayOf() })
+    }
+
+    @Test
+    fun migrationGrantBindsOwnerPinAndRejectsReplayAndLocalLock() {
+        finishTestEnrollment()
+        val origin = "https://operator.example"
+        val task = VaultCrypto.b64u(ByteArray(16) { 2 })
+        val operator = java.security.KeyPairGenerator.getInstance("EC").apply { initialize(256) }.generateKeyPair()
+        val encoded = operator.public.encoded
+        val signer = encoded.copyOfRange(encoded.size - 65, encoded.size)
+        val pin = DeviceVault.MigrationPin(origin, crypto.signerId(signer), task)
+        val boot = VaultCrypto.b64u(ByteArray(16) { 3 })
+        val now = System.currentTimeMillis() / 1000
+        val body = mapOf(
+            "v" to 1, "type" to "lease_request", "vault" to store.vaultId,
+            "device" to store.deviceId, "epoch" to store.epoch, "boot" to boot,
+            "task" to task, "operation" to "maintenance", "use_case" to "vault.migration",
+            "request" to VaultCrypto.b64u(ByteArray(16) { 4 }),
+            "nonce" to VaultCrypto.b64u(VaultCrypto.sha256(Jcs.encode(listOf(origin, boot, task)))),
+            "iat" to now, "accept_until" to now + store.policy.acceptWindow,
+            "refs" to listOf(mapOf("cat" to "memory", "ver" to 1)),
+            "ttl" to 60, "epk" to VaultCrypto.b64u(ByteArray(32) { 5 }),
+            "manifest_digest" to store.manifestPin()!!.digest,
+        )
+        val signed = JSONObject(VaultWire.sign(body, signer, operator.private).toString(Charsets.UTF_8))
+        val wire = JSONObject().put("signer", VaultCrypto.b64u(signer)).put("request", signed)
+        assertThrows(Exception::class.java) {
+            vault.migrationGrant(pin.copy(origin = "https://other.example"), wire, VaultApi.Call())
+        }
+        assertThrows(Exception::class.java) {
+            vault.migrationGrant(pin.copy(task = vaultId), wire, VaultApi.Call())
+        }
+        assertThrows(Exception::class.java) {
+            vault.migrationGrant(pin.copy(kid = crypto.signerId(crypto.signerPublic())), wire, VaultApi.Call())
+        }
+        assertNotNull(vault.migrationGrant(pin, wire, VaultApi.Call()))
+        assertThrows(Exception::class.java) { vault.migrationGrant(pin, wire, VaultApi.Call()) }
+        assertTrue(vault.lockLocal())
+        assertThrows(Exception::class.java) { vault.migrationGrant(pin, wire, VaultApi.Call()) }
     }
 
     @Test
@@ -228,5 +268,8 @@ class VaultSecurityTest {
     }
 
     private fun enrollment(): JSONObject =
-        vault.buildGenesis("https://vault.example", vaultId, "synthetic-ticket", "synthetic-server-kid", ByteArray(32))
+        vault.buildGenesis(
+            "https://vault.example", vaultId, VaultCrypto.b64u(ByteArray(32) { 7 }),
+            crypto.signerId(crypto.signerPublic()), ByteArray(32),
+        )
 }

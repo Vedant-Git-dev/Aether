@@ -7,7 +7,16 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+### Changed
+
+- Deploy with a bootstrap-only environment. Setup no longer creates storage keys, shared
+  panel credentials, or build-time configuration. Existing Render services require a
+  clean deployment configuration before automated updates.
+
 ### Added
+
+- Disposable cutover rehearsal with a one-time Android-approved workstation grant,
+  protected legacy key input, and migration count and audit reports.
 
 - Phone-approved panel access: a panel shows a short intent code, the owner
   approves it on the paired phone, and the browser exchanges it once for a

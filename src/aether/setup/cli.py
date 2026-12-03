@@ -55,7 +55,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--state-dir",
         default=os.path.expanduser("~/.aether-setup"),
-        help="Where answers, secrets and the generated config are written (default ~/.aether-setup).",
+        help="Where answers and deployment artifacts are written (default ~/.aether-setup).",
     )
     parser.add_argument(
         "--force",
@@ -75,11 +75,6 @@ def _print_plan(console: Console, plan: SetupPlan) -> None:
     console.rule("Your Aether")
     console.print(f"  run:         {escape(plan.setup_target)}")
     console.print(f"  database:    {escape(plan.database_mode)}")
-    console.print(f"  model:       {escape(plan.llm_provider)} / {escape(plan.llm_model)}")
-    console.print(f"  memory:      {'on' if plan.semantic_memory else 'off'}")
-    console.print(f"  services:    {escape(', '.join(plan.services) or '(none)')}")
-    console.print(f"  direct apps: {escape(', '.join(plan.apps) or '(none)')}")
-    console.print(f"  channels:    {escape(', '.join(plan.channels) or '(none)')}")
     if plan.setup_target == "render":
         console.print(f"  plan:        {escape(plan.plan)}")
         console.print(f"  service:     {escape(plan.service_name)} ({escape(plan.region)})")
@@ -96,30 +91,11 @@ def _print_summary(console: Console, result: SetupResult) -> None:
         console.print(f"  answers:  {escape(str(result.answers_path))}")
     if result.secrets_path:
         console.print(f"  secrets:  {escape(str(result.secrets_path))}  (owner-only)")
-    if result.config_path:
-        console.print(f"  config:   {escape(str(result.config_path))}")
     if result.render_path:
         console.print(f"  blueprint: {escape(str(result.render_path))}")
-    token = result.secrets.get("AETHER_TOKEN", "")
-    if token:
-        console.print()
-        console.print(f"  AETHER_TOKEN (panel access): {escape(token)}")
-        console.print(
-            "  Paste it under Settings > Access. Store it securely; it is not shown again."
-        )
     if result.plan.setup_target == "local":
-        console.print()
-        console.print("  To run locally:")
-        if os.name == "nt":
-            console.print(
-                f'    for /f "usebackq tokens=1,* delims==" %a in '
-                f'("{escape(str(result.secrets_path))}") do @set "%a=%b"'
-            )
-            console.print(f"    set AETHER_CONFIG={escape(str(result.config_path))}")
-            console.print("    aether")
-        else:
-            console.print(f"    set -a; . {escape(str(result.secrets_path))}; set +a")
-            console.print(f"    AETHER_CONFIG={escape(str(result.config_path))} aether")
+        console.print("  Set the bootstrap environment in your service manager and run aether.")
+    console.print("  Enroll the phone, then configure private settings in the paired panel.")
 
 
 def main(argv: Sequence[str] | None = None, *, stream: TextIO | None = None) -> int:

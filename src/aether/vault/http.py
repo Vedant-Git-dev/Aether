@@ -29,6 +29,10 @@ def _error(error: VaultProtocolError) -> Response:
 
 
 def bearer_hash(request: Request) -> bytes:
+    if any(
+        key.lower() in {"token", "access_token", "authorization"} for key in request.query_params
+    ):
+        raise VaultProtocolError("unauthorized")
     credentials = request.headers.getlist("authorization")
     if len(credentials) != 1:
         raise VaultProtocolError("unauthorized")

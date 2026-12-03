@@ -14,7 +14,7 @@ import logging
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
@@ -32,13 +32,11 @@ from ..providers.types import ProviderError
 from ..settings_catalog import ALL_FIELD_PATHS, credential_for, settings_feed
 from ..workspace import SecretRejected, WorkspaceEntry, WorkspaceWriteError, parse_entries
 from ..workspace.transfer import export_bundle, import_bundle
+from .uploads import read_upload
 
 log = logging.getLogger("aether.api")
 
 router = APIRouter()
-
-# a full-screen PNG is a few MB; anything past this is not a screenshot
-MAX_CAPTURE_BYTES = 20 * 1024 * 1024
 
 # hard cap for one panel list page
 PANEL_PAGE_SIZE = 100
@@ -118,11 +116,7 @@ class MemoryForgetBody(BaseModel):
 
 
 @router.post("/api/screen-capture", status_code=202)
-async def screen_capture(
-    request: Request,
-    file: UploadFile = File(...),
-    note: str = Form(""),
-) -> dict:
+async def screen_capture(request: Request) -> dict:
     """The companion's upload point. Perception-only: the screenshot becomes
     a described, encrypted memory event — no action tools come from it."""
     if not _authorized(request):
@@ -133,11 +127,7 @@ async def screen_capture(
             status_code=503,
             detail="screen vision is not configured (no vision-capable provider)",
         )
-    png = await file.read(MAX_CAPTURE_BYTES + 1)
-    if len(png) > MAX_CAPTURE_BYTES:
-        raise HTTPException(status_code=413, detail="screenshot too large")
-    if not png:
-        raise HTTPException(status_code=400, detail="empty upload")
+    png, _, _, note = await read_upload(request)
     result = await screen_vision.record(png, note)
     if result is None:  # defensive — record() only returns None pre-check
         raise HTTPException(status_code=503, detail="no vision provider")
@@ -214,11 +204,7 @@ async def get_media(request: Request, media_id: int) -> Response:
 
 
 @router.post("/api/media", status_code=202)
-async def upload_media(
-    request: Request,
-    file: UploadFile = File(...),
-    note: str = Form(""),
-) -> dict:
+async def upload_media(request: Request) -> dict:
     """The panel's upload point — a REST sibling of the chat surfaces, not
     a chat channel itself (no chat UI; the ws hub stays text-only). The
     bytes ride an inbound to the loop, where the normal sharing path
@@ -228,13 +214,7 @@ async def upload_media(
     agent = getattr(request.app.state, "agent", None)
     if agent is None:
         raise HTTPException(status_code=503, detail="the agent is not running")
-    data = await file.read(MAX_CAPTURE_BYTES + 1)
-    if len(data) > MAX_CAPTURE_BYTES:
-        raise HTTPException(status_code=413, detail="file too large")
-    if not data:
-        raise HTTPException(status_code=400, detail="empty upload")
-    filename = file.filename or "file"
-    declared = file.content_type or ""
+    data, filename, declared, note = await read_upload(request)
     kind = classify_attachment(filename, declared)
     agent.submit_message(
         InboundMessage(

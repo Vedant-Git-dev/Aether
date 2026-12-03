@@ -375,12 +375,33 @@ async def test_full_empty_migration_accepts_initialized_shadow_vault(db, shadow)
         manifest=b"synthetic manifest",
         pins=b"synthetic pins",
     )
+    expires = datetime.now(UTC) + timedelta(minutes=5)
+    await store.create_ticket(ticket_hash=bytes(32), vault_id=VAULT_ID, expires_at=expires)
+    await store.create_session(
+        session_hash=bytes(32),
+        vault_id=VAULT_ID,
+        device_id=TASK,
+        kind="device",
+        epoch=1,
+        expires_at=expires,
+    )
     async with FakeVault(vault_id=VAULT_ID).acquire(TASK, "maintenance", ALL_REFS) as scope:
-        result = await migrate(
-            db, shadow, scope=scope, keys=LegacyKeys(_legacy_cipher()), job_id=JOB
-        )
+        args = {"scope": scope, "keys": LegacyKeys(_legacy_cipher()), "job_id": JOB}
+        result = await migrate(db, shadow, **args)
         assert all(report.rows == 0 for report in result.tables)
         assert await store.load(VAULT_ID) is not None
+        assert await shadow.fetchval("SELECT count(*) FROM vault_session") == 1
+        assert await shadow.fetchval("SELECT count(*) FROM vault_ticket") == 1
+        await store.create_session(
+            session_hash=b"p" * 32,
+            vault_id=VAULT_ID,
+            device_id=None,
+            kind="panel",
+            epoch=1,
+            expires_at=expires,
+        )
+        with pytest.raises(MaintenanceRefused, match="pairing"):
+            await migrate(db, shadow, **args)
 
 
 async def test_migration_rolls_back_row_when_journal_fails_and_resumes(db, shadow) -> None:
@@ -1001,3 +1022,249 @@ async def test_audit_archive_keeps_history_and_checks_signed_heads(db, shadow) -
             signature=target_signature,
             signer=signer.public_key(),
         )
+
+
+async def test_bootstrap_only_install_reboots_with_migrated_attachment(
+    db, shadow, shadow_dsn, monkeypatch, tmp_path
+):
+    import time
+    from hashlib import sha256
+
+    import httpx
+    from test_lease_http import GRANT, pending, until
+    from test_pairing_http import (
+        SERVER_SEED,
+        bearer,
+        common,
+        enable,
+        intent16,
+        pair_request,
+        phone,
+        signed,
+    )
+
+    from aether.main import create_app
+    from aether.vault import schema
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("DATABASE_URL", shadow_dsn)
+    monkeypatch.setenv("AETHER_VAULT_REQUEST_SIGNING_KEY", SERVER_SEED)
+    monkeypatch.setenv("AETHER_VAULT_PENDING_WAIT_SECONDS", "0")
+    vault = phone()
+    store = VaultStore(shadow)
+    ticket = secrets.token_bytes(32)
+    await store.create_ticket(
+        ticket_hash=sha256(ticket).digest(),
+        vault_id=vault.vault_id,
+        expires_at=datetime.now(UTC) + timedelta(minutes=5),
+        origin=vault.origin,
+        server_kid=vault.server_kid,
+    )
+
+    first = create_app()
+    async with (
+        first.router.lifespan_context(first),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=first),
+            base_url=vault.origin,
+            headers={"Origin": vault.origin},
+        ) as client,
+    ):
+        assert (await client.get("/healthz")).json() == {"ok": True}
+        assert (await client.get(schema.vault_path("status"))).json()["pairing_required"]
+        paired = await client.post(schema.vault_path("pair"), json=pair_request(ticket, vault))
+        assert paired.status_code == 200, paired.text
+        device = paired.json()
+        assert (await client.get(schema.vault_path("status"), headers=bearer(device))).json()[
+            "state"
+        ] == "locked"
+
+    old = _legacy_cipher()
+    content = b"historical attachment canary-2f8d1"
+    media = await MediaStore(db, old, MediaConfig(storage_quota_mb=16)).put(
+        content, filename="historical.bin", origin="telegram"
+    )
+    media_id = media.media_id
+    source_blob = await db.fetchval("SELECT bytes_enc FROM media_blobs WHERE id = $1", media_id)
+    async with FakeVault(vault_id=vault.vault_id, keys=vault.category_keys).acquire(
+        TASK, "maintenance", ALL_REFS
+    ) as scope:
+        args = {"scope": scope, "keys": LegacyKeys(old), "job_id": JOB, "tables": ["media_blobs"]}
+        assert (await migrate(db, shadow, **args)).tables[0].migrated == 1
+        assert (await migrate(db, shadow, **args)).tables[0].resumed == 1
+    assert await shadow.fetchval("SELECT count(*) FROM media_blobs") == 1
+    assert source_blob == await db.fetchval(
+        "SELECT bytes_enc FROM media_blobs WHERE id = $1", media_id
+    )
+
+    after = create_app()
+    async with (
+        after.router.lifespan_context(after),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=after),
+            base_url=vault.origin,
+            headers={"Origin": vault.origin},
+        ) as client,
+    ):
+        runtime = after.state.vault_runtime
+        await until(lambda: runtime._leader)
+        path = f"/api/media/{media_id}"
+        assert (
+            await client.get(path, headers={"x-aether-token": "retired-token"})
+        ).status_code == 401
+        assert (await enable(runtime, vault, device)).status_code == 200
+        vault.enable()
+        await until(runtime.serving)
+        challenge = await client.post(
+            schema.vault_path("challenge"),
+            json={
+                "vault": schema.b64u_encode(vault.vault_id),
+                "device": schema.b64u_encode(vault.device_id),
+                "purpose": "device_session",
+            },
+        )
+        session = await client.post(
+            schema.vault_path("device_session"),
+            json=signed(
+                vault,
+                common(
+                    vault,
+                    "device_session",
+                    challenge=challenge.json()["challenge"],
+                    iat=int(time.time()),
+                ),
+            ),
+        )
+        assert session.status_code == 200, session.text
+        secret = secrets.token_bytes(32)
+        challenge_hash = schema.b64u_encode(sha256(secret).digest())
+        intent = await client.post(
+            schema.vault_path("panel_intent"), json={"challenge_hash": challenge_hash}
+        )
+        token_id = intent16(intent.json()["intent"])
+        consent = signed(
+            vault,
+            common(
+                vault,
+                "panel_consent",
+                intent=token_id,
+                challenge_hash=challenge_hash,
+                iat=int(time.time()),
+            ),
+        )
+        assert (
+            await client.post(schema.vault_path("panel_consent"), json=consent)
+        ).status_code == 204
+        panel = await client.post(
+            schema.vault_path("panel_token"),
+            json={"intent": token_id, "secret": schema.b64u_encode(secret)},
+        )
+        read = asyncio.create_task(client.get(path, headers=bearer(panel.json())))
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=after),
+            base_url=vault.origin,
+            headers={"Origin": vault.origin, **bearer(session.json())},
+        ) as phone_http:
+            proof = await pending(phone_http)
+            grant = vault.issue(proof, now=int(time.time())).envelope
+            assert (await phone_http.post(GRANT, json=grant)).status_code == 204
+        response = await asyncio.wait_for(read, timeout=5)
+        assert response.status_code == 200, response.text
+        assert response.content == content
+
+
+async def test_workspace_row_and_journal_roll_back_together(shadow, tmp_path, monkeypatch):
+    (tmp_path / "USER.md").write_text("workspace interruption fixture", encoding="utf-8")
+    original_journal = VaultStore.journal
+
+    async def interrupt(*args, **kwargs):
+        raise MaintenanceRefused("interrupt after the workspace write")
+
+    async with FakeVault(vault_id=VAULT_ID).acquire(TASK, "maintenance", ALL_REFS) as scope:
+        args = {"scope": scope, "keys": LegacyKeys(_legacy_cipher()), "job_id": JOB}
+        monkeypatch.setattr(VaultStore, "journal", interrupt)
+        with pytest.raises(MaintenanceRefused, match="interrupt"):
+            await migrate_workspace_disk(shadow, tmp_path, **args)
+        assert await shadow.fetchval("SELECT count(*) FROM workspace_files") == 0
+        assert await shadow.fetchval("SELECT count(*) FROM vault_migration_journal") == 0
+        monkeypatch.setattr(VaultStore, "journal", original_journal)
+        assert (await migrate_workspace_disk(shadow, tmp_path, **args)).migrated == 1
+        assert (await migrate_workspace_disk(shadow, tmp_path, **args)).resumed == 1
+
+
+async def test_cutover_grant_binds_operator_and_copies_with_native_handles(db, shadow):
+    import time
+    from hashlib import sha256
+
+    import httpx
+    from test_pairing_http import phone as test_phone
+
+    from aether.vault import schema
+    from aether.vault.operator_cutover import CutoverGrant
+    from aether.vault.signing import verify_es256
+
+    phone = test_phone()
+    store = VaultStore(shadow)
+    manifest = schema.canonical_bytes(phone.manifest)
+    digest = sha256(schema.canonical_bytes(phone.manifest_body)).digest()
+    await store.create(
+        vault_id=phone.vault_id,
+        device_id=phone.device_id,
+        digest=digest,
+        manifest=manifest,
+        pins=schema.canonical_bytes(
+            {
+                "phone_pub": schema.b64u_encode(phone.phone_public),
+                "server_kid": phone.server_kid,
+                "origin": phone.origin,
+            }
+        ),
+    )
+    row = await store.load(phone.vault_id)
+    legacy = _legacy_cipher()
+    await Deliveries(db, legacy).record_queued("telegram", "cutover fixture")
+    origin = "https://operator.example"
+    async with (
+        CutoverGrant(store, row, origin, TASK) as job,
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=job.app()), base_url=origin) as client,
+    ):
+        path = "/api/v1/vault/migration-request"
+        assert (await client.post(path, json={"task": "wrong"})).status_code == 404
+        response = await client.post(path, json={"task": schema.b64u_encode(TASK)})
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        envelope = response.json()["request"]
+        assert response.json()["signer"] == schema.b64u_encode(job.signer.public)
+        assert job.signer.kid != phone.server_kid
+        request = verify_es256(
+            envelope, pinned_public=job.signer.public, expected_type="lease_request"
+        )
+        assert request["operation"] == "maintenance"
+        assert request["use_case"] == "vault.migration"
+        assert request["task"] == schema.b64u_encode(TASK)
+        assert request["nonce"] == schema.b64u_encode(
+            sha256(schema.canonical_bytes([origin, request["boot"], request["task"]])).digest()
+        )
+        phone.state = "available"
+        phone.pin_maintenance(job.signer.public, origin, TASK)
+        phone.consent(envelope, origin=origin)
+        grant = phone.issue(envelope, now=int(time.time()), origin=origin).envelope
+        path = "/api/v1/vault/migration-grant"
+        assert (await client.post(path, json={**grant, "signature": "invalid"})).status_code == 409
+        assert (await client.post(path, json=grant)).status_code == 204
+        assert (await client.post(path, json=grant)).status_code == 409
+        async with job.scope(shadow, write_limit=32) as scope:
+            first = await job.copy(db, shadow, scope=scope, keys=LegacyKeys(legacy))
+            second = await job.copy(db, shadow, scope=scope, keys=LegacyKeys(legacy))
+            assert [
+                first.for_table("deliveries").migrated,
+                second.for_table("deliveries").resumed,
+            ] == [1, 1]
+            assert (await Deliveries.scoped(shadow, scope).undelivered())[
+                0
+            ].body == "cutover fixture"
+            await shadow.execute("UPDATE vault_state SET epoch = epoch + 1")
+            with pytest.raises(MaintenanceRefused, match="authority changed"):
+                await job.copy(db, shadow, scope=scope, keys=LegacyKeys(legacy))
+        assert scope.closed
+    assert await shadow.fetchval("SELECT count(*) FROM deliveries") == 1

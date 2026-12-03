@@ -33,12 +33,36 @@ from aether.vault.runtime import VaultRuntime
 paired = paired_fixture
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "AETHER_ENCRYPTION_KEY",
+        "AETHER_TOKEN_ENCRYPTION_KEY_PREVIOUS",
+        "AETHER_DEV_EPHEMERAL_KEY",
+        "AETHER_TOKEN",
+        "AETHER_CONFIG_B64",
+        "AETHER_CONFIG",
+    ],
+)
+def test_release_boot_rejects_legacy_environment(monkeypatch, name):
+    monkeypatch.setenv(name, "private-deployment-canary")
+    with pytest.raises(main.StartupError, match=name) as failure:
+        main._release_bootstrap()
+    assert "private-deployment-canary" not in str(failure.value)
+
+
+def test_release_boot_refuses_legacy_files_without_opening_them(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "config.yaml").symlink_to(tmp_path / "missing-private-source")
+    with pytest.raises(main.StartupError, match=r"config\.yaml"):
+        main._release_bootstrap()
+
+
 @pytest.mark.integration
 async def test_offline_boot_never_uses_content_keys_or_starts_private_workers(db, monkeypatch):
     def forbidden(*args, **kwargs):
         pytest.fail("public boot touched a keyed dependency")
 
-    monkeypatch.setattr(main, "_build_cipher", forbidden)
     monkeypatch.setattr(keyed_work, "load_config", forbidden)
     monkeypatch.setattr(keyed_work, "scoped_config", forbidden)
     monkeypatch.setattr(keyed_work.Workspace, "scoped", forbidden)
@@ -873,3 +897,137 @@ async def test_private_embedding_sends_only_the_authorized_query(monkeypatch):
         "taskType": "RETRIEVAL_QUERY",
         "outputDimensionality": 768,
     }
+
+
+@pytest.mark.integration
+async def test_workspace_bundle_requires_owner_intent_and_round_trips(
+    db, paired, tmp_path, monkeypatch
+):
+    import base64
+
+    from aether.workspace.transfer import export_bundle, import_bundle
+
+    _, _, phone = paired
+    config = tmp_path / "transfer-test.yaml"
+    config.write_text("workspace:\n  enabled: true\n", encoding="utf-8")
+    app = main.create_app(
+        settings=Settings.without_env_file(
+            database_url=os.environ["AETHER_TEST_DATABASE_URL"],
+            vault_request_signing_key=schema.b64u_encode(SERVER_PRIVATE_RAW),
+            vault_pending_wait_seconds=0,
+        ),
+        config_path=str(config),
+    )
+    transport = httpx.ASGITransport(app=app)
+    owner = headers(b"p" * 32)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=transport, base_url=phone.origin) as client,
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"d" * 32)
+        ) as device,
+    ):
+        runtime = app.state.vault_runtime
+        service = await until(runtime.serving)
+        missing_intent = await client.post(
+            "/api/workspace/export", headers=owner, json={"passphrase": "fixture"}
+        )
+        assert missing_intent.status_code == 400
+        assert (await device.get(schema.vault_path("pending"))).status_code == 204
+
+        assert (
+            await client.post(
+                "/api/workspace/import",
+                headers=owner,
+                json={
+                    "bundle": base64.b64encode(
+                        export_bundle({"USER.md": "discard", "invalid.bin": "discard"}, "fixture")
+                    ).decode(),
+                    "passphrase": "fixture",
+                    "gesture": True,
+                },
+            )
+        ).json() == {"code": "bad_field"}
+        assert await db.fetchval("SELECT count(*) FROM workspace_files") == 0
+
+        for action in ("import", "export"):
+            body = {"passphrase": "fixture", "gesture": True}
+            if action == "import":
+                body["bundle"] = base64.b64encode(
+                    export_bundle({"USER.md": "private transfer marker"}, "fixture")
+                ).decode()
+            request = asyncio.create_task(
+                client.post(f"/api/workspace/{action}", headers=owner, json=body)
+            )
+            proof = await pending(device)
+            expected = "panel_write" if action == "import" else "panel_read"
+            assert proof["body"]["operation"] == expected
+            assert proof["body"]["use_case"] == f"panel.workspace_{action}"
+            grant = phone.issue(proof, now=int(time.time())).envelope
+            assert (await device.post(GRANT, json=grant)).status_code == 204
+            response = await asyncio.wait_for(request, timeout=5)
+            assert response.status_code == 200, response.text
+            assert response.headers["cache-control"] == "no-store"
+        assert import_bundle(response.content, "fixture") == {"USER.md": "private transfer marker"}
+
+        entered = asyncio.Event()
+
+        async def stalled_bundle(*args):
+            entered.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(keyed_work, "run_bundle", stalled_bundle)
+        request = asyncio.create_task(
+            client.post(
+                "/api/workspace/export",
+                headers=owner,
+                json={"passphrase": "fixture", "gesture": True},
+            )
+        )
+        proof = await pending(device)
+        grant = phone.issue(proof, now=int(time.time())).envelope
+        assert (await device.post(GRANT, json=grant)).status_code == 204
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        current = service.installation
+        assert await runtime.apply_verified_control(
+            vault_id=current.vault_id,
+            generation=current.generation,
+            epoch=current.epoch,
+            state="locked",
+        )
+        response = await asyncio.wait_for(request, timeout=5)
+        assert response.status_code == 423
+        assert response.json() == {"code": "locked"}
+
+
+@pytest.mark.integration
+async def test_panel_upload_retries_one_sealed_receipt(db, paired):
+    _, _, phone = paired
+    app = main.create_app(
+        settings=Settings.without_env_file(
+            database_url=os.environ["AETHER_TEST_DATABASE_URL"],
+            vault_request_signing_key=schema.b64u_encode(SERVER_PRIVATE_RAW),
+            vault_pending_wait_seconds=0,
+        )
+    )
+    owner = {**headers(b"p" * 32), "idempotency-key": "ecd46817-8614-4805-a942-a3bce5086832"}
+    marker = b"release attachment marker 9fe701b"
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=phone.origin) as client,
+    ):
+        await until(app.state.vault_runtime.serving)
+        for _ in range(2):
+            response = await client.post(
+                "/api/media",
+                headers=owner,
+                data={"note": marker.decode()},
+                files={"file": (f"{marker.decode()}.bin", marker)},
+            )
+            assert response.status_code == 202, response.text
+            assert response.headers["cache-control"] == "no-store"
+            assert marker not in response.content
+        assert await db.fetchval("SELECT count(*) FROM vault_ingress_receipt") == 1
+        parts = await db.fetch("SELECT ciphertext_enc FROM vault_ingress_part")
+        assert parts
+        assert all(marker not in bytes(row["ciphertext_enc"]) for row in parts)

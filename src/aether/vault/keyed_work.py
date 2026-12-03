@@ -3,20 +3,24 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import re
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from hashlib import sha256
+from uuid import UUID
 
 import httpx
+from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..agent import AgentLoop, CaptureRequestBox, SurfaceFanout, register_native_tools
 from ..agent.traces import Traces
+from ..api.uploads import bounded_body, read_upload
 from ..authz.approvals import Approvals
 from ..authz.audit import AuditLog, audit_page_versions
 from ..authz.policy import Policy
@@ -28,6 +32,7 @@ from ..llm.embeddings import GeminiEmbedder
 from ..llm.model_list import is_sentinel
 from ..media.store import MediaStore
 from ..memory.commitments import Commitments
+from ..memory.crypto import CryptoError
 from ..memory.event_rows import ScopedEventRows
 from ..memory.events import EventStore
 from ..memory.facts import Facts
@@ -46,11 +51,12 @@ from ..providers.types import ProviderError
 from ..scheduler.jobs import ScheduledAction, Scheduler
 from ..secret_store import SecretStore
 from ..workspace.store import Workspace
+from ..workspace.transfer import export_bundle, import_bundle, run_bundle
 from .errors import VaultProtocolError
 from .http import bearer_hash
 from .lease_work import LeaseWork
 from .runtime import STORAGE_ERRORS, VaultRuntime
-from .schema import PANEL_ORIGINS, SHELL_ORIGIN
+from .schema import PANEL_ORIGINS, SHELL_ORIGIN, loads_strict
 from .scope import KeyScope, VaultError
 from .service import LeaseService
 from .store import VaultStore
@@ -90,6 +96,11 @@ _ROUTES = {
 }
 _MEDIA = Read("panel.media", ("operations", "media"))
 _MEMORY_SEARCH = Read("panel.memory_search", ("memory", "operations"))
+_WORKSPACE_TRANSFERS = {
+    "/api/workspace/export": ("panel_read", "panel.workspace_export"),
+    "/api/workspace/import": ("panel_write", "panel.workspace_import"),
+}
+_MAX_TRANSFER_BODY = 32 * 1024 * 1024
 
 
 def active_refs(service: LeaseService, categories: tuple[str, ...]) -> dict[str, int]:
@@ -118,7 +129,7 @@ class TransactionPool:
 
 
 async def scoped_config(pool, scope: KeyScope, ver: int, config_path: str | None) -> AppConfig:
-    config = load_config(config_path)
+    config = AppConfig() if config_path is None else load_config(config_path)
     manager = ConfigManager(
         ConfigOverrides.scoped(pool, scope, ver=ver), Settings.model_construct(), config
     )
@@ -452,6 +463,16 @@ async def memory_search(
         return await reader.step(lambda: index_task.step(lambda: pipeline.search_text(query)))
 
 
+async def _run_private(work) -> None:
+    worker = asyncio.create_task(work)
+    try:
+        await worker
+    except asyncio.CancelledError:
+        if asyncio.current_task().cancelling():
+            raise
+        raise VaultProtocolError("locked") from None
+
+
 class PrivateRoutes:
     def __init__(self, app: ASGIApp, *, config_path: str | None) -> None:
         self.app = app
@@ -477,15 +498,12 @@ class PrivateRoutes:
             await self.app(scope, receive, send)
             return
         path = scope["path"]
-        if (
-            path.startswith("/api/v1/vault/")
-            or path.startswith("/api/workbench/")
-            or not (path.startswith("/api/") or path.startswith("/v1/"))
+        if path.startswith("/api/workbench/"):
+            await JSONResponse({"code": "unavailable"}, status_code=503)(scope, receive, send)
+            return
+        if path.startswith("/api/v1/vault/") or not (
+            path.startswith("/api/") or path.startswith("/v1/")
         ):
-            # Vault protocol routes authorize themselves. A workbench transfer
-            # and a provider sign-in return carry their own single-use
-            # capability (unguessable token and validated state), so they are
-            # deliberately outside the panel-session gate.
             await self.app(scope, receive, send)
             return
         await self._private(scope, receive, send)
@@ -520,6 +538,16 @@ class PrivateRoutes:
                 raise VaultProtocolError("unauthorized")
             _require_panel_binding(session, service)
 
+            if request.method == "POST" and request.url.path == "/api/media":
+                await self._upload(request, service, token, receive, track)
+                return
+
+            if request.method == "POST" and request.url.path in _WORKSPACE_TRANSFERS:
+                await _run_private(
+                    self._transfer_workspace(request, service, token, receive, track)
+                )
+                return
+
             if request.url.path == "/api/settings/apps" or request.url.path.startswith(
                 "/api/providers"
             ):
@@ -541,16 +569,7 @@ class PrivateRoutes:
             if read is None:
                 raise VaultProtocolError("category_unavailable")
 
-            async def serve() -> None:
-                await self._read(request, service, read, token, receive, track)
-
-            worker = asyncio.create_task(serve())
-            try:
-                await worker
-            except asyncio.CancelledError:
-                if asyncio.current_task().cancelling():
-                    raise
-                raise VaultProtocolError("locked") from None
+            await _run_private(self._read(request, service, read, token, receive, track))
         except VaultProtocolError as exc:
             if sent:
                 raise
@@ -563,6 +582,124 @@ class PrivateRoutes:
             await JSONResponse(
                 {"code": "unavailable"}, status_code=503, headers={"Cache-Control": "no-store"}
             )(scope, receive, send)
+
+    async def _transfer_workspace(
+        self, request: Request, service: LeaseService, token: bytes, receive: Receive, send: Send
+    ) -> None:
+        operation, use_case = _WORKSPACE_TRANSFERS[request.url.path]
+        importing = operation == "panel_write"
+        fields = {"passphrase", "gesture", "bundle"} if importing else {"passphrase", "gesture"}
+        try:
+            body = loads_strict(
+                b"".join([chunk async for chunk in bounded_body(request, _MAX_TRANSFER_BODY)])
+            )
+        except (HTTPException, VaultProtocolError):
+            raise VaultProtocolError("malformed") from None
+        if (
+            not isinstance(body, dict)
+            or body.keys() != fields
+            or body["gesture"] is not True
+            or not isinstance(body["passphrase"], str)
+            or not body["passphrase"]
+        ):
+            raise VaultProtocolError("bad_field")
+        passphrase = body["passphrase"]
+        try:
+            passphrase.encode("utf-8")
+        except UnicodeEncodeError:
+            raise VaultProtocolError("bad_field") from None
+        files = {}
+        if importing:
+            try:
+                bundle = base64.b64decode(body["bundle"], validate=True)
+                files = await run_bundle(import_bundle, bundle, passphrase)
+                Workspace.validate_import(files, trusted=True)
+            except (CryptoError, ValueError, TypeError):
+                raise VaultProtocolError("bad_field") from None
+        refs = active_refs(service, _WORKSPACE.categories)
+        ver = refs["workspace"]
+        writes = {("workspace", ver): 2 * len(files)} if files else {}
+        pool = request.app.state.pool
+        try:
+            async with service.work(
+                operation=operation, use_case=use_case, refs=refs.items(), ttl=_TTL, writes=writes
+            ) as task:
+                config = await task.step(
+                    lambda: scoped_config(pool, task.scope, refs["operations"], self.config_path)
+                )
+                if not config.workspace.enabled:
+                    raise VaultProtocolError("category_unavailable")
+                async with task.transaction() as conn:
+                    await _require_delivery_session(conn, token, service)
+                    workspace = Workspace.scoped(TransactionPool(conn), task.scope, ver=ver)
+                    if importing:
+                        written = await workspace.import_files(files, trusted=True)
+                        await _require_delivery_session(conn, token, service)
+                    else:
+                        files = await workspace.export_files()
+                if importing:
+                    response = JSONResponse({"ok": True, "files": written})
+                else:
+                    encrypted = await task.step(
+                        lambda: run_bundle(export_bundle, files, passphrase)
+                    )
+                    response = Response(
+                        encrypted,
+                        media_type="application/octet-stream",
+                        headers={
+                            "Content-Disposition": 'attachment; filename="aether-workspace.aeth"'
+                        },
+                    )
+                async with task.transaction() as conn:
+                    await _require_delivery_session(conn, token, service)
+                    await response(request.scope, receive, send)
+        except* (VaultError, VaultProtocolError, *STORAGE_ERRORS) as exc:
+            for error in exc.exceptions:
+                if isinstance(error, VaultProtocolError):
+                    raise error from None
+            raise VaultProtocolError("category_unavailable") from None
+
+    async def _upload(
+        self, request: Request, service: LeaseService, token: bytes, receive: Receive, send: Send
+    ) -> None:
+        from .ingress import TransportDelivery
+
+        ids = request.headers.getlist("idempotency-key")
+        try:
+            upload_id = UUID(ids[0]) if len(ids) == 1 else None
+        except ValueError:
+            raise VaultProtocolError("bad_field") from None
+        if upload_id is None or upload_id.version != 4 or str(upload_id) != ids[0]:
+            raise VaultProtocolError("bad_field")
+        try:
+            data, filename, _, note = await read_upload(request)
+        except HTTPException:
+            raise VaultProtocolError("malformed") from None
+        delivery = TransportDelivery(
+            sha256(b"web:upload:" + upload_id.bytes).digest(),
+            {
+                "source": "web",
+                "source_id": f"web:upload:{upload_id}",
+                "chat_ref": "web",
+                "text": note,
+                "attachments": [{"filename": filename, "length": len(data)}],
+            },
+            len(data),
+        )
+
+        async def authenticate():
+            return delivery
+
+        async def authorize(conn, vault):
+            if not await VaultStore.lock_ingress_installation(conn, vault):
+                raise VaultProtocolError("unauthorized")
+            await _require_delivery_session(conn, token, service)
+
+        async def stream():
+            yield data
+
+        await request.app.state.ingress.accept(stream(), authenticate, authorize=authorize)
+        await JSONResponse({"accepted": True}, status_code=202)(request.scope, receive, send)
 
     async def _read(
         self,
@@ -896,7 +1033,7 @@ class ShellCors:
     _PREFLIGHT = {
         "Access-Control-Allow-Origin": SHELL_ORIGIN,
         "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-        "Access-Control-Allow-Headers": "authorization, content-type, if-none-match",
+        "Access-Control-Allow-Headers": "authorization, content-type, if-none-match, idempotency-key",
         "Access-Control-Max-Age": "0",
         "Cache-Control": "no-store",
     }

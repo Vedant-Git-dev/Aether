@@ -1,4 +1,4 @@
-"""The required-configuration rules, shared by boot and the setup wizard."""
+"""Checks for explicit configuration validation and deployment setup."""
 
 from __future__ import annotations
 
@@ -111,7 +111,7 @@ def test_missing_core_values_are_listed_together() -> None:
         anthropic_api_key="",
     )
     joined = " ".join(startup_problems(settings, AppConfig()))
-    for name in ("DATABASE_URL", "AETHER_ENCRYPTION_KEY", "AETHER_TOKEN", "ANTHROPIC_API_KEY"):
+    for name in ("DATABASE_URL", "ANTHROPIC_API_KEY"):
         assert name in joined
 
 
@@ -141,7 +141,7 @@ def test_ollama_needs_no_provider_key() -> None:
 def test_non_interactive_reports_every_missing_answer() -> None:
     plan = SetupPlan(channels=[], semantic_memory=True)
     joined = " ".join(required_errors(_ctx(plan, {})))
-    for needle in ("DATABASE_URL", "ANTHROPIC_KEY", "GEMINI_KEY", "chat channel"):
+    for needle in ("DATABASE_URL", "AETHER_VAULT_REQUEST_SIGNING_KEY"):
         assert needle in joined
 
 
@@ -156,8 +156,7 @@ def test_complete_answers_have_no_problems() -> None:
         plan,
         {
             "DATABASE_URL": "postgresql://x",
-            "AETHER_ENCRYPTION_KEY": "a2V5",
-            "AETHER_TOKEN": "token",
+            "AETHER_VAULT_REQUEST_SIGNING_KEY": "request-signer",
             "ANTHROPIC_KEY": "sk-test",
             "TELEGRAM_TOKEN": "123:abc",
         },
@@ -177,8 +176,7 @@ def test_render_target_requires_the_render_key() -> None:
         plan,
         {
             "DATABASE_URL": "postgresql://x",
-            "AETHER_ENCRYPTION_KEY": "a2V5",
-            "AETHER_TOKEN": "token",
+            "AETHER_VAULT_REQUEST_SIGNING_KEY": "request-signer",
             "TELEGRAM_TOKEN": "123:abc",
         },
     )

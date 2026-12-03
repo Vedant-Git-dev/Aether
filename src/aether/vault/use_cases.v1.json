@@ -52,6 +52,16 @@
     ]
   },
   "use_cases": {
+    "vault.migration": {
+      "operation": "maintenance",
+      "categories": [
+        "credentials",
+        "media",
+        "memory",
+        "operations",
+        "workspace"
+      ]
+    },
     "vault.rotation": {
       "operation": "maintenance",
       "categories": [
@@ -134,6 +144,14 @@
         "operations",
         "workspace"
       ]
+    },
+    "panel.workspace_export": {
+      "operation": "panel_read",
+      "categories": ["operations", "workspace"]
+    },
+    "panel.workspace_import": {
+      "operation": "panel_write",
+      "categories": ["operations", "workspace"]
     },
     "provider.oauth_callback": {
       "operation": "approved_dispatch",

@@ -178,3 +178,54 @@ async def test_unprovisioned_provider_capture_fails_before_contacting_storage(mo
     with pytest.raises(main.StartupError, match="AETHER_VAULT_INGRESS_IDENTITY_KEY"):
         async with app.router.lifespan_context(app):
             pytest.fail("provider capture started without an ingress identity key")
+
+
+def test_serving_formatter_projects_only_safe_fields():
+    from aether.logging_setup import ServingLogFormatter
+
+    try:
+        raise RuntimeError("synthetic response body")
+    except RuntimeError:
+        import sys
+
+        record = logging.LogRecord(
+            "httpx",
+            logging.ERROR,
+            __file__,
+            1,
+            "GET %s",
+            ("https://user:secret@example.test/path?query=marker",),
+            sys.exc_info(),
+        )
+    record.stack_info = "synthetic stack locals"
+    record.authorization = "Bearer marker"
+    out = ServingLogFormatter().format(record)
+    assert "ERROR" in out
+    assert "httpx" in out
+    for marker in ("secret", "marker", "synthetic", "example.test"):
+        assert marker not in out
+
+
+def test_invalid_serving_config_never_prints_rejected_value(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    marker = "synthetic-private-startup-marker"
+    env = {
+        "PATH": os.environ["PATH"],
+        "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+        "PORT": marker,
+    }
+    result = subprocess.run(
+        [sys.executable, "-c", "from aether.main import main; main()"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert marker not in result.stdout + result.stderr
+    assert "Serving startup failed." in result.stderr

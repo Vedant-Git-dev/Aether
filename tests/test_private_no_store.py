@@ -43,6 +43,7 @@ async def test_unhandled_private_errors_are_no_store() -> None:
     async with _client(_app()) as client:
         response = await client.get("/api/boom")
         assert response.status_code == 500
+        assert response.json() == {"code": "unavailable"}
         assert response.headers["cache-control"] == "no-store"
 
 

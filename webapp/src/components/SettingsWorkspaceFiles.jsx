@@ -77,7 +77,7 @@ export default function SettingsWorkspaceFiles() {
       const blob = await fetchBlob("/api/workspace/export", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ passphrase }),
+        body: JSON.stringify({ passphrase, gesture: true }),
       });
       if (startedAt !== currentGeneration()) return;
       const url = trackObjectUrl(URL.createObjectURL(blob));
@@ -109,6 +109,7 @@ export default function SettingsWorkspaceFiles() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           passphrase,
+          gesture: true,
           bundle: btoa(binary),
         }),
       });

@@ -98,7 +98,7 @@ be approved later.
 | MCP server | `server__tool` | `weather__get_forecast` |
 | Native Aether tool | its own name | `memory_search`, `schedule_action` |
 
-The prefix is the app key or the MCP server name from `config.yaml`.
+The prefix is the app key or the configured MCP server name.
 
 ## Examples
 

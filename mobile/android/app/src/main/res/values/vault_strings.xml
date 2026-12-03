@@ -56,4 +56,12 @@
     <string name="recovery_authority_done">Recovery phrase replaced. Rotate affected vault keys to protect live data. Older backups still use the previous phrase.</string>
     <string name="vault_rotation_pending">Rotation draft saved. Use the available actions to continue.</string>
     <string name="vault_rotation_retention">Keep earlier duplicate and deletion checks available after rotation. These checks use lookup keys only.</string>
+    <string name="migration_approve">Approve offline migration</string>
+    <string name="migration_origin">Maintenance workstation address</string>
+    <string name="migration_signer">Temporary signer fingerprint</string>
+    <string name="migration_job">Migration job ID</string>
+    <string name="migration_explanation">Lock the disposable vault first. Enter the details shown on the trusted maintenance workstation to permit one short migration.</string>
+    <string name="migration_confirm">approving migration on %1$s</string>
+    <string name="migration_failed">Migration approval failed. Check the workstation details and vault lock, then start a new request.</string>
+    <string name="migration_approved">The workstation received one migration grant.</string>
 </resources>
