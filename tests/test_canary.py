@@ -286,16 +286,14 @@ def test_deployment_blueprint_does_not_materialize_private_configuration():
 
     import yaml
 
-    from aether.setup.artifacts import BUILD_COMMAND
-
     blueprint = Path(__file__).resolve().parents[1] / "render.yaml"
     service = yaml.safe_load(blueprint.read_text())["services"][0]
-    assert service["buildCommand"] == BUILD_COMMAND
+    assert service["runtime"] == "docker"
+    assert service["dockerfilePath"] == "./Dockerfile"
+    assert {"buildCommand", "startCommand"}.isdisjoint(service)
     assert {entry["key"] for entry in service["envVars"]} == {
         "DATABASE_URL",
         "AETHER_VAULT_REQUEST_SIGNING_KEY",
-        "PYTHON_VERSION",
-        "NODE_VERSION",
         "AETHER_PUBLIC_URL",
     }
 
@@ -309,7 +307,6 @@ def test_deployment_launcher_fresh_and_resume(tmp_path):
     from pathlib import Path
     from threading import Thread
 
-    from aether.setup.artifacts import BUILD_COMMAND
     from aether.setup.deploy import windows_command
     from scripts.check_release_canaries import scan
 
@@ -368,9 +365,10 @@ def test_deployment_launcher_fresh_and_resume(tmp_path):
                         "ownerId": "tea-fixture",
                         "serviceDetails": {
                             "url": base,
+                            "runtime": "docker",
                             "envSpecificDetails": {
-                                "buildCommand": BUILD_COMMAND,
-                                "startCommand": "aether",
+                                "dockerfilePath": "./Dockerfile",
+                                "dockerContext": ".",
                             },
                         },
                     }
@@ -437,14 +435,14 @@ def test_deployment_launcher_fresh_and_resume(tmp_path):
             assert set(deployed) == {
                 "DATABASE_URL",
                 "AETHER_VAULT_REQUEST_SIGNING_KEY",
-                "PYTHON_VERSION",
-                "NODE_VERSION",
                 "AETHER_PUBLIC_URL",
             }
-            assert (
-                actions[0][1]["serviceDetails"]["envSpecificDetails"]["buildCommand"]
-                == BUILD_COMMAND
-            )
+            details = actions[0][1]["serviceDetails"]
+            assert details["runtime"] == "docker"
+            assert details["envSpecificDetails"] == {
+                "dockerfilePath": "./Dockerfile",
+                "dockerContext": ".",
+            }
             before = list(actions)
             legacy_host = True
             assert deploy("refused") != 0
@@ -452,6 +450,8 @@ def test_deployment_launcher_fresh_and_resume(tmp_path):
             legacy_host = False
             assert deploy("resumed") == 0, (state / "resumed.log").read_text(errors="replace")
             assert sum(path == "/services" for path, _ in actions) == 1
+            assert deployed["DATABASE_URL"] == database
+            assert deployed["AETHER_VAULT_REQUEST_SIGNING_KEY"] == signer
         finally:
             server.shutdown()
             worker.join()

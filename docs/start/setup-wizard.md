@@ -17,7 +17,10 @@ cancel.
 The installer uses pip in its own Python environment. Local hosting runs on
 Linux. The setup script builds the panel and launches the server on
 `127.0.0.1:8000`. With Render, the script calls the deployment engine for your
-platform. Use a fork containing the intended release for API deployment.
+platform. Render builds the repository's Dockerfile on the server. Use a fork
+whose default branch contains the intended release for API deployment. To use a
+different branch or switch an existing Python service to Docker, use the
+[Render deployment instructions](../../DEPLOYMENT.md#switch-an-existing-render-service-to-docker).
 
 On a fresh installation, interactive setup checks the HTTPS address and the
 request signer before it issues a short-lived enrollment ticket. Keep the ticket

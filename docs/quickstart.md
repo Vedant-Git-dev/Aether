@@ -12,7 +12,7 @@ one Android phone, and open the panel.
 | One Android phone with a device screen lock, hardware-backed Keystore, and a signed Aether APK | Pairing, panel sign-in, and recovery confirmation |
 | Node 22 or newer, libsodium with HKDF-SHA256 and AES-256-GCM, and OpenSSL with HPKE | Local Linux hosting |
 | A stable, trusted HTTPS address that your phone and browser can reach | Both hosting options. For local Linux, use a reverse proxy to `127.0.0.1:8000`. |
-| A Render API key and a GitHub fork containing the version you want to deploy | Render hosting. Connect your GitHub account to Render if required. The Linux host needs the same native vault libraries. |
+| A Render API key and a GitHub fork containing the version you want to deploy | Render hosting. Connect your GitHub account to Render if required. Render builds the app and native vault libraries from the repository's Dockerfile. |
 
 Obtain a signed Android APK from your release operator before pairing. The
 [Android build guide](../mobile/android/README.md) covers building the app from

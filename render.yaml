@@ -2,17 +2,13 @@
 services:
   - type: web
     name: aether
-    runtime: python
+    runtime: docker
     plan: free
     region: oregon
-    buildCommand: 'cd webapp && npm ci && npm run build && cd .. && pip install .'
-    startCommand: 'aether'
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
     healthCheckPath: /healthz
     envVars:
-      - key: PYTHON_VERSION
-        value: '3.12.11'
-      - key: NODE_VERSION
-        value: '22.12.0'
       - key: DATABASE_URL
         sync: false
       - key: AETHER_VAULT_REQUEST_SIGNING_KEY

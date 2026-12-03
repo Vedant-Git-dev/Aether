@@ -8,7 +8,7 @@ Use a clean release and a dedicated Postgres database. The serving environment h
 ## Fresh installation
 
 1. Build the panel with `npm ci` and `npm run build` in `webapp`, then package the wheel with `python -m build --wheel`. Build from clean source with synthetic or empty credentials. For Render, use the checked-in `render.yaml` or run `scripts/setup.sh` on Unix or `scripts\setup.bat` on Windows.
-2. Create a dedicated Postgres database. Use a connection restricted to this database and require TLS for a remote connection. Install the wheel in a clean serving directory and set `DATABASE_URL` and `AETHER_VAULT_REQUEST_SIGNING_KEY` through your service manager or the Render dashboard. Generate the P-256 request signer once on a trusted workstation with Aether installed. Enter the output directly into the protected runtime setting and keep an operator copy so restarts preserve the pin.
+2. Create a dedicated Postgres database. Use a direct connection restricted to this database and require TLS for a remote connection. Aether holds a session-level advisory lock throughout the server's lifetime. For Neon, turn off connection pooling in the Connect dialog. Install the wheel in a clean serving directory and set `DATABASE_URL` and `AETHER_VAULT_REQUEST_SIGNING_KEY` through your service manager or the Render dashboard. Generate the P-256 request signer once on a trusted workstation with Aether installed. Enter the output directly into the protected runtime setting and keep an operator copy so restarts preserve the pin.
 
    ```bash
    python -c "from cryptography.hazmat.primitives.asymmetric import ec; from aether.vault.schema import b64u_encode; print(b64u_encode(ec.generate_private_key(ec.SECP256R1()).private_numbers().private_value.to_bytes(32, 'big')))"
@@ -24,7 +24,14 @@ Use a clean release and a dedicated Postgres database. The serving environment h
    Enter the ticket values in the native app from a trusted workstation. Keep them out of shared terminals, recordings and deployment logs. Confirm the origin and signer fingerprint, enroll, and confirm the recovery phrase and encrypted kit before accepting data. Enable the vault on the phone and approve the panel sign-in there. See the [Quickstart](docs/quickstart.md#3-pair-your-phone-and-sign-in) for current model setup availability.
 4. Reboot the service and check that health stays available and private reads require the paired phone and scoped authorization. Verify the selected messenger and processor paths with synthetic content before enabling them for the owner.
 
-Render exposes configured service environment variables to the build, so use the reviewed build command and reviewed source. Check direct settings, linked environment groups, secret files, build cache, attached volumes and inherited runtime variables. Use one serving instance for this deployment, with the public origin pinned on the phone. For a self-managed service, build before injecting runtime credentials. [Render environment variables](https://render.com/docs/configure-environment-variables)
+Use the repository's Dockerfile on Render. It builds the panel and verifies that OpenSSL and libsodium can create a vault key in protected memory before starting Aether. Render makes service environment variables available as Docker build arguments. Use the reviewed source and Dockerfile, which declares no build arguments for service credentials. Check direct settings, linked environment groups, secret files, build cache, attached volumes and inherited runtime variables. Use one serving instance for this deployment, with the public origin pinned on the phone. For a self-managed service, build before injecting runtime credentials. [Render Docker deployments](https://render.com/docs/docker)
+
+### Switch an existing Render service to Docker
+
+1. Push the Docker deployment files to the branch you want to test. In Render, open the **existing** web service so the public address stays the same.
+2. Under **Settings → Build → Source**, choose **Edit**. Select that branch and the **Docker** runtime. Use `./Dockerfile` with the repository root as the build context. Leave **Docker Command** empty to use the image's default command.
+3. Keep the existing direct `DATABASE_URL`, `AETHER_VAULT_REQUEST_SIGNING_KEY`, and `AETHER_PUBLIC_URL`. The image supplies Python and Node, so the old `PYTHON_VERSION` and `NODE_VERSION` entries are optional. Keep the health check path at `/healthz` and deploy.
+4. After the deploy is live, reopen **Phone vault** and wait for it to reconnect. Open **Tasks** in the signed-in browser panel and check that the phone shows a confirmed grant. The same database, signer and public address preserve the existing pairing. [Changing a Render service's runtime](https://render.com/docs/native-runtimes#changing-runtimes-via-dashboard)
 
 ## Custody and recovery
 

@@ -18,7 +18,7 @@ from urllib.parse import quote, urlencode
 
 import httpx
 
-from .artifacts import BUILD_COMMAND
+from .artifacts import DOCKERFILE_PATH
 from .plan import BOOTSTRAP_KEYS
 
 
@@ -73,14 +73,21 @@ def check_existing_service(get, service_id: str, desired: Mapping[str, str]) -> 
     service_path = f"/services/{quote(service_id, safe='')}"
     service = get(service_path)
     details = service["serviceDetails"]
+    if details["runtime"] != "docker":
+        raise ValueError("Switch the existing service to Docker as described in DEPLOYMENT.md.")
     commands = details["envSpecificDetails"]
     if (
-        commands["buildCommand"] != BUILD_COMMAND
-        or commands["startCommand"] != "aether"
+        (commands.get("dockerfilePath") or DOCKERFILE_PATH) not in {DOCKERFILE_PATH, "Dockerfile"}
+        or (commands.get("dockerContext") or ".") not in {".", "./"}
+        or commands.get("dockerCommand")
+        or commands.get("registryCredential")
         or commands.get("preDeployCommand")
         or details.get("preDeployCommand")
         or details.get("disk")
+        or details.get("numInstances", 1) != 1
+        or details.get("autoscaling")
         or service.get("buildSourceId")
+        or service.get("rootDir") not in {None, "", ".", "./"}
     ):
         raise ValueError("Existing service has unreviewed build or storage settings.")
 

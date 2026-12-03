@@ -426,8 +426,6 @@ function Invoke-Run {
   foreach ($key in $bootstrap) {
     if (G $key) { $envp[$key] = G $key }
   }
-  $envp["PYTHON_VERSION"] = "3.12.11"
-  $envp["NODE_VERSION"] = "22.12.0"
 
   function OpenUrl([string]$u) {
     if ($dry) { Out "  [dry-run] would open: $u"; return }
@@ -436,7 +434,6 @@ function Invoke-Run {
     try { Start-Process $u | Out-Null } catch { Out "  open this link: $u" }
   }
 
-  $buildCmd = 'cd webapp && npm ci && npm run build && cd .. && pip install .'
   $sid = ""; $url = ""; $depId = ""
 
   function Api([string]$method, [string]$path, $body = $null) {
@@ -482,8 +479,8 @@ function Invoke-Run {
       }
     } else {
       $sd = [ordered]@{
-        runtime = "python"; plan = $plan; region = $region; healthCheckPath = "/healthz"
-        envSpecificDetails = [ordered]@{ buildCommand = $buildCmd; startCommand = "aether" }
+        runtime = "docker"; plan = $plan; region = $region; healthCheckPath = "/healthz"
+        envSpecificDetails = [ordered]@{ dockerfilePath = "./Dockerfile"; dockerContext = "." }
       }
       $arr = @()
       foreach ($k in $envp.Keys) { $arr += @{ key = $k; value = $envp[$k] } }
@@ -538,17 +535,13 @@ function Invoke-Run {
     $y += "services:"
     $y += "  - type: web"
     $y += "    name: $name"
-    $y += "    runtime: python"
+    $y += "    runtime: docker"
     $y += "    plan: $plan"
     $y += "    region: $region"
-    $y += "    buildCommand: '$buildCmd'"
-    $y += "    startCommand: 'aether'"
+    $y += "    dockerfilePath: ./Dockerfile"
+    $y += "    dockerContext: ."
     $y += "    healthCheckPath: /healthz"
     $y += "    envVars:"
-    $y += "      - key: PYTHON_VERSION"
-    $y += "        value: '3.12.11'"
-    $y += "      - key: NODE_VERSION"
-    $y += "        value: '22.12.0'"
     foreach ($k in $required) {
       $y += "      - key: $k"
       $y += "        sync: false"

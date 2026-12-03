@@ -11,7 +11,7 @@ import os
 from ..config import LEGACY_SERVING_ENV
 from .plan import BOOTSTRAP_KEYS, SECRET_KEYS, SetupPlan
 
-BUILD_COMMAND = "cd webapp && npm ci && npm run build && cd .. && pip install ."
+DOCKERFILE_PATH = "./Dockerfile"
 
 
 def build_subprocess_env() -> dict[str, str]:
@@ -25,9 +25,7 @@ def build_subprocess_env() -> dict[str, str]:
 
 def build_env(secrets: dict[str, str]) -> dict[str, str]:
     """Return the explicit serving environment, excluding operator credentials."""
-    env = {key: secrets[key] for key in BOOTSTRAP_KEYS if secrets.get(key)}
-    env.update(PYTHON_VERSION="3.12.11", NODE_VERSION="22.12.0")
-    return env
+    return {key: secrets[key] for key in BOOTSTRAP_KEYS if secrets.get(key)}
 
 
 def render_yaml(plan: SetupPlan) -> str:
@@ -37,16 +35,14 @@ def render_yaml(plan: SetupPlan) -> str:
         "services:",
         "  - type: web",
         f"    name: {plan.service_name}",
-        "    runtime: python",
+        "    runtime: docker",
         f"    plan: {plan.plan}",
         f"    region: {plan.region}",
-        f"    buildCommand: '{BUILD_COMMAND}'",
-        "    startCommand: 'aether'",
+        f"    dockerfilePath: {DOCKERFILE_PATH}",
+        "    dockerContext: .",
         "    healthCheckPath: /healthz",
+        "    envVars:",
     ]
-    lines.append("    envVars:")
-    lines.append("      - key: PYTHON_VERSION\n        value: '3.12.11'")
-    lines.append("      - key: NODE_VERSION\n        value: '22.12.0'")
     for key in ("DATABASE_URL", "AETHER_VAULT_REQUEST_SIGNING_KEY"):
         lines.append(f"      - key: {key}\n        sync: false")
     lines.append(

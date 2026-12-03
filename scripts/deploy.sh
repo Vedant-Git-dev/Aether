@@ -543,11 +543,7 @@ gather_credentials() {
 # Render
 # ---------------------------------------------------------------------------
 
-BUILD_COMMAND='cd webapp && npm ci && npm run build && cd .. && pip install .'
-START_COMMAND='aether'
 HEALTH_PATH='/healthz'
-PYTHON_VERSION_PIN='3.12.11'
-NODE_VERSION_PIN='22.12.0'
 ENV_JSON=""
 ENV_KEYS=()
 ENV_VALS=()
@@ -576,8 +572,6 @@ build_env_vars() {
   add_env TELEGRAM_INGRESS_OWNERS "$TELEGRAM_INGRESS_OWNERS"
   add_env DISCORD_BOT_TOKEN "$DISCORD_BOT_TOKEN"
   add_env DISCORD_INGRESS_OWNERS "$DISCORD_INGRESS_OWNERS"
-  add_env PYTHON_VERSION "$PYTHON_VERSION_PIN"
-  add_env NODE_VERSION "$NODE_VERSION_PIN"
   [ -z "$SERVICE_URL" ] || add_env AETHER_PUBLIC_URL "$SERVICE_URL"
 }
 
@@ -630,7 +624,7 @@ create_render_service() {
   [ -n "$SERVICE_URL" ] || SERVICE_URL="https://$SERVICE_NAME.onrender.com"
   build_env_vars
   local details
-  details="{\"runtime\":\"python\",\"plan\":\"$PLAN\",\"region\":\"$REGION\",\"healthCheckPath\":\"$HEALTH_PATH\",\"envSpecificDetails\":{\"buildCommand\":\"$(json_escape "$BUILD_COMMAND")\",\"startCommand\":\"$(json_escape "$START_COMMAND")\"}"
+  details="{\"runtime\":\"docker\",\"plan\":\"$PLAN\",\"region\":\"$REGION\",\"healthCheckPath\":\"$HEALTH_PATH\",\"envSpecificDetails\":{\"dockerfilePath\":\"./Dockerfile\",\"dockerContext\":\".\"}"
   details="$details}"
   local payload
   payload="{\"type\":\"web_service\",\"name\":\"$(json_escape "$SERVICE_NAME")\",\"ownerId\":\"$owner\",\"repo\":\"$(json_escape "$REPO_URL")\",\"autoDeploy\":\"yes\",\"envVars\":[$ENV_JSON],\"serviceDetails\":$details}"
@@ -724,11 +718,7 @@ write_blueprint() {
   local path="$STATE_DIR/render.yaml"
   local envlines k
   local keys="DATABASE_URL AETHER_VAULT_REQUEST_SIGNING_KEY"
-  envlines="      - key: PYTHON_VERSION
-        value: '$PYTHON_VERSION_PIN'
-      - key: NODE_VERSION
-        value: '$NODE_VERSION_PIN'
-"
+  envlines=""
   for k in $keys; do
     envlines="$envlines      - key: $k
         sync: false
@@ -743,11 +733,10 @@ write_blueprint() {
       "services:" \
       "  - type: web" \
       "    name: $SERVICE_NAME" \
-      "    runtime: python" \
+      "    runtime: docker" \
       "    plan: $PLAN" \
       "    region: $REGION"
-    printf "    buildCommand: '%s'\n" "$BUILD_COMMAND"
-    printf "    startCommand: '%s'\n" "$START_COMMAND"
+    printf '    dockerfilePath: ./Dockerfile\n    dockerContext: .\n'
     printf '    healthCheckPath: %s\n' "$HEALTH_PATH"
     printf '    envVars:\n'
     printf '%s' "$envlines"
@@ -978,8 +967,7 @@ verify_health() {
     if printf '%s' "$events" | grep -q 'DATABASE_URL is not set'; then
       warn "The app is failing because DATABASE_URL is not set on the Render service."
       say "  Fix: Render Dashboard, the service, Environment: add DATABASE_URL,"
-      say "  AETHER_VAULT_REQUEST_SIGNING_KEY, PYTHON_VERSION=3.12.11,"
-      say "  NODE_VERSION=22.12.0, then Save and deploy. Or re-run this script."
+      say "  AETHER_VAULT_REQUEST_SIGNING_KEY, then Save and deploy. Or re-run this script."
     fi
   fi
   return 1
@@ -991,7 +979,7 @@ verify_panel() {
   code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 25 "$SERVICE_URL/" || true)
   case "$code" in
     200) ok "panel is served (HTTP 200)" ;;
-    503) warn "panel build is missing (HTTP 503); the buildCommand's npm step likely failed" ;;
+    503) warn "panel build is missing (HTTP 503); check the Docker build log" ;;
     *) warn "panel returned HTTP $code" ;;
   esac
 }

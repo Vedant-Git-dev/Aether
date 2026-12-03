@@ -183,8 +183,8 @@ cd Aether
 Have **Python 3.12 or newer**, a **dedicated Postgres database**, and **one
 Android phone** with a screen lock, hardware-backed Keystore, and a signed Aether
 APK. On Linux you can host locally with Node, the native vault libraries and an
-HTTPS reverse proxy. On macOS and Windows the installer deploys to Linux through
-Render. See the [Quickstart](docs/quickstart.md) for the hosting requirements and
+HTTPS reverse proxy. The Render option uses the repository's Docker image, which
+includes the vault libraries. See the [Quickstart](docs/quickstart.md) for the hosting requirements and
 what the installer asks for.
 
 The installer prepares its own Python environment and checks the HTTPS endpoint

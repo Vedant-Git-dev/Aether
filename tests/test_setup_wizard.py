@@ -339,14 +339,16 @@ def test_build_env_only_exports_bootstrap_inputs() -> None:
     assert env == {
         "DATABASE_URL": "postgresql://example/scratch",
         "AETHER_VAULT_REQUEST_SIGNING_KEY": "request-signer",
-        "PYTHON_VERSION": "3.12.11",
-        "NODE_VERSION": "22.12.0",
     }
 
 
-def test_render_yaml_prompts_for_secrets_and_adds_a_disk_on_paid() -> None:
+def test_render_yaml_uses_docker_and_prompts_for_secrets() -> None:
     free = artifacts.render_yaml(SetupPlan(plan="free"))
     paid = artifacts.render_yaml(SetupPlan(plan="starter", service_name="my-aether"))
+    assert "runtime: docker" in free
+    assert "dockerfilePath: ./Dockerfile" in free
+    assert "buildCommand:" not in free
+    assert "startCommand:" not in free
     assert "sync: false" in free
     assert "disk:" not in free
     assert "disk:" not in paid
@@ -743,7 +745,10 @@ def test_e2e_backspace_returns_to_the_previous_question() -> None:
     assert ctx.plan.database_mode == "neon"
 
 
-@pytest.mark.parametrize("stale", ["command", "env", "secret-file", "env-group", "identity"])
+@pytest.mark.parametrize(
+    "stale",
+    ["runtime", "dockerfile", "context", "command", "env", "secret-file", "env-group", "identity"],
+)
 def test_existing_deployment_is_checked_before_update(stale):
     from aether.setup.deploy import check_existing_service
 
@@ -754,10 +759,8 @@ def test_existing_deployment_is_checked_before_update(stale):
         f"/services/{service_id}": {
             "ownerId": "tea-test",
             "serviceDetails": {
-                "envSpecificDetails": {
-                    "buildCommand": artifacts.BUILD_COMMAND,
-                    "startCommand": "aether",
-                },
+                "runtime": "docker",
+                "envSpecificDetails": {"dockerfilePath": "./Dockerfile", "dockerContext": "."},
             },
         },
         f"/services/{service_id}/env-vars?limit=100": [
@@ -770,10 +773,15 @@ def test_existing_deployment_is_checked_before_update(stale):
     desired = {entry["key"]: entry["value"] for entry in (database, signer)}
     check_existing_service(responses.__getitem__, service_id, desired)
 
-    if stale == "command":
-        responses[f"/services/{service_id}"]["serviceDetails"]["envSpecificDetails"][
-            "buildCommand"
-        ] = "restore legacy config"
+    details = responses[f"/services/{service_id}"]["serviceDetails"]
+    if stale == "runtime":
+        details["runtime"] = "python"
+    elif stale == "dockerfile":
+        details["envSpecificDetails"]["dockerfilePath"] = "Other.Dockerfile"
+    elif stale == "context":
+        details["envSpecificDetails"]["dockerContext"] = "unreviewed"
+    elif stale == "command":
+        details["envSpecificDetails"]["dockerCommand"] = "restore legacy config"
     elif stale == "env":
         responses[f"/services/{service_id}/env-vars?limit=100"].append(
             {"envVar": {"key": "AETHER_ENCRYPTION_KEY", "value": "legacy-material"}}
