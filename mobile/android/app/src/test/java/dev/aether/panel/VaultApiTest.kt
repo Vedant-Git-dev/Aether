@@ -11,6 +11,18 @@ import org.junit.Test
 
 class VaultApiTest {
     @Test
+    fun cancelledGrantCallbacksDoNotHoldUpTheNextRequest() {
+        fun reply(status: Int, code: String) = VaultApi.Reply(status, JSONObject().put("code", code))
+
+        assertTrue(VaultApi.Reply(204, null).leaseCallbackSettled())
+        assertTrue(reply(409, "conflict").leaseCallbackSettled())
+        assertTrue(reply(409, "stale_generation").leaseCallbackSettled())
+        assertTrue(reply(410, "expired_request").leaseCallbackSettled())
+        assertFalse(reply(503, "unavailable").leaseCallbackSettled())
+        assertFalse(reply(409, "unexpected").leaseCallbackSettled())
+    }
+
+    @Test
     fun pairedUrlKeepsTheFullHttpsOriginAndRejectsCallerDestinations() {
         val pinned = "https://vault.example.test:8443"
         assertEquals("$pinned/api/v1/vault/pending", VaultApi.url(pinned, "/api/v1/vault/pending").toString())

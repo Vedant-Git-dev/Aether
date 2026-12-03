@@ -206,6 +206,21 @@ def test_serving_formatter_projects_only_safe_fields():
         assert marker not in out
 
 
+def test_serving_formatter_only_prints_numeric_panel_timings():
+    from aether.logging_setup import PANEL_TIMING, ServingLogFormatter
+
+    def render(args):
+        record = logging.LogRecord(
+            "aether.vault.work", logging.INFO, "", 1, PANEL_TIMING, args, None
+        )
+        return ServingLogFormatter().format(record)
+
+    assert "admission_ms=10 grant_ms=20 read_ms=30 grant_received=True" in render(
+        (10, 20, 30, True)
+    )
+    assert "private-text" not in render(("private-text", 20, 30, True))
+
+
 def test_invalid_serving_config_never_prints_rejected_value(tmp_path):
     import os
     import subprocess

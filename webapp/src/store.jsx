@@ -117,10 +117,12 @@ export function DataProvider({ children }) {
     }
   }, []);
 
-  const refreshAll = useCallback(async () => {
+  const refreshPage = useCallback(async (page) => {
     if (!isReady()) return;
-    await Promise.all([refreshApprovals(), refreshEvents(), refreshAudit(), refreshTraces()]);
-  }, [refreshApprovals, refreshEvents, refreshAudit, refreshTraces]);
+    if (page === "activity") await refreshEvents();
+    if (page === "audit") await refreshAudit();
+    if (page === "traces") await refreshTraces();
+  }, [refreshEvents, refreshAudit, refreshTraces]);
 
   const checkVault = useCallback(async () => {
     if (!pageActive.current || document.hidden) return;
@@ -202,10 +204,6 @@ export function DataProvider({ children }) {
       window.removeEventListener("pageshow", onPageShow);
     };
   }, [cancelProbe, checkVault, resetPrivate, updateVault]);
-
-  useEffect(() => {
-    if (vault.state === "available") refreshAll();
-  }, [vault.state, vault.epoch, refreshAll]);
 
   useEffect(() => () => {
     decideTimers.current.forEach(clearTimeout);
@@ -294,7 +292,7 @@ export function DataProvider({ children }) {
   const value = {
     approvals, events, eventsStatus, audit, auditStatus, traces, tracesError, policy, people,
     approvalUi, tracesOpen, traceDetails, vault,
-    refreshApprovals, refreshAll, updatePeople, ensurePeople, decide, toggleTrace, ensurePolicy,
+    refreshApprovals, refreshPage, updatePeople, ensurePeople, decide, toggleTrace, ensurePolicy,
     retryVault: checkVault,
   };
 

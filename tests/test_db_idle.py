@@ -248,7 +248,7 @@ def test_panel_source_only_polls_vault_status() -> None:
     assert separator
     assert "checkVault()" in body
     assert "refresh" not in body
-    assert "refreshAll" in source
+    assert "refreshPage" in source
 
 
 def test_the_backfill_retry_is_not_a_minute_by_minute_poll() -> None:

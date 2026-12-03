@@ -7,6 +7,15 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+### Fixed
+
+- Phone-vault sessions can load Memory, Contacts, Alerts, Decision Traces,
+  Authorization, Settings, and Proactive tasks. Update the Android app and the
+  server together to pick up the new grant policy.
+- The panel loads data for the current page and stops waiting for a phone
+  grant after 12 seconds. Scheduled actions offers a retry, and Memory shows
+  a failed load instead of continuing to spin.
+
 ### Changed
 
 - Android recovery uses the phone keyboard, allows screenshots on the first

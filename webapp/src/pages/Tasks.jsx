@@ -114,15 +114,23 @@ export default function TasksPage() {
 
   const [proactive, setProactive] = useState(null);
   const [proactiveError, setProactiveError] = useState("");
+  const [scheduledAttempt, retryScheduled] = useState(0);
   const [busy, runBusy] = useBusyAction();
   const [notes, setNotes] = useState({});
 
   useEffect(() => {
     if (!hasToken()) return;
     let alive = true;
+    setError("");
     api("/api/tasks")
       .then((d) => alive && setTasks(d.tasks))
       .catch((e) => alive && setError(e.message));
+    return () => { alive = false; };
+  }, [scheduledAttempt]);
+
+  useEffect(() => {
+    if (!hasToken()) return;
+    let alive = true;
     api("/api/proactive/tasks")
       .then((d) => alive && setProactive(d.tasks))
       .catch((e) => alive && setProactiveError(e.message));
@@ -281,7 +289,12 @@ export default function TasksPage() {
           </div>
           <Card className={isMobile ? "" : "overflow-x-auto"}>
             {error ? (
-              <EmptyState title="Could not load tasks." sub={error} />
+              <div>
+                <EmptyState title="Could not load tasks." sub={error} />
+                <div className="px-4 pb-4 text-center">
+                  <Button onClick={() => retryScheduled((attempt) => attempt + 1)}>Try again</Button>
+                </div>
+              </div>
             ) : tasks === null ? (
               <div className="px-4 py-10 text-center text-[13px] text-ink-3">Loading…</div>
             ) : tasks.length === 0 ? (

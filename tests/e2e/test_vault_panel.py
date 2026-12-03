@@ -412,6 +412,45 @@ def test_a_route_refusal_is_not_an_owner_lock(page, live_server, token) -> None:
     assert page.locator('[data-testid="vault-state-locked"]').count() == 0
 
 
+def test_memory_displays_a_failed_initial_load(page, live_server, token) -> None:
+    _set_token(page, live_server)
+    page.route(
+        "**/api/memory",
+        lambda route: route.fulfill(status=423, json={"code": "category_unavailable"}),
+    )
+    page.goto(f"{live_server}/#/memory")
+    page.get_by_text("This page is not available for this connection.").wait_for()
+    assert page.get_by_text("Loading", exact=True).count() == 0
+
+
+def test_tasks_retry_without_loading_unrelated_feeds(page, live_server, token) -> None:
+    _set_token(page, live_server)
+    attempted = []
+    unrelated = []
+
+    def tasks(route):
+        attempted.append(1)
+        if len(attempted) == 1:
+            route.fulfill(status=410, json={"code": "expired_request"})
+        else:
+            route.fulfill(json={"tasks": []})
+
+    page.route("**/api/tasks", tasks)
+    page.route(
+        "**/api/proactive/tasks",
+        lambda route: route.fulfill(status=423, json={"code": "category_unavailable"}),
+    )
+    page.route(
+        "**/api/audit?*", lambda route: (unrelated.append(route.request.url), route.continue_())
+    )
+    page.goto(f"{live_server}/#/tasks")
+    page.get_by_text("Your phone took too long to respond.", exact=False).wait_for()
+    page.get_by_role("button", name="Try again").click()
+    page.get_by_text("Nothing scheduled.", exact=True).wait_for()
+    assert len(attempted) == 2
+    assert not unrelated
+
+
 def test_a_route_lock_still_shows_the_lock_card(page, live_server, token) -> None:
     _set_token(page, live_server)
     page.route(

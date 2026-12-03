@@ -38,7 +38,7 @@ const PAGES = {
 
 export default function App() {
   const route = useHashRoute(Object.keys(PAGES));
-  const { refreshAll, vault, retryVault } = useData();
+  const { refreshPage, vault, retryVault } = useData();
   const [collapsed, setCollapsed] = useState(() => {
     try {
       const saved = localStorage.getItem(COLLAPSE_KEY);
@@ -48,11 +48,17 @@ export default function App() {
     }
   });
   const [navOpen, setNavOpen] = useState(false);
+  const [pageRevision, setPageRevision] = useState(0);
   const firstRoute = useRef(true);
   const opener = useRef(null);
 
   const { title, el: Page } = PAGES[route];
   const showPage = route === "settings" || vault.state === "available";
+  const generation = currentGeneration();
+
+  useEffect(() => {
+    if (vault.state === "available") refreshPage(route);
+  }, [generation, refreshPage, route, vault.state]);
 
   useEffect(() => {
     if (!hasToken() && !location.hash) location.hash = "#/settings";
@@ -142,7 +148,10 @@ export default function App() {
           title={title}
           navOpen={navOpen}
           onMenu={openNav}
-          onRefresh={refreshAll}
+          onRefresh={() => {
+            if (["activity", "audit", "traces"].includes(route)) refreshPage(route);
+            else setPageRevision((revision) => revision + 1);
+          }}
         />
         <main
           data-testid="page"
@@ -151,7 +160,7 @@ export default function App() {
           }`}
         >
           {showPage ? (
-            <Page key={currentGeneration()} />
+            <Page key={`${generation}:${pageRevision}`} />
           ) : (
             <>
               <VaultState state={vault.state} onRetry={retryVault} />

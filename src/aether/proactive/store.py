@@ -383,10 +383,11 @@ class ProactiveStore:
             deltas[row["skill"]] = deltas.get(row["skill"], 0.0) + sign * int(row["n"])
         return {skill: min(2.0, max(0.25, 1.0 + 0.15 * delta)) for skill, delta in deltas.items()}
 
-    async def get(self, task_id: int) -> ProactiveTask | None:
+    async def get(self, task_id: int, *, for_update: bool = False) -> ProactiveTask | None:
         self._rows.preflight()
+        lock = " FOR UPDATE" if for_update else ""
         row = await self._pool.fetchrow(
-            f"SELECT {_TASK_COLUMNS} FROM proactive_tasks WHERE id = $1", task_id
+            f"SELECT {_TASK_COLUMNS} FROM proactive_tasks WHERE id = $1{lock}", task_id
         )
         return self._to_task(row) if row else None
 

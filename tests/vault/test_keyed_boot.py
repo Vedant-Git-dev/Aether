@@ -33,6 +33,184 @@ from aether.vault.runtime import VaultRuntime
 paired = paired_fixture
 
 
+@pytest.mark.integration
+async def test_panel_read_stops_waiting_for_phone_and_can_retry(db, paired, monkeypatch):
+    _, _, phone = paired
+    monkeypatch.setattr(keyed_work, "_PANEL_GRANT_WAIT", 0.15, raising=False)
+    app = main.create_app(
+        settings=Settings.without_env_file(
+            database_url=os.environ["AETHER_TEST_DATABASE_URL"],
+            vault_request_signing_key=schema.b64u_encode(SERVER_PRIVATE_RAW),
+            vault_pending_wait_seconds=0,
+        )
+    )
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"p" * 32)
+        ) as panel,
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"d" * 32)
+        ) as device,
+    ):
+        await until(app.state.vault_runtime.serving)
+        response = await asyncio.wait_for(panel.get("/api/tasks"), timeout=1)
+        assert response.status_code == 410
+        assert response.json() == {"code": "expired_request"}
+        assert (await device.get(schema.vault_path("pending"))).status_code == 204
+        feed = asyncio.create_task(panel.get("/api/tasks"))
+        proof = await pending(device)
+        issued = phone.issue(proof, now=int(time.time())).envelope
+        assert (await device.post(GRANT, json=issued)).status_code == 204
+        assert (await feed).json() == {"tasks": []}
+
+
+@pytest.mark.integration
+async def test_panel_contact_writes_preserve_both_concurrent_additions(db, paired):
+    _, _, phone = paired
+    app = main.create_app(
+        settings=Settings.without_env_file(
+            database_url=os.environ["AETHER_TEST_DATABASE_URL"],
+            vault_request_signing_key=schema.b64u_encode(SERVER_PRIVATE_RAW),
+            vault_pending_wait_seconds=0,
+        )
+    )
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"p" * 32)
+        ) as panel,
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"d" * 32)
+        ) as device,
+    ):
+        await until(app.state.vault_runtime.serving)
+        first = "synthetic-first-contact"
+        second = "synthetic-second-contact"
+        async with asyncio.TaskGroup() as work:
+            writes = [
+                work.create_task(panel.post("/api/contacts/allowlist", json={"handle": handle}))
+                for handle in (first, second)
+            ]
+            for _ in writes:
+                proof = await pending(device)
+                assert proof["body"]["use_case"] == "panel.contact_add"
+                grant = phone.issue(proof, now=int(time.time())).envelope
+                assert (await device.post(GRANT, json=grant)).status_code == 204
+        assert all(result.result().status_code == 200 for result in writes)
+        reading = asyncio.create_task(panel.get("/api/contacts"))
+        proof = await pending(device)
+        grant = phone.issue(proof, now=int(time.time())).envelope
+        assert (await device.post(GRANT, json=grant)).status_code == 204
+        handles = {entry["handle"] for entry in (await reading).json()["allowlist"]}
+        assert handles == {first, second}
+        encrypted = await db.fetchval(
+            "SELECT value_enc FROM config_overrides WHERE path = 'contacts.allowlist'"
+        )
+        assert encrypted and first.encode() not in encrypted and second.encode() not in encrypted
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("path", "use_case", "categories", "field"),
+    [
+        ("/api/alerts", "alerts", {"operations"}, "alerts"),
+        ("/api/proactive/tasks", "proactive", {"operations"}, "tasks"),
+        ("/api/traces", "traces", {"operations"}, "traces"),
+        ("/api/policy", "policy", {"operations"}, "rules"),
+        ("/api/contacts", "contacts", {"operations"}, "allowlist"),
+        ("/api/settings/fields", "settings", {"operations"}, "groups"),
+        ("/api/settings/personality", "personality", {"operations"}, "text"),
+        ("/api/memory", "people", {"memory"}, "people"),
+        ("/api/memory/items", "memory_items", {"memory", "operations"}, "items"),
+        ("/api/memory/overview", "memory_overview", {"memory", "operations"}, "indexed_chunks"),
+        ("/api/memory/claims", "memory_claims", {"memory"}, "claims"),
+    ],
+)
+async def test_panel_page_read_is_phone_scoped(db, paired, path, use_case, categories, field):
+    _, _, phone = paired
+    app = main.create_app(
+        settings=Settings.without_env_file(
+            database_url=os.environ["AETHER_TEST_DATABASE_URL"],
+            vault_request_signing_key=schema.b64u_encode(SERVER_PRIVATE_RAW),
+            vault_pending_wait_seconds=0,
+        )
+    )
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=transport, base_url=phone.origin) as panel,
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"d" * 32)
+        ) as device,
+    ):
+        await until(app.state.vault_runtime.serving)
+        assert (await panel.get(path)).status_code == 401
+        feed = asyncio.create_task(panel.get(path, headers=headers(b"p" * 32)))
+        proof = await pending(device)
+        assert proof["body"]["operation"] == "panel_read"
+        assert proof["body"]["use_case"] == f"panel.{use_case}"
+        assert {ref["cat"] for ref in proof["body"]["refs"]} == categories
+        assert not feed.done()
+        issued = phone.issue(proof, now=int(time.time())).envelope
+        assert (await device.post(GRANT, json=issued)).status_code == 204
+        response = await feed
+        assert response.status_code == 200, response.text
+        assert field in response.json()
+        assert response.headers["cache-control"] == "no-store"
+        assert re.fullmatch(
+            r"admission;dur=\d+, grant;dur=\d+, read;dur=\d+", response.headers["server-timing"]
+        )
+
+
+@pytest.mark.integration
+async def test_panel_personality_write_is_encrypted_and_expired_session_cannot_write(db, paired):
+    _, _, phone = paired
+    path = "/api/settings/personality"
+    text = "synthetic private personality canary"
+    app = main.create_app(
+        settings=Settings.without_env_file(
+            database_url=os.environ["AETHER_TEST_DATABASE_URL"],
+            vault_request_signing_key=schema.b64u_encode(SERVER_PRIVATE_RAW),
+            vault_pending_wait_seconds=0,
+        )
+    )
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"p" * 32)
+        ) as panel,
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"d" * 32)
+        ) as device,
+    ):
+        await until(app.state.vault_runtime.serving)
+        request = asyncio.create_task(panel.put(path, json={"text": text}))
+        proof = await pending(device)
+        assert proof["body"]["operation"] == "panel_write"
+        assert proof["body"]["use_case"] == "panel.personality_set"
+        assert await db.fetchval("SELECT personality_enc FROM agent_settings WHERE id = 1") is None
+        grant = phone.issue(proof, now=int(time.time())).envelope
+        assert (await device.post(GRANT, json=grant)).status_code == 204
+        result = await request
+        assert result.json() == {"ok": True, "text": text}
+        ciphertext = await db.fetchval("SELECT personality_enc FROM agent_settings WHERE id = 1")
+        assert ciphertext and text.encode() not in ciphertext
+        request = asyncio.create_task(panel.put(path, json={"text": "must not land"}))
+        proof = await pending(device)
+        await db.execute("UPDATE vault_session SET expires_at = now() WHERE kind = 'panel'")
+        grant = phone.issue(proof, now=int(time.time())).envelope
+        assert (await device.post(GRANT, json=grant)).status_code == 204
+        assert (await request).status_code == 401
+        assert (
+            await db.fetchval("SELECT personality_enc FROM agent_settings WHERE id = 1")
+            == ciphertext
+        )
+
+
 @pytest.mark.parametrize(
     "name",
     [

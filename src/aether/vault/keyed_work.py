@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from hashlib import sha256
+from time import monotonic
 from uuid import UUID
 
 import httpx
@@ -19,7 +20,11 @@ from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..agent import AgentLoop, CaptureRequestBox, SurfaceFanout, register_native_tools
+from ..agent.settings import AgentSettings
 from ..agent.traces import Traces
+from ..alerts.engine import AlertEngine
+from ..alerts.notifications import AlertNotifications
+from ..alerts.store import AlertStore
 from ..api.uploads import bounded_body, read_upload
 from ..authz.approvals import Approvals
 from ..authz.audit import AuditLog, audit_page_versions
@@ -27,12 +32,16 @@ from ..authz.policy import Policy
 from ..config import AppConfig, Settings, load_config
 from ..config_store import ConfigManager, ConfigOverrides
 from ..connectors.registry import ToolRegistry
+from ..counters import DailyCounters
 from ..llm.base import ProviderError as ModelProviderError
 from ..llm.embeddings import GeminiEmbedder
 from ..llm.model_list import is_sentinel
+from ..logging_setup import PANEL_TIMING
 from ..media.store import MediaStore
 from ..memory.commitments import Commitments
+from ..memory.control import MemoryControl
 from ..memory.crypto import CryptoError
+from ..memory.entities import Entities
 from ..memory.event_rows import ScopedEventRows
 from ..memory.events import EventStore
 from ..memory.facts import Facts
@@ -43,6 +52,9 @@ from ..memory.rows import ScopedRows
 from ..memory.summaries import Summaries
 from ..memory.vectors import VectorMemory
 from ..memory.views import Views
+from ..proactive.budget import Budget
+from ..proactive.store import ProactiveStore
+from ..proactive.worker import ProactiveWorker
 from ..providers.catalog import PROVIDERS
 from ..providers.oauth import OAuthEngine, app_return
 from ..providers.runtime import ProviderRuntime
@@ -62,6 +74,7 @@ from .service import LeaseService
 from .store import VaultStore
 
 _TTL = 30
+_PANEL_GRANT_WAIT = 12
 _PROVIDER_WRITES = 16
 _SCHEDULE_INTERVAL = 20
 _REFRESH_INTERVAL = 60
@@ -92,6 +105,18 @@ _ROUTES = {
     "/api/workspace/search": _WORKSPACE,
     "/api/profile": _WORKSPACE,
     "/api/tasks": Read("panel.tasks", ("operations",)),
+    "/api/alerts": Read("panel.alerts", ("operations",)),
+    "/api/proactive/tasks": Read("panel.proactive", ("operations",)),
+    "/api/traces": Read("panel.traces", ("operations",)),
+    "/api/policy": Read("panel.policy", ("operations",)),
+    "/api/contacts": Read("panel.contacts", ("operations",)),
+    "/api/settings/fields": Read("panel.settings", ("operations",)),
+    "/api/settings/models": Read("panel.models", ("operations",)),
+    "/api/settings/personality": Read("panel.personality", ("operations",)),
+    "/api/memory": Read("panel.people", ("memory",)),
+    "/api/memory/items": Read("panel.memory_items", ("memory", "operations")),
+    "/api/memory/overview": Read("panel.memory_overview", ("memory", "operations")),
+    "/api/memory/claims": Read("panel.memory_claims", ("memory",)),
     "/v1/models": Read("panel.models", ("operations",)),
 }
 _MEDIA = Read("panel.media", ("operations", "media"))
@@ -101,6 +126,20 @@ _WORKSPACE_TRANSFERS = {
     "/api/workspace/import": ("panel_write", "panel.workspace_import"),
 }
 _MAX_TRANSFER_BODY = 32 * 1024 * 1024
+_PANEL_MUTATIONS = (
+    ("PUT", r"/api/settings/personality", "personality_set"),
+    ("PUT", r"/api/settings/fields/[^/]+", "setting_set"),
+    ("DELETE", r"/api/settings/fields/[^/]+", "setting_reset"),
+    ("POST", r"/api/contacts/(apps/[^/]+/)?allowlist", "contact_add"),
+    ("DELETE", r"/api/contacts/(apps/[^/]+/)?allowlist", "contact_remove"),
+    ("PUT", r"/api/contacts/(apps/[^/]+/)?mode", "contact_mode"),
+    ("PATCH", r"/api/alerts/[0-9]+", "alert_toggle"),
+    ("DELETE", r"/api/alerts/[0-9]+", "alert_delete"),
+    ("POST", r"/api/proactive/tasks/[0-9]+/decide", "proactive_feedback"),
+    ("POST", r"/api/memory/forget", "memory_forget"),
+    ("POST", r"/api/profile/confirm", "profile_confirm"),
+    ("PUT", r"/api/workspace/(identity|soul|agents|user|memory)", "workspace_save"),
+)
 
 
 def active_refs(service: LeaseService, categories: tuple[str, ...]) -> dict[str, int]:
@@ -128,13 +167,52 @@ class TransactionPool:
         return getattr(self._conn, name)
 
 
-async def scoped_config(pool, scope: KeyScope, ver: int, config_path: str | None) -> AppConfig:
+async def _config_manager(pool, scope: KeyScope, ver: int, config_path: str | None):
     config = AppConfig() if config_path is None else load_config(config_path)
     manager = ConfigManager(
-        ConfigOverrides.scoped(pool, scope, ver=ver), Settings.model_construct(), config
+        ConfigOverrides.scoped(pool, scope, ver=ver),
+        Settings.model_construct(),
+        config,
+        apply_live=False,
     )
     await manager.bootstrap()
+    return config, manager
+
+
+async def scoped_config(pool, scope: KeyScope, ver: int, config_path: str | None) -> AppConfig:
+    config, _ = await _config_manager(pool, scope, ver, config_path)
     return config
+
+
+async def _panel_memory(request: Request, pool, task: LeaseWork, config: AppConfig, refs):
+    scope = task.scope
+    ver = refs["memory"]
+    index = MemoryIndex()
+    lexical = LexicalIndex(hot_chunks=config.memory.hot_chunks, cold_batch=config.memory.cold_batch)
+    task.finalizers.callback(index.clear)
+    task.finalizers.callback(lexical.clear)
+    path = request.url.path
+    if path in {"/api/memory/items", "/api/memory/overview"}:
+        await index.rebuild(
+            pool, ScopedEventRows(scope, ver=ver), hot_limit=config.memory.hot_events
+        )
+    if path == "/api/memory/items" and request.query_params.get("q", "").strip():
+        await lexical.rebuild(pool, ScopedRows(scope, cat="memory", ver=ver))
+    operations = refs.get("operations")
+    audit = AuditLog.scoped(pool, scope, ver=operations) if operations is not None else None
+    return MemoryControl(
+        pool=pool,
+        cipher=None,
+        audit=audit,
+        events=EventStore.scoped(pool, scope, None, config.contacts, ver=ver),
+        index=index,
+        lexical=lexical,
+        facts=Facts.scoped(pool, scope, ver=ver),
+        commitments=Commitments.scoped(pool, scope, audit, ver=ver),
+        summaries=Summaries.scoped(pool, scope, ver=ver),
+        alerts=AlertStore.scoped(pool, scope, audit, ver=operations) if audit else None,
+        memory=config.memory,
+    )
 
 
 async def scaffold_workspace(service: LeaseService) -> None:
@@ -511,6 +589,7 @@ class PrivateRoutes:
     async def _private(self, scope: Scope, receive: Receive, send: Send) -> None:
         request = Request({**scope, "state": dict(scope.get("state", {}))}, receive)
         sent = False
+        started = monotonic()
 
         async def track(message: Message) -> None:
             nonlocal sent
@@ -561,7 +640,16 @@ class PrivateRoutes:
                 )
                 return
 
+            for method, pattern, mutation in _PANEL_MUTATIONS:
+                if request.method == method and re.fullmatch(pattern, request.url.path):
+                    await _run_private(
+                        self._panel_write(request, service, mutation, token, receive, track)
+                    )
+                    return
+
             read = _ROUTES.get(request.url.path) if request.method == "GET" else None
+            if request.method == "GET" and re.fullmatch(r"/api/traces/[0-9]+", request.url.path):
+                read = _ROUTES["/api/traces"]
             if request.method == "POST" and request.url.path == "/api/memory/search":
                 read = _MEMORY_SEARCH
             if request.method == "GET" and request.url.path.startswith("/api/media/"):
@@ -569,7 +657,7 @@ class PrivateRoutes:
             if read is None:
                 raise VaultProtocolError("category_unavailable")
 
-            await _run_private(self._read(request, service, read, token, receive, track))
+            await _run_private(self._read(request, service, read, token, receive, track, started))
         except VaultProtocolError as exc:
             if sent:
                 raise
@@ -709,10 +797,13 @@ class PrivateRoutes:
         token: bytes,
         receive: Receive,
         send: Send,
+        started: float,
     ) -> None:
         refs = active_refs(service, read.categories)
         pool = request.app.state.pool
         requested = set(refs.items())
+        grant_started = monotonic()
+        read_started = None
         try:
             if read.use_case == "panel.audit":
                 from ..api.routes import _page_limit
@@ -730,9 +821,26 @@ class PrivateRoutes:
                 use_case=read.use_case,
                 refs=requested,
                 ttl=_TTL,
+                grant_wait=_PANEL_GRANT_WAIT,
             ) as task:
+                read_started = monotonic()
                 request.state.vault_owner = True
-                if "operations" in refs and read.use_case != "panel.audit":
+                if read.use_case == "panel.settings":
+                    config, manager = await task.step(
+                        lambda: _config_manager(
+                            pool, task.scope, refs["operations"], self.config_path
+                        )
+                    )
+                    request.state.config_manager = manager
+                    request.state.vault_credential_entry = False
+                elif "operations" in refs and read.use_case not in {
+                    "panel.audit",
+                    "panel.tasks",
+                    "panel.approvals",
+                    "panel.traces",
+                    "panel.proactive",
+                    "panel.personality",
+                }:
                     config = await task.step(
                         lambda: scoped_config(
                             pool, task.scope, refs["operations"], self.config_path
@@ -740,6 +848,7 @@ class PrivateRoutes:
                     )
                 else:
                     config = AppConfig()
+                request.state.config = config
 
                 if request.url.path == "/api/workspace" and config.workspace.enabled:
                     workspace = Workspace.scoped(pool, task.scope, ver=refs["workspace"])
@@ -750,14 +859,22 @@ class PrivateRoutes:
                     async with task.transaction() as conn:
                         await _require_delivery_session(conn, token, service)
                         if message["type"] == "http.response.start":
+                            timing = (
+                                f"admission;dur={(grant_started - started) * 1000:.0f}, "
+                                f"grant;dur={(read_started - grant_started) * 1000:.0f}, "
+                                f"read;dur={(monotonic() - read_started) * 1000:.0f}"
+                            )
                             message["headers"] = [
                                 (k, v)
                                 for k, v in message["headers"]
-                                if k not in {b"etag", b"cache-control"}
-                            ] + [(b"cache-control", b"no-store")]
+                                if k not in {b"etag", b"cache-control", b"server-timing"}
+                            ] + [
+                                (b"cache-control", b"no-store"),
+                                (b"server-timing", timing.encode("ascii")),
+                            ]
                         await send(message)
 
-                endpoint = self._endpoint(request, service, task, config, refs, token)
+                endpoint = await self._endpoint(request, service, task, config, refs, token)
                 await endpoint(receive, guarded)
         except* (VaultError, VaultProtocolError, *STORAGE_ERRORS) as exc:
             for error in exc.exceptions:
@@ -765,7 +882,106 @@ class PrivateRoutes:
                     raise error from None
             raise VaultProtocolError("category_unavailable") from None
         finally:
+            finished = monotonic()
+            log.info(
+                PANEL_TIMING,
+                int((grant_started - started) * 1000),
+                int(((read_started or finished) - grant_started) * 1000),
+                int((finished - read_started) * 1000) if read_started else 0,
+                read_started is not None,
+            )
             request.scope.pop("state", None)
+
+    async def _panel_write(
+        self,
+        request: Request,
+        service: LeaseService,
+        mutation: str,
+        token: bytes,
+        receive: Receive,
+        send: Send,
+    ) -> None:
+        categories = {
+            "memory_forget": ("memory", "operations"),
+            "profile_confirm": ("operations", "workspace"),
+            "workspace_save": ("operations", "workspace"),
+        }.get(mutation, ("operations",))
+        refs = active_refs(service, categories)
+        ver = refs["operations"]
+        messages: list[Message] = []
+
+        async def capture(message: Message) -> None:
+            messages.append(message)
+
+        try:
+            async with service.work(
+                operation="panel_write",
+                use_case=f"panel.{mutation}",
+                refs=refs.items(),
+                ttl=_TTL,
+                writes=dict.fromkeys(refs.items(), 32),
+                grant_wait=_PANEL_GRANT_WAIT,
+            ) as task:
+                async with task.transaction() as conn:
+                    await _require_delivery_session(conn, token, service)
+                    tx = TransactionPool(conn)
+                    state = request.state
+                    state.vault_owner = True
+                    state.audit = audit = AuditLog.scoped(tx, task.scope, ver=ver)
+                    if mutation.startswith(("contact_", "setting_")):
+                        await conn.execute("SELECT pg_advisory_xact_lock(201112159, 10)")
+                        state.config, state.config_manager = await _config_manager(
+                            tx, task.scope, ver, self.config_path
+                        )
+                        state.vault_credential_entry = False
+                    elif mutation == "personality_set":
+                        state.agent_settings = AgentSettings.scoped(tx, task.scope, ver=ver)
+                    elif mutation.startswith("alert_"):
+                        state.alerts = await self._alert_engine(tx, task, ver)
+                    elif mutation == "memory_forget":
+                        config = await scoped_config(tx, task.scope, ver, self.config_path)
+                        state.memory_control = await _panel_memory(request, tx, task, config, refs)
+                    elif "workspace" in refs:
+                        await conn.execute("SELECT pg_advisory_xact_lock(201112159, 11)")
+                        config = await scoped_config(tx, task.scope, ver, self.config_path)
+                        if not config.workspace.enabled:
+                            raise VaultProtocolError("category_unavailable")
+                        state.workspace = Workspace.scoped(tx, task.scope, ver=refs["workspace"])
+                    elif mutation == "proactive_feedback":
+                        config = await scoped_config(tx, task.scope, ver, self.config_path)
+                        store = ProactiveStore.scoped(tx, task.scope, audit, ver=ver)
+                        state.proactive_worker = ProactiveWorker(
+                            store=store,
+                            config=config,
+                            budget=Budget(DailyCounters(tx), config.proactive),
+                            approvals=Approvals.scoped(tx, task.scope, audit, ver=ver),
+                        )
+                        state.local_proactive_feedback = True
+                        state.proactive_store = store
+                    await self.app(request.scope, receive, capture)
+                    await _require_delivery_session(conn, token, service)
+                async with task.transaction() as conn:
+                    await _require_delivery_session(conn, token, service)
+                    for message in messages:
+                        await send(message)
+        except* (VaultError, VaultProtocolError, *STORAGE_ERRORS) as exc:
+            for error in exc.exceptions:
+                if isinstance(error, VaultProtocolError):
+                    raise error from None
+            raise VaultProtocolError("category_unavailable") from None
+        finally:
+            request.scope.pop("state", None)
+
+    async def _alert_engine(self, pool, task: LeaseWork, ver: int) -> AlertEngine:
+        config = await scoped_config(pool, task.scope, ver, self.config_path)
+        return AlertEngine(
+            config=config,
+            store=AlertStore.scoped(
+                pool, task.scope, AuditLog.scoped(pool, task.scope, ver=ver), ver=ver
+            ),
+            notifications=AlertNotifications.scoped(pool, task.scope, ver=ver),
+            timezone=config.memory.default_timezone,
+        )
 
     async def _provider_runtime(
         self, request: Request, conn, task: LeaseWork, service: LeaseService, refs
@@ -957,7 +1173,7 @@ class PrivateRoutes:
         for message in buffered:
             await send(message)
 
-    def _endpoint(
+    async def _endpoint(
         self,
         request: Request,
         service: LeaseService,
@@ -968,22 +1184,28 @@ class PrivateRoutes:
     ) -> Callable[[Receive, Send], Awaitable[None]]:
         pool = request.app.state.pool
         scope = task.scope
-        if request.url.path == "/v1/models":
+        if request.url.path in {"/v1/models", "/api/settings/models"}:
             llm = config.llm
             ids = {llm.model} | {
                 model
                 for model in (llm.image_model, llm.audio_model, llm.video_model, llm.salience_model)
                 if model and not is_sentinel(model)
             }
-            return lambda receive, send: JSONResponse(
-                {
+            if request.url.path == "/v1/models":
+                payload = {
                     "object": "list",
                     "data": [
                         {"id": model, "object": "model", "owned_by": llm.provider}
                         for model in sorted(ids)
                     ],
                 }
-            )(request.scope, receive, send)
+            else:
+                payload = {
+                    "configured": True,
+                    "saved_only": True,
+                    "providers": [{"provider": llm.provider, "models": sorted(ids), "error": ""}],
+                }
+            return lambda receive, send: JSONResponse(payload)(request.scope, receive, send)
         if request.url.path == "/api/memory/search":
 
             async def search(receive: Receive, send: Send) -> None:
@@ -1013,6 +1235,31 @@ class PrivateRoutes:
             request.state.scheduler = Scheduler.scoped(
                 pool, scope, AuditLog.scoped(pool, scope, ver=ver), ver=ver
             )
+        if request.url.path == "/api/traces" or request.url.path.startswith("/api/traces/"):
+            request.state.traces = Traces.scoped(pool, scope, ver=refs["operations"])
+        if request.url.path == "/api/proactive/tasks":
+            ver = refs["operations"]
+            request.state.local_proactive_feedback = True
+            request.state.proactive_store = ProactiveStore.scoped(
+                pool, scope, AuditLog.scoped(pool, scope, ver=ver), ver=ver
+            )
+        if request.url.path == "/api/settings/personality":
+            request.state.agent_settings = AgentSettings.scoped(pool, scope, ver=refs["operations"])
+        if request.url.path == "/api/alerts":
+            ver = refs["operations"]
+            request.state.alerts_store = alerts = AlertStore.scoped(
+                pool, scope, AuditLog.scoped(pool, scope, ver=ver), ver=ver
+            )
+            request.state.alerts = AlertEngine(
+                config=config,
+                store=alerts,
+                notifications=AlertNotifications.scoped(pool, scope, ver=ver),
+                timezone=config.memory.default_timezone,
+            )
+        if request.url.path == "/api/memory":
+            request.state.entities = Entities.scoped(pool, scope, None, None, ver=refs["memory"])
+        if request.url.path in {"/api/memory/items", "/api/memory/overview", "/api/memory/claims"}:
+            request.state.memory_control = await _panel_memory(request, pool, task, config, refs)
         if "workspace" in refs and config.workspace.enabled:
             request.state.workspace = Workspace.scoped(pool, scope, ver=refs["workspace"])
         if "media" in refs:

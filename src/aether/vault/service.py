@@ -281,6 +281,7 @@ class LeaseService:
         refs: Iterable[Ref],
         ttl: int,
         writes: Mapping[Ref, int] | None = None,
+        grant_wait: float | None = None,
     ) -> AsyncIterator[LeaseWork]:
         """Own all work and renewals under one task and one stable key scope."""
         owner = asyncio.current_task()
@@ -290,21 +291,28 @@ class LeaseService:
         self._owners[task] = (owner, done)
         try:
             requested = tuple(refs)
-            while True:
-                ticket = await self.begin(
-                    task=task,
-                    operation=operation,
-                    use_case=use_case,
-                    refs=requested,
-                    ttl=ttl,
-                    writes=writes,
-                )
-                try:
-                    scope = await ticket.wait()
-                    break
-                except VaultProtocolError as exc:
-                    if exc.code != "expired_request":
-                        raise
+            timeout = asyncio.timeout(grant_wait)
+            try:
+                async with timeout:
+                    while True:
+                        ticket = await self.begin(
+                            task=task,
+                            operation=operation,
+                            use_case=use_case,
+                            refs=requested,
+                            ttl=ttl,
+                            writes=writes,
+                        )
+                        try:
+                            scope = await ticket.wait()
+                            break
+                        except VaultProtocolError as exc:
+                            if exc.code != "expired_request":
+                                raise
+            except TimeoutError:
+                if not timeout.expired():
+                    raise
+                raise VaultProtocolError("expired_request") from None
             async with LeaseWork(self, scope, ticket).running() as work:
                 yield work
         finally:

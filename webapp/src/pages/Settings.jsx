@@ -560,7 +560,9 @@ export default function SettingsPage() {
           key="credentials"
           id="credentials"
           title="Credentials"
-          note="Paste-only. The value is stored encrypted and never shown back; this page only knows whether one is stored."
+          note={feed?.credential_entry_available === false
+            ? "Credential setup from this panel requires a phone approval flow that is still unavailable."
+            : "Paste-only. The value is stored encrypted and never shown back; this page only knows whether one is stored."}
           badge={credentials.length ? `${stored} stored` : null}
         >
           {visibleCredentials.map((cred) => (

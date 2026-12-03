@@ -367,7 +367,7 @@ async def policy_feed(request: Request) -> dict:
     of truth."""
     if not _authorized(request):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    authz = request.app.state.config.authz
+    authz = _service(request, "config").authz
     return {
         "rules": [
             {
@@ -413,7 +413,7 @@ async def _contacts_state(request: Request) -> dict:
     shown list merges its own slice with any same-platform strays from the
     cross-app bucket, every entry tagged with the list it lives in so
     Remove targets the right one."""
-    contacts = request.app.state.config.contacts
+    contacts = _service(request, "config").contacts
     # connected apps: the direct providers plus the enabled messaging
     # toggles; an app with its own list or switch shows even when
     # disconnected, so nothing configured hides
@@ -429,7 +429,7 @@ async def _contacts_state(request: Request) -> dict:
             key = str(app.get("key", "")).lower()
             if app.get("status") == "active" and key in type(contacts).model_fields:
                 connected.add(key)
-    messaging = request.app.state.config.messaging
+    messaging = _service(request, "config").messaging
     connected |= {p for p in ("telegram", "discord") if getattr(messaging, p).enabled}
 
     apps: list[dict] = []
@@ -471,13 +471,13 @@ async def _panel_config_write(
     when the manager won't take it, record the landing in the audit chain,
     and answer with the manager's reply plus the fresh state (whose builder
     the caller picks) so the page updates in one round-trip."""
-    manager = getattr(request.app.state, "config_manager", None)
+    manager = _service(request, "config_manager")
     if manager is None:
         raise HTTPException(status_code=503, detail="config management is not wired")
     ok, note = await manager.set_verdict(op=op, path=path, value=value, source="panel")
     if not ok:
         raise HTTPException(status_code=400, detail=note)
-    audit = getattr(request.app.state, "audit", None)
+    audit = _service(request, "audit")
     if audit is not None:
         await audit.append(
             actor="owner",
@@ -622,14 +622,18 @@ async def _settings_state(request: Request) -> dict:
     """The editable feed: the catalog's groups over the live config, every
     field with its effective value, plus the credential paste fields with
     their set flags — names only, values never ride back out."""
-    manager = getattr(request.app.state, "config_manager", None)
+    manager = _service(request, "config_manager")
     if manager is None:
         raise HTTPException(status_code=503, detail="config management is not wired")
     effective = await manager.effective()
     changed = {row["path"] for row in effective.get("overrides", [])}
-    resolver = getattr(request.app.state, "resolver", None)
+    resolver = _service(request, "resolver")
     known = await resolver.known_names() if resolver is not None else set()
-    return settings_feed(request.app.state.config, changed, known)
+    feed = settings_feed(_service(request, "config"), changed, known)
+    if not getattr(request.state, "vault_credential_entry", True):
+        feed["credentials"] = []
+        feed["credential_entry_available"] = False
+    return feed
 
 
 def _known_setting(path: str) -> None:
@@ -754,7 +758,7 @@ async def get_personality(request: Request) -> dict:
     system prompt on every turn, not cosmetic."""
     if not _authorized(request):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    agent_settings = getattr(request.app.state, "agent_settings", None)
+    agent_settings = _service(request, "agent_settings")
     if agent_settings is None:
         raise HTTPException(status_code=503, detail="agent settings store is not wired")
     return {"text": await agent_settings.get_personality()}
@@ -764,7 +768,7 @@ async def get_personality(request: Request) -> dict:
 async def set_personality(body: PersonalityBody, request: Request) -> dict:
     if not _authorized(request):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    agent_settings = getattr(request.app.state, "agent_settings", None)
+    agent_settings = _service(request, "agent_settings")
     if agent_settings is None:
         raise HTTPException(status_code=503, detail="agent settings store is not wired")
     saved = await agent_settings.set_personality(body.text)
@@ -899,7 +903,7 @@ async def traces_feed(
     web panel — summaries; the full payload comes per trace."""
     if not _authorized(request):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    traces = getattr(request.app.state, "traces", None)
+    traces = _service(request, "traces")
     if traces is None:
         raise HTTPException(status_code=503, detail="decision traces not wired")
     page = _page_limit(limit, default=30)
@@ -928,7 +932,7 @@ async def trace_detail(trace_id: int, request: Request) -> dict:
     the act, the gate's ruling on every call, and what came back."""
     if not _authorized(request):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    traces = getattr(request.app.state, "traces", None)
+    traces = _service(request, "traces")
     if traces is None:
         raise HTTPException(status_code=503, detail="decision traces not wired")
     trace = await traces.get(trace_id)
@@ -951,7 +955,7 @@ async def memory_feed(request: Request, limit: int = 50, offset: int = 0) -> dic
     their linked handles and most recent relationship note."""
     if not _authorized(request):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    entities = getattr(request.app.state, "entities", None)
+    entities = _service(request, "entities")
     if entities is None:
         raise HTTPException(status_code=503, detail="entity store is not wired")
     page = _page_limit(limit)
@@ -976,7 +980,7 @@ async def memory_feed(request: Request, limit: int = 50, offset: int = 0) -> dic
 
 
 def _memory_control(request: Request):
-    control = getattr(request.app.state, "memory_control", None)
+    control = _service(request, "memory_control")
     if control is None:
         raise HTTPException(status_code=503, detail="memory control is not wired")
     return control
@@ -1073,8 +1077,8 @@ async def alerts_feed(request: Request, limit: int = 50, offset: int = 0) -> dic
     free text; nothing internal is rendered here."""
     if not _authorized(request):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    engine = getattr(request.app.state, "alerts", None)
-    store = getattr(request.app.state, "alerts_store", None)
+    engine = _service(request, "alerts")
+    store = _service(request, "alerts_store")
     if engine is None or store is None:
         raise HTTPException(status_code=503, detail="alerts are not wired")
     page = _page_limit(limit)
@@ -1109,7 +1113,7 @@ async def update_alert_feed(alert_id: int, body: AlertToggleBody, request: Reque
     own act, so it carries the same provenance a chat message does."""
     if not _authorized(request):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    engine = getattr(request.app.state, "alerts", None)
+    engine = _service(request, "alerts")
     if engine is None:
         raise HTTPException(status_code=503, detail="alerts are not wired")
     outcome = await engine.set_enabled(alert_id, body.enabled, panel_action())
@@ -1121,7 +1125,7 @@ async def delete_alert_feed(alert_id: int, request: Request) -> dict:
     """Remove one alert from the panel."""
     if not _authorized(request):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    engine = getattr(request.app.state, "alerts", None)
+    engine = _service(request, "alerts")
     if engine is None:
         raise HTTPException(status_code=503, detail="alerts are not wired")
     outcome = await engine.remove(alert_id, panel_action())
@@ -1133,11 +1137,11 @@ _WORKSPACE_FILES = ("identity", "soul", "agents", "user", "memory")
 
 # the verdict buttons a finished row offers — the same options the chat
 # surfaces got, decided in one place so the panel can't drift from them
-def _verdict_options(task) -> list[str]:
+def _verdict_options(task, *, can_dispatch: bool = True) -> list[str]:
     if task.status != DONE or task.feedback is not None:
         return []  # no verdict applies to work that never finished or moved on
     return (
-        ["approve", "revise", "discard"]
+        (["approve", "revise", "discard"] if can_dispatch else ["revise", "discard"])
         if (task.plan or {}).get("approval_id") is not None
         else ["approve", "discard"]
     )
@@ -1150,7 +1154,7 @@ async def proactive_tasks_feed(request: Request, limit: int = 50, offset: int = 
     the one-tap verdicts that still apply to it."""
     if not _authorized(request):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    store = getattr(request.app.state, "proactive_store", None)
+    store = _service(request, "proactive_store")
     if store is None:
         raise HTTPException(status_code=503, detail="proactive worker is not wired")
     page = _page_limit(limit)
@@ -1168,7 +1172,9 @@ async def proactive_tasks_feed(request: Request, limit: int = 50, offset: int = 
                 "provider": t.provider,
                 "day": t.day,
                 "created_at": t.created_at.isoformat(),
-                "options": _verdict_options(t),
+                "options": _verdict_options(
+                    t, can_dispatch=not getattr(request.state, "local_proactive_feedback", False)
+                ),
             }
             for t in tasks
         ]
@@ -1183,11 +1189,15 @@ async def decide_proactive_task(task_id: int, body: TaskVerdictBody, request: Re
     carried-out action's own words are the acknowledgment."""
     if not _authorized(request):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    worker = getattr(request.app.state, "proactive_worker", None)
+    worker = _service(request, "proactive_worker")
     if worker is None:
         raise HTTPException(status_code=503, detail="proactive worker is not wired")
     if body.verdict not in ("approve", "revise", "discard"):
         raise HTTPException(status_code=400, detail="unknown verdict")
+    if getattr(request.state, "local_proactive_feedback", False):
+        task = await _service(request, "proactive_store").get(task_id, for_update=True)
+        if task is not None and body.verdict not in _verdict_options(task, can_dispatch=False):
+            raise HTTPException(status_code=409, detail="This decision is no longer available.")
     note = await worker.decide_task(task_id, body.verdict)
     return {"ok": True, "note": note}
 

@@ -16,7 +16,14 @@ internal class VaultApi(
         it.openConnection(Proxy.NO_PROXY) as HttpsURLConnection
     },
 ) {
-    data class Reply(val code: Int, val body: JSONObject?)
+    data class Reply(val code: Int, val body: JSONObject?) {
+        fun leaseCallbackSettled(): Boolean = when (code) {
+            204 -> true
+            409 -> body?.optString("code") in setOf("conflict", "stale_generation")
+            410 -> body?.optString("code") == "expired_request"
+            else -> false
+        }
+    }
 
     internal class Call(val longPoll: Boolean = false) {
         private val lock = Any()

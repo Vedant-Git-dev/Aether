@@ -54,6 +54,7 @@ _SERVING_EVENTS = {
     "Could not send a vault wake hint.",
     "A provider capture worker stopped unexpectedly.",
 }
+PANEL_TIMING = "Panel admission_ms=%d grant_ms=%d read_ms=%d grant_received=%s"
 
 
 class ServingLogFormatter(logging.Formatter):
@@ -64,6 +65,15 @@ class ServingLogFormatter(logging.Formatter):
         source = root if root in {"aether", "uvicorn", "httpx", "asyncpg"} else "dependency"
         level = _SERVING_LEVELS.get(record.levelno, "OTHER")
         header = f"{self.formatTime(record)} {level} {source}"
+        if (
+            record.name == "aether.vault.work"
+            and record.msg == PANEL_TIMING
+            and isinstance(record.args, tuple)
+            and len(record.args) == 4
+            and all(type(value) is int for value in record.args[:3])
+            and type(record.args[3]) is bool
+        ):
+            return f"{header} {record.getMessage()}"
         if isinstance(record.msg, str) and record.msg in _SERVING_EVENTS:
             return f"{header} {record.msg.partition(' [')[0]}"
         return header

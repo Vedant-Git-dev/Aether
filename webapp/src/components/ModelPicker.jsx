@@ -157,6 +157,9 @@ export default function ModelPicker({
             </div>
           ) : (
             <>
+              {models.saved_only && (
+                <div className="px-2 py-1 text-xs text-ink-3">Models saved in Aether’s settings</div>
+              )}
               {sentinelHits.map((s) => (
                 <button
                   type="button"
@@ -218,7 +221,7 @@ export default function ModelPicker({
             </>
           )}
 
-          <div className="mt-2 border-t border-line pt-2">
+          {!models?.saved_only && <div className="mt-2 border-t border-line pt-2">
             <Button
               data-testid={`settings-models-refresh-${field.path}`}
               onClick={onRefresh}
@@ -226,7 +229,7 @@ export default function ModelPicker({
             >
               Refresh the list
             </Button>
-          </div>
+          </div>}
         </div>
       )}
     </div>

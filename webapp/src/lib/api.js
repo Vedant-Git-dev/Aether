@@ -22,6 +22,7 @@ const FAILURE_TEXT = {
   unpaired: "This server is not paired with your phone yet.",
   unavailable: "The vault is not reachable right now.",
   transient: "The vault is not reachable right now.",
+  expired_request: "Your phone took too long to respond. Open Phone vault and try again.",
   rate_limited: "Too many requests. Try again in a moment.",
 };
 

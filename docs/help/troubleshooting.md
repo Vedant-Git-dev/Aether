@@ -128,6 +128,18 @@ value pointing at another provider is refused with a warning rather than guessed
 Without embeddings, recent events and keyword search still work. Only meaning-based
 recall is off.
 
+## A protected panel page takes too long to load
+
+Open **Phone vault** on the paired Android phone and retry the page. The phone
+needs to be unlocked and connected to issue a grant. Update the server and the
+Android app together so the phone recognizes the same page grants as the server.
+
+For a hosted deployment, the browser's Network panel shows **admission**,
+**grant**, and **read** under Server Timing for successful protected reads.
+Admission includes the session check, grant measures the wait for the phone,
+and read covers protected processing and database access. Render logs record
+the same durations and whether a grant arrived, including on a timeout.
+
 ## Telegram does not send anything
 
 - The bot token and explicit owner allowlist are set in the service manager.

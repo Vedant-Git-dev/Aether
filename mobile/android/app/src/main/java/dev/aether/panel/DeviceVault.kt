@@ -29,9 +29,9 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
             deny = { request, reason, at -> crypto.signedBytes(request.denial(at, reason)) },
             post = { epoch, path, bytes, live ->
                 val call = issuanceCall.get()
-                val accepted = call != null && api.callback(path, bytes, call) { issuing(epoch) && live() }.code == 204
-                if (accepted && path.endsWith("/grant")) runCatching { store.rememberGrant() }
-                accepted
+                val reply = call?.let { api.callback(path, bytes, it) { issuing(epoch) && live() } }
+                if (reply?.code == 204 && path.endsWith("/grant")) runCatching { store.rememberGrant() }
+                reply?.leaseCallbackSettled() == true
             },
         )
     }

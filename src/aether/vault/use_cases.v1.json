@@ -138,6 +138,90 @@
         "operations"
       ]
     },
+    "panel.alerts": {
+      "operation": "panel_read",
+      "categories": ["operations"]
+    },
+    "panel.proactive": {
+      "operation": "panel_read",
+      "categories": ["operations"]
+    },
+    "panel.traces": {
+      "operation": "panel_read",
+      "categories": ["operations"]
+    },
+    "panel.policy": {
+      "operation": "panel_read",
+      "categories": ["operations"]
+    },
+    "panel.contacts": {
+      "operation": "panel_read",
+      "categories": ["operations"]
+    },
+    "panel.settings": {
+      "operation": "panel_read",
+      "categories": ["operations"]
+    },
+    "panel.personality": {
+      "operation": "panel_read",
+      "categories": ["operations"]
+    },
+    "panel.people": {
+      "operation": "panel_read",
+      "categories": ["memory"]
+    },
+    "panel.memory_items": {
+      "operation": "panel_read",
+      "categories": ["memory", "operations"]
+    },
+    "panel.memory_overview": {
+      "operation": "panel_read",
+      "categories": ["memory", "operations"]
+    },
+    "panel.memory_claims": {
+      "operation": "panel_read",
+      "categories": ["memory"]
+    },
+    "panel.personality_set": {
+      "operation": "panel_write",
+      "categories": ["operations"]
+    },
+    "panel.setting_set": {
+      "operation": "panel_write",
+      "categories": ["operations"]
+    },
+    "panel.setting_reset": {
+      "operation": "panel_write",
+      "categories": ["operations"]
+    },
+    "panel.contact_add": {
+      "operation": "panel_write",
+      "categories": ["operations"]
+    },
+    "panel.contact_remove": {
+      "operation": "panel_write",
+      "categories": ["operations"]
+    },
+    "panel.contact_mode": {
+      "operation": "panel_write",
+      "categories": ["operations"]
+    },
+    "panel.alert_toggle": {
+      "operation": "panel_write",
+      "categories": ["operations"]
+    },
+    "panel.alert_delete": {
+      "operation": "panel_write",
+      "categories": ["operations"]
+    },
+    "panel.proactive_feedback": {
+      "operation": "panel_write",
+      "categories": ["operations"]
+    },
+    "panel.memory_forget": {
+      "operation": "panel_write",
+      "categories": ["memory", "operations"]
+    },
     "panel.workspace": {
       "operation": "panel_read",
       "categories": [
@@ -150,6 +234,14 @@
       "categories": ["operations", "workspace"]
     },
     "panel.workspace_import": {
+      "operation": "panel_write",
+      "categories": ["operations", "workspace"]
+    },
+    "panel.profile_confirm": {
+      "operation": "panel_write",
+      "categories": ["operations", "workspace"]
+    },
+    "panel.workspace_save": {
       "operation": "panel_write",
       "categories": ["operations", "workspace"]
     },

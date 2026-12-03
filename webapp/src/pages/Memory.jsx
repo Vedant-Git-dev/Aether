@@ -2,7 +2,7 @@
 // place it can be made to forget. The backend authors every sentence this
 // page shows (the `plain` field); nothing internal — an id, an event kind, a
 // raw timestamp — is rendered. The context graph below is unchanged.
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import PageHead from "../components/PageHead.jsx";
 import { Card, Button, Field, Loading } from "../components/ui.jsx";
 import EmptyState, { NoToken } from "../components/EmptyState.jsx";
@@ -70,7 +70,7 @@ function StatusLine({ overview }) {
 }
 
 export default function MemoryPage() {
-  const { people, updatePeople, ensurePeople } = useData();
+  const { people, updatePeople } = useData();
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
   const [loaded, setLoaded] = useState(false);
@@ -78,6 +78,7 @@ export default function MemoryPage() {
   const [items, setItems] = useState([]);
   const [claims, setClaims] = useState([]);
   const [busy, setBusy] = useState("");
+  const previousSearch = useRef("");
 
   useEffect(() => {
     if (!hasToken() || loaded) return;
@@ -86,10 +87,8 @@ export default function MemoryPage() {
     api("/api/memory")
       .then((d) => { if (alive) { updatePeople(d.people); setLoaded(true); } })
       .catch((e) => alive && setError(e.message));
-    // but describe() only needs people once per session
-    ensurePeople();
     return () => { alive = false; };
-  }, [loaded, updatePeople, ensurePeople]);
+  }, [loaded, updatePeople]);
 
   useEffect(() => {
     if (!hasToken()) return;
@@ -107,12 +106,13 @@ export default function MemoryPage() {
       })
       .catch((e) => alive && setError(e.message));
     return () => { alive = false; };
-  }, [loaded]);
+  }, []);
 
   useEffect(() => {
-    if (!hasToken() || !loaded) return;
+    if (!hasToken() || !loaded || search === previousSearch.current) return;
     let alive = true;
     const timer = setTimeout(() => {
+      previousSearch.current = search;
       api(`/api/memory/items?q=${encodeURIComponent(search)}`)
         .then((d) => alive && setItems(d.items || []))
         .catch((e) => alive && setError(e.message));
@@ -159,6 +159,10 @@ export default function MemoryPage() {
       />
       {!hasToken() ? (
         <Card><NoToken /></Card>
+      ) : !loaded && error ? (
+        <Card className="px-4 py-3">
+          <p className="text-[13px] text-danger">{error}</p>
+        </Card>
       ) : !loaded ? (
         <Card><Loading /></Card>
       ) : (
