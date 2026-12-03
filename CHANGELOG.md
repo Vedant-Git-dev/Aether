@@ -9,6 +9,12 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Fixed
 
+- The visible Android panel answers vault requests directly, so page loads
+  can proceed without waiting for a background wake. Apps and permissions
+  loads use one database connection and stop waiting for a missing phone
+  grant after 12 seconds.
+- The panel times out stalled page reads and recovers from a hosting startup
+  page without forcing another phone approval.
 - Phone-vault sessions can load Memory, Contacts, Alerts, Decision Traces,
   Authorization, Settings, and Proactive tasks. Update the Android app and the
   server together to pick up the new grant policy.
@@ -18,6 +24,9 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Changed
 
+- Android release builds can bundle the maintainer's Firebase configuration
+  from `google-services.json`. Independent servers can use a maintainer-operated
+  relay for Firebase wake hints after ordinary phone pairing.
 - Android recovery uses the phone keyboard, allows screenshots on the first
   recovery words screen, and keeps progress when switching apps. Phone Vault
   keeps a dedicated field for approving the next browser sign-in.

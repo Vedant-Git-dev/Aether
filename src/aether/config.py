@@ -48,6 +48,12 @@ class BootstrapSettings(BaseSettings):
     vault_fcm_service_account: str = Field(
         default="", validation_alias="AETHER_VAULT_FCM_SERVICE_ACCOUNT", repr=False
     )
+    vault_wake_relay_origin: str | None = Field(
+        default=None, validation_alias="AETHER_VAULT_WAKE_RELAY_ORIGIN"
+    )
+    vault_serve_wake_relay: bool = Field(
+        default=False, validation_alias="AETHER_VAULT_SERVE_WAKE_RELAY"
+    )
     vault_ingress_quota_bytes: int = Field(
         default=64 * 1024 * 1024, gt=0, validation_alias="AETHER_VAULT_INGRESS_QUOTA_BYTES"
     )

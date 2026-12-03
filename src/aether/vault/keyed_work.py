@@ -992,10 +992,9 @@ class PrivateRoutes:
         lock or an epoch change closes the door mid-flight, and the caller
         commits before the response is sent.
         """
-        pool = request.app.state.pool
         tx = TransactionPool(conn)
         config = await task.step(
-            lambda: scoped_config(pool, task.scope, refs["operations"], self.config_path)
+            lambda: scoped_config(tx, task.scope, refs["operations"], self.config_path)
         )
         http = httpx.AsyncClient(follow_redirects=False, trust_env=False)
         store = ProviderStore.scoped(tx, task.scope, ver=refs["credentials"])
@@ -1076,6 +1075,7 @@ class PrivateRoutes:
                 refs=refs.items(),
                 ttl=_TTL,
                 writes=writes,
+                grant_wait=_PANEL_GRANT_WAIT,
             ) as task:
                 await run(task)
                 if buffered:

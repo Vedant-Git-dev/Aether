@@ -8,11 +8,13 @@ from contextlib import suppress
 from hashlib import sha256
 from uuid import UUID
 
+import httpx
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
 from ..providers.store import ProviderStore
 from .errors import VaultProtocolError
+from .fcm import WAKE_RELAY_PATH
 from .pairing import device_origin, panel_origin, pins_of, verified_manifest
 from .runtime import STORAGE_ERRORS, VaultRuntime
 from .schema import MEDIA_TYPE, NONCE_BYTES, b64u_decode, b64u_encode, loads_strict, vault_path
@@ -54,6 +56,26 @@ async def _device(request: Request):
     if runtime is None:
         raise VaultProtocolError("unavailable")
     return runtime, await runtime.device_service(token_hash, origins[0] if origins else None)
+
+
+@router.post(WAKE_RELAY_PATH)
+async def wake_relay(request: Request) -> Response:
+    relay = getattr(request.app.state, "wake_relay", None)
+    if relay is None:
+        return _error(VaultProtocolError("unavailable"))
+    try:
+        bearer_hash(request)
+    except VaultProtocolError as error:
+        return _error(error)
+    topic = request.headers["authorization"].partition(" ")[2]
+    source = request.client.host if request.client else ""
+    if not relay.admit(source, topic):
+        return _error(VaultProtocolError("rate_limited"))
+    try:
+        await relay.send(topic)
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        return _error(VaultProtocolError("unavailable"))
+    return Response(status_code=204, headers=_HEADERS)
 
 
 @router.get(vault_path("status"))

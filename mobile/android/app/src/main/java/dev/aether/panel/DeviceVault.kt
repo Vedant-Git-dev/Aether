@@ -43,7 +43,7 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
             val epoch = store.issuanceEpoch()
             when {
                 !call.live() || !issuing(epoch) -> LeaseExchange.Poll.IDLE
-                !renew() -> LeaseExchange.Poll.RETRY
+                !renew(call) -> LeaseExchange.Poll.RETRY
                 else -> exchange.poll(epoch, call::live)
             }
         } finally {
@@ -415,32 +415,34 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
     }
 
     /** A fresh device bearer from the pinned signer once the old one lapsed. */
-    fun renew(): Boolean {
+    internal fun renew(call: VaultApi.Call? = null): Boolean {
         if (!store.paired || store.locked) return false
         val epoch = store.epoch
         return try {
             if (store.tokenExpires > now() + 30 && store.token != null) return true
-            val reply = deviceSession(epoch)
+            val reply = deviceSession(epoch, call)
             if (reply.code != 200 || reply.body == null) return false
             val (token, expires) = readSession(reply.body)
-            store.setSession(epoch, token, expires)
+            if (call == null) store.setSession(epoch, token, expires)
+            else call.whileLive { store.setSession(epoch, token, expires) } == true
         } catch (_: Exception) {
             false
         }
     }
 
-    private fun deviceSession(epoch: Long): VaultApi.Reply {
+    private fun deviceSession(epoch: Long, call: VaultApi.Call? = null): VaultApi.Reply {
         val vault = checkNotNull(store.vaultId)
         val device = checkNotNull(store.deviceId)
         val challenge = api.post(
             "/api/v1/vault/challenge",
             JSONObject().put("vault", vault).put("device", device).put("purpose", "device_session"),
+            call = call,
         )
         val body = mapOf(
             "v" to 1, "type" to "device_session", "vault" to vault, "device" to device,
             "epoch" to epoch, "challenge" to readChallenge(challenge), "iat" to now(),
         )
-        return api.post("/api/v1/vault/device-session", crypto.envelopeJson(body))
+        return api.post("/api/v1/vault/device-session", crypto.envelopeJson(body), call = call)
     }
 
     private fun controlSession(base: Long): String {

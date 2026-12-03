@@ -16,7 +16,7 @@ one Android phone, and open the panel.
 
 Obtain a signed Android APK from your release operator before pairing. The
 [Android build guide](../mobile/android/README.md) covers building the app from
-source.
+source. Aether's installer and pairing flow require no Firebase account.
 
 ## 2. Clone and run setup
 

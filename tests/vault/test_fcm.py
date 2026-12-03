@@ -2,10 +2,13 @@ import json
 from base64 import urlsafe_b64decode
 
 import httpx
+import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
+from fastapi import FastAPI
 
-from aether.vault.fcm import FcmWakeSender
+from aether.vault.fcm import WAKE_RELAY_PATH, FcmWakeSender, RelayWakeSender, WakeRelay
+from aether.vault.http import router
 from aether.vault.schema import b64u_encode
 
 
@@ -55,3 +58,50 @@ async def test_fcm_sends_only_an_opaque_wake_and_reuses_the_scoped_access_token(
         await sender(topic)
     assert len(requests) == 3
     assert len(set(wake_ids)) == 2
+
+
+async def test_independent_server_can_relay_only_fixed_wakes_and_relay_is_opt_in():
+    app = FastAPI()
+    app.include_router(router)
+    topic = b64u_encode(bytes(32))
+    headers = {"Authorization": f"Bearer {topic}"}
+    wakes = []
+
+    async def send(capability):
+        wakes.append(capability)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://wake.example.test"
+    ) as http:
+        assert (await http.post(WAKE_RELAY_PATH, headers=headers)).status_code == 503
+        app.state.wake_relay = WakeRelay(send, clock=lambda: 0)
+        assert (
+            await http.post(WAKE_RELAY_PATH, headers={"Authorization": "Bearer x"})
+        ).status_code == 401
+        assert (await http.post(WAKE_RELAY_PATH, params={"token": topic})).status_code == 401
+        assert not wakes
+
+        caller = RelayWakeSender("https://wake.example.test", http)
+        for _ in range(12):
+            await caller(topic)
+        response = await http.post(WAKE_RELAY_PATH, headers=headers)
+        assert response.status_code == 429
+        assert wakes == [topic] * 12
+
+
+async def test_wake_relay_caller_never_follows_redirects_with_a_capability():
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        return httpx.Response(307, headers={"location": "https://elsewhere.example.test/"})
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handle), follow_redirects=True
+    ) as http:
+        caller = RelayWakeSender("https://wake.example.test", http)
+        with pytest.raises(httpx.HTTPStatusError) as caught:
+            await caller(b64u_encode(bytes(32)))
+    assert caught.value.response.status_code == 307
+    assert len(requests) == 1
+    assert requests[0].content == b""

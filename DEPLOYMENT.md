@@ -33,6 +33,28 @@ Use the repository's Dockerfile on Render. It builds the panel and verifies that
 3. Keep the existing direct `DATABASE_URL`, `AETHER_VAULT_REQUEST_SIGNING_KEY`, and `AETHER_PUBLIC_URL`. The image supplies Python and Node, so the old `PYTHON_VERSION` and `NODE_VERSION` entries are optional. Keep the health check path at `/healthz` and deploy.
 4. After the deploy is live, reopen **Phone vault** and wait for it to reconnect. Open **Tasks** in the signed-in browser panel and check that the phone shows a confirmed grant. The same database, signer and public address preserve the existing pairing. [Changing a Render service's runtime](https://render.com/docs/native-runtimes#changing-runtimes-via-dashboard)
 
+## Shared Android wakes
+
+The release maintainer can provide background wakes for independently hosted
+Aether servers. Build the public APK with the Firebase Android configuration
+and enable FCM HTTP v1 on that Firebase project. On one maintainer-operated
+Render service, set `AETHER_VAULT_SERVE_WAKE_RELAY=true` and store the
+send-only `AETHER_VAULT_FCM_SERVICE_ACCOUNT` as a runtime secret.
+Set `DEFAULT_WAKE_RELAY_ORIGIN` in `src/aether/vault/fcm.py` to the relay's
+HTTPS origin before publishing the server release. Every Render deployment of
+that release can then request wakes after ordinary phone pairing.
+
+The relay accepts the randomly generated wake topic as a bearer capability
+and sends only an opaque wake hint. It limits requests by source, topic, and
+total volume. Keep bearer headers out of access logs. Operators running an
+independent Firebase project can use the direct service-account setting.
+An empty `AETHER_VAULT_WAKE_RELAY_ORIGIN` disables the bundled relay for an
+installation.
+
+Firebase Spark includes FCM. Render Free can suspend idle services and Android
+can delay background delivery. Aether uses a direct vault connection while the
+phone app is open.
+
 ## Custody and recovery
 
 The phone keeps an unexportable hardware master and wraps the category and ingress keys. The serving host receives only the scoped keys needed for authorized work, for the duration of its lease. Store an encrypted database backup, the current encrypted recovery kit and its latest independent revision receipt, and the recovery phrase. Keep the phrase separately offline. Refresh the kit and receipt after rotation.

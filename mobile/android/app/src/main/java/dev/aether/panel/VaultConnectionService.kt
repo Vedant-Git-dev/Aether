@@ -9,15 +9,9 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
-import android.os.SystemClock
-import java.util.concurrent.Executors
-import java.util.concurrent.Future
-import java.util.concurrent.atomic.AtomicReference
 
 class VaultConnectionService : Service() {
-    private val executor = Executors.newSingleThreadExecutor()
-    private val activeCall = AtomicReference<VaultApi.Call?>()
-    private var loop: Future<*>? = null
+    private val pollLoop = VaultPollLoop()
     private var stopped = false
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -56,38 +50,13 @@ class VaultConnectionService : Service() {
             return START_NOT_STICKY
         }
         background.connectionChanged(true)
-        if (loop?.isDone != false) loop = executor.submit { connect(background) }
+        pollLoop.start(
+            background,
+            keepRunning = { background.eligible() && !background.store.locked && background.store.foregroundConnection },
+            canPoll = { true },
+            onExit = { stopSelf() },
+        )
         return START_NOT_STICKY
-    }
-
-    private fun connect(background: VaultBackground) {
-        var failures = 0
-        try {
-            while (!Thread.currentThread().isInterrupted && background.eligible() &&
-                !background.store.locked && background.store.foregroundConnection) {
-                val started = SystemClock.elapsedRealtime()
-                val call = VaultApi.Call(longPoll = true)
-                activeCall.set(call)
-                if (Thread.currentThread().isInterrupted) break
-                val result = if (background.online()) background.poll(call) else LeaseExchange.Poll.RETRY
-                activeCall.compareAndSet(call, null)
-                val delay = when (result) {
-                    LeaseExchange.Poll.RETRY -> VaultBackground.retryDelay(failures).also {
-                        failures = (failures + 1).coerceAtMost(5)
-                    }
-                    LeaseExchange.Poll.IDLE, LeaseExchange.Poll.FOLLOW_UP -> (1_000 - (SystemClock.elapsedRealtime() - started)).coerceAtLeast(0)
-                    LeaseExchange.Poll.BUSY -> 1_000L
-                    LeaseExchange.Poll.MORE -> 0L
-                }
-                if (result != LeaseExchange.Poll.RETRY) failures = 0
-                Thread.sleep(delay)
-            }
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-        } finally {
-            activeCall.getAndSet(null)?.cancel()
-            stopSelf()
-        }
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
@@ -98,8 +67,7 @@ class VaultConnectionService : Service() {
     private fun stopConnection() {
         if (stopped) return
         stopped = true
-        loop?.cancel(true)
-        activeCall.getAndSet(null)?.cancel()
+        pollLoop.stop()
         stopForeground(STOP_FOREGROUND_REMOVE)
         if (VaultBackground.unlocked(this)) {
             VaultBackground.get(this).connectionChanged(false)
@@ -109,7 +77,7 @@ class VaultConnectionService : Service() {
 
     override fun onDestroy() {
         stopConnection()
-        executor.shutdownNow()
+        pollLoop.close()
         super.onDestroy()
     }
 

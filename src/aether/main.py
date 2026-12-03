@@ -30,7 +30,7 @@ from .memory.db import create_pool, run_migrations
 from .memory.storage import StorageGuardError, enforce_schema
 from .vault.discord_ingress import watch_discord
 from .vault.errors import VaultProtocolError
-from .vault.fcm import FcmWakeSender
+from .vault.fcm import DEFAULT_WAKE_RELAY_ORIGIN, FcmWakeSender, RelayWakeSender, WakeRelay
 from .vault.http import router as vault_router
 from .vault.ingress import Ingress, sealed_destination, watch_ingress
 from .vault.keyed_work import (
@@ -82,6 +82,8 @@ def create_app(
             vault_request_signing_key=settings.vault_request_signing_key,
             vault_pending_wait_seconds=settings.vault_pending_wait_seconds,
             vault_fcm_service_account=settings.vault_fcm_service_account,
+            vault_wake_relay_origin=settings.vault_wake_relay_origin,
+            vault_serve_wake_relay=settings.vault_serve_wake_relay,
             vault_ingress_quota_bytes=settings.vault_ingress_quota_bytes,
             vault_ingress_identity_key=settings.vault_ingress_identity_key,
             telegram_bot_token=settings.telegram_bot_token,
@@ -147,13 +149,27 @@ def create_app(
                 )
             async with httpx.AsyncClient(timeout=8, trust_env=False) as push_http:
                 try:
-                    send_wake = (
+                    direct_sender = (
                         FcmWakeSender(bootstrap.vault_fcm_service_account, push_http)
                         if bootstrap.vault_fcm_service_account
                         else None
                     )
                 except (ValueError, TypeError, KeyError, AttributeError):
                     raise StartupError("AETHER_VAULT_FCM_SERVICE_ACCOUNT is invalid.") from None
+                if bootstrap.vault_serve_wake_relay and direct_sender is None:
+                    raise StartupError("The wake relay requires a Firebase service account.")
+                app.state.wake_relay = (
+                    WakeRelay(direct_sender) if bootstrap.vault_serve_wake_relay else None
+                )
+                relay_origin = bootstrap.vault_wake_relay_origin
+                if relay_origin is None:
+                    relay_origin = DEFAULT_WAKE_RELAY_ORIGIN
+                try:
+                    send_wake = direct_sender or (
+                        RelayWakeSender(relay_origin, push_http) if relay_origin else None
+                    )
+                except VaultProtocolError:
+                    raise StartupError("AETHER_VAULT_WAKE_RELAY_ORIGIN is invalid.") from None
                 async with VaultRuntime(
                     VaultStore(pool),
                     signer,

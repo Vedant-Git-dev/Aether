@@ -11,6 +11,7 @@ const ABORTERS = new Set();
 const OBJECT_URLS = new Set();
 const LISTENERS = new Set();
 const SESSION_DEADLINE_MS = 45_000;
+const PAGE_READ_TIMEOUT_MS = 20_000;
 
 let sessionToken = "";
 let generation = 0;
@@ -161,6 +162,8 @@ async function request(path, opts, { blob = false } = {}) {
   if (!isReady() || !hasToken()) throw new StaleResponse();
   const startedAt = generation;
   const controller = new AbortController();
+  const deadline = method === "GET" && !blob ? AbortSignal.timeout(PAGE_READ_TIMEOUT_MS) : null;
+  const signal = deadline ? AbortSignal.any([controller.signal, deadline]) : controller.signal;
   ABORTERS.add(controller);
   try {
     const known = method === "GET" ? ETAGS.get(path) : "";
@@ -168,7 +171,7 @@ async function request(path, opts, { blob = false } = {}) {
       ...rest,
       cache: "no-store",
       credentials: "omit",
-      signal: controller.signal,
+      signal,
       headers: authHeaders({
         ...(known ? { "if-none-match": known } : {}),
         ...headers,
@@ -188,8 +191,9 @@ async function request(path, opts, { blob = false } = {}) {
     if (etag && method === "GET") ETAGS.set(path, etag);
     return body;
   } catch (err) {
-    if (err instanceof StaleResponse) throw err;
-    if (startedAt !== generation || err.name === "AbortError") throw new StaleResponse();
+    if (startedAt !== generation || err instanceof StaleResponse) throw new StaleResponse();
+    if (deadline?.aborted) throw new Error("This request took too long. Try again.");
+    if (err.name === "AbortError") throw new StaleResponse();
     throw err;
   } finally {
     ABORTERS.delete(controller);

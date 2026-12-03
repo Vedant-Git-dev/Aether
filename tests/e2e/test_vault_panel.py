@@ -91,6 +91,24 @@ def test_delayed_and_signed_out_have_distinct_copy(page, live_server, token) -> 
     assert page.locator('a[href="#/settings"]').count() >= 1
 
 
+def test_host_loading_page_does_not_end_panel_session(page, live_server, token) -> None:
+    _set_token(page, live_server)
+    page.goto(f"{live_server}/#/activity")
+    page.get_by_test_id("event-row").first.wait_for()
+
+    pattern = "**/api/v1/vault/status"
+    page.route(
+        pattern, lambda route: route.fulfill(status=200, content_type="text/html", body="Starting")
+    )
+    _wake_status(page)
+    page.get_by_test_id("vault-state-delayed").wait_for()
+    assert page.get_by_test_id("event-row").count() == 0
+
+    page.unroute(pattern)
+    page.get_by_test_id("vault-retry").click()
+    page.get_by_test_id("event-row").first.wait_for()
+
+
 def test_unpaired_server_is_setup_only(page, live_server, token) -> None:
     _set_token(page, live_server)
     _control(page, live_server, mode="unpaired")
@@ -423,15 +441,22 @@ def test_memory_displays_a_failed_initial_load(page, live_server, token) -> None
     assert page.get_by_text("Loading", exact=True).count() == 0
 
 
-def test_tasks_retry_without_loading_unrelated_feeds(page, live_server, token) -> None:
+@pytest.mark.parametrize("stalled", [False, True], ids=["expired-grant", "stalled-response"])
+def test_tasks_retry_without_loading_unrelated_feeds(page, live_server, token, stalled) -> None:
     _set_token(page, live_server)
+    if stalled:
+        page.add_init_script("""
+            const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+            AbortSignal.timeout = (ms) => originalTimeout(ms === 20_000 ? 500 : ms);
+        """)
     attempted = []
     unrelated = []
 
     def tasks(route):
         attempted.append(1)
         if len(attempted) == 1:
-            route.fulfill(status=410, json={"code": "expired_request"})
+            if not stalled:
+                route.fulfill(status=410, json={"code": "expired_request"})
         else:
             route.fulfill(json={"tasks": []})
 
@@ -444,7 +469,8 @@ def test_tasks_retry_without_loading_unrelated_feeds(page, live_server, token) -
         "**/api/audit?*", lambda route: (unrelated.append(route.request.url), route.continue_())
     )
     page.goto(f"{live_server}/#/tasks")
-    page.get_by_text("Your phone took too long to respond.", exact=False).wait_for()
+    message = "This request took too long." if stalled else "Your phone took too long to respond."
+    page.get_by_text(message, exact=False).wait_for()
     page.get_by_role("button", name="Try again").click()
     page.get_by_text("Nothing scheduled.", exact=True).wait_for()
     assert len(attempted) == 2

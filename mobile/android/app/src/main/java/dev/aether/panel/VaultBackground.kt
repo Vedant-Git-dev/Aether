@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.UserManager
+import android.os.SystemClock
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -18,6 +19,9 @@ import androidx.work.Worker
 import androidx.work.WorkerParameters
 import androidx.work.OneTimeWorkRequest
 import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.atomic.AtomicReference
 import com.google.android.gms.tasks.Tasks
 import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
@@ -40,6 +44,65 @@ internal class DefaultNetworkStatus<N : Any> {
         if (current != network) return
         current = null
         refresh()
+    }
+}
+
+internal class VaultPollLoop {
+    private val executor = Executors.newSingleThreadExecutor()
+    private val activeCall = AtomicReference<VaultApi.Call?>()
+    private var loop: Future<*>? = null
+
+    fun start(
+        background: VaultBackground,
+        keepRunning: () -> Boolean,
+        canPoll: () -> Boolean,
+        onExit: () -> Unit = {},
+    ) {
+        if (loop?.isDone == false) return
+        loop = executor.submit {
+            var failures = 0
+            try {
+                while (!Thread.currentThread().isInterrupted && keepRunning()) {
+                    if (!canPoll() || !background.eligible() || background.store.locked) {
+                        failures = 0
+                        Thread.sleep(1_000)
+                        continue
+                    }
+                    val started = SystemClock.elapsedRealtime()
+                    val call = VaultApi.Call(longPoll = true)
+                    activeCall.set(call)
+                    if (Thread.currentThread().isInterrupted) break
+                    val result = if (background.online()) background.poll(call) else LeaseExchange.Poll.RETRY
+                    activeCall.compareAndSet(call, null)
+                    val delay = when (result) {
+                        LeaseExchange.Poll.RETRY -> VaultBackground.retryDelay(failures).also {
+                            failures = (failures + 1).coerceAtMost(5)
+                        }
+                        LeaseExchange.Poll.IDLE, LeaseExchange.Poll.FOLLOW_UP ->
+                            (1_000 - (SystemClock.elapsedRealtime() - started)).coerceAtLeast(0)
+                        LeaseExchange.Poll.BUSY -> 1_000L
+                        LeaseExchange.Poll.MORE -> 0L
+                    }
+                    if (result != LeaseExchange.Poll.RETRY) failures = 0
+                    Thread.sleep(delay)
+                }
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            } finally {
+                activeCall.getAndSet(null)?.cancel()
+                onExit()
+            }
+        }
+    }
+
+    fun stop() {
+        loop?.cancel(true)
+        activeCall.getAndSet(null)?.cancel()
+    }
+
+    fun close() {
+        stop()
+        executor.shutdownNow()
     }
 }
 

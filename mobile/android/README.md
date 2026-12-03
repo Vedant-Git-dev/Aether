@@ -109,10 +109,15 @@ synthetic enrollment and content only.
 
 ## Background connection and push
 
-For FCM, register the Android application ID in a Firebase project and supply
-these Gradle properties from its Android app configuration. The Android build
-can omit the properties to use the foreground connection and scheduled retry
-without Firebase.
+The release maintainer registers `dev.aether.panel` in Firebase once and saves
+the project's Android `google-services.json` in `mobile/android/app/`. Gradle
+includes the Firebase client identifiers in each APK. Users install the APK
+and complete ordinary vault pairing. Android registers for wake hints when
+the paired vault is enabled.
+
+For CI, supply these four Gradle properties as an alternative to the file.
+A build with neither source uses the foreground connection and scheduled
+retry without Firebase.
 
 | Gradle property | Firebase Android value |
 |---|---|
@@ -121,9 +126,11 @@ without Firebase.
 | `aetherFirebaseSenderId` | Project number |
 | `aetherFirebaseProjectId` | Project ID |
 
-Enable FCM HTTP v1 for that project. Set `AETHER_VAULT_FCM_SERVICE_ACCOUNT` in
-the serving environment to the JSON of a service account restricted to sending
-FCM messages for the project. Each push carries a separate random wake ID.
+Enable FCM HTTP v1 for that project. For direct delivery, the server operator
+sets `AETHER_VAULT_FCM_SERVICE_ACCOUNT` to the JSON of a service account
+restricted to sending FCM messages for the project. Keep the sender credential
+in the hosting service's secret settings. Each push carries a separate random
+wake ID.
 The phone treats the push as a signal and fetches pending work from its pinned
 origin. The server receives the phone's random topic
 through signed device registration. Device registration tokens stay with

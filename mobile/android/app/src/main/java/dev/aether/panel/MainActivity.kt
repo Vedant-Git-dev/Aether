@@ -53,6 +53,7 @@ class MainActivity : Activity() {
     private lateinit var webView: WebView
     private val worker = Executors.newSingleThreadExecutor()
     private val lockWorker = Executors.newSingleThreadExecutor()
+    private val pollLoop = VaultPollLoop()
     private val main = Handler(Looper.getMainLooper())
     private var vaultDialog: AlertDialog? = null
     private var pendingOwner: (() -> Unit)? = null
@@ -179,13 +180,14 @@ class MainActivity : Activity() {
         super.onResume()
         background.schedule()
         background.startConnection()
+        pollLoop.start(background, keepRunning = { true }, canPoll = { !background.connectionRunning })
         worker.execute {
-            vault.renew()
             if (store.remoteLockPending) vault.retryPendingLock()
         }
     }
 
     override fun onPause() {
+        pollLoop.stop()
         cancelRecoveryWork()
         super.onPause()
     }
@@ -200,6 +202,7 @@ class MainActivity : Activity() {
         vaultDialog?.dismiss()
         worker.shutdown()
         lockWorker.shutdown()
+        pollLoop.close()
         webView.destroy()
         super.onDestroy()
     }

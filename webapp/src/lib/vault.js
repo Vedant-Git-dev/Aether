@@ -2,11 +2,12 @@
 // loading, offline, delayed, unpaired and signed-out are local readings of the
 // same authenticated status request. A lock needs the owner's phone; offline
 // and delayed resume on their own.
-import { apiUrl, authHeaders } from "./api.js";
+import { apiUrl, authHeaders, hasToken } from "./api.js";
 
 export const STATUS_INTERVAL_MS = 10_000;
 
 export async function probeVault(signal) {
+  const signedIn = hasToken();
   const bounded = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
   let res;
   try {
@@ -20,18 +21,19 @@ export async function probeVault(signal) {
     return { state: bounded.aborted ? "delayed" : "offline", epoch: null };
   }
   if (res.status === 401) return { state: "signed_out", epoch: null };
-  if (res.status === 503) return { state: "delayed", epoch: null };
+  if (res.status >= 500) return { state: "delayed", epoch: null };
   if (!res.ok && res.status !== 423) return { state: "offline", epoch: null };
   let body;
   try {
     body = await res.json();
   } catch {
-    return { state: bounded.aborted ? "delayed" : "signed_out", epoch: null };
+    return { state: "delayed", epoch: null };
   }
   if (res.status === 423) {
     return { state: body?.code === "locked" ? "locked" : "delayed", epoch: null };
   }
   if (body && body.pairing_required === true) return { state: "unpaired", epoch: null };
+  if (body?.pairing_required === false && !signedIn) return { state: "signed_out", epoch: null };
   if (
     body &&
     (body.state === "available" || body.state === "locked") &&
@@ -39,5 +41,5 @@ export async function probeVault(signal) {
   ) {
     return { state: body.state, epoch: body.epoch };
   }
-  return { state: "signed_out", epoch: null };
+  return { state: "delayed", epoch: null };
 }

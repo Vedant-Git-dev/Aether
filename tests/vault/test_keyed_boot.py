@@ -16,6 +16,7 @@ from test_software_vault import SERVER_PRIVATE_RAW
 from aether import main
 from aether.authz.audit import AuditLog
 from aether.config import ContactsConfig, Settings
+from aether.memory import db as memory_db
 from aether.memory.commitments import Commitments
 from aether.memory.events import EventStore
 from aether.memory.facts import Facts
@@ -34,7 +35,10 @@ paired = paired_fixture
 
 
 @pytest.mark.integration
-async def test_panel_read_stops_waiting_for_phone_and_can_retry(db, paired, monkeypatch):
+@pytest.mark.parametrize("path, list_key", [("/api/tasks", "tasks"), ("/api/providers", "apps")])
+async def test_panel_read_stops_waiting_for_phone_and_can_retry(
+    db, paired, monkeypatch, path, list_key
+):
     _, _, phone = paired
     monkeypatch.setattr(keyed_work, "_PANEL_GRANT_WAIT", 0.15, raising=False)
     app = main.create_app(
@@ -55,15 +59,17 @@ async def test_panel_read_stops_waiting_for_phone_and_can_retry(db, paired, monk
         ) as device,
     ):
         await until(app.state.vault_runtime.serving)
-        response = await asyncio.wait_for(panel.get("/api/tasks"), timeout=1)
+        response = await asyncio.wait_for(panel.get(path), timeout=1)
         assert response.status_code == 410
         assert response.json() == {"code": "expired_request"}
         assert (await device.get(schema.vault_path("pending"))).status_code == 204
-        feed = asyncio.create_task(panel.get("/api/tasks"))
+        feed = asyncio.create_task(panel.get(path))
         proof = await pending(device)
         issued = phone.issue(proof, now=int(time.time())).envelope
         assert (await device.post(GRANT, json=issued)).status_code == 204
-        assert (await feed).json() == {"tasks": []}
+        response = await asyncio.wait_for(feed, timeout=3)
+        assert response.status_code == 200
+        assert isinstance(response.json()[list_key], list)
 
 
 @pytest.mark.integration
@@ -303,10 +309,11 @@ async def test_offline_boot_never_uses_content_keys_or_starts_private_workers(db
 
 @pytest.mark.integration
 async def test_provider_paths_run_through_the_panel_guard(db, paired, monkeypatch):
-    from aether.vault import keyed_work
-
     _, _, phone = paired
     calls = []
+
+    # One connection is pinned by the serving leader, leaving one for each request's work.
+    monkeypatch.setattr(memory_db, "POOL_MAX_SIZE", 2)
 
     async def fake_drive_files(self, app_key, *, query="", limit=25):
         calls.append((app_key, query, limit))

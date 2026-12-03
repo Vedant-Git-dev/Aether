@@ -52,8 +52,8 @@ internal class VaultApi(
         }
     }
 
-    fun post(path: String, body: JSONObject, bearer: Boolean = false): Reply =
-        send("POST", path, Jcs.encode(body), bearer, null)
+    fun post(path: String, body: JSONObject, bearer: Boolean = false, call: Call? = null): Reply =
+        send("POST", path, Jcs.encode(body), bearer, null, call)
 
     fun get(path: String, bearer: Boolean = false): Reply = send("GET", path, null, bearer, null)
 

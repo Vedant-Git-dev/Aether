@@ -1,3 +1,5 @@
+import groovy.json.JsonSlurper
+
 plugins {
     id("com.android.application")
     kotlin("android")
@@ -33,7 +35,7 @@ android {
         applicationId = "dev.aether.panel"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
+        versionCode = 4
         versionName = "0.1.0"
         val firebaseResources = mapOf(
             "google_app_id" to "aetherFirebaseAppId",
@@ -47,6 +49,32 @@ android {
                 "Provide all four Aether Firebase build properties."
             }
             firebaseValues.forEach { (resource, value) -> resValue("string", resource, value!!) }
+        } else {
+            val config = layout.projectDirectory.file("google-services.json")
+            providers.fileContents(config).asText.orNull?.let { contents ->
+                val document = JsonSlurper().parseText(contents) as Map<*, *>
+                val project = document["project_info"] as? Map<*, *>
+                val client = (document["client"] as? List<*>).orEmpty()
+                    .filterIsInstance<Map<*, *>>()
+                    .firstOrNull { entry ->
+                        val info = entry["client_info"] as? Map<*, *>
+                        val android = info?.get("android_client_info") as? Map<*, *>
+                        android?.get("package_name") == applicationId
+                    }
+                require(client != null) { "google-services.json has no Android app for $applicationId." }
+                val info = client["client_info"] as? Map<*, *>
+                val apiKey = (client["api_key"] as? List<*>)?.firstOrNull() as? Map<*, *>
+                val resources = mapOf(
+                    "google_app_id" to info?.get("mobilesdk_app_id"),
+                    "google_api_key" to apiKey?.get("current_key"),
+                    "gcm_defaultSenderId" to project?.get("project_number"),
+                    "project_id" to project?.get("project_id"),
+                )
+                resources.forEach { (name, value) ->
+                    require(value is String && value.isNotBlank()) { "Missing $name in google-services.json." }
+                    resValue("string", name, value)
+                }
+            }
         }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

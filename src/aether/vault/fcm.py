@@ -4,16 +4,64 @@ import asyncio
 import json
 import re
 import time
+from collections import Counter
+from collections.abc import Awaitable, Callable
 from secrets import token_bytes
 
 import httpx
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
-from .schema import b64u_encode
+from .schema import NONCE_BYTES, b64u_decode, b64u_encode, normalize_origin
 
 _OAUTH = "https://oauth2.googleapis.com/token"
 _SCOPE = "https://www.googleapis.com/auth/firebase.messaging"
+WAKE_RELAY_PATH = "/api/v1/vault/wake-relay"
+# The release maintainer sets this to the origin of the community wake relay.
+DEFAULT_WAKE_RELAY_ORIGIN = ""
+
+
+class RelayWakeSender:
+    def __init__(self, origin: str, http: httpx.AsyncClient) -> None:
+        self._url = normalize_origin(origin) + WAKE_RELAY_PATH
+        self._http = http
+
+    async def __call__(self, topic: str) -> None:
+        b64u_decode(topic, field="wake topic", length=NONCE_BYTES)
+        response = await self._http.post(
+            self._url, headers={"Authorization": f"Bearer {topic}"}, follow_redirects=False
+        )
+        response.raise_for_status()
+        if response.status_code != 204:
+            raise ValueError("The wake relay returned an unexpected response.")
+
+
+class WakeRelay:
+    """Bound the cost of forwarding opaque wake capabilities, without vault access."""
+
+    def __init__(
+        self, send: Callable[[str], Awaitable[None]], *, clock: Callable[[], float] = time.monotonic
+    ) -> None:
+        self.send = send
+        self._clock = clock
+        self._window = -1
+        self._total = 0
+        self._sources: Counter[str] = Counter()
+        self._topics: Counter[str] = Counter()
+
+    def admit(self, source: str, topic: str) -> bool:
+        window = int(self._clock()) // 60
+        if window != self._window:
+            self._window = window
+            self._total = 0
+            self._sources.clear()
+            self._topics.clear()
+        if self._total >= 120 or self._sources[source] >= 30 or self._topics[topic] >= 12:
+            return False
+        self._total += 1
+        self._sources[source] += 1
+        self._topics[topic] += 1
+        return True
 
 
 class FcmWakeSender:

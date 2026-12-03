@@ -95,6 +95,19 @@ class VaultApiTest {
         assertEquals(0, connection.output.size())
     }
 
+    @Test
+    fun cancelledPollCannotFinishDeviceSessionRenewal() {
+        val origin = "https://vault.example.test"
+        val call = VaultApi.Call(longPoll = true)
+        val connection = FakeHttps(URL(origin), 204) { call.cancel() }
+        val api = VaultApi({ origin }, { null }) { connection }
+        assertThrows(Exception::class.java) {
+            api.post("/api/v1/vault/device-session", JSONObject(), call = call)
+        }
+        assertEquals(0, connection.output.size())
+        assertTrue(connection.disconnected)
+    }
+
     private class FakeHttps(url: URL, private val code: Int, private val onOutput: () -> Unit = {}) :
         HttpsURLConnection(url) {
         val output = ByteArrayOutputStream()

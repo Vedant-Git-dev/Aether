@@ -130,9 +130,15 @@ recall is off.
 
 ## A protected panel page takes too long to load
 
-Open **Phone vault** on the paired Android phone and retry the page. The phone
-needs to be unlocked and connected to issue a grant. Update the server and the
-Android app together so the phone recognizes the same page grants as the server.
+Keep Aether open on the unlocked, connected Android phone and retry the page.
+For browser access while Aether is in the background, enable **Keep a vault
+connection open in the background when Android allows it** in **Phone vault**,
+or configure Firebase wake delivery.
+Update the server and Android app together.
+
+On Render Free, the first request after 15 idle minutes can take about a minute
+while the service starts. Once it is ready, protected pages still need a grant
+from the paired phone. [Render Free service behavior](https://render.com/docs/free)
 
 For a hosted deployment, the browser's Network panel shows **admission**,
 **grant**, and **read** under Server Timing for successful protected reads.
