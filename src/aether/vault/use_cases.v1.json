@@ -52,6 +52,17 @@
     ]
   },
   "use_cases": {
+    "vault.rotation": {
+      "operation": "maintenance",
+      "categories": [
+        "credentials",
+        "ingress",
+        "media",
+        "memory",
+        "operations",
+        "workspace"
+      ]
+    },
     "ingress.drain": {
       "operation": "drain",
       "categories": [
@@ -71,6 +82,12 @@
       "operation": "index",
       "categories": [
         "memory"
+      ]
+    },
+    "panel.audit": {
+      "operation": "panel_read",
+      "categories": [
+        "operations"
       ]
     },
     "panel.approvals": {

@@ -6,7 +6,6 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
-from hashlib import sha256
 from hmac import digest
 
 import asyncpg
@@ -14,18 +13,17 @@ import asyncpg
 from ..db_resilience import DatabaseUnavailable
 from .errors import VaultProtocolError
 from .pairing import PairingService
+from .pairing import verified_manifest as verified_manifest
+from .rotation_api import RotationApi
 from .schema import (
-    DIGEST_BYTES,
     P256_PUBLIC_BYTES,
     b64u_decode,
-    b64u_encode,
-    canonical_bytes,
     loads_strict,
     normalize_origin,
 )
 from .scope import VaultLocked
 from .service import Installation, LeaseService
-from .signing import RequestSigner, verify_es256
+from .signing import RequestSigner
 from .store import ServingBoot, VaultStore
 
 STORAGE_ERRORS = (
@@ -45,27 +43,6 @@ async def _stop_workers(workers: tuple[asyncio.Task, ...]) -> None:
     for result in await asyncio.gather(*workers, return_exceptions=True):
         if isinstance(result, Exception):
             log.warning("A provider capture worker stopped unexpectedly.")
-
-
-def verified_manifest(row: asyncpg.Record) -> dict:
-    pins = loads_strict(row["pins"])
-    if not isinstance(pins, dict):
-        raise VaultProtocolError("stale_manifest")
-    phone = b64u_decode(pins.get("phone_pub"), field="phone_pub", length=P256_PUBLIC_BYTES)
-    kid = pins.get("server_kid")
-    b64u_decode(kid, field="server_kid", length=DIGEST_BYTES)
-    manifest = verify_es256(
-        loads_strict(row["manifest"]), pinned_public=phone, expected_type="manifest"
-    )
-    if (
-        sha256(canonical_bytes(manifest)).digest() != row["digest"]
-        or manifest["vault"] != b64u_encode(row["vault_id"])
-        or manifest["device"] != b64u_encode(row["device_id"])
-        or manifest["epoch"] > row["epoch"]
-        or manifest["revision"] != row["revision"]
-    ):
-        raise VaultProtocolError("stale_manifest")
-    return manifest
 
 
 def _installation(row: asyncpg.Record) -> Installation:
@@ -113,6 +90,7 @@ class VaultRuntime:
     ) -> None:
         self.store = store
         self.pairing = PairingService(store, signer.kid if signer is not None else None)
+        self.rotation = RotationApi(self, signer)
         self.pending_wait = pending_wait
         self.pending_poll = asyncio.Lock()
         self._signer = signer
@@ -136,6 +114,7 @@ class VaultRuntime:
     async def __aexit__(self, *exc: object) -> None:
         self._stopping = True
         await asyncio.gather(*self._transitions, return_exceptions=True)
+        self.rotation.close()
         if self._worker is not None:
             self._worker.cancel()
             with suppress(asyncio.CancelledError):
@@ -211,6 +190,8 @@ class VaultRuntime:
         """
         if self._stopping:
             raise VaultProtocolError("unavailable")
+        if not duplicate and state in {"locked", "revoked"}:
+            self.rotation.fence(vault_id, epoch)
         async with self._updates:
             boot = self._leader
             if boot is None:
@@ -239,6 +220,18 @@ class VaultRuntime:
                 return "confirmed"
             return "stale"
 
+    async def restore(self, request, origins: list[str]) -> dict:
+        row, replacement = await self.pairing.verify_restore(request, origins)
+        installed = await self._transition(
+            row["vault_id"],
+            row["epoch"],
+            row["generation"],
+            lambda boot: self.store.replace_device(row, **replacement, boot=boot),
+        )
+        if not installed:
+            raise VaultProtocolError("conflict")
+        return await self.pairing.replacement_session(row, replacement["device_id"])
+
     async def publish_verified_manifest(
         self,
         *,
@@ -251,6 +244,7 @@ class VaultRuntime:
         digest: bytes,
         previous_digest: bytes,
         manifest: bytes,
+        recovery_pins: bytes | None = None,
     ) -> bool:
         return await self._transition(
             vault_id,
@@ -267,6 +261,7 @@ class VaultRuntime:
                 previous_digest=previous_digest,
                 manifest=manifest,
                 boot=boot,
+                recovery_pins=recovery_pins,
             ),
         )
 
@@ -278,8 +273,11 @@ class VaultRuntime:
         persist: Callable[[ServingBoot], Awaitable[bool]],
         *,
         fence_epoch: bool = False,
+        cleanup: Callable[[], None] | None = None,
     ) -> bool:
         if self._stopping:
+            if cleanup is not None:
+                cleanup()
             raise VaultProtocolError("unavailable")
         service = self._service
         if fence_epoch and service is not None:
@@ -292,6 +290,8 @@ class VaultRuntime:
         )
         self._transitions.add(task)
         task.add_done_callback(self._transition_done)
+        if cleanup is not None:
+            task.add_done_callback(lambda _: cleanup())
         return await asyncio.shield(task)
 
     def _transition_done(self, task: asyncio.Task[bool]) -> None:
@@ -349,6 +349,7 @@ class VaultRuntime:
                                 continue
                     finally:
                         self._leader = None
+                        self.rotation.retire_boot(boot)
                         self._start_retirement()
                         try:
                             await _stop_workers(workers)

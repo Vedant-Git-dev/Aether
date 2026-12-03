@@ -10,7 +10,7 @@ process-local and bounded.
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from hashlib import sha256
 from secrets import token_bytes
@@ -19,6 +19,7 @@ from typing import Any
 from .errors import VaultProtocolError
 from .policy import policy
 from .schema import (
+    DIGEST_BYTES,
     ID_BYTES,
     NONCE_BYTES,
     P256_PUBLIC_BYTES,
@@ -29,12 +30,13 @@ from .schema import (
     loads_strict,
     normalize_origin,
     validate_challenge_request,
+    validate_envelope,
     validate_pair_request,
     validate_panel_intent_request,
     validate_panel_token_request,
     validate_token_payload,
 )
-from .signing import verify_es256
+from .signing import verify_es256, verify_recovery
 from .store import VaultStore
 
 _MAX_BUCKETS = 4096
@@ -83,6 +85,25 @@ def _phone_public(pins: dict[str, Any]) -> bytes:
     return b64u_decode(pins.get("phone_pub"), field="phone_pub", length=P256_PUBLIC_BYTES)
 
 
+def verified_manifest(row: Any) -> dict:
+    pins = pins_of(row)
+    phone = b64u_decode(pins.get("phone_pub"), field="phone_pub", length=P256_PUBLIC_BYTES)
+    kid = pins.get("server_kid")
+    b64u_decode(kid, field="server_kid", length=DIGEST_BYTES)
+    manifest = verify_es256(
+        loads_strict(row["manifest"]), pinned_public=phone, expected_type="manifest"
+    )
+    if (
+        sha256(canonical_bytes(manifest)).digest() != row["digest"]
+        or manifest["vault"] != b64u_encode(row["vault_id"])
+        or manifest["device"] != b64u_encode(row["device_id"])
+        or manifest["epoch"] > row["epoch"]
+        or manifest["revision"] != row["revision"]
+    ):
+        raise VaultProtocolError("stale_manifest")
+    return manifest
+
+
 def _claimed_phone(envelope: Any) -> bytes:
     """The candidate device key an enrollment envelope signs with."""
     body = envelope.get("body") if isinstance(envelope, dict) else None
@@ -101,7 +122,7 @@ def panel_origin(origins: list[str], pinned: str | None) -> str:
     raise VaultProtocolError("unauthorized")
 
 
-def device_origin(origins: list[str], pinned: str | None) -> None:
+def device_origin(origins: Sequence[str], pinned: str | None) -> None:
     """The native device sends no Origin; a browser one must match the pin."""
     if len(origins) > 1 or (origins and origins[0] != pinned):
         raise VaultProtocolError("unauthorized")
@@ -122,6 +143,7 @@ class PairingService:
         rules = policy()
         self._challenges = _Buckets(rules.rate_per_minute, rules.rate_burst, monotonic)
         self._intents = _Buckets(rules.rate_per_minute, rules.rate_burst, monotonic)
+        self._restores = _Buckets(rules.rate_per_minute, rules.rate_burst, monotonic)
         self._pairings = _Buckets(rules.rate_per_minute, rules.rate_burst, monotonic)
 
     # -- helpers -----------------------------------------------------------
@@ -198,6 +220,8 @@ class PairingService:
                     "origin": origin,
                     "phone_pub": b64u_encode(phone_public),
                     "server_kid": body["server_kid"],
+                    "recovery_public": manifest["recovery_public"],
+                    "recovery_verify": manifest["recovery_verify"],
                 }
             ),
             origin=origin,
@@ -209,15 +233,108 @@ class PairingService:
 
     # -- challenges and device sessions ------------------------------------
 
-    async def challenge(self, request: Any) -> dict[str, Any]:
+    async def verify_restore(self, request: Any, origins: list[str]) -> tuple[Any, dict]:
+        if not isinstance(request, dict) or set(request) != {"signed", "recovery", "manifest"}:
+            raise VaultProtocolError("bad_field")
+        if not self._restores.take(b"restore"):
+            raise VaultProtocolError("rate_limited")
+        row = await self._installation()
+        pins = pins_of(row)
+        device_origin(origins, pins.get("origin"))
+        if self._signer_kid is None or self._signer_kid != pins.get("server_kid"):
+            raise VaultProtocolError("unavailable")
+        current = verified_manifest(row)
+        for field in ("recovery_public", "recovery_verify"):
+            if pins.get(field, current[field]) != current[field]:
+                raise VaultProtocolError("stale_manifest")
+
+        candidate, _, _ = validate_envelope(request["signed"])
+        phone = b64u_decode(
+            candidate.get("new_phone_pub"), field="new_phone_pub", length=P256_PUBLIC_BYTES
+        )
+        body = verify_es256(request["signed"], pinned_public=phone, expected_type="restore")
+        if (
+            body["vault"] != b64u_encode(row["vault_id"])
+            or body["epoch"] != row["epoch"]
+            or body["previous_digest"] != b64u_encode(row["digest"])
+            or body["device"] == b64u_encode(row["device_id"])
+            or phone == _phone_public(pins)
+        ):
+            raise VaultProtocolError("conflict")
+        self._fresh(body)
+        recovery = b64u_decode(current["recovery_verify"], field="recovery_verify", length=32)
+        if canonical_bytes(
+            verify_recovery(request["recovery"], pinned_public=recovery)
+        ) != canonical_bytes(body):
+            raise VaultProtocolError("bad_signature")
+        manifest = verify_es256(request["manifest"], pinned_public=phone, expected_type="manifest")
+        digest = sha256(canonical_bytes(manifest)).digest()
+        if (
+            body["new_manifest_digest"] != b64u_encode(digest)
+            or manifest["previous_digest"] != body["previous_digest"]
+            or manifest["vault"] != body["vault"]
+            or manifest["device"] != body["device"]
+            or manifest["epoch"] != body["epoch"] + 1
+            or manifest["revision"] != current["revision"] + 1
+        ):
+            raise VaultProtocolError("bad_field")
+        for field in ("recovery_public", "recovery_verify", "ingress_public"):
+            if manifest[field] != current[field]:
+                raise VaultProtocolError("bad_field")
+        for field in ("entries", "historical_lookups"):
+            old, new = current.get(field, []), manifest.get(field, [])
+            if len(old) != len(new):
+                raise VaultProtocolError("bad_field")
+            for before, after in zip(old, new, strict=True):
+                if before["wrap"] == after["wrap"] or any(
+                    value != after[key] for key, value in before.items() if key != "wrap"
+                ):
+                    raise VaultProtocolError("bad_field")
+        retired_signer = sha256(_phone_public(pins)).digest()
+        pins.update(
+            phone_pub=body["new_phone_pub"],
+            recovery_public=current["recovery_public"],
+            recovery_verify=current["recovery_verify"],
+        )
+        return row, {
+            "challenge": sha256(b64u_decode(body["challenge"], field="challenge")).digest(),
+            "device_id": b64u_decode(body["device"], field="device"),
+            "signer_id": sha256(phone).digest(),
+            "retired_signer": retired_signer,
+            "digest": digest,
+            "manifest": canonical_bytes(request["manifest"]),
+            "pins": canonical_bytes(pins),
+        }
+
+    async def replacement_session(self, row: Any, device: bytes) -> dict[str, Any]:
+        return await self._session(
+            "device",
+            {
+                "vault_id": row["vault_id"],
+                "device_id": device,
+                "epoch": row["epoch"] + 1,
+            },
+        )
+
+    async def challenge(
+        self, request: Any, *, server_public: str | None = None, origins: Sequence[str] = ()
+    ) -> dict[str, Any]:
         data = validate_challenge_request(request)
         device = b64u_decode(data["device"], field="device", length=ID_BYTES)
         vault = b64u_decode(data["vault"], field="vault", length=ID_BYTES)
-        if not self._challenges.take(vault + device):
+        restore = data["purpose"] == "restore"
+        if not self._challenges.take(vault if restore else vault + device):
             raise VaultProtocolError("rate_limited")
         # Mint the challenge against the installation's current epoch. A
         # control signed for an older base cannot consume it.
         row = await self._store.installation()
+        if restore:
+            if row is None or row["vault_id"] != vault or server_public is None:
+                raise VaultProtocolError("unauthorized")
+            pins = pins_of(row)
+            device_origin(origins, pins.get("origin"))
+            if pins.get("server_kid") != self._signer_kid:
+                raise VaultProtocolError("unavailable")
         epoch = row["epoch"] if row is not None else 0
         raw = token_bytes(NONCE_BYTES)
         lifetime = policy().challenge_seconds
@@ -229,7 +346,15 @@ class PairingService:
             epoch=epoch,
             expires_at=datetime.fromtimestamp(int(self._wall()) + lifetime, tz=UTC),
         )
-        return {"challenge": b64u_encode(raw), "expires": int(self._wall()) + lifetime}
+        result = {"challenge": b64u_encode(raw), "expires": int(self._wall()) + lifetime}
+        if restore:
+            result.update(
+                epoch=epoch,
+                revision=row["revision"],
+                digest=b64u_encode(row["digest"]),
+                server_public=server_public,
+            )
+        return result
 
     async def device_session(self, envelope: Any) -> dict[str, Any]:
         row = await self._installation()

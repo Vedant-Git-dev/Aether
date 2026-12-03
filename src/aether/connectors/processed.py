@@ -12,6 +12,7 @@ import contextlib
 import logging
 from typing import Any
 
+from ..memory.storage import ScopedStore, retained_lookup_versions
 from ..vault.scope import KeyScope
 
 log = logging.getLogger("aether.connectors.processed")
@@ -51,15 +52,41 @@ class ProcessedUpdates:
             with contextlib.suppress(Exception):
                 await conn.execute(_PRUNE_OLDER_THAN)
             if self._scope is not None:
-                self._scope.require("operations", 1)
-                row = await conn.fetchrow(
-                    "INSERT INTO processed_updates (source, dedup_token) VALUES ($1, $2)"
-                    " ON CONFLICT (dedup_token) WHERE dedup_token IS NOT NULL"
-                    " DO NOTHING RETURNING id",
-                    source,
-                    token,
-                )
-                return row is not None
+                scope = self._scope
+                ver = scope.category_version("operations")
+                storage = ScopedStore(scope, cat="operations", ver=ver)
+                identity = update_token_input(source, update_id).encode("utf-8")
+                async with conn.transaction():
+                    versions = await retained_lookup_versions(
+                        conn, scope.vault_id, "processed.update"
+                    )
+                    historical = scope.retained_tags("processed.update", identity, versions)
+                    if await conn.fetchval(
+                        "SELECT 1 FROM processed_updates WHERE dedup_token = ANY($1::bytea[])"
+                        " OR (source = $2 AND update_id = $3) LIMIT 1",
+                        [token, *historical],
+                        source,
+                        update_id,
+                    ):
+                        return False
+                    row = await conn.fetchrow(
+                        "INSERT INTO processed_updates (source, dedup_token) VALUES ($1, $2)"
+                        " ON CONFLICT (dedup_token) WHERE dedup_token IS NOT NULL"
+                        " DO NOTHING RETURNING id",
+                        source,
+                        token,
+                    )
+                    if row is None:
+                        return False
+                    box = storage.seal_bytes(
+                        identity, table="processed_updates", column="identity_enc", row_id=row["id"]
+                    )
+                    await conn.execute(
+                        "UPDATE processed_updates SET identity_enc = $1 WHERE id = $2",
+                        box,
+                        row["id"],
+                    )
+                    return True
             row = await conn.fetchrow(
                 "INSERT INTO processed_updates (source, update_id) VALUES ($1, $2) "
                 "ON CONFLICT (source, update_id) DO NOTHING RETURNING id",

@@ -107,7 +107,7 @@ async def test_a_cross_origin_bearer_is_refused_and_the_shell_origin_is_not() ->
             "/api/audit",
             headers={"authorization": f"Bearer {SESSION}", "origin": SHELL_ORIGIN},
         )
-        # admitted by the origin policy; the route itself is not scoped yet
+        # The origin is admitted, then the fixture lacks an operations key.
         assert shell.status_code == 423
         assert shell.json() == {"code": "category_unavailable"}
 
@@ -115,7 +115,7 @@ async def test_a_cross_origin_bearer_is_refused_and_the_shell_origin_is_not() ->
 async def test_a_scoped_bearer_reaches_the_binding_stage() -> None:
     async with _client(_guard_app(_session())) as client:
         response = await client.get("/api/audit", headers={"authorization": f"Bearer {SESSION}"})
-        # The session is accepted; the route itself is not on the allowlist yet.
+        # The session is accepted before checking the required operations key.
         assert response.status_code == 423
         assert response.json() == {"code": "category_unavailable"}
 

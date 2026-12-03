@@ -52,6 +52,14 @@ class MainActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
     private var vaultDialog: AlertDialog? = null
     private var pendingOwner: (() -> Unit)? = null
+    private var recoveryDialog: RecoveryDialog? = null
+    private var recoveryCall: VaultApi.Call? = null
+    private var recoveryExport: RecoveryExport? = null
+    private var restoreKit: VaultRecovery.Kit? = null
+
+    private data class RecoveryExport(
+        val bytes: ByteArray, val pendingDigest: String?, val receiptOnly: Boolean, val rotation: Boolean, val restoration: Boolean,
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -72,7 +80,9 @@ class MainActivity : Activity() {
         load()
         worker.execute {
             runCatching { store.migrateAccessLog() }
-            runCatching { vault.reconcile() }
+            if (runCatching { vault.reconcile() }.getOrDefault(false)) ui {
+                if (!isDestroyed) load()
+            }
         }
     }
 
@@ -164,6 +174,11 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun onPause() {
+        endRecoveryInteraction()
+        super.onPause()
+    }
+
     override fun onBackPressed() {
         if (webView.canGoBack()) webView.goBack() else super.onBackPressed()
     }
@@ -178,6 +193,19 @@ class MainActivity : Activity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == RECOVERY_EXPORT_REQUEST) {
+            val export = recoveryExport
+            recoveryExport = null
+            val uri = data?.data
+            if (resultCode == RESULT_OK && export != null && uri?.scheme == "content") saveRecoveryExport(uri, export)
+            return
+        }
+        if (requestCode == RESTORE_KIT_REQUEST || requestCode == RESTORE_RECEIPT_REQUEST) {
+            val uri = data?.data
+            if (resultCode == RESULT_OK && uri?.scheme == "content") readRecoveryDocument(uri, requestCode)
+            else restoreKit = null
+            return
+        }
         if (requestCode != OWNER_REQUEST) return
         val action = pendingOwner
         pendingOwner = null
@@ -241,6 +269,267 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun endRecoveryInteraction() {
+        recoveryDialog?.cancel()
+        recoveryDialog = null
+        recoveryCall?.cancel()
+        recoveryCall = null
+    }
+
+    private fun <T> recoveryWork(
+        failed: Int, cleanup: () -> Unit = {}, block: (VaultApi.Call) -> T, done: (T) -> Unit,
+    ) {
+        val call = VaultApi.Call()
+        recoveryCall?.cancel()
+        recoveryCall = call
+        worker.execute {
+            val result = try {
+                runCatching { block(call) }
+            } finally {
+                cleanup()
+            }
+            ui {
+                if (recoveryCall !== call) return@ui
+                recoveryCall = null
+                result.fold(done) { Toast.makeText(this, failed, Toast.LENGTH_LONG).show() }
+            }
+        }
+    }
+
+    private fun beginRecovery(input: DeviceVault.Enrollment) {
+        requireOwner(getString(R.string.recovery_title)) {
+            recoveryWork(R.string.recovery_check_failed, block = { vault.verifyEnrollment(input, it) }) { verified ->
+                recoveryDialog?.cancel()
+                recoveryDialog = RecoveryDialog(this, verified.origin) { entropy ->
+                    recoveryDialog = null
+                    recoveryWork(R.string.recovery_prepare_failed, cleanup = { entropy.fill(0) },
+                        block = { vault.prepareEnrollment(verified, entropy, it) }) {
+                        showVaultDialog("")
+                    }
+                }.also(RecoveryDialog::show)
+            }
+        }
+    }
+
+    private fun selectRecoveryDocument(request: Int) {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/json"
+            putExtra(Intent.EXTRA_TITLE, getString(
+                if (request == RESTORE_KIT_REQUEST) R.string.recovery_choose_kit else R.string.recovery_choose_receipt,
+            ))
+        }
+        if (runCatching { startActivityForResult(intent, request) }.isFailure) {
+            restoreKit = null
+            Toast.makeText(this, R.string.recovery_restore_failed, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun readRecoveryDocument(uri: Uri, request: Int) {
+        fun read(): ByteArray = checkNotNull(contentResolver.openInputStream(uri)).use { input ->
+            val output = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(4096)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                require(output.size() + count <= VaultWire.MAX_BYTES)
+                output.write(buffer, 0, count)
+            }
+            output.toByteArray()
+        }
+        if (request == RESTORE_KIT_REQUEST) {
+            recoveryWork(R.string.recovery_restore_failed, block = { VaultRecovery.read(read()) }) { kit ->
+                restoreKit = kit
+                selectRecoveryDocument(RESTORE_RECEIPT_REQUEST)
+            }
+            return
+        }
+        val kit = restoreKit ?: return
+        restoreKit = null
+        recoveryWork(R.string.recovery_restore_failed, block = {
+            VaultRecovery.parseReceipt(read()).also { require(it == kit.receipt) }
+        }) { receipt ->
+            requireOwner(getString(R.string.recovery_restore)) {
+                recoveryDialog = RecoveryDialog(this, receipt.origin, restore = true) { entropy ->
+                    recoveryDialog = null
+                    recoveryWork(R.string.recovery_restore_failed, cleanup = { entropy.fill(0) },
+                        block = { vault.restore(kit, receipt, entropy, it) }) { committed ->
+                        if (committed) load()
+                        showVaultDialog("")
+                        Toast.makeText(this, if (committed) R.string.recovery_restore_done else R.string.recovery_restore_save,
+                            Toast.LENGTH_LONG).show()
+                    }
+                }.also(RecoveryDialog::show)
+            }
+        }
+    }
+
+    private fun selectRecoveryExport(receiptOnly: Boolean, enrollment: Boolean = false, rotation: Boolean = false, restoration: Boolean = false) {
+        if (recoveryExport != null) return
+        requireOwner(getString(R.string.recovery_title)) {
+            recoveryWork(R.string.recovery_export_failed, block = {
+                when {
+                    restoration -> vault.restorationKit()
+                    rotation -> vault.rotationKit()
+                    else -> vault.recoveryKit()
+                }
+            }) { kit ->
+                val name = if (receiptOnly) "aether-recovery-receipt" else "aether-recovery-kit"
+                recoveryExport = RecoveryExport(if (receiptOnly) kit.receiptBytes() else kit.bytes(),
+                    kit.receipt.digest.takeIf { enrollment || rotation || restoration }, receiptOnly, rotation, restoration)
+                val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "application/json"
+                    putExtra(Intent.EXTRA_TITLE, "$name-${kit.receipt.revision}.json")
+                }
+                if (runCatching { startActivityForResult(intent, RECOVERY_EXPORT_REQUEST) }.isFailure) {
+                    recoveryExport = null
+                    Toast.makeText(this, R.string.recovery_export_failed, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun saveRecoveryExport(uri: Uri, export: RecoveryExport) {
+        worker.execute {
+            val saved = runCatching {
+                checkNotNull(contentResolver.openOutputStream(uri, "wt")).use { it.write(export.bytes) }
+                checkNotNull(contentResolver.openInputStream(uri)).use { VaultRecovery.verifyExport(export.bytes, it) }
+                export.pendingDigest?.let {
+                    check(when {
+                        export.restoration -> store.markRestorationExported(it, export.receiptOnly)
+                        export.rotation -> store.markRotationExported(it, export.receiptOnly)
+                        else -> store.markRecoveryExported(it, export.receiptOnly)
+                    })
+                }
+            }.isSuccess
+            ui {
+                if (isFinishing || isDestroyed) return@ui
+                Toast.makeText(this, if (saved) R.string.recovery_export_saved else R.string.recovery_export_failed,
+                    Toast.LENGTH_LONG).show()
+                if (saved && export.pendingDigest != null && vaultDialog?.isShowing == true) showVaultDialog("")
+            }
+        }
+    }
+
+    private fun recoveryButton(label: Int, action: () -> Unit) = Button(this).apply {
+        setText(label)
+        filterTouchesWhenObscured = true
+        setOnClickListener { action() }
+    }
+
+    private fun addRotationControls(box: LinearLayout) {
+        val draft = store.rotation()
+        if (draft == null) {
+            box.addView(recoveryButton(R.string.vault_rotate) {
+                val categories = VaultCrypto.CATEGORIES.filter { it != "ingress" } + "ingress"
+                val labels = listOf(R.string.vault_key_credentials, R.string.vault_key_media,
+                    R.string.vault_key_memory, R.string.vault_key_operations, R.string.vault_key_workspace,
+                    R.string.vault_key_ingress).map(::getString).toTypedArray()
+                AlertDialog.Builder(this).setTitle(R.string.vault_rotate)
+                    .setItems(labels) { _, index ->
+                        requireOwner(getString(R.string.vault_rotate)) {
+                            recoveryWork(R.string.vault_rotation_failed,
+                                block = { vault.prepareRotation(categories[index], it) }) { showVaultDialog("") }
+                        }
+                    }.setNegativeButton(android.R.string.cancel, null).show()
+            })
+            box.addView(recoveryButton(R.string.recovery_authority_replace) {
+                requireOwner(getString(R.string.recovery_authority_replace)) {
+                    val origin = checkNotNull(store.origin)
+                    recoveryDialog = RecoveryDialog(this, origin) { entropy ->
+                        recoveryDialog = null
+                        recoveryWork(R.string.vault_rotation_failed, cleanup = { entropy.fill(0) },
+                            block = { vault.prepareRecoveryAuthority(entropy, it) }) { showVaultDialog("") }
+                    }.also(RecoveryDialog::show)
+                }
+            })
+            return
+        }
+        val digest = VaultWire.digest(draft.getJSONObject("manifest").getJSONObject("body"))
+        box.addView(TextView(this).apply { setText(R.string.vault_rotation_save) })
+        box.addView(recoveryButton(R.string.recovery_save_kit) { selectRecoveryExport(receiptOnly = false, rotation = true) })
+        box.addView(recoveryButton(R.string.recovery_save_receipt) { selectRecoveryExport(receiptOnly = true, rotation = true) })
+        val category = draft.getString("category")
+        if (category == "memory" || category == "operations") {
+            box.addView(TextView(this).apply { setText(R.string.vault_rotation_retention) })
+        }
+        val authority = category == "recovery"
+        val applyLabel = if (authority) R.string.recovery_authority_apply else R.string.vault_rotation_apply
+        box.addView(recoveryButton(applyLabel) {
+            requireOwner(getString(applyLabel)) {
+                recoveryWork(R.string.vault_rotation_failed, block = { vault.submitRotation(it) }) { committed ->
+                    showVaultDialog("")
+                    if (committed) background.schedule()
+                    val message = if (!committed) R.string.vault_rotation_pending
+                        else if (authority) R.string.recovery_authority_done else R.string.vault_rotation_done
+                    Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                }
+            }
+        }.apply { isEnabled = VaultRecovery.exported(draft, digest) })
+        box.addView(recoveryButton(R.string.vault_rotation_discard) {
+            requireOwner(getString(R.string.vault_rotation_discard)) {
+                recoveryWork(R.string.vault_rotation_failed, block = { vault.discardRotation(it) }) { committed ->
+                    showVaultDialog("")
+                    if (committed) Toast.makeText(this, R.string.vault_rotation_done, Toast.LENGTH_LONG).show()
+                }
+            }
+        })
+    }
+
+    private fun addEnrollmentControls(box: LinearLayout) {
+        val pending = runCatching { store.pending() }.getOrElse {
+            box.addView(TextView(this).apply { setText(R.string.recovery_setup_unavailable) })
+            return
+        }
+        if (pending == null) {
+            val restoring = store.restoration() != null
+            if (restoring) {
+                box.addView(TextView(this).apply { setText(R.string.recovery_restore_save) })
+                box.addView(recoveryButton(R.string.recovery_save_kit) {
+                    selectRecoveryExport(receiptOnly = false, restoration = true)
+                })
+                box.addView(recoveryButton(R.string.recovery_save_receipt) {
+                    selectRecoveryExport(receiptOnly = true, restoration = true)
+                })
+            }
+            box.addView(recoveryButton(if (restoring) R.string.recovery_restore_apply else R.string.recovery_restore) {
+                restoreKit = null
+                selectRecoveryDocument(RESTORE_KIT_REQUEST)
+            }.apply { isEnabled = !restoring || store.exportedRestoration() != null })
+            if (restoring) return
+            val origin = field(box, "Server address (https://...)", "")
+            val vaultId = field(box, "Vault id", "")
+            val ticket = field(box, "Enrollment ticket", "")
+            val serverKid = field(box, "Server key id", "")
+            box.addView(recoveryButton(R.string.recovery_start) {
+                beginRecovery(DeviceVault.Enrollment(origin.text.toString(), vaultId.text.toString(),
+                    ticket.text.toString(), serverKid.text.toString()))
+            })
+            return
+        }
+        if (store.recoveryEnrollment() == null) {
+            box.addView(TextView(this).apply { setText(R.string.recovery_setup_unavailable) })
+            return
+        }
+        box.addView(TextView(this).apply { text = getString(R.string.recovery_ready_to_save, pending.getString("origin")) })
+        box.addView(recoveryButton(R.string.recovery_save_kit) { selectRecoveryExport(receiptOnly = false, enrollment = true) })
+        box.addView(recoveryButton(R.string.recovery_save_receipt) { selectRecoveryExport(receiptOnly = true, enrollment = true) })
+        if (store.exportedEnrollment() != null) {
+            val ticket = field(box, getString(R.string.recovery_replacement_ticket), "")
+            box.addView(recoveryButton(R.string.recovery_pair) {
+                val replacementTicket = ticket.text.toString()
+                requireOwner(getString(R.string.recovery_pair)) {
+                    recoveryWork(R.string.recovery_pair_failed, block = { vault.enrol(replacementTicket, it) }) { message ->
+                        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                        showVaultDialog("")
+                        load()
+                    }
+                }
+            })
+        }
+    }
+
     private fun installBridge() {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
         WebViewCompat.addWebMessageListener(webView, "aether", setOf("https://${ShellPolicy.HOST}")) {
@@ -276,6 +565,8 @@ class MainActivity : Activity() {
     }
 
     private fun lockEverything(refresh: () -> Unit = {}) {
+        pendingOwner = null
+        endRecoveryInteraction()
         val saved = runCatching { vault.lockLocal() }
         background.stopConnection()
         background.schedule()
@@ -293,6 +584,7 @@ class MainActivity : Activity() {
     }
 
     private fun showVaultDialog(prefill: String) {
+        endRecoveryInteraction()
         vaultDialog?.dismiss()
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -325,6 +617,7 @@ class MainActivity : Activity() {
             val state = when {
                 !vault.enrolled() -> R.string.vault_setup_needed
                 store.remoteLockPending -> R.string.vault_revoke_pending
+                !store.recoveryConfirmed -> R.string.recovery_setup_unavailable
                 store.locked -> R.string.vault_enable_needed
                 !background.online() -> R.string.vault_offline
                 background.serverDelayed -> R.string.vault_waiting
@@ -345,35 +638,29 @@ class MainActivity : Activity() {
             }
         }
         worker.execute {
-            runCatching { vault.reconcile() }
+            val reconciled = runCatching { vault.reconcile() }.getOrDefault(false)
             vault.renew()
             vault.retryPendingLock()
-            ui { refresh() }
+            ui {
+                if (visible && reconciled) {
+                    load()
+                    showVaultDialog(prefill)
+                } else {
+                    refresh()
+                }
+            }
         }
 
         if (!vault.enrolled()) {
-            val origin = field(box, "Server address (https://...)", "")
-            val vaultId = field(box, "Vault id", "")
-            val ticket = field(box, "Enrollment ticket", "")
-            val serverKid = field(box, "Server key id", "")
-            val pair = Button(this).apply { text = "Pair this phone" }
-            box.addView(pair)
-            pair.setOnClickListener {
-                val input =
-                    DeviceVault.Enrollment(
-                        origin = origin.text.toString(),
-                        vaultId = vaultId.text.toString(),
-                        ticket = ticket.text.toString(),
-                        serverKid = serverKid.text.toString(),
-                    )
-                requireOwner("pairing this phone") {
-                    work({ vault.enrol(input) }) {
-                        refresh()
-                        load()
-                    }
-                }
-            }
+            addEnrollmentControls(box)
+        } else if (!store.recoveryConfirmed) {
+            box.addView(recoveryButton(R.string.recovery_lock) { lockEverything(::refresh) })
         } else {
+            if (store.rotation() == null) {
+                box.addView(recoveryButton(R.string.recovery_save_kit) { selectRecoveryExport(receiptOnly = false) })
+                box.addView(recoveryButton(R.string.recovery_save_receipt) { selectRecoveryExport(receiptOnly = true) })
+            }
+            addRotationControls(box)
             val code = field(box, "Panel sign-in code", prefill)
             val approve = Button(this).apply { text = "Approve sign-in" }
             val enable = Button(this).apply { text = "Enable the vault" }
@@ -407,9 +694,10 @@ class MainActivity : Activity() {
             .setNegativeButton("Close") { dialog, _ -> dialog.dismiss() }
             .create().apply {
                 val unsubscribe = background.observeStatus { ui { refresh() } }
-                setOnDismissListener {
+                setOnDismissListener { dismissed ->
                     visible = false
                     unsubscribe()
+                    if (vaultDialog === dismissed) endRecoveryInteraction()
                 }
                 window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 show()
@@ -436,5 +724,8 @@ class MainActivity : Activity() {
 
     companion object {
         private const val OWNER_REQUEST = 41
+        private const val RECOVERY_EXPORT_REQUEST = 42
+        private const val RESTORE_KIT_REQUEST = 43
+        private const val RESTORE_RECEIPT_REQUEST = 44
     }
 }

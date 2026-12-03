@@ -5,6 +5,7 @@ import java.io.OutputStream
 import java.net.URL
 import java.security.cert.Certificate
 import javax.net.ssl.HttpsURLConnection
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -66,6 +67,18 @@ class VaultApiTest {
         val api = VaultApi({ origin }, { null }) { connection }
         assertThrows(Exception::class.java) {
             api.consent("signed-consent".toByteArray(), VaultApi.Call()) { epoch == 7L }
+        }
+        assertEquals(0, connection.output.size())
+    }
+
+    @Test
+    fun interruptedPairingCannotSendAnEnrollmentBody() {
+        val origin = "https://vault.example.test"
+        val call = VaultApi.Call()
+        val connection = FakeHttps(URL(origin), 204) { call.cancel() }
+        val api = VaultApi({ null }, { null }) { connection }
+        assertThrows(Exception::class.java) {
+            api.postAt(origin, "/api/v1/vault/pair", JSONObject().put("manifest", "synthetic"), call)
         }
         assertEquals(0, connection.output.size())
     }

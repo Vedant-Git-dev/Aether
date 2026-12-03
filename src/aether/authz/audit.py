@@ -37,7 +37,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from ..memory.crypto import CryptoError
 from ..memory.rows import Rows, ScopedRows
 from ..vault.schema import b64u_encode, canonical_bytes
-from ..vault.scope import LegacyCiphertextError
+from ..vault.scope import LegacyCiphertextError, envelope_version
 
 GENESIS_HASH = "0" * 64
 
@@ -239,6 +239,15 @@ _SELECT = (
 )
 
 
+async def audit_page_versions(pool: asyncpg.Pool, limit: int, offset: int) -> set[int]:
+    rows = await pool.fetch(
+        "SELECT payload_enc FROM audit_log ORDER BY seq DESC LIMIT $1 OFFSET $2",
+        limit,
+        max(0, offset),
+    )
+    return {envelope_version(row["payload_enc"]) for row in rows if row["payload_enc"]}
+
+
 class AuditLog:
     """Database-backed chain writer/verifier.
 
@@ -379,6 +388,8 @@ class AuditLog:
         for row in rows:
             payload_enc = row.get("payload_enc")
             if not payload_enc:
+                if self._rows is not None and self._rows.scoped:
+                    raise AuditPayloadUnreadable("An audit entry could not be read.")
                 out.append(dict(row))
                 continue
             if self._rows is None:

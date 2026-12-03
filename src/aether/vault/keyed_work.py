@@ -18,7 +18,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from ..agent import AgentLoop, CaptureRequestBox, SurfaceFanout, register_native_tools
 from ..agent.traces import Traces
 from ..authz.approvals import Approvals
-from ..authz.audit import AuditLog
+from ..authz.audit import AuditLog, audit_page_versions
 from ..authz.policy import Policy
 from ..config import AppConfig, Settings, load_config
 from ..config_store import ConfigManager, ConfigOverrides
@@ -79,6 +79,7 @@ class Read:
 _WORKSPACE = Read("panel.workspace", ("operations", "workspace"))
 _ROUTES = {
     "/api/events": Read("panel.events", ("memory",)),
+    "/api/audit": Read("panel.audit", ("operations",)),
     "/api/approvals": Read("panel.approvals", ("operations",)),
     "/api/workspace": _WORKSPACE,
     "/api/workspace/daily": _WORKSPACE,
@@ -572,14 +573,29 @@ class PrivateRoutes:
         receive: Receive,
         send: Send,
     ) -> None:
-        pool = request.app.state.pool
         refs = active_refs(service, read.categories)
+        pool = request.app.state.pool
+        requested = set(refs.items())
         try:
+            if read.use_case == "panel.audit":
+                from ..api.routes import _page_limit
+
+                try:
+                    page = _page_limit(int(request.query_params.get("limit", "100")), default=100)
+                    offset = int(request.query_params.get("offset", "0"))
+                except ValueError:
+                    raise VaultProtocolError("bad_field") from None
+                requested.update(
+                    ("operations", ver) for ver in await audit_page_versions(pool, page, offset)
+                )
             async with service.work(
-                operation="panel_read", use_case=read.use_case, refs=refs.items(), ttl=_TTL
+                operation="panel_read",
+                use_case=read.use_case,
+                refs=requested,
+                ttl=_TTL,
             ) as task:
                 request.state.vault_owner = True
-                if "operations" in refs:
+                if "operations" in refs and read.use_case != "panel.audit":
                     config = await task.step(
                         lambda: scoped_config(
                             pool, task.scope, refs["operations"], self.config_path
@@ -848,6 +864,8 @@ class PrivateRoutes:
             request.state.events = EventStore.scoped(
                 pool, scope, None, config.contacts, ver=refs["memory"]
             )
+        if request.url.path == "/api/audit":
+            request.state.audit = AuditLog.scoped(pool, scope, ver=refs["operations"])
         if request.url.path == "/api/approvals":
             ver = refs["operations"]
             request.state.approvals = Approvals.scoped(

@@ -863,7 +863,9 @@ async def audit_feed(
     The full chain walk happens only when this explicit read asks for it."""
     if not _authorized(request):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    audit = request.app.state.audit
+    audit = _service(request, "audit")
+    if audit is None:
+        raise HTTPException(status_code=503, detail="audit unavailable")
     page = _page_limit(limit, default=100)
     chain = await audit.verify_chain()
     problem = chain.problem

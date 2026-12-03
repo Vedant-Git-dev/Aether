@@ -165,7 +165,7 @@ class ScopedRows:
         return self._store.unseal_bytes(blob, table=table, column=column, row_id=row_id)
 
     def token(self, domain: str, legacy_purpose: str, value: str | bytes) -> bytes:
-        return self._scope.token(domain, value)
+        return self._scope.token(domain, value, version=self._ver)
 
     async def historical_tokens(
         self, db: Any, domain: str, value: str | bytes
@@ -177,4 +177,4 @@ class ScopedRows:
         return self._scope.historical_tags(domain, value)
 
     def dedup(self, domain: str, data: bytes) -> bytes:
-        return self._scope.dedup(domain, data)
+        return self._scope.dedup(domain, data, version=self._ver)

@@ -25,6 +25,7 @@ import org.bouncycastle.crypto.hpke.HPKE
 import org.bouncycastle.crypto.hpke.HPKEContextWithEncapsulation
 import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
 import org.bouncycastle.crypto.params.X25519PrivateKeyParameters
+import org.bouncycastle.crypto.signers.Ed25519Signer
 import org.json.JSONObject
 
 /** Hardware custody for the device signer, vault master and local sealed state. */
@@ -208,14 +209,6 @@ class VaultCrypto(private val context: Context) {
 
     data class Recovery(val hpkePublic: ByteArray, val signPublic: ByteArray)
 
-    fun backupWrap(recoveryPublic: ByteArray, header: Map<String, Any?>, key: ByteArray): Map<String, String> {
-        val hpke = hpkeSuite()
-        val recipient = hpke.deserializePublicKey(recoveryPublic)
-        val context = hpke.setupBaseS(recipient, "aether/v1/recovery".toByteArray(Charsets.UTF_8))
-        val ciphertext = context.seal(Jcs.encode(header), key)
-        return mapOf("enc" to b64u(context.encapsulation), "ct" to b64u(ciphertext))
-    }
-
     fun envelopeJson(body: Map<String, Any?>): JSONObject =
         JSONObject(signedBytes(body).toString(Charsets.UTF_8))
 
@@ -225,9 +218,6 @@ class VaultCrypto(private val context: Context) {
     fun bodyDigest(body: Any): String = VaultWire.digest(body)
 
     fun randomBytes(size: Int): ByteArray = ByteArray(size).also(random::nextBytes)
-
-    fun x25519Public(privateKey: ByteArray): ByteArray =
-        X25519PrivateKeyParameters(privateKey, 0).generatePublicKey().encoded
 
     companion object {
         private val keyCreation = Any()
@@ -255,18 +245,68 @@ class VaultCrypto(private val context: Context) {
         fun sha256(raw: ByteArray): ByteArray =
             java.security.MessageDigest.getInstance("SHA-256").digest(raw)
 
-        internal fun recovery(vaultId: ByteArray, entropy: ByteArray): Recovery {
+        internal fun ingressPublic(privateKey: ByteArray): ByteArray =
+            X25519PrivateKeyParameters(privateKey, 0).generatePublicKey().encoded
+
+        internal class RecoveryAccess(
+            val pins: Recovery,
+            val open: (Map<String, Any?>, JSONObject) -> ByteArray,
+        )
+
+        internal fun signRestore(vaultId: ByteArray, entropy: ByteArray, body: Map<String, Any?>): JSONObject {
+            val seed = hkdf(entropy, vaultId, "aether/v1/recovery-sign")
+            try {
+                val private = Ed25519PrivateKeyParameters(seed, 0)
+                val kid = b64u(sha256(private.generatePublicKey().encoded))
+                val protected = b64u(Jcs.encode(mapOf("alg" to "Ed25519", "kid" to kid)))
+                val message = "$protected.${b64u(Jcs.encode(body))}".toByteArray(Charsets.US_ASCII)
+                val signer = Ed25519Signer()
+                signer.init(true, private)
+                signer.update(message, 0, message.size)
+                return JSONObject().put("body", JSONObject(body)).put("protected", protected)
+                    .put("signature", b64u(signer.generateSignature()))
+            } finally {
+                seed.fill(0)
+            }
+        }
+
+        internal fun recovery(vaultId: ByteArray, entropy: ByteArray): Recovery =
+            recoveryAccess(vaultId, entropy) { it.pins }
+
+        internal fun <T> recoveryAccess(vaultId: ByteArray, entropy: ByteArray, use: (RecoveryAccess) -> T): T {
+            require(vaultId.size == ID_BYTES && entropy.size == KEY_BYTES)
             val hpkeSeed = hkdf(entropy, vaultId, "aether/v1/recovery-hpke")
-            val signSeed = hkdf(entropy, vaultId, "aether/v1/recovery-sign")
-            return try {
-                val hpke = hpkeSuite()
-                val public = hpke.serializePublicKey(hpke.deriveKeyPair(hpkeSeed).public)
-                val sign = Ed25519PrivateKeyParameters(signSeed, 0).generatePublicKey().encoded
-                Recovery(public, sign)
+            val hpke = hpkeSuite()
+            val pair = try {
+                hpke.deriveKeyPair(hpkeSeed)
             } finally {
                 hpkeSeed.fill(0)
+            }
+            val signSeed = hkdf(entropy, vaultId, "aether/v1/recovery-sign")
+            val sign = try {
+                Ed25519PrivateKeyParameters(signSeed, 0).generatePublicKey().encoded
+            } finally {
                 signSeed.fill(0)
             }
+            val pins = Recovery(hpke.serializePublicKey(pair.public), sign)
+            return use(RecoveryAccess(pins) { header, backup ->
+                val expected = setOf("enc", "ct")
+                VaultWire.exact(backup, expected)
+                val enc = VaultWire.bytes(backup.getString("enc"), KEY_BYTES)
+                val ciphertext = VaultWire.bytes(backup.getString("ct"), KEY_BYTES + 16)
+                val context = hpke.setupBaseR(enc, pair, recoveryInfo)
+                context.open(Jcs.encode(header), ciphertext)
+            })
+        }
+
+        private val recoveryInfo = "aether/v1/recovery".toByteArray(Charsets.UTF_8)
+
+        fun backupWrap(recoveryPublic: ByteArray, header: Map<String, Any?>, key: ByteArray): Map<String, String> {
+            val hpke = hpkeSuite()
+            val recipient = hpke.deserializePublicKey(recoveryPublic)
+            val context = hpke.setupBaseS(recipient, recoveryInfo)
+            val ciphertext = context.seal(Jcs.encode(header), key)
+            return mapOf("enc" to b64u(context.encapsulation), "ct" to b64u(ciphertext))
         }
 
         internal fun hpkeSuite() = HPKE(

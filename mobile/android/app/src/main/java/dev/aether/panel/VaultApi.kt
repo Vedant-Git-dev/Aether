@@ -50,14 +50,14 @@ internal class VaultApi(
 
     fun get(path: String, bearer: Boolean = false): Reply = send("GET", path, null, bearer, null)
 
-    fun getAt(origin: String, path: String): Reply {
+    fun getAt(origin: String, path: String, call: Call? = null): Reply {
         require(path == "$PREFIX/status")
-        return send("GET", path, null, false, origin)
+        return send("GET", path, null, false, origin, call)
     }
 
-    fun postAt(origin: String, path: String, body: JSONObject): Reply {
+    fun postAt(origin: String, path: String, body: JSONObject, call: Call? = null): Reply {
         require(path in PRE_PAIR_POSTS)
-        return send("POST", path, Jcs.encode(body), false, origin)
+        return send("POST", path, Jcs.encode(body), false, origin, call)
     }
 
     internal fun pending(call: Call, live: () -> Boolean): Reply =
@@ -76,6 +76,15 @@ internal class VaultApi(
 
     internal fun control(body: ByteArray, session: String?, call: Call?, live: () -> Boolean): Reply =
         send("POST", "$PREFIX/control", body, session != null, null, call, live, session)
+
+    internal fun rotate(body: JSONObject, session: String, call: Call, live: () -> Boolean): Reply =
+        send("POST", "$PREFIX/rotation", Jcs.encode(body), true, null, call, live, session)
+
+    internal fun replaceRecoveryAuthority(body: JSONObject, session: String, call: Call, live: () -> Boolean): Reply =
+        send("POST", "$PREFIX/recovery-authority", Jcs.encode(body), true, null, call, live, session)
+
+    internal fun manifest(session: String, call: Call): Reply =
+        send("GET", "$PREFIX/manifest", null, true, null, call, requestToken = session)
 
     private fun send(
         method: String,
@@ -155,10 +164,10 @@ internal class VaultApi(
 
     internal companion object {
         private const val PREFIX = "/api/v1/vault"
-        private val PRE_PAIR_POSTS = setOf("$PREFIX/pair", "$PREFIX/challenge", "$PREFIX/device-session")
+        private val PRE_PAIR_POSTS = setOf("$PREFIX/pair", "$PREFIX/challenge", "$PREFIX/device-session", "$PREFIX/restore")
         private val PATHS = PRE_PAIR_POSTS + listOf(
             "$PREFIX/status", "$PREFIX/manifest", "$PREFIX/pending", "$PREFIX/grant", "$PREFIX/deny",
-            "$PREFIX/control", "$PREFIX/panel-consent", "$PREFIX/push-registration",
+            "$PREFIX/control", "$PREFIX/panel-consent", "$PREFIX/push-registration", "$PREFIX/rotation", "$PREFIX/recovery-authority",
         )
 
         fun url(origin: String, path: String): URL {

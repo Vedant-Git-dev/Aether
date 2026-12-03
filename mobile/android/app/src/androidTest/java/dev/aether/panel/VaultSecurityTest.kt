@@ -4,10 +4,18 @@ import android.app.KeyguardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyInfo
+import android.security.keystore.KeyProperties
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.security.KeyStore
 import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.After
@@ -63,9 +71,16 @@ class VaultSecurityTest {
     @Test
     fun enrollmentRetryRetainsGenesisAndAuditUsesCiphertextOnly() {
         val pending = enrollment()
+        val digest = pending.getJSONObject("request").getJSONObject("signed").getJSONObject("body").getString("manifest_digest")
         store.setPending(pending)
+        assertNull(store.exportedEnrollment())
+        assertFalse(store.markRecoveryExported("wrong digest", receiptOnly = false))
+        assertTrue(store.markRecoveryExported(digest, receiptOnly = false))
+        assertNull(store.exportedEnrollment())
+        assertTrue(store.markRecoveryExported(digest, receiptOnly = true))
         val reopened = ShellStore(context, crypto)
-        val afterRestart = reopened.pending()!!
+        val afterRestart = reopened.exportedEnrollment()!!
+        assertFalse(afterRestart.has("recovery"))
         assertEquals(pending.getJSONObject("request").toString(), afterRestart.getJSONObject("request").toString())
         reopened.finishEnrollment(afterRestart, "synthetic-test-bearer", Long.MAX_VALUE)
         assertEquals(pending.getJSONObject("request").getJSONObject("manifest").toString(), reopened.manifestPin()!!.signed.toString())
@@ -84,8 +99,62 @@ class VaultSecurityTest {
     }
 
     @Test
+    fun exportedKitRecoversTheOriginalKeysUnderAFreshHardwareMaster() {
+        val entropy = ByteArray(32) { (it + 1).toByte() }
+        val serverPublic = crypto.signerPublic()
+        val input = DeviceVault.Enrollment("https://vault.example", vaultId, "synthetic-ticket",
+            crypto.signerId(serverPublic), VaultCrypto.b64u(serverPublic))
+        val cancelled = VaultApi.Call().apply { cancel() }
+        assertThrows(Exception::class.java) { vault.prepareEnrollment(input, entropy, cancelled) }
+        assertNull(store.pending())
+        assertThrows(Exception::class.java) { vault.enrol("", VaultApi.Call()) }
+
+        vault.prepareEnrollment(input, entropy, VaultApi.Call())
+        val draft = store.recoveryEnrollment()!!
+        val kit = vault.recoveryKit()
+        val words = VaultRecovery.words(entropy)
+        for (artifact in listOf(draft.toString(), kit.bytes().decodeToString(), kit.receiptBytes().decodeToString())) {
+            assertFalse(artifact.contains(VaultCrypto.b64u(entropy)))
+            assertFalse(artifact.contains(words.joinToString(" ")))
+        }
+        val alias = "aether-recovery-test-${UUID.randomUUID()}"
+        val keystore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        try {
+            val master = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+                init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                    .setKeySize(256).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
+            }.generateKey()
+            val info = SecretKeyFactory.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+                .getKeySpec(master, KeyInfo::class.java) as KeyInfo
+            assertTrue(info.isInsideSecureHardware)
+            assertNull(master.encoded)
+            val recovered = VaultRecovery.read(kit.bytes())
+            val receipt = VaultRecovery.parseReceipt(kit.receiptBytes())
+            recovered.recover(receipt, VaultRecovery.entropy(words)) { keys ->
+                assertEquals(VaultCrypto.CATEGORIES.size, keys.size)
+                for (item in keys) {
+                    val aad = Jcs.encode(item.header)
+                    val encrypt = Cipher.getInstance("AES/GCM/NoPadding").apply {
+                        init(Cipher.ENCRYPT_MODE, master)
+                        updateAAD(aad)
+                    }
+                    val ciphertext = encrypt.doFinal(item.key)
+                    val decrypt = Cipher.getInstance("AES/GCM/NoPadding").apply {
+                        init(Cipher.DECRYPT_MODE, master, GCMParameterSpec(128, encrypt.iv))
+                        updateAAD(aad)
+                    }
+                    assertArrayEquals(item.key, decrypt.doFinal(ciphertext))
+                }
+            }
+        } finally {
+            keystore.deleteEntry(alias)
+        }
+    }
+
+    @Test
     fun headlessIssuanceUsesPinnedWrapsAndDiscardsLateResultOnLock() {
-        store.finishEnrollment(enrollment(), "synthetic-test-bearer", Long.MAX_VALUE)
+        finishTestEnrollment()
         store.confirmControl(2, locked = false)
         val pin = store.manifestPin()!!
         val digest = pin.digest
@@ -128,7 +197,7 @@ class VaultSecurityTest {
         val refs = listOf(VaultKeyRef("memory", 1))
         assertNull(vault.prepareIssuance(2, "missing", refs, 12) { fail("opened unpinned keys"); byteArrayOf() })
 
-        store.finishEnrollment(enrollment(), "synthetic-test-bearer", Long.MAX_VALUE)
+        finishTestEnrollment()
         store.confirmControl(2, locked = false)
         assertNull(vault.prepareIssuance(2, "wrong", refs, 12) { fail("opened unpinned keys"); byteArrayOf() })
     }
@@ -148,6 +217,16 @@ class VaultSecurityTest {
         assertThrows(Exception::class.java) { crypto.openText(envelope, "other-purpose") }
     }
 
+    private fun finishTestEnrollment() {
+        val draft = enrollment()
+        store.setPending(draft)
+        val digest = draft.getJSONObject("request").getJSONObject("signed").getJSONObject("body").getString("manifest_digest")
+        assertTrue(store.markRecoveryExported(digest, receiptOnly = false))
+        assertNull(store.exportedEnrollment())
+        assertTrue(store.markRecoveryExported(digest, receiptOnly = true))
+        store.finishEnrollment(draft, "synthetic-test-bearer", Long.MAX_VALUE)
+    }
+
     private fun enrollment(): JSONObject =
-        vault.buildGenesis("https://vault.example", vaultId, "synthetic-ticket", "synthetic-server-kid")
+        vault.buildGenesis("https://vault.example", vaultId, "synthetic-ticket", "synthetic-server-kid", ByteArray(32))
 }

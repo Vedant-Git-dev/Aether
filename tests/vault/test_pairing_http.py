@@ -748,3 +748,658 @@ async def test_push_registration_requires_current_device_and_a_fresh_signature(p
         assert (await enable(runtime, vault, device)).status_code == 200
         assert (await http.post(path, json=stale, headers=bearer(device))).status_code == 401
         assert (await store.installation())["fcm_topic"] == second
+
+
+async def restore_request(http, old, new, *, epoch, **overrides):
+    challenge = await http.post(
+        schema.vault_path("challenge"),
+        json={
+            key: value
+            for key, value in common(new, "restore").items()
+            if key in {"vault", "device"}
+        }
+        | {"purpose": "restore"},
+    )
+    assert challenge.status_code == 200, challenge.text
+    body = common(
+        new,
+        "restore",
+        challenge=challenge.json()["challenge"],
+        previous_digest=schema.b64u_encode(wire.body_digest(old.manifest_body)),
+        new_manifest_digest=schema.b64u_encode(wire.body_digest(new.manifest_body)),
+        new_phone_pub=schema.b64u_encode(new.phone_public),
+        iat=int(time.time()),
+    )
+    body.update({"epoch": epoch, **overrides})
+    recovery = wire.sign_body(
+        body,
+        wire.ed25519_private_key(old.recovery.sign_seed),
+        alg="Ed25519",
+        kid=wire.signer_id(old.recovery.sign_public),
+    )
+    return {"signed": signed(new, body), "recovery": recovery, "manifest": new.manifest}
+
+
+async def test_restore_replaces_signer_atomically_and_stays_locked(pairing):
+    runtime, store, old, ticket = pairing
+    old_token = (await pair(runtime, old, ticket)).json()
+    assert (await enable(runtime, old, old_token)).status_code == 200
+    service = await until(runtime.serving)
+    new = phone()
+    new.manifest_body, new.manifest = old.manifest_body, old.manifest
+    new.epoch = 2
+    new.restore(new.phrase, new.manifest, new_device_id=b"r" * 16, now=int(time.time()))
+
+    async with client(runtime) as http:
+
+        async def recover_session(device, epoch):
+            challenge = await http.post(
+                schema.vault_path("challenge"),
+                json={
+                    "vault": schema.b64u_encode(device.vault_id),
+                    "device": schema.b64u_encode(device.device_id),
+                    "purpose": "device_session",
+                },
+            )
+            proof = common(
+                device,
+                "device_session",
+                challenge=challenge.json()["challenge"],
+                iat=int(time.time()),
+            )
+            proof["epoch"] = epoch
+            return await http.post(schema.vault_path("device_session"), json=signed(device, proof))
+
+        old_session = await recover_session(old, 2)
+        assert old_session.status_code == 200
+        old_token = old_session.json()
+        request = await restore_request(http, old, new, epoch=2)
+        forged = {**request, "recovery": request["signed"]}
+        assert (await http.post(schema.vault_path("restore"), json=forged)).status_code == 401
+        assert await store.load(old.vault_id) is not None
+        responses = await asyncio.gather(
+            *(http.post(schema.vault_path("restore"), json=request) for _ in range(2))
+        )
+        assert sorted(response.status_code for response in responses) == [200, 409]
+        winner = next(response for response in responses if response.status_code == 200)
+        assert winner.headers["cache-control"] == "no-store"
+        assert service.closed
+        row = await store.installation()
+        assert (row["device_id"], row["epoch"], row["state"], row["revision"]) == (
+            new.device_id,
+            3,
+            "locked",
+            2,
+        )
+        assert (
+            await http.get(schema.vault_path("status"), headers=bearer(winner.json()))
+        ).json() == {"state": "locked", "epoch": 3}
+        assert (
+            await http.get(schema.vault_path("status"), headers=bearer(old_token))
+        ).status_code == 401
+        assert (await recover_session(old, 3)).status_code == 401
+        resumed = await recover_session(new, 3)
+        assert resumed.status_code == 200
+        assert (
+            await http.get(schema.vault_path("status"), headers=bearer(resumed.json()))
+        ).json() == {
+            "state": "locked",
+            "epoch": 3,
+        }
+        stale = await restore_request(http, old, new, epoch=2)
+        assert (await http.post(schema.vault_path("restore"), json=stale)).status_code == 409
+
+
+async def test_restore_rejects_stale_manifest_and_one_use_challenge(pairing):
+    runtime, store, old, ticket = pairing
+    assert (await pair(runtime, old, ticket)).status_code == 200
+    new = phone()
+    new.manifest_body, new.manifest = old.manifest_body, old.manifest
+    new.restore(new.phrase, new.manifest, new_device_id=b"r" * 16, now=int(time.time()))
+
+    async with client(runtime) as http:
+        stale = await restore_request(
+            http, old, new, epoch=1, previous_digest=schema.b64u_encode(b"x" * 32)
+        )
+        assert (await http.post(schema.vault_path("restore"), json=stale)).status_code == 409
+        unknown = await restore_request(
+            http, old, new, epoch=1, challenge=schema.b64u_encode(b"x" * 32)
+        )
+        assert (await http.post(schema.vault_path("restore"), json=unknown)).status_code == 410
+        assert (await store.installation())["device_id"] == old.device_id
+
+
+def rotation_manifest(vault, cat):
+    from copy import deepcopy
+
+    body = deepcopy(vault.manifest_body)
+    key = token_bytes(32)
+    current = next(e for e in body["entries"] if e["cat"] == cat and e["status"] == "active")
+    current["status"] = "read_only"
+    entry = vault._entry(cat, current["ver"] + 1, "active", key)
+    body["entries"].append(entry)
+    body["entries"].sort(key=lambda e: (e["cat"], e["ver"]))
+    if cat == "ingress":
+        from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
+        public = X25519PrivateKey.from_private_bytes(key).public_key().public_bytes_raw()
+        body["ingress_public"].append({"ver": entry["ver"], "public": schema.b64u_encode(public)})
+    body["epoch"] = vault.epoch
+    body["revision"] += 1
+    body["previous_digest"] = schema.b64u_encode(wire.body_digest(vault.manifest_body))
+    return signed(vault, body), key
+
+
+async def test_rotation_checkpoint_retry_and_workspace_token_cutover(pairing, db):
+    from fake_vault import FakeVault
+
+    from aether.vault.rotation import Rotation
+    from aether.workspace.store import Workspace
+
+    runtime, store, phone, ticket = pairing
+    assert (await pair(runtime, phone, ticket)).status_code == 200
+    manifest, key = rotation_manifest(phone, "workspace")
+    old = ("workspace", 1)
+    new = ("workspace", 2)
+    fake = FakeVault(vault_id=phone.vault_id, keys={old: phone.category_keys[old], new: key})
+    task = b"t" * 16
+    async with fake.acquire(task, "panel_write", [old]) as scope:
+        await Workspace.scoped(db, scope).write_raw("user", "workspace canary")
+        old_token = scope.token("workspace.name", "USER.md")
+    row = await store.installation()
+    job = Rotation.verify(row, manifest)
+    assert job.category == "workspace"
+
+    async def stage(boot):
+        await job.stage(store, boot)
+        return True
+
+    await until(lambda: runtime._leader)
+    assert await runtime._transition(phone.vault_id, 1, row["generation"], stage)
+    assert (await store.installation())["revision"] == 1
+    assert await runtime._transition(phone.vault_id, 1, row["generation"], stage)
+
+    async with fake.acquire(task, "maintenance", [old, new]) as scope:
+
+        async def commit(boot):
+            return await job.commit(store, boot, scope)
+
+        ciphertext = await db.fetchval("SELECT content_enc FROM workspace_files")
+        with pytest.raises(RuntimeError):
+
+            async def interrupted(boot):
+                async with store._mutation(boot) as conn:
+                    await job.rewrite(conn, scope)
+                    raise RuntimeError("interrupted")
+
+            await runtime._transition(phone.vault_id, 1, row["generation"], interrupted)
+        assert await db.fetchval("SELECT content_enc FROM workspace_files") == ciphertext
+        assert await runtime._transition(phone.vault_id, 1, row["generation"], commit)
+
+    assert (await store.installation())["revision"] == 2
+    assert not await db.fetchval("SELECT 1 FROM workspace_files WHERE name_token = $1", old_token)
+    async with fake.acquire(task, "panel_read", [new]) as scope:
+        assert await Workspace.scoped(db, scope, ver=2).read("user") == "workspace canary"
+    async with fake.acquire(task, "panel_read", [old, new]) as scope:
+        from aether.memory.storage import ScopedStore
+
+        assert (
+            ScopedStore(scope, cat="workspace", ver=2).unseal_bytes(
+                ciphertext,
+                table="workspace_files",
+                column="content_enc",
+                row_id=await db.fetchval("SELECT id FROM workspace_files"),
+            )
+            == b"workspace canary"
+        )
+
+
+def rotation_grant(phone, request, new_key):
+    body = wire.verify_body(request, wire.ec_public_key(SERVER_PUBLIC), expected_kid=signer().kid)
+    fields = (
+        "vault",
+        "device",
+        "epoch",
+        "boot",
+        "task",
+        "request",
+        "nonce",
+        "refs",
+        "manifest_digest",
+    )
+    header = {name: body[name] for name in fields}
+    now = int(time.time())
+    header.update(
+        v=1,
+        type="lease_grant",
+        request_digest=schema.b64u_encode(wire.body_digest(body)),
+        lease=schema.b64u_encode(token_bytes(16)),
+        iat=now,
+        exp=min(now, body["iat"]) + body["ttl"],
+    )
+    old, new = body["refs"]
+    payload = {
+        "keys": [
+            {**old, "key": schema.b64u_encode(phone.category_keys[old["cat"], old["ver"]])},
+            {**new, "key": schema.b64u_encode(new_key)},
+        ]
+    }
+    box = wire.hpke_seal(
+        schema.b64u_decode(body["epk"], field="epk"),
+        "grant",
+        header,
+        schema.canonical_bytes(payload),
+    )
+    return signed(phone, {**header, "box": box})
+
+
+async def test_rotation_http_requires_owner_grant_and_retries_queued_ingress(pairing, db):
+    runtime, store, phone, ticket = pairing
+    device = (await pair(runtime, phone, ticket)).json()
+    await until(lambda: runtime._leader)
+    manifest, key = rotation_manifest(phone, "ingress")
+    await store.reserve_queue(queue_id=b"q" * 16, vault_id=phone.vault_id, ingress_ver=1)
+    async with client(runtime) as http:
+        path = schema.vault_path("rotation")
+        data = {"manifest": manifest}
+        assert (await http.post(path, json=data)).status_code == 401
+        prepared = await http.post(path, json=data, headers=bearer(device))
+        assert prepared.status_code == 200, prepared.text
+        grant = rotation_grant(phone, prepared.json()["request"], key)
+        forged = await http.post(path, json={**data, "grant": manifest}, headers=bearer(device))
+        assert forged.status_code == 400
+        blocked = await http.post(path, json={**data, "grant": grant}, headers=bearer(device))
+        assert blocked.status_code == 409
+        assert (await store.installation())["revision"] == 1
+        assert await db.fetchval("SELECT state FROM vault_rotation") == "prepared"
+        await db.execute("DELETE FROM vault_ingress_queue")
+        old_grant = await http.post(path, json={**data, "grant": grant}, headers=bearer(device))
+        assert old_grant.status_code == 410
+        retry = await http.post(path, json=data, headers=bearer(device))
+        grant = rotation_grant(phone, retry.json()["request"], key)
+        committed = await http.post(path, json={**data, "grant": grant}, headers=bearer(device))
+        assert committed.status_code == 200, committed.text
+        assert committed.json()["state"] == "committed"
+        recovered = await http.post(path, json=data, headers=bearer(device))
+        assert recovered.json() == committed.json()
+        head = await http.get(schema.vault_path("manifest"), headers=bearer(device))
+        assert head.json() == manifest
+        assert await db.fetchval("SELECT state FROM vault_rotation") == "committed"
+
+
+async def test_rotation_http_installs_native_handles_and_rewrites_media(pairing, db):
+    from fake_vault import FakeVault
+
+    from aether.config import MediaConfig
+    from aether.media.store import MediaStore
+
+    runtime, _, phone, ticket = pairing
+    device = (await pair(runtime, phone, ticket)).json()
+    await until(lambda: runtime._leader)
+    manifest, key = rotation_manifest(phone, "media")
+    old, new = ("media", 1), ("media", 2)
+    fake = FakeVault(vault_id=phone.vault_id, keys={old: phone.category_keys[old], new: key})
+    task = b"t" * 16
+    content = b"synthetic rotation media"
+    async with fake.acquire(task, "panel_read", [old]) as scope:
+        media = MediaStore.scoped(db, scope, MediaConfig())
+        ref = await media.put(content, filename="synthetic.txt", origin="telegram")
+        old_tag = scope.dedup("media.content", content)
+    async with client(runtime) as http:
+        data = {"manifest": manifest}
+        path = schema.vault_path("rotation")
+        prepared = await http.post(path, json=data, headers=bearer(device))
+        assert prepared.status_code == 200, prepared.text
+        grant = rotation_grant(phone, prepared.json()["request"], key)
+        committed = await http.post(path, json={**data, "grant": grant}, headers=bearer(device))
+        assert committed.status_code == 200, committed.text
+    assert not await db.fetchval("SELECT 1 FROM media_blobs WHERE dedup_mac = $1", old_tag)
+    async with fake.acquire(task, "panel_read", [old, new]) as scope:
+        media = MediaStore.scoped(db, scope, MediaConfig(), ver=2)
+        assert (await media.get(ref.media_id)).data == content
+        assert (await media.put(content, origin="telegram")).media_id == ref.media_id
+
+
+async def test_operations_rotation_preserves_and_opens_audit_history(pairing, db):
+    from fake_vault import FakeVault
+
+    from aether.authz.audit import AuditLog, audit_page_versions
+
+    runtime, _, phone, ticket = pairing
+    device = (await pair(runtime, phone, ticket)).json()
+    await until(lambda: runtime._leader)
+    manifest, key = rotation_manifest(phone, "operations")
+    old, new = ("operations", 1), ("operations", 2)
+    fake = FakeVault(vault_id=phone.vault_id, keys={old: phone.category_keys[old], new: key})
+    task = b"t" * 16
+    async with fake.acquire(task, "turn", [old]) as scope:
+        audit = AuditLog.scoped(db, scope)
+        await audit.append(actor="owner", tool_name="workspace.read", decision="allow")
+        original_head = (await audit.verify_chain()).head_hash
+    async with client(runtime) as http:
+        data = {"manifest": manifest}
+        path = schema.vault_path("rotation")
+        prepared = await http.post(path, json=data, headers=bearer(device))
+        assert prepared.status_code == 200, prepared.text
+        grant = rotation_grant(phone, prepared.json()["request"], key)
+        committed = await http.post(path, json={**data, "grant": grant}, headers=bearer(device))
+        assert committed.status_code == 200, committed.text
+    async with fake.acquire(task, "panel_read", [old, new]) as scope:
+        audit = AuditLog.scoped(db, scope, ver=2)
+        assert (await audit.verify_chain()).head_hash == original_head
+        assert (await audit.recent())[0]["tool_name"] == "workspace.read"
+        await audit.append(actor="owner", tool_name="workspace.write", decision="allow")
+        assert (await audit.verify_chain()).ok
+        assert [entry["tool_name"] for entry in await audit.recent()] == [
+            "workspace.write",
+            "workspace.read",
+        ]
+        assert await audit_page_versions(db, 1, 0) == {2}
+        assert await audit_page_versions(db, 1, 1) == {1}
+
+
+async def test_rotation_preserves_opaque_forgotten_event(pairing, db):
+    from fake_vault import FakeVault
+
+    from aether.config import ContactsConfig
+    from aether.memory.events import EventStore
+    from aether.vault.scope import VaultLocked
+
+    runtime, store, phone, ticket = pairing
+    device = (await pair(runtime, phone, ticket)).json()
+    await until(lambda: runtime._leader)
+    manifest, key = rotation_manifest(phone, "memory")
+    old, new = ("memory", 1), ("memory", 2)
+    vault = FakeVault(vault_id=phone.vault_id, keys={old: phone.category_keys[old], new: key})
+    task = b"t" * 16
+    async with vault.acquire(task, "drain", [old]) as scope:
+        tombstone = scope.dedup("event.dedup", b"dedup:opaque")
+    await db.execute(
+        "INSERT INTO forgotten_events (dedup_mac, source_token) VALUES ($1, $2)",
+        tombstone,
+        b"s" * 32,
+    )
+    async with client(runtime) as http:
+        path = schema.vault_path("rotation")
+        data = {"manifest": manifest}
+        prepare = await http.post(path, json=data, headers=bearer(device))
+        assert prepare.status_code == 200, prepare.text
+        grant = rotation_grant(phone, prepare.json()["request"], key)
+        committed = await http.post(path, json={**data, "grant": grant}, headers=bearer(device))
+        assert committed.status_code == 200, committed.text
+        assert (await store.installation())["revision"] == 2
+        assert await db.fetchval("SELECT dedup_mac FROM forgotten_events") == tombstone
+        assert await store.retained_event_refs(phone.vault_id) == (("memory", 1),)
+    async with vault.acquire(task, "drain", [new]) as scope:
+        events = EventStore.scoped(db, scope, None, ContactsConfig(), ver=2)
+        with pytest.raises(VaultLocked):
+            await events.ingest(
+                source="gmail", kind="message", payload={"text": "forgotten"}, dedup_key="opaque"
+            )
+    async with vault.acquire(task, "drain", [old, new]) as scope:
+        events = EventStore.scoped(db, scope, None, ContactsConfig(), ver=2)
+        replay = await events.ingest(
+            source="gmail", kind="message", payload={"text": "forgotten"}, dedup_key="opaque"
+        )
+        assert not replay.stored and replay.reason == "forgotten"
+
+
+async def test_lock_fences_a_rotation_before_its_shadow_can_commit(pairing, db, monkeypatch):
+    from aether.vault.rotation import Rotation
+
+    runtime, store, phone, ticket = pairing
+    device = (await pair(runtime, phone, ticket)).json()
+    await until(lambda: runtime._leader)
+    manifest, key = rotation_manifest(phone, "workspace")
+    ready, fenced = asyncio.Event(), asyncio.Event()
+    rewrite = Rotation.rewrite
+    fence = runtime.rotation.fence
+
+    async def paused(self, conn, scope, tables=None):
+        applied = await rewrite(self, conn, scope, tables)
+        ready.set()
+        await asyncio.wait_for(fenced.wait(), 3)
+        return applied
+
+    def fence_and_continue(vault, epoch):
+        fence(vault, epoch)
+        fenced.set()
+
+    monkeypatch.setattr(Rotation, "rewrite", paused)
+    monkeypatch.setattr(runtime.rotation, "fence", fence_and_continue)
+    async with client(runtime) as http:
+        path = schema.vault_path("rotation")
+        data = {"manifest": manifest}
+        prepare = await http.post(path, json=data, headers=bearer(device))
+        assert prepare.status_code == 200, prepare.text
+        grant = rotation_grant(phone, prepare.json()["request"], key)
+        commit = asyncio.create_task(
+            http.post(path, json={**data, "grant": grant}, headers=bearer(device))
+        )
+        await asyncio.wait_for(ready.wait(), 3)
+        challenge = await http.post(
+            schema.vault_path("challenge"),
+            json={
+                "vault": schema.b64u_encode(phone.vault_id),
+                "device": schema.b64u_encode(phone.device_id),
+                "purpose": "control",
+            },
+        )
+        proof = common(
+            phone,
+            "control",
+            challenge=challenge.json()["challenge"],
+            op="lock",
+            next_epoch=2,
+            iat=int(time.time()),
+        )
+        lock = await http.post(schema.vault_path("control"), json=signed(phone, proof))
+        assert lock.status_code == 200, lock.text
+        assert (await commit).json() == {"code": "category_unavailable"}
+        assert (await store.installation())["revision"] == 1
+        assert await db.fetchval("SELECT state FROM vault_rotation") == "prepared"
+
+
+async def test_maintenance_expiry_after_rewrite_rolls_back_publication(pairing, db, monkeypatch):
+    from aether.vault.rotation import Rotation
+
+    runtime, store, phone, ticket = pairing
+    device = (await pair(runtime, phone, ticket)).json()
+    await until(lambda: runtime._leader)
+    manifest, key = rotation_manifest(phone, "workspace")
+    rewrite = Rotation.rewrite
+
+    async def expire(self, conn, scope, tables=None):
+        result = await rewrite(self, conn, scope, tables)
+        next(iter(runtime.rotation._active)).expires = 0
+        return result
+
+    monkeypatch.setattr(Rotation, "rewrite", expire)
+    async with client(runtime) as http:
+        path = schema.vault_path("rotation")
+        data = {"manifest": manifest}
+        prepare = await http.post(path, json=data, headers=bearer(device))
+        grant = rotation_grant(phone, prepare.json()["request"], key)
+        response = await http.post(path, json={**data, "grant": grant}, headers=bearer(device))
+        assert response.json() == {"code": "category_unavailable"}
+        assert (await store.installation())["revision"] == 1
+        assert await db.fetchval("SELECT state FROM vault_rotation") == "prepared"
+
+
+async def test_maintenance_authorization_is_retired_on_leadership_loss(pairing):
+    runtime, store, phone, ticket = pairing
+    device = (await pair(runtime, phone, ticket)).json()
+    boot = await until(lambda: runtime._leader)
+    manifest, key = rotation_manifest(phone, "workspace")
+    async with client(runtime) as http:
+        path = schema.vault_path("rotation")
+        data = {"manifest": manifest}
+        prepare = await http.post(path, json=data, headers=bearer(device))
+        retired = rotation_grant(phone, prepare.json()["request"], key)
+        boot.lost.set()
+        await until(lambda: runtime._leader if runtime._leader is not boot else None)
+        assert runtime.rotation._pending is None
+        stale = await http.post(path, json={**data, "grant": retired}, headers=bearer(device))
+        assert stale.status_code == 410
+        assert (await store.installation())["revision"] == 1
+        prepare = await http.post(path, json=data, headers=bearer(device))
+        fresh = rotation_grant(phone, prepare.json()["request"], key)
+        assert (
+            await http.post(path, json={**data, "grant": fresh}, headers=bearer(device))
+        ).status_code == 200
+
+
+async def test_rotation_resumes_verified_rows_under_a_fresh_grant(pairing, db, monkeypatch):
+    from fake_vault import FakeVault
+
+    from aether.vault import rotation
+    from aether.workspace.store import Workspace
+
+    monkeypatch.setattr(rotation, "_BATCH_ROWS", 1)
+    runtime, store, phone, ticket = pairing
+    device = (await pair(runtime, phone, ticket)).json()
+    boot = await until(lambda: runtime._leader)
+    manifest, key = rotation_manifest(phone, "workspace")
+    old, new = ("workspace", 1), ("workspace", 2)
+    fake = FakeVault(vault_id=phone.vault_id, keys={old: phone.category_keys[old], new: key})
+    task = b"t" * 16
+    async with fake.acquire(task, "panel_write", [old]) as scope:
+        workspace = Workspace.scoped(db, scope)
+        await workspace.write_raw("user", "first canary")
+        await workspace.write_raw("identity", "second canary")
+
+    async with client(runtime) as http:
+        path = schema.vault_path("rotation")
+        data = {"manifest": manifest}
+
+        async def advance():
+            prepare = await http.post(path, json=data, headers=bearer(device))
+            assert prepare.status_code == 200, prepare.text
+            grant = rotation_grant(phone, prepare.json()["request"], key)
+            result = await http.post(path, json={**data, "grant": grant}, headers=bearer(device))
+            assert result.status_code == 200, result.text
+            return result.json()["state"]
+
+        assert await advance() == "progress"
+        assert (await store.installation())["revision"] == 1
+        staged = await db.fetchval("SELECT payload_enc FROM vault_rotation_shadow")
+        assert b"canary" not in staged
+        boot.lost.set()
+        await until(lambda: runtime._leader if runtime._leader is not boot else None)
+        assert await advance() == "committed"
+    assert await db.fetchval("SELECT count(*) FROM vault_rotation_shadow") == 0
+    async with fake.acquire(task, "panel_read", [new]) as scope:
+        workspace = Workspace.scoped(db, scope, ver=2)
+        assert await workspace.read("user") == "first canary"
+        assert await workspace.read("identity") == "second canary"
+
+
+async def test_operations_rotation_preserves_opaque_and_rekeys_reconstructible_receipts(
+    pairing, db
+):
+    from fake_vault import FakeVault
+
+    from aether.connectors.processed import ProcessedUpdates
+
+    runtime, _, phone, ticket = pairing
+    device = (await pair(runtime, phone, ticket)).json()
+    await until(lambda: runtime._leader)
+    manifest, key = rotation_manifest(phone, "operations")
+    old, new = ("operations", 1), ("operations", 2)
+    fake = FakeVault(vault_id=phone.vault_id, keys={old: phone.category_keys[old], new: key})
+    task = b"t" * 16
+    async with fake.acquire(task, "drain", [old]) as scope:
+        receipts = ProcessedUpdates.scoped(db, scope)
+        assert await receipts.record("telegram", 42)
+        assert not await receipts.record("telegram", 42)
+        opaque = scope.token("processed.update", "telegram:43")
+        await db.execute(
+            "INSERT INTO processed_updates (source, dedup_token) VALUES ('telegram', $1)", opaque
+        )
+        old_active = scope.token("processed.update", "telegram:42")
+    async with client(runtime) as http:
+        path = schema.vault_path("rotation")
+        data = {"manifest": manifest}
+        prepare = await http.post(path, json=data, headers=bearer(device))
+        grant = rotation_grant(phone, prepare.json()["request"], key)
+        committed = await http.post(path, json={**data, "grant": grant}, headers=bearer(device))
+        assert committed.status_code == 200, committed.text
+    assert not await db.fetchval(
+        "SELECT 1 FROM processed_updates WHERE dedup_token = $1", old_active
+    )
+    assert await db.fetchval("SELECT 1 FROM processed_updates WHERE dedup_token = $1", opaque)
+    async with fake.acquire(task, "drain", [old, new]) as scope:
+        receipts = ProcessedUpdates.scoped(db, scope)
+        assert not await receipts.record("telegram", 42)
+        assert not await receipts.record("telegram", 43)
+        assert await receipts.record("telegram", 44)
+
+
+async def test_restore_admission_precedes_signature_work(pairing, monkeypatch):
+    runtime, _, _, _ = pairing
+    attempts = []
+
+    async def verify_cost():
+        from aether.vault.errors import VaultProtocolError
+
+        attempts.append(True)
+        raise VaultProtocolError("unpaired")
+
+    monkeypatch.setattr(runtime.pairing, "_installation", verify_cost)
+    async with client(runtime) as http:
+        requests = [
+            await http.post(
+                schema.vault_path("restore"), json={"signed": {}, "recovery": {}, "manifest": {}}
+            )
+            for _ in range(7)
+        ]
+    assert [reply.status_code for reply in requests] == [503] * 6 + [429]
+    assert len(attempts) == 6
+
+
+async def test_recovery_authority_successor_rejects_old_phrase_proof(pairing):
+    from copy import deepcopy
+
+    runtime, store, old, ticket = pairing
+    device = (await pair(runtime, old, ticket)).json()
+    await until(lambda: runtime._leader)
+    entropy = token_bytes(32)
+    replacement = wire.recovery_keys(entropy, old.vault_id)
+    successor = deepcopy(old.manifest_body)
+    successor.update(
+        recovery_public=schema.b64u_encode(replacement.hpke_public),
+        recovery_verify=schema.b64u_encode(replacement.sign_public),
+        revision=2,
+        previous_digest=schema.b64u_encode(wire.body_digest(old.manifest_body)),
+    )
+    for item in successor["entries"]:
+        ref = (item["cat"], item["ver"])
+        item["backup"] = wire.backup_wrap(
+            replacement.hpke_public, old.vault_id, *ref, old.category_keys[ref]
+        )
+    manifest = signed(old, successor)
+    async with client(runtime) as http:
+        path = schema.vault_path("recovery_authority")
+        assert (await http.post(path, json=manifest)).status_code == 401
+        changed = await http.post(path, json=manifest, headers=bearer(device))
+        assert changed.status_code == 200, changed.text
+        assert (
+            schema.loads_strict((await store.installation())["pins"])["recovery_verify"]
+            == successor["recovery_verify"]
+        )
+
+        old.manifest_body, old.manifest = successor, manifest
+        new = phone()
+        new.manifest_body, new.manifest = successor, manifest
+        new.recovery = replacement
+        new.restore(
+            wire.phrase_from_entropy(entropy),
+            manifest,
+            new_device_id=b"r" * 16,
+            now=int(time.time()),
+        )
+        request = await restore_request(http, old, new, epoch=1)
+        assert (await http.post(schema.vault_path("restore"), json=request)).status_code == 401
+        old.recovery = replacement
+        request = await restore_request(http, old, new, epoch=1)
+        assert (await http.post(schema.vault_path("restore"), json=request)).status_code == 200

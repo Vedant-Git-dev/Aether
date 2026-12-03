@@ -269,6 +269,14 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
     "vault_manifest": frozenset(
         {"vault_id", "revision", "digest", "previous_digest", "manifest", "created_at"}
     ),
+    "vault_rotation": frozenset(
+        {"vault_id", "base_digest", "digest", "epoch", "category", "state"}
+    ),
+    "vault_rotation_lookup": frozenset({"vault_id", "domain", "version"}),
+    "vault_rotation_shadow": frozenset(
+        {"vault_id", "digest", "table_name", "row_digest", "source_digest"}
+    ),
+    "vault_retired_device": frozenset({"vault_id", "device_id", "signer_id"}),
     "vault_aead_budget": frozenset({"vault_id", "category", "version", "reserved"}),
     "vault_ticket": frozenset(
         {
@@ -362,6 +370,8 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
 # Columns that must be ciphertext. The boot audit also checks their SQL
 # type is bytea, so a migration cannot silently leave one as text.
 SEALED_COLUMNS: dict[str, frozenset[str]] = {
+    "processed_updates": frozenset({"identity_enc"}),
+    "vault_rotation_shadow": frozenset({"payload_enc"}),
     "events": frozenset({"payload_enc", "meta_enc"}),
     "identities": frozenset({"profile_enc"}),
     "identity_handles": frozenset({"handle_enc"}),

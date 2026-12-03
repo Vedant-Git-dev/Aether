@@ -17,6 +17,7 @@ from .lease_work import LeaseWork
 from .native import NativeKeyHandle
 from .native_grant import NativeBootKey, NativeIngressKey
 from .policy import policy
+from .registry import ROTATION_LOOKUP_DOMAINS
 from .schema import (
     HISTORICAL_LOOKUP_CATEGORIES,
     ID_BYTES,
@@ -179,7 +180,7 @@ class LeaseService:
     ) -> LeaseTicket:
         refs = normalize_refs(refs)
         allowed = validate_use_case(use_case, operation)
-        if not refs or any(cat not in allowed for cat, _ in refs):
+        if operation == "maintenance" or not refs or any(cat not in allowed for cat, _ in refs):
             raise VaultProtocolError("bad_scope")
         item = self._installation
         categories = {cat for cat, _ in refs}
@@ -449,28 +450,48 @@ class LeaseService:
             for ref, slot in slots.items()
         }
 
-        def guard():
-            self._check_scope(task, ticket, expires)
+        lookups = {}
+        try:
+            if ticket.body["operation"] == "drain":
+                for ref, handle in tuple(handles.items()):
+                    registered = ROTATION_LOOKUP_DOMAINS.get(ref[0])
+                    if registered is None or self._installation.entries[ref] != "read_only":
+                        continue
+                    assert isinstance(handle, NativeKeyHandle)
+                    _, function, domain = registered
+                    try:
+                        lookups[ref] = handle.historical_lookup(function, domain.namespace)
+                    finally:
+                        handle.close()
+                    del handles[ref]
 
-        if ticket.previous is None:
-            ticket.scope = KeyScope(
-                vault_id=vault_id,
-                task=task,
-                operation=ticket.body["operation"],
-                handles=handles,
-                guard=guard,
-            )
-        else:
-            previous = ticket.previous
-            assert previous.scope is not None
-            previous.scope._renew(handles, guard)
-            ticket.scope = previous.scope
-            previous.scope = None
-            if previous.timer is not None:
-                previous.timer.cancel()
-            self._renewals.pop(task)
-            self._tickets[task] = ticket
-            ticket.previous = None
+            def guard():
+                self._check_scope(task, ticket, expires)
+
+            if ticket.previous is None:
+                ticket.scope = KeyScope(
+                    vault_id=vault_id,
+                    task=task,
+                    operation=ticket.body["operation"],
+                    handles=handles,
+                    guard=guard,
+                    rotation_lookups=lookups,
+                )
+            else:
+                previous = ticket.previous
+                assert previous.scope is not None
+                previous.scope._renew(handles, guard, lookups)
+                ticket.scope = previous.scope
+                previous.scope = None
+                if previous.timer is not None:
+                    previous.timer.cancel()
+                self._renewals.pop(task)
+                self._tickets[task] = ticket
+                ticket.previous = None
+        except BaseException:
+            for handle in lookups.values():
+                handle.close()
+            raise
         if ticket.timer is not None:
             ticket.timer.cancel()
         ticket.timer = asyncio.get_running_loop().call_later(

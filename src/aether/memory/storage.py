@@ -43,6 +43,15 @@ if TYPE_CHECKING:
 log = logging.getLogger("aether.memory.storage")
 
 
+async def retained_lookup_versions(db: Any, vault: bytes, domain: str) -> tuple[int, ...]:
+    rows = await db.fetch(
+        "SELECT version FROM vault_rotation_lookup WHERE vault_id = $1 AND domain = $2 ORDER BY version",
+        vault,
+        domain,
+    )
+    return tuple(row["version"] for row in rows)
+
+
 async def historical_lookup_proofs(db: Any, domain: str) -> list[bytes]:
     """Read the key proofs required to use one historical lookup domain."""
     return (
@@ -280,9 +289,8 @@ class ScopedStore:
     def unseal(
         self, blob: bytes, *, table: str, column: str, row_id: Any, purpose: str = "content"
     ) -> Any:
-        plaintext = self._scope.open(
-            self.location(table=table, column=column, row_id=row_id, purpose=purpose),
-            blob,
+        plaintext = self.unseal_bytes(
+            blob, table=table, column=column, row_id=row_id, purpose=purpose
         )
         return json.loads(plaintext)
 
@@ -297,7 +305,7 @@ class ScopedStore:
     def unseal_bytes(
         self, blob: bytes, *, table: str, column: str, row_id: Any, purpose: str = "content"
     ) -> bytes:
-        return self._scope.open(
+        return self._scope.open_versioned(
             self.location(table=table, column=column, row_id=row_id, purpose=purpose),
             blob,
         )

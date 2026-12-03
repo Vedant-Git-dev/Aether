@@ -97,4 +97,4 @@ class ScopedBodyRows:
         return self._store.unseal(blob, table=self._table, column=self._column, row_id=row_id)
 
     def token(self, domain: str, legacy_purpose: str, value: str | bytes) -> bytes:
-        return self._scope.token(domain, value)
+        return self._scope.token(domain, value, version=self._ver)

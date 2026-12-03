@@ -424,10 +424,11 @@ class Ingress:
         ingress_version = row["ingress_ver"]
         if ingress_version is None:
             ingress_version = active_refs(service, ("ingress",))["ingress"]
+        historical = await self._store.retained_event_refs(service.installation.vault_id)
         async with service.work(
             operation="drain",
             use_case="ingress.drain",
-            refs=[("ingress", ingress_version), *versions.items()],
+            refs=[("ingress", ingress_version), *versions.items(), *historical],
             writes=dict.fromkeys(versions.items(), 32),
             ttl=30,
         ) as task:

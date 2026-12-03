@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 
 from ..providers.store import ProviderStore
 from .errors import VaultProtocolError
-from .pairing import panel_origin, pins_of
+from .pairing import device_origin, panel_origin, pins_of, verified_manifest
 from .runtime import STORAGE_ERRORS, VaultRuntime
 from .schema import MEDIA_TYPE, NONCE_BYTES, b64u_decode, b64u_encode, loads_strict, vault_path
 from .scope import VaultError
@@ -229,7 +229,70 @@ async def pair(request: Request) -> Response:
 
 @router.post(vault_path("challenge"))
 async def challenge(request: Request) -> Response:
-    return await _post(request, lambda runtime, body: runtime.pairing.challenge(body))
+    return await _post(
+        request,
+        lambda runtime, body: runtime.pairing.challenge(
+            body,
+            server_public=b64u_encode(runtime.public_signer_key)
+            if runtime.public_signer_key
+            else None,
+            origins=request.headers.getlist("origin"),
+        ),
+    )
+
+
+@router.post(vault_path("restore"))
+async def restore(request: Request) -> Response:
+    return await _post(
+        request, lambda runtime, body: runtime.restore(body, request.headers.getlist("origin"))
+    )
+
+
+@router.get(vault_path("manifest"))
+async def manifest(request: Request) -> Response:
+    try:
+        runtime = _runtime(request)
+        session = await runtime.store.device_session(bearer_hash(request))
+        row = await runtime.store.installation()
+        if (
+            session is None
+            or row is None
+            or any(
+                session[field] != row[field]
+                for field in ("vault_id", "device_id", "epoch", "generation")
+            )
+        ):
+            raise VaultProtocolError("unauthorized")
+        device_origin(request.headers.getlist("origin"), pins_of(row).get("origin"))
+        verified_manifest(row)
+        return JSONResponse(loads_strict(row["manifest"]), headers=_HEADERS)
+    except VaultProtocolError as exc:
+        return _error(exc)
+    except STORAGE_ERRORS:
+        return _error(VaultProtocolError("unavailable"))
+
+
+@router.post(vault_path("recovery_authority"))
+async def recovery_authority(request: Request) -> Response:
+    return await _post(
+        request,
+        lambda runtime, body: runtime.rotation.replace_recovery_authority(
+            body, bearer_hash(request), request.headers.getlist("origin")
+        ),
+    )
+
+
+@router.post(vault_path("rotation"))
+async def rotation(request: Request) -> Response:
+    async def apply(runtime, body):
+        try:
+            return await runtime.rotation.request(
+                body, bearer_hash(request), request.headers.getlist("origin")
+            )
+        except VaultError:
+            raise VaultProtocolError("category_unavailable") from None
+
+    return await _post(request, apply)
 
 
 @router.post(vault_path("device_session"))

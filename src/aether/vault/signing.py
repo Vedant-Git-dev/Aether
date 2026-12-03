@@ -5,10 +5,10 @@ from __future__ import annotations
 from hashlib import sha256
 from typing import Any
 
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from joserfc import jws
-from joserfc.jwk import ECKey
+from joserfc.jwk import ECKey, OKPKey
 
 from .errors import VaultProtocolError
 from .schema import (
@@ -22,6 +22,7 @@ from .schema import (
 )
 
 _ALGORITHM = "ES256"
+_RECOVERY_SIGNATURE = jws.construct_registry(["Ed25519"]).get_alg("Ed25519")
 _SIGNATURE = jws.construct_registry([_ALGORITHM]).get_alg(_ALGORITHM)
 
 
@@ -75,3 +76,13 @@ def verify_es256(envelope: Any, *, pinned_public: bytes, expected_type: str) -> 
     ):
         raise VaultProtocolError("bad_signature")
     return validate_body(body, expected_type=expected_type)
+
+
+def verify_recovery(envelope: Any, *, pinned_public: bytes) -> dict[str, Any]:
+    body, header, signature = validate_envelope(envelope)
+    if header != {"alg": "Ed25519", "kid": _signer_id(pinned_public)}:
+        raise VaultProtocolError("bad_signature")
+    key = OKPKey.import_key(ed25519.Ed25519PublicKey.from_public_bytes(pinned_public))
+    if not _RECOVERY_SIGNATURE.verify(_signing_input(envelope["protected"], body), signature, key):
+        raise VaultProtocolError("bad_signature")
+    return validate_body(body, expected_type="restore")

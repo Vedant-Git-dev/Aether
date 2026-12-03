@@ -91,6 +91,9 @@ dependencies {
     implementation("com.google.firebase:firebase-messaging:24.1.1")
     implementation("androidx.webkit:webkit:1.12.1")
     implementation("org.bouncycastle:bcprov-jdk18on:1.80")
+    implementation("org.bitcoinj:bitcoinj-core:0.17.1") {
+        exclude(group = "org.bouncycastle", module = "bcprov-jdk15to18")
+    }
     implementation("com.nimbusds:nimbus-jose-jwt:9.40")
     implementation("org.json:json:20240303")
     testImplementation("junit:junit:4.13.2")

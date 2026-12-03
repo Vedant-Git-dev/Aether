@@ -113,6 +113,8 @@ PATHS: dict[str, str] = {
     "provider_return": "/provider-return",
     "panel_receipt": "/panel-receipt",
     "restore": "/restore",
+    "rotation": "/rotation",
+    "recovery_authority": "/recovery-authority",
     "ws_ticket": "/ws-ticket",
 }
 

@@ -34,7 +34,8 @@ class ShellStore(
     val vaultId: String? get() = prefs.getString("vault_id", null)
     val deviceId: String? get() = prefs.getString("device_id", null)
     val epoch: Long get() = prefs.getLong("epoch", 0L)
-    val locked: Boolean get() = prefs.getBoolean("locked", true)
+    internal val recoveryConfirmed: Boolean get() = prefs.getBoolean("recovery_confirmed", false)
+    val locked: Boolean get() = !recoveryConfirmed || prefs.getBoolean("locked", true)
     val remoteLockPending: Boolean get() = prefs.getBoolean("remote_lock_pending", false)
     val tokenExpires: Long get() = prefs.getLong("token_expires", 0)
     val token: String? get() = readSealed("token_sealed", legacy = true)
@@ -160,6 +161,7 @@ class ShellStore(
         val manifest = request.getJSONObject("manifest")
         val body = manifest.getJSONObject("body")
         val digest = crypto.bodyDigest(body)
+        require(exportedEnrollment()?.let(::pendingDigest) == digest) { "Save the recovery kit and receipt first." }
         val genesisEpoch = pending.getLong("epoch")
         require(digest == signed.getString("manifest_digest") &&
             body.getString("vault") == pending.getString("vault") &&
@@ -168,12 +170,52 @@ class ShellStore(
             body.has("previous_digest") && body.isNull("previous_digest")) {
             "The enrollment manifest could not be verified."
         }
+        require(signed.getString("origin") == pending.getString("origin") &&
+            signed.getString("server_kid") == pending.getString("server_kid"))
+        finishPairing(pending, manifest, digest, genesisEpoch, token, expires)
+    }
+
+    internal fun restoration(): JSONObject? = readSealed("restoration_sealed")?.let(::JSONObject)
+
+    internal fun exportedRestoration(): JSONObject? = restoration()?.takeIf { draft ->
+        val digest = VaultWire.digest(draft.getJSONObject("manifest").getJSONObject("body"))
+        VaultRecovery.exported(draft, digest)
+    }
+
+    internal fun markRestorationExported(digest: String, receiptOnly: Boolean): Boolean = synchronized(state) {
+        val draft = restoration() ?: return@synchronized false
+        if (VaultWire.digest(draft.getJSONObject("manifest").getJSONObject("body")) != digest) return@synchronized false
+        saveRestoration(draft.put(if (receiptOnly) "receipt_digest" else "kit_digest", digest))
+        true
+    }
+
+    internal fun <T> whileMaintaining(expectedEpoch: Long, action: () -> T): T? = synchronized(state) {
+        if (!paired || !recoveryConfirmed || remoteLockPending || epoch != expectedEpoch) null else action()
+    }
+
+    internal fun saveRestoration(draft: JSONObject) = synchronized(state) {
+        check(!paired && pending() == null)
+        persist(prefs.edit().putString("restoration_sealed", crypto.sealText(draft.toString(), "restoration_sealed")))
+    }
+
+    internal fun finishRestoration(draft: JSONObject, token: String, expires: Long) = synchronized(state) {
+        check(!paired && exportedRestoration()?.toString() == draft.toString())
+        val manifest = draft.getJSONObject("manifest")
+        val body = manifest.getJSONObject("body")
+        val digest = crypto.bodyDigest(body)
+        require(body.getString("vault") == draft.getString("vault") &&
+            body.getString("device") == draft.getString("device") && body.getLong("epoch") == draft.getLong("epoch"))
+        finishPairing(draft, manifest, digest, body.getLong("epoch"), token, expires)
+    }
+
+    private fun finishPairing(
+        pending: JSONObject, manifest: JSONObject, digest: String, epoch: Long, token: String, expires: Long,
+    ) {
         val pin = JSONObject().put("digest", digest).put("manifest", manifest)
         val origin = pending.getString("origin")
         val serverKid = pending.getString("server_kid")
         val serverPublic = pending.optString("server_public")
-        require(ShellPolicy.normalizedOrigin(origin) == origin &&
-            signed.getString("origin") == origin && signed.getString("server_kid") == serverKid)
+        require(ShellPolicy.normalizedOrigin(origin) == origin)
         if (serverPublic.isNotEmpty()) {
             require(crypto.signerId(VaultWire.bytes(serverPublic, 65)) == serverKid)
         }
@@ -184,12 +226,12 @@ class ShellStore(
             .putString("device_id", pending.getString("device"))
             .putString("server_kid", pending.getString("server_kid"))
             .putString("pair_pins_sealed", crypto.sealText(pairPins.toString(), "pair_pins_sealed"))
-            .putString("recovery_sealed", crypto.sealText(pending.getString("recovery"), "recovery_sealed"))
+            .putBoolean("recovery_confirmed", true).remove("recovery_sealed")
             .putString("manifest_sealed", crypto.sealText(pin.toString(), "manifest_sealed"))
-            .putLong("epoch", genesisEpoch).putLong("issuance_epoch", genesisEpoch).putBoolean("locked", true)
+            .putLong("epoch", epoch).putLong("issuance_epoch", epoch).putBoolean("locked", true)
             .putBoolean("remote_lock_pending", false)
             .putString("token_sealed", crypto.sealText(token, "token_sealed")).putLong("token_expires", expires)
-            .remove("pending_sealed").remove("wake_topic").remove("wake_registered_at").remove("last_grant"))
+            .remove("pending_sealed").remove("restoration_sealed").remove("wake_topic").remove("wake_registered_at").remove("last_grant"))
     }
 
     internal data class ManifestPin(val digest: String, val signed: JSONObject)
@@ -199,9 +241,76 @@ class ShellStore(
         ManifestPin(pin.getString("digest"), pin.getJSONObject("manifest"))
     }
 
+    internal fun rotation(): JSONObject? = readSealed("rotation_sealed")?.let(::JSONObject)
+
+    internal fun saveRotation(epoch: Long, draft: JSONObject) = synchronized(state) {
+        require(paired && recoveryConfirmed && this.epoch == epoch && !remoteLockPending)
+        val body = draft.getJSONObject("manifest").getJSONObject("body")
+        require(body.getString("previous_digest") == manifestPin()?.digest)
+        persist(prefs.edit().putString("rotation_sealed", crypto.sealText(draft.toString(), "rotation_sealed")))
+    }
+
+    internal fun markRotationExported(digest: String, receiptOnly: Boolean) = synchronized(state) {
+        val draft = rotation() ?: return@synchronized false
+        require(VaultWire.digest(draft.getJSONObject("manifest").getJSONObject("body")) == digest)
+        val field = if (receiptOnly) "receipt_digest" else "kit_digest"
+        persist(prefs.edit().putString("rotation_sealed", crypto.sealText(draft.put(field, digest).toString(), "rotation_sealed")))
+        true
+    }
+
+    internal fun discardRotation(digest: String) = synchronized(state) {
+        val body = checkNotNull(rotation()).getJSONObject("manifest").getJSONObject("body")
+        require(VaultWire.digest(body) == digest)
+        persist(prefs.edit().remove("rotation_sealed"))
+    }
+
+    internal fun finishRotation(digest: String) = synchronized(state) {
+        val draft = checkNotNull(rotation())
+        val signed = draft.getJSONObject("manifest")
+        val body = signed.getJSONObject("body")
+        val current = checkNotNull(manifestPin())
+        require(VaultWire.digest(body) == digest && body.getString("vault") == vaultId &&
+            body.getString("device") == deviceId && body.getLong("epoch") <= epoch &&
+            body.getString("previous_digest") == current.digest &&
+            body.getLong("revision") == current.signed.getJSONObject("body").getLong("revision") + 1 &&
+            VaultRecovery.exported(draft, digest))
+        val pin = JSONObject().put("digest", digest).put("manifest", signed)
+        persist(prefs.edit().putString("manifest_sealed", crypto.sealText(pin.toString(), "manifest_sealed"))
+            .remove("rotation_sealed"))
+    }
+
     fun pending(): JSONObject? = readSealed("pending_sealed", legacy = true)?.let(::JSONObject)
 
-    fun setPending(value: JSONObject) =
+    internal fun recoveryEnrollment(): JSONObject? = pending()?.takeIf { it.optBoolean("confirmed") && !it.has("recovery") }
+
+    internal fun exportedEnrollment(): JSONObject? = recoveryEnrollment()?.takeIf {
+        val digest = pendingDigest(it)
+        VaultRecovery.exported(it, digest)
+    }
+
+    internal fun setPending(value: JSONObject) = synchronized(state) {
+        check(!paired && pending() == null && restoration() == null && !value.has("recovery"))
+        savePending(value.put("confirmed", true))
+    }
+
+    internal fun markRecoveryExported(digest: String, receiptOnly: Boolean): Boolean = synchronized(state) {
+        val draft = recoveryEnrollment() ?: return@synchronized false
+        if (pendingDigest(draft) != digest) return@synchronized false
+        savePending(draft.put(if (receiptOnly) "receipt_digest" else "kit_digest", digest))
+        true
+    }
+
+    internal fun markPairAttempted(updated: JSONObject): Boolean = synchronized(state) {
+        val draft = exportedEnrollment() ?: return@synchronized false
+        if (pendingDigest(draft) != pendingDigest(updated)) return@synchronized false
+        savePending(updated.put("pair_attempted", true))
+        true
+    }
+
+    private fun pendingDigest(value: JSONObject): String =
+        value.getJSONObject("request").getJSONObject("signed").getJSONObject("body").getString("manifest_digest")
+
+    private fun savePending(value: JSONObject) =
         persist(prefs.edit().putString("pending_sealed", crypto.sealText(value.toString(), "pending_sealed")))
 
     private fun readSealed(key: String, legacy: Boolean = false): String? =

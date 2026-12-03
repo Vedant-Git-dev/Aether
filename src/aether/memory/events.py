@@ -363,12 +363,12 @@ class EventStore:
         forgotten_tags = (dedup_tag, *self._rows.historical_dedup_tags(dedup_input))
 
         async with self._pool.acquire() as conn, conn.transaction():
-            await self._rows.verify_historical_dedup(conn)
+            retained = await self._rows.verify_historical_dedup(conn, dedup_input)
             # a forgotten item stays forgotten: the poller re-fetches the same
             # message, and the tombstone is the only thing that can refuse it
             if await conn.fetchval(
                 "SELECT 1 FROM forgotten_events WHERE dedup_mac = ANY($1::bytea[])",
-                list(forgotten_tags),
+                [*forgotten_tags, *retained],
             ):
                 return IngestResult(stored=False, reason="forgotten")
             row = await conn.fetchrow(
