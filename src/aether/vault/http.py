@@ -33,6 +33,9 @@ from .store import VaultStore
 router = APIRouter()
 _HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 _MAX_ENVELOPE_BYTES = 128 * 1024
+_LEASE_BATCH_LIMIT = 6
+_LEASE_BATCH_WINDOW = 0.04
+_WAKE_POLL_WAIT = 3
 _PANEL_COOKIE = "__Host-aether-panel"
 _PANEL_COOKIE_AGE = 400 * 24 * 60 * 60
 
@@ -198,18 +201,38 @@ async def _pending_body(request: Request) -> bytes | None:
     skip = request.headers.get("x-aether-skip-request")
     if skip is not None:
         b64u_decode(skip, field="request", length=ID_BYTES)
-    if not runtime.pending_wait or request.headers.get("prefer") == "wait=0":
-        return await service.pending(skip=skip)
+    batch = request.headers.get("x-aether-lease-batch") == "1"
+    prefer = request.headers.get("prefer")
+    wait = runtime.pending_wait
+    if prefer == "wait=0":
+        wait = 0
+    elif prefer == "wait=3":
+        wait = min(wait, _WAKE_POLL_WAIT)
+
+    async def collect() -> bytes | None:
+        if not batch:
+            return await service.pending(skip=skip)
+        items = await service.pending_batch(skip=skip, limit=_LEASE_BATCH_LIMIT)
+        if len(items) == 1:
+            await asyncio.sleep(_LEASE_BATCH_WINDOW)
+            _, current = await _device(request)
+            if current is not service:
+                raise VaultProtocolError("stale_generation")
+            items = await service.pending_batch(skip=skip, limit=_LEASE_BATCH_LIMIT)
+        return b'{"requests":[' + b",".join(items) + b"]}" if items else None
+
+    if not wait:
+        return await collect()
     if runtime.pending_poll.locked():
         raise VaultProtocolError("conflict")
     async with runtime.pending_poll:
         clock = asyncio.get_running_loop().time
-        deadline = clock() + runtime.pending_wait
+        deadline = clock() + wait
         disconnect = asyncio.create_task(wait_for_disconnect(request))
         try:
             while True:
                 changed = service.pending_changed
-                body = await service.pending(skip=skip)
+                body = await collect()
                 remaining = deadline - clock()
                 if body is not None or remaining <= 0 or disconnect.done():
                     return body if not disconnect.done() else None
@@ -301,6 +324,39 @@ async def _json(request: Request) -> object:
         raise
     except (ValueError, RecursionError):
         raise VaultProtocolError("malformed") from None
+
+
+@router.post(vault_path("lease_callbacks"))
+async def lease_callbacks(request: Request) -> Response:
+    try:
+        await _device(request)
+        body = await _json(request)
+        callbacks = body.get("callbacks") if isinstance(body, dict) else None
+        if not isinstance(callbacks, list) or not 1 <= len(callbacks) <= _LEASE_BATCH_LIMIT:
+            raise VaultProtocolError("malformed")
+        _, service = await _device(request)
+        settled = []
+        granted = False
+        for envelope in callbacks:
+            payload = envelope.get("body") if isinstance(envelope, dict) else None
+            kind = payload.get("type") if isinstance(payload, dict) else None
+            if kind not in ("lease_grant", "lease_denied"):
+                settled.append(False)
+                continue
+            try:
+                await service.callback(envelope, kind=kind)
+            except VaultProtocolError as exc:
+                settled.append(exc.code in {"conflict", "stale_generation", "expired_request"})
+            except (VaultError, *STORAGE_ERRORS):
+                settled.append(False)
+            else:
+                settled.append(True)
+                granted = granted or kind == "lease_grant"
+        return JSONResponse({"settled": settled, "granted": granted}, headers=_HEADERS)
+    except VaultProtocolError as exc:
+        return _error(exc)
+    except STORAGE_ERRORS:
+        return _error(VaultProtocolError("unavailable"))
 
 
 def _runtime(request: Request) -> VaultRuntime:

@@ -12,6 +12,9 @@ All notable changes to Aether are documented here.
 
 ### Fixed
 
+- Parallel page reads can share one Phone Vault exchange. After a wake,
+  Android briefly waits for follow-up requests before going idle.
+  Update both the server and the Android app to use these improvements.
 - The panel preserves a pending phone sign-in when the initial signed-out status arrives.
 - Android background wakes target the paired phone directly. Priority wakes
   avoid Firebase's throttling for collapsible messages.

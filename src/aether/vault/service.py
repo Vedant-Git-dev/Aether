@@ -374,17 +374,23 @@ class LeaseService:
         )
 
     async def pending(self, *, skip: str | None = None) -> bytes | None:
+        return next(iter(await self.pending_batch(skip=skip, limit=1)), None)
+
+    async def pending_batch(self, *, skip: str | None, limit: int) -> list[bytes]:
         async with self._fence():
             pass
         self._require_live()
+        pending = []
         for task, ticket in [*self._tickets.items(), *self._renewals.items()]:
             if ticket.scope is None:
                 if self._active(ticket):
                     if ticket.body["request"] != skip:
-                        return ticket.wire
+                        pending.append(ticket.wire)
+                        if len(pending) == limit:
+                            break
                 else:
                     self._expire(task, ticket)
-        return None
+        return pending
 
     def _active(self, ticket: LeaseTicket) -> bool:
         return (

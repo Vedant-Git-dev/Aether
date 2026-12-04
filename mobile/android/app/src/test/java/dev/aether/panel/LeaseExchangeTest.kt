@@ -67,6 +67,10 @@ class LeaseExchangeTest {
         var denials = 0
         val decisions = mutableListOf<String>()
         val posted = mutableListOf<ByteArray>()
+        var secondRequest: LeaseRequest? = null
+        val secondEnvelope = JSONObject()
+        var batchResults = emptyList<Boolean>()
+        val batches = mutableListOf<List<ByteArray>>()
 
         fun exchange() = LeaseExchange(
             policy = policy,
@@ -82,9 +86,10 @@ class LeaseExchangeTest {
             active = { unlocked },
             fetch = { _, skip ->
                 skipped = skip
-                envelope.takeIf { pending != null }.also { afterFetch() }
+                listOfNotNull(envelope.takeIf { pending != null }, secondEnvelope.takeIf { secondRequest != null })
+                    .also { afterFetch() }
             },
-            verify = { checkNotNull(pending).also { afterVerify() } },
+            verify = { checkNotNull(if (it === secondEnvelope) secondRequest else pending).also { afterVerify() } },
             record = { _, decision -> decisions.add(decision); afterRecord() },
             prepare = { _, _ ->
                 reason?.let { throw LeaseExchange.Denied(it) }
@@ -98,7 +103,32 @@ class LeaseExchangeTest {
                     acknowledge
                 }
             },
+            postBatch = { _, bodies, live ->
+                check(live())
+                batches.add(bodies)
+                batchResults
+            },
         )
+    }
+
+    @Test
+    fun parallelGrantsUseOnePostAndRetryOnlyTheUnsettledBytes() {
+        val h = Harness()
+        h.secondRequest = h.request.copy(
+            identity = h.request.identity + mapOf("request" to "other-request", "nonce" to "other-nonce"),
+        )
+        h.batchResults = listOf(true, false)
+        val exchange = h.exchange()
+
+        assertEquals(LeaseExchange.Poll.RETRY, exchange.poll(h.request.epoch))
+        assertEquals(2, h.prepares)
+        assertEquals(2, h.batches.single().size)
+        assertTrue(h.posted.isEmpty())
+
+        h.acknowledge = true
+        assertEquals(LeaseExchange.Poll.MORE, exchange.poll(h.request.epoch))
+        assertEquals(2, h.prepares)
+        assertArrayEquals(h.batches.single()[1], h.posted.single())
     }
 
     @Test

@@ -103,6 +103,7 @@ PATHS: dict[str, str] = {
     "manifest": "/manifest",
     "pending": "/pending",
     "grant": "/grant",
+    "lease_callbacks": "/lease-callbacks",
     "deny": "/deny",
     "control": "/control",
     "push_registration": "/push-registration",

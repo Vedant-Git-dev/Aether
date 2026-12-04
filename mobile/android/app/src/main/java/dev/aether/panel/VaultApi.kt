@@ -29,6 +29,7 @@ internal class VaultApi(
         private val lock = Any()
         @Volatile private var cancelled = false
         private var connection: HttpsURLConnection? = null
+        var followUpPoll = false
 
         fun attach(connection: HttpsURLConnection) = synchronized(lock) {
             check(!cancelled && this.connection == null)
@@ -73,12 +74,18 @@ internal class VaultApi(
     internal fun migrationGrant(origin: String, bytes: ByteArray, call: Call, live: () -> Boolean): Reply =
         send("POST", "$PREFIX/migration-grant", bytes, false, origin, call, live)
 
-    internal fun pending(call: Call, skip: String? = null, live: () -> Boolean): Reply =
-        send("GET", "$PREFIX/pending", null, true, null, call, live, skipPending = skip)
+    internal fun pending(call: Call, skip: String? = null, warm: Boolean = false, live: () -> Boolean): Reply =
+        send("GET", "$PREFIX/pending", null, true, null, call, live, skipPending = skip,
+            warmPending = warm)
 
     internal fun callback(path: String, body: ByteArray, call: Call, live: () -> Boolean): Reply {
         require(path == "$PREFIX/grant" || path == "$PREFIX/deny")
         return send("POST", path, body, true, null, call, live)
+    }
+
+    internal fun callbacks(bodies: List<ByteArray>, call: Call, live: () -> Boolean): Reply {
+        val body = bodies.joinToString(",", "{\"callbacks\":[", "]}") { it.decodeToString() }
+        return send("POST", "$PREFIX/lease-callbacks", body.encodeToByteArray(), true, null, call, live)
     }
 
     internal fun registerPush(body: ByteArray, call: Call, live: () -> Boolean): Reply =
@@ -109,6 +116,7 @@ internal class VaultApi(
         live: () -> Boolean = { true },
         requestToken: String? = null,
         skipPending: String? = null,
+        warmPending: Boolean = false,
     ): Reply {
         fun requireLive() {
             if (call?.live() == false || !live()) throw IOException("The vault request ended.")
@@ -123,15 +131,18 @@ internal class VaultApi(
             connection.connectTimeout = if (call?.backgroundWake == true) 5_000 else 10_000
             connection.readTimeout = when {
                 call?.backgroundWake == true -> 5_000
-                path == "$PREFIX/grant" || path == "$PREFIX/deny" -> 5_000
+                path == "$PREFIX/grant" || path == "$PREFIX/deny" || path == "$PREFIX/lease-callbacks" -> 5_000
                 path == "$PREFIX/pending" && call?.longPoll == false -> 5_000
                 else -> 35_000
             }
             connection.useCaches = false
             connection.setRequestProperty("Cache-Control", "no-store")
             connection.setRequestProperty("Accept", "application/json")
-            if (path == "$PREFIX/pending" && call?.longPoll == false) {
-                connection.setRequestProperty("Prefer", "wait=0")
+            if (path == "$PREFIX/pending") {
+                connection.setRequestProperty("X-Aether-Lease-Batch", "1")
+                if (call?.longPoll == false) {
+                    connection.setRequestProperty("Prefer", if (warmPending) "wait=3" else "wait=0")
+                }
             }
             if (skipPending != null) connection.setRequestProperty("X-Aether-Skip-Request", skipPending)
             if (bearer) {
@@ -187,6 +198,7 @@ internal class VaultApi(
         private val PRE_PAIR_POSTS = setOf("$PREFIX/pair", "$PREFIX/challenge", "$PREFIX/device-session", "$PREFIX/restore")
         private val PATHS = PRE_PAIR_POSTS + listOf(
             "$PREFIX/status", "$PREFIX/manifest", "$PREFIX/pending", "$PREFIX/grant", "$PREFIX/deny",
+            "$PREFIX/lease-callbacks",
             "$PREFIX/migration-request", "$PREFIX/migration-grant",
             "$PREFIX/control", "$PREFIX/panel-consent", "$PREFIX/push-registration", "$PREFIX/rotation", "$PREFIX/recovery-authority",
         )

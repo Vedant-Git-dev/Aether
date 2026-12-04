@@ -29,6 +29,7 @@ REF = ("memory", 1)
 PENDING = schema.vault_path("pending")
 GRANT = schema.vault_path("grant")
 DENY = schema.vault_path("deny")
+BATCH = schema.vault_path("lease_callbacks")
 
 
 def headers(token: bytes) -> dict[str, str]:
@@ -110,6 +111,39 @@ async def pending(client: httpx.AsyncClient) -> dict:
                 return response.json()
             assert response.status_code == 204
             await asyncio.sleep(0.01)
+
+
+async def test_negotiated_batch_preserves_independent_grants_and_legacy_poll(paired):
+    store, signer, phone = paired
+    async with VaultRuntime(store, signer) as runtime, http(runtime) as client:
+        service = await until(runtime.serving)
+        tickets = [
+            await service.begin(
+                task=bytes([i]) * 16,
+                operation="panel_read",
+                use_case="panel.people",
+                refs=[REF],
+                ttl=60,
+            )
+            for i in range(2)
+        ]
+        response = await client.get(PENDING, headers={"X-Aether-Lease-Batch": "1"})
+        requests = response.json()["requests"]
+        assert len(requests) == 2
+        assert (await client.get(PENDING)).json() == requests[0]
+        grants = [phone.issue(request, now=int(time.time())).envelope for request in requests]
+
+        response = await client.post(BATCH, headers=headers(b"p" * 32), json={"callbacks": grants})
+        assert response.status_code == 401
+        assert all(not ticket.ready.is_set() for ticket in tickets)
+        response = await client.post(BATCH, json={"callbacks": [grants[0], {}]})
+        assert response.json() == {"settled": [True, False], "granted": True}
+        assert tickets[0].ready.is_set() and not tickets[1].ready.is_set()
+
+        response = await client.post(BATCH, json={"callbacks": grants})
+        assert response.json() == {"settled": [True, True], "granted": True}
+        assert (await tickets[0].wait()) is not (await tickets[1].wait())
+        assert (await client.get(PENDING)).status_code == 204
 
 
 async def test_vault_http_authenticates_only_current_device_and_never_returns_grant(paired):
