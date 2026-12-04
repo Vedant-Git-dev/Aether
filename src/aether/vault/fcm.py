@@ -12,7 +12,13 @@ import httpx
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
-from .schema import NONCE_BYTES, b64u_decode, b64u_encode, normalize_origin
+from .schema import (
+    NONCE_BYTES,
+    b64u_decode,
+    b64u_encode,
+    normalize_origin,
+    validate_fcm_device_token,
+)
 
 _OAUTH = "https://oauth2.googleapis.com/token"
 _SCOPE = "https://www.googleapis.com/auth/firebase.messaging"
@@ -29,11 +35,17 @@ class GoogleWakeSender:
         self._url = url
         self._http = http
 
-    async def __call__(self, topic: str, *, notice: bool = False) -> None:
-        b64u_decode(topic, field="wake topic", length=NONCE_BYTES)
-        if notice and await self._accepted({"topic": topic, "notice": True}):
+    async def __call__(self, target: str, *, notice: bool = False, direct: bool = False) -> None:
+        if direct:
+            validate_fcm_device_token(target)
+            payload = {"token": target, "notice": True} if notice else {"token": target}
+            if not await self._accepted(payload):
+                raise ValueError("The shared relay did not accept the wake.")
             return
-        if not await self._accepted({"topic": topic}):
+        b64u_decode(target, field="wake topic", length=NONCE_BYTES)
+        if notice and await self._accepted({"topic": target, "notice": True}):
+            return
+        if not await self._accepted({"topic": target}):
             raise ValueError("The shared relay did not accept the wake.")
 
     async def _accepted(self, payload: dict[str, str | bool]) -> bool:
@@ -62,9 +74,13 @@ class RelayWakeSender:
         self._url = normalize_origin(origin) + WAKE_RELAY_PATH
         self._http = http
 
-    async def __call__(self, topic: str, *, notice: bool = False) -> None:
-        b64u_decode(topic, field="wake topic", length=NONCE_BYTES)
-        headers = {"Authorization": f"Bearer {topic}"}
+    async def __call__(self, target: str, *, notice: bool = False, direct: bool = False) -> None:
+        headers = {"Authorization": f"Bearer {target}"}
+        if direct:
+            validate_fcm_device_token(target)
+            headers["X-Aether-Wake-Target"] = "device"
+        else:
+            b64u_decode(target, field="wake topic", length=NONCE_BYTES)
         if notice:
             headers["X-Aether-Wake"] = "notice"
         response = await self._http.post(self._url, headers=headers, follow_redirects=False)
@@ -150,10 +166,14 @@ class FcmWakeSender:
             self._expires = time.monotonic() + max(0, min(3600, int(token["expires_in"])) - 60)
             return self._token
 
-    async def __call__(self, topic: str, *, notice: bool = False) -> None:
+    async def __call__(self, target: str, *, notice: bool = False, direct: bool = False) -> None:
+        if direct:
+            validate_fcm_device_token(target)
         token = await self._access_token()
         data = {"wake": b64u_encode(token_bytes(32))}
-        android = {"ttl": "30s", "collapse_key": "vault"}
+        android = {"ttl": "30s"}
+        if not (direct or notice):
+            android["collapse_key"] = "vault"
         if notice:
             data["notice"] = "1"
             android["priority"] = "high"
@@ -162,7 +182,7 @@ class FcmWakeSender:
             headers={"Authorization": f"Bearer {token}"},
             json={
                 "message": {
-                    "topic": topic,
+                    "token" if direct else "topic": target,
                     "data": data,
                     "android": android,
                 }

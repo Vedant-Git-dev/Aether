@@ -42,10 +42,12 @@ background wakes without setting up Firebase. To test an unpublished relay
 with one server, set `AETHER_VAULT_WAKE_RELAY_URL` to its `/exec` URL in that
 service's environment. An empty value disables the built-in relay.
 
-The relay receives an unguessable wake topic and can send only a fixed,
-short-lived Firebase data message. Update the existing Apps Script deployment
-to the current relay script to support priority delivery. Browser page reads
-use quiet, priority wakes by default when Android notifications are allowed.
+The relay receives the paired phone's Firebase registration token or its
+legacy wake topic and can send only a fixed, short-lived Firebase data
+message. Keep registration tokens private. Update the existing Apps Script
+deployment to the current relay script before releasing the Android update.
+Browser page reads use quiet, priority wakes by default when Android
+notifications are allowed.
 Android's **Phone vault requests** notification channel controls these alerts.
 The notification contains no page or vault data.
 The app still verifies every vault request with the paired server. After a

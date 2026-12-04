@@ -400,7 +400,8 @@ class PairingService:
             or body["epoch"] != session["epoch"]
         ):
             raise VaultProtocolError("stale_generation")
-        if body["provider"] not in {"fcm", "fcm-notify"}:
+        provider = body["provider"]
+        if provider == "apns":
             raise VaultProtocolError("bad_field")
         self._fresh(body)
         challenge = sha256(b64u_decode(body["challenge"], field="challenge", length=NONCE_BYTES))
@@ -409,7 +410,8 @@ class PairingService:
             session,
             challenge.digest(),
             body["registration"],
-            notices=body["provider"] == "fcm-notify",
+            notices=provider.endswith("-notify"),
+            direct=provider.startswith("fcm-device"),
         )
 
     # -- owner controls ----------------------------------------------------

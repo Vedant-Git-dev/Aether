@@ -9,6 +9,7 @@ from contextlib import suppress
 from hmac import digest
 
 import asyncpg
+import httpx
 
 from ..db_resilience import DatabaseUnavailable
 from .errors import VaultProtocolError
@@ -74,9 +75,19 @@ class VaultRuntime:
             and row["device_id"] == item.device_id
             and row["epoch"] == item.epoch
             and row["generation"] == item.generation
-            and row["fcm_topic"] is not None
         ):
-            if notices and row["fcm_notices"]:
+            notice = notices and row["fcm_notices"]
+            device_token = row["fcm_device_token"]
+            if device_token is not None:
+                try:
+                    await send(device_token, notice=notice, direct=True)
+                    return
+                except (httpx.HTTPError, ValueError):
+                    if row["fcm_topic"] is None:
+                        raise
+            if row["fcm_topic"] is None:
+                return
+            if notice:
                 await send(row["fcm_topic"], notice=True)
             else:
                 await send(row["fcm_topic"])

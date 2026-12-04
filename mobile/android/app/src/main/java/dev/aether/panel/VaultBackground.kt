@@ -331,17 +331,21 @@ class VaultRegistrationWorker(context: Context, params: WorkerParameters) : Work
             val notices = background.noticesEnabled()
             val messaging = FirebaseMessaging.getInstance()
             messaging.isAutoInitEnabled = true
-            val registration = WakeRegistration(
-                load = store::wakeTopic,
-                save = store::storeWakeTopic,
-                generate = { VaultCrypto.b64u(store.crypto.randomBytes(32)) },
-                subscribe = { topic ->
-                    Tasks.await(messaging.subscribeToTopic(topic), 15, TimeUnit.SECONDS)
-                    true
-                },
-                publish = { topic -> background.vault.registerPush(epoch, topic, notices, call) },
-            )
-            if (!registration.refresh()) return Result.retry()
+            val token = Tasks.await(messaging.token, 15, TimeUnit.SECONDS)
+            val direct = background.vault.registerPush(epoch, token, notices, call, direct = true)
+            if (direct == 400) {
+                val registration = WakeRegistration(
+                    load = store::wakeTopic,
+                    save = store::storeWakeTopic,
+                    generate = { VaultCrypto.b64u(store.crypto.randomBytes(32)) },
+                    subscribe = { topic ->
+                        Tasks.await(messaging.subscribeToTopic(topic), 15, TimeUnit.SECONDS)
+                        true
+                    },
+                    publish = { topic -> background.vault.registerPush(epoch, topic, notices, call) == 204 },
+                )
+                if (!registration.refresh()) return Result.retry()
+            } else if (direct != 204) return Result.retry()
             store.confirmWakeRegistration(epoch, notices)
             VaultBackground.wake(applicationContext)
             Result.success()

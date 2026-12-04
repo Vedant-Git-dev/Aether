@@ -79,7 +79,7 @@ CONTROL_OPS = ("enable", "lock", "retire")
 CHALLENGE_PURPOSES = ("control", "device_session", "push_registration", "restore")
 ENTRY_STATUSES = ("active", "read_only")
 WRAP_ALGS = ("android-keystore-aes-gcm", "ios-secure-enclave")
-PUSH_PROVIDERS = ("apns", "fcm", "fcm-notify")
+PUSH_PROVIDERS = ("apns", "fcm", "fcm-notify", "fcm-device", "fcm-device-notify")
 HPKE_USAGES = ("grant", "ingress", "recovery")
 
 ID_BYTES = 16
@@ -545,12 +545,21 @@ def _validate_historical_manifest(entries: Any, revision: int) -> None:
         raise VaultProtocolError("bad_field", "historical lookup entries must be unique and sorted")
 
 
+def validate_fcm_device_token(token: Any) -> str:
+    if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{32,512}", token):
+        raise VaultProtocolError("bad_field", "invalid FCM device token")
+    return token
+
+
 def validate_push_registration(body: Any) -> dict[str, Any]:
     data = _exact_body(body, ("challenge", "provider", "registration", "iat"), "push_registration")
     _bytes(data["challenge"], "challenge", NONCE_BYTES)
     if data["provider"] not in PUSH_PROVIDERS:
         raise VaultProtocolError("bad_field", "provider is not in the closed enum")
-    _bytes(data["registration"], "registration", NONCE_BYTES)
+    if data["provider"] in {"fcm-device", "fcm-device-notify"}:
+        validate_fcm_device_token(data["registration"])
+    else:
+        _bytes(data["registration"], "registration", NONCE_BYTES)
     _int(data["iat"], "iat")
     return data
 

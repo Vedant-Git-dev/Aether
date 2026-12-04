@@ -135,7 +135,7 @@ class VaultStore:
     async def installation(self) -> asyncpg.Record | None:
         return await self._pool.fetchrow(
             "SELECT vault_id, device_id, epoch, revision, digest, manifest, pins, state, generation,"
-            " fcm_topic, fcm_notices"
+            " fcm_topic, fcm_notices, fcm_device_token"
             " FROM vault_state"
         )
 
@@ -244,6 +244,7 @@ class VaultStore:
                 "UPDATE vault_state SET state = $1, epoch = epoch + 1,"
                 " generation = generation + 1, updated_at = now(),"
                 " fcm_topic = CASE WHEN $1 = 'revoked' THEN NULL ELSE fcm_topic END,"
+                " fcm_device_token = CASE WHEN $1 = 'revoked' THEN NULL ELSE fcm_device_token END,"
                 " fcm_notices = fcm_notices AND $1 <> 'revoked'"
                 " WHERE vault_id = $2 AND epoch = $3 AND generation = $4"
                 " AND state = ANY($5::text[]) RETURNING generation",
@@ -476,7 +477,7 @@ class VaultStore:
             updated = await conn.fetchval(
                 "UPDATE vault_state SET device_id = $1, epoch = epoch + 1, revision = $2,"
                 " digest = $3, manifest = $4, pins = $5, state = 'locked', fcm_topic = NULL,"
-                " fcm_notices = FALSE,"
+                " fcm_notices = FALSE, fcm_device_token = NULL,"
                 " generation = generation + 1, updated_at = now()"
                 " WHERE vault_id = $6 AND epoch = $7 AND generation = $8 AND digest = $9"
                 " AND NOT EXISTS (SELECT 1 FROM vault_retired_device"
@@ -621,9 +622,10 @@ class VaultStore:
         session_hash: bytes,
         snapshot: Any,
         challenge: bytes,
-        topic: str,
+        target: str,
         *,
         notices: bool = False,
+        direct: bool = False,
     ) -> None:
         vault, device, epoch, generation = (
             snapshot[key] for key in ("vault_id", "device_id", "epoch", "generation")
@@ -653,10 +655,14 @@ class VaultStore:
             ):
                 raise VaultProtocolError("expired_challenge")
             await conn.execute(
-                "UPDATE vault_state SET fcm_topic = $2, fcm_notices = $3 WHERE vault_id = $1",
+                "UPDATE vault_state SET"
+                " fcm_topic = CASE WHEN $4 THEN fcm_topic ELSE $2 END,"
+                " fcm_device_token = CASE WHEN $4 THEN $2 ELSE NULL END,"
+                " fcm_notices = $3 WHERE vault_id = $1",
                 vault,
-                topic,
+                target,
                 notices,
+                direct,
             )
 
     async def device_session(self, session_hash: bytes) -> asyncpg.Record | None:

@@ -24,6 +24,7 @@ from .schema import (
     b64u_decode,
     b64u_encode,
     loads_strict,
+    validate_fcm_device_token,
     vault_path,
 )
 from .scope import VaultError
@@ -88,19 +89,29 @@ async def wake_relay(request: Request) -> Response:
     relay = getattr(request.app.state, "wake_relay", None)
     if relay is None:
         return _error(VaultProtocolError("unavailable"))
+    direct = request.headers.get("x-aether-wake-target") == "device"
     try:
-        bearer_hash(request)
+        if direct:
+            authorization = request.headers.getlist("authorization")
+            if len(authorization) != 1 or not authorization[0].startswith("Bearer "):
+                raise VaultProtocolError("unauthorized")
+            target = validate_fcm_device_token(authorization[0][7:])
+        else:
+            bearer_hash(request)
+            target = request.headers["authorization"].partition(" ")[2]
     except VaultProtocolError as error:
         return _error(error)
-    topic = request.headers["authorization"].partition(" ")[2]
     source = request.client.host if request.client else ""
-    if not relay.admit(source, topic):
+    if not relay.admit(source, target):
         return _error(VaultProtocolError("rate_limited"))
     try:
-        if request.headers.get("x-aether-wake") == "notice":
-            await relay.send(topic, notice=True)
+        notice = request.headers.get("x-aether-wake") == "notice"
+        if direct:
+            await relay.send(target, notice=notice, direct=True)
+        elif notice:
+            await relay.send(target, notice=True)
         else:
-            await relay.send(topic)
+            await relay.send(target)
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
         return _error(VaultProtocolError("unavailable"))
     return Response(status_code=204, headers=_HEADERS)

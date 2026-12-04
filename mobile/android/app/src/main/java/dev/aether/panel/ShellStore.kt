@@ -88,15 +88,15 @@ class ShellStore(
     internal fun storeWakeTopic(topic: String) =
         persist(prefs.edit().putString("wake_topic", crypto.sealText(topic, "wake_topic")))
 
-    internal val wakeRegisteredAt: Long get() = prefs.getLong("wake_registered_at", 0)
+    internal val wakeRegisteredAt: Long get() = prefs.getLong("wake_device_registered_at", 0)
     internal val registeredWakeNotices: Boolean get() = prefs.getBoolean("wake_registered_notices", false)
 
     internal fun expireWakeRegistration() = synchronized(state) {
-        persist(prefs.edit().remove("wake_registered_at"))
+        persist(prefs.edit().remove("wake_device_registered_at"))
     }
 
     internal fun confirmWakeRegistration(epoch: Long, notices: Boolean) = whileIssuing(epoch) {
-        persist(prefs.edit().putLong("wake_registered_at", System.currentTimeMillis())
+        persist(prefs.edit().putLong("wake_device_registered_at", System.currentTimeMillis())
             .putBoolean("wake_registered_notices", notices))
     }
 
@@ -253,7 +253,7 @@ class ShellStore(
             .putBoolean("remote_lock_pending", false)
             .putString("token_sealed", crypto.sealText(token, "token_sealed")).putLong("token_expires", expires)
             .remove("panel_session")
-            .remove("pending_sealed").remove("restoration_sealed").remove("wake_topic").remove("wake_registered_at").remove("last_grant"))
+            .remove("pending_sealed").remove("restoration_sealed").remove("wake_topic").remove("wake_device_registered_at").remove("last_grant"))
     }
 
     internal data class ManifestPin(val digest: String, val signed: JSONObject)

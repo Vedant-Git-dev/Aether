@@ -12,6 +12,8 @@ All notable changes to Aether are documented here.
 
 ### Fixed
 
+- Android background wakes target the paired phone directly. Priority wakes
+  avoid Firebase's throttling for collapsible messages.
 - Page reads retry automatically after temporary phone delays or stalled
   responses. Android handles brief vault connection conflicts within the
   running worker, and browser page reads use quiet, priority wakes when

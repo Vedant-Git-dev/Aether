@@ -74,8 +74,10 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
         }
     }
 
-    internal fun registerPush(epoch: Long, topic: String, notices: Boolean, call: VaultApi.Call): Boolean {
-        if (!call.live() || !issuing(epoch) || !renew(call)) return false
+    internal fun registerPush(
+        epoch: Long, target: String, notices: Boolean, call: VaultApi.Call, direct: Boolean = false,
+    ): Int {
+        if (!call.live() || !issuing(epoch) || !renew(call)) return 0
         val vault = checkNotNull(store.vaultId)
         val device = checkNotNull(store.deviceId)
         val challenge = api.post(
@@ -86,14 +88,15 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
         val body = mapOf(
             "v" to 1, "type" to "push_registration", "vault" to vault, "device" to device,
             "epoch" to epoch, "challenge" to readChallenge(challenge), "iat" to now(),
-            "registration" to topic,
+            "registration" to target,
         )
         fun publish(provider: String) = api.registerPush(
             crypto.signedBytes(body + ("provider" to provider)), call,
         ) { issuing(epoch) }.code
-        if (!notices) return publish("fcm") == 204
+        if (direct) return publish(if (notices) "fcm-device-notify" else "fcm-device")
+        if (!notices) return publish("fcm")
         val code = publish("fcm-notify")
-        return code == 204 || (code == 400 && publish("fcm") == 204)
+        return if (code == 400) publish("fcm") else code
     }
 
     private fun verifyPending(envelope: JSONObject): LeaseRequest {

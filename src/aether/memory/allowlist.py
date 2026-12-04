@@ -262,6 +262,7 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
             "pins",
             "fcm_topic",
             "fcm_notices",
+            "fcm_device_token",
             "state",
             "generation",
             "updated_at",

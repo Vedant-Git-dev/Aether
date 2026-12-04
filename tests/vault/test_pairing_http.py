@@ -787,7 +787,8 @@ async def test_ws_ticket_requires_a_live_panel_session_and_the_pinned_origin(pai
         assert await runtime.store.consume_ws_ticket(sha256(raw).digest()) is None
 
 
-async def test_push_registration_requires_current_device_and_a_fresh_signature(pairing):
+@pytest.mark.parametrize("direct", [False, True])
+async def test_push_registration_requires_current_device_and_a_fresh_signature(pairing, direct):
     runtime, store, vault, ticket = pairing
     device = (await pair(runtime, vault, ticket)).json()
 
@@ -825,15 +826,19 @@ async def test_push_registration_requires_current_device_and_a_fresh_signature(p
         assert (await http.post(path, json=wrong, headers=bearer(device))).status_code == 410
         assert (await store.installation())["fcm_topic"] == first
         assert not (await store.installation())["fcm_notices"]
-        body = await registration(second, provider="fcm-notify")
+        target = "synthetic:registration-token-with-no-device" if direct else second
+        provider = "fcm-device-notify" if direct else "fcm-notify"
+        body = await registration(target, provider=provider)
         response = await http.post(path, json=body, headers=bearer(device))
         assert response.status_code == 204 and not response.content
-        assert (await store.installation())["fcm_topic"] == second
-        assert (await store.installation())["fcm_notices"]
+        row = await store.installation()
+        assert row["fcm_device_token"] == (target if direct else None)
+        assert row["fcm_topic"] == (first if direct else second)
+        assert row["fcm_notices"]
         stale = await registration(first)
         assert (await enable(runtime, vault, device)).status_code == 200
         assert (await http.post(path, json=stale, headers=bearer(device))).status_code == 401
-        assert (await store.installation())["fcm_topic"] == second
+        assert (await store.installation())["fcm_topic"] == (first if direct else second)
 
 
 async def restore_request(http, old, new, *, epoch, **overrides):

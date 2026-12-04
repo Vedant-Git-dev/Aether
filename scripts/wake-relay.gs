@@ -2,19 +2,28 @@
 const OAUTH_URL = "https://oauth2.googleapis.com/token";
 const FCM_SCOPE = "https://www.googleapis.com/auth/firebase.messaging";
 const TOPIC = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+const DEVICE_TOKEN = /^[A-Za-z0-9_.:-]{32,512}$/;
 const TOKEN_KEY = "fcm-access-token";
 const WINDOW_SECONDS = 60;
 const WAKES_PER_WINDOW = 120;
 const WAKES_PER_TOPIC = 12;
 
+function doGet() {
+  return ContentService.createTextOutput(JSON.stringify({ device_wakes: true }))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
 function doPost(event) {
   try {
     const raw = event.postData.contents;
-    if (raw.length > 100) return reply(false);
+    if (raw.length > 550) return reply(false);
     const request = JSON.parse(raw);
+    if (!request || typeof request !== "object") return reply(false);
     const notice = request.notice === true;
-    if (Object.keys(request).length !== (notice ? 2 : 1) || typeof request.topic !== "string" ||
-        !TOPIC.test(request.topic) || !admit(request.topic)) return reply(false);
+    const direct = Object.prototype.hasOwnProperty.call(request, "token");
+    const target = direct ? request.token : request.topic;
+    if (Object.keys(request).length !== (notice ? 2 : 1) || typeof target !== "string" || target.trim() !== target ||
+        !(direct ? DEVICE_TOKEN : TOPIC).test(target) || !admit(target)) return reply(false);
 
     const account = JSON.parse(
       PropertiesService.getScriptProperties().getProperty("FCM_SERVICE_ACCOUNT")
@@ -30,9 +39,12 @@ function doPost(event) {
         headers: { Authorization: "Bearer " + token },
         payload: JSON.stringify({
           message: {
-            topic: request.topic,
+            [direct ? "token" : "topic"]: target,
             data: { wake: Utilities.getUuid(), ...(notice ? { notice: "1" } : {}) },
-            android: { ttl: "30s", collapse_key: "vault", ...(notice ? { priority: "high" } : {}) },
+            android: { ttl: "30s",
+              ...(!direct && !notice ? { collapse_key: "vault" } : {}),
+              ...(notice ? { priority: "high" } : {}),
+            },
           },
         }),
         followRedirects: false,
@@ -52,14 +64,15 @@ function reply(ok) {
     .setMimeType(ContentService.MimeType.JSON);
 }
 
-function admit(topic) {
+function admit(target) {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(500)) return false;
   try {
     const cache = CacheService.getScriptCache();
     const minute = Math.floor(Date.now() / (WINDOW_SECONDS * 1000));
     const globalKey = "wake-count:" + minute;
-    const topicKey = globalKey + ":" + topic;
+    const targetDigest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, target);
+    const topicKey = globalKey + ":" + base64url(targetDigest);
     const counts = cache.getAll([globalKey, topicKey]);
     const globalCount = Number(counts[globalKey] || 0);
     const topicCount = Number(counts[topicKey] || 0);

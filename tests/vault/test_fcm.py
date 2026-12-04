@@ -18,7 +18,8 @@ from aether.vault.http import router
 from aether.vault.schema import b64u_encode
 
 
-async def test_fcm_sends_only_an_opaque_wake_and_reuses_the_scoped_access_token():
+@pytest.mark.parametrize("direct", [False, True])
+async def test_fcm_sends_only_an_opaque_wake_and_reuses_the_scoped_access_token(direct):
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     account = json.dumps(
         {
@@ -29,7 +30,7 @@ async def test_fcm_sends_only_an_opaque_wake_and_reuses_the_scoped_access_token(
             ).decode(),
         }
     )
-    topic = b64u_encode(bytes(32))
+    target = "synthetic:registration-token-with-no-device" if direct else b64u_encode(bytes(32))
     requests = []
     wake_ids = []
 
@@ -48,20 +49,25 @@ async def test_fcm_sends_only_an_opaque_wake_and_reuses_the_scoped_access_token(
         wire = json.loads(request.content)
         wake_id = wire["message"]["data"]["wake"]
         wake_ids.append(wake_id)
-        assert len(wake_id) == 43 and wake_id != topic
+        assert len(wake_id) == 43 and wake_id != target
+        android = (
+            {"ttl": "30s", "priority": "high"}
+            if direct
+            else {"ttl": "30s", "collapse_key": "vault"}
+        )
         assert wire == {
             "message": {
-                "topic": topic,
-                "data": {"wake": wake_id},
-                "android": {"ttl": "30s", "collapse_key": "vault"},
+                "token" if direct else "topic": target,
+                "data": {"wake": wake_id, **({"notice": "1"} if direct else {})},
+                "android": android,
             }
         }
         return httpx.Response(200)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
         sender = FcmWakeSender(account, http)
-        await sender(topic)
-        await sender(topic)
+        await sender(target, direct=direct, notice=direct)
+        await sender(target, direct=direct, notice=direct)
     assert len(requests) == 3
     assert len(set(wake_ids)) == 2
 
@@ -114,27 +120,33 @@ async def test_wake_relay_caller_never_follows_redirects_with_a_capability():
 
 
 @pytest.mark.parametrize("notice", [False, True])
-async def test_google_relay_reads_the_content_service_redirect_without_resending_the_topic(notice):
+@pytest.mark.parametrize("direct", [False, True])
+async def test_google_relay_reads_the_content_service_redirect_without_resending_the_target(
+    notice, direct
+):
     url = "https://script.google.com/macros/s/test-deployment/exec"
-    target = "https://script.googleusercontent.com/macros/echo?user_content_key=temporary"
-    topic = b64u_encode(bytes(32))
+    redirect = "https://script.googleusercontent.com/macros/echo?user_content_key=temporary"
+    target = "synthetic:registration-token-with-no-device" if direct else b64u_encode(bytes(32))
     requests = []
 
     def handle(request):
         requests.append(request)
         if request.url == url:
             assert request.method == "POST"
-            expected = {"topic": topic, "notice": True} if notice else {"topic": topic}
+            expected = {
+                "token" if direct else "topic": target,
+                **({"notice": True} if notice else {}),
+            }
             assert json.loads(request.content) == expected
-            return httpx.Response(302, headers={"location": target})
-        assert request.url == target
+            return httpx.Response(302, headers={"location": redirect})
+        assert request.url == redirect
         assert request.method == "GET"
         assert request.content == b""
         assert "authorization" not in request.headers
         return httpx.Response(200, json={"ok": True})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
-        await GoogleWakeSender(url, http)(topic, notice=notice)
+        await GoogleWakeSender(url, http)(target, notice=notice, direct=direct)
     assert len(requests) == 2
 
 
