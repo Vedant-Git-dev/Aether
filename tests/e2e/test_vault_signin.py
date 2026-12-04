@@ -44,6 +44,30 @@ def _start(page, live_server: str) -> str:
     return locator.inner_text()
 
 
+def test_initial_signed_out_status_keeps_sign_in_in_progress(page, live_server) -> None:
+    _control(page, live_server, auto_consent=False)
+    status_path = "**/api/v1/vault/status"
+    held = []
+
+    def hold_initial_status(route):
+        if route.request.method == "GET":
+            held.append(route)
+        else:
+            route.continue_()
+
+    page.route(status_path, hold_initial_status)
+    with page.expect_request(
+        lambda request: request.method == "GET" and request.url.endswith("/vault/status")
+    ):
+        code = _start(page, live_server)
+    with page.expect_response(status_path):
+        held[0].fulfill(json={"pairing_required": False})
+    page.unroute(status_path, hold_initial_status)
+
+    _approve(page, live_server, code)
+    expect(page.get_by_role("button", name="Sign out")).to_be_visible()
+
+
 def test_sign_in_waits_for_the_phone_and_sign_out_ends_the_session(
     page, live_server, token
 ) -> None:

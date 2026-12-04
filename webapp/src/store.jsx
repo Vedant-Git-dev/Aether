@@ -145,7 +145,8 @@ export function DataProvider({ children }) {
       markVerified();
       updateVault(next);
     } else if (next.state !== "available") {
-      if (previous.state !== next.state) {
+      const initialSignedOut = previous.state === "loading" && next.state === "signed_out" && !hasToken();
+      if (previous.state !== next.state && !initialSignedOut) {
         invalidate(next.state === "signed_out" ? "unauthorized" : next.state);
       }
       updateVault(next);

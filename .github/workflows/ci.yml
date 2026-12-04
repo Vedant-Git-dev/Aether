@@ -155,7 +155,7 @@ jobs:
 
   e2e-tests:
     name: e2e tests (Chromium)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -175,7 +175,10 @@ jobs:
       - name: Build the panel (the e2e suite skips without it)
         run: npm ci && npm run build
         working-directory: webapp
-      - run: playwright install chromium --with-deps
-      - run: pytest -m e2e
+      - name: Run browser tests with system Chromium
+        run: |
+          "$AETHER_E2E_CHROMIUM" --version
+          pytest -m e2e
         env:
+          AETHER_E2E_CHROMIUM: /usr/bin/chromium
           AETHER_TEST_E2E: "1"
