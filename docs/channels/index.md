@@ -30,8 +30,11 @@ on `/`. It includes:
 | Contacts | The cross-app and per-app allowlists |
 | Settings | Models, behavior, credentials, profile, personality, access, workbench, media |
 
-The panel requests phone consent and keeps its session credential in memory.
-Chat uses a short-lived one-use WebSocket ticket. Serve the panel over HTTPS.
+The panel requests phone consent once and restores the approved session when
+you refresh the browser or reopen the Android app. The browser uses a secure,
+HTTP-only cookie and Android uses encrypted app storage. Signing out, locking
+the vault, or revoking access ends the approval. Chat uses a short-lived
+one-use WebSocket ticket. Serve the panel over HTTPS.
 
 ## Telegram
 

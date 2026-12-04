@@ -1372,8 +1372,8 @@ class ShellCors:
     """CORS for the packaged shell's fixed local origin and nothing else.
 
     A browser page served from the shell origin calls the paired server with a
-    bearer, so it needs an explicit allowlist and a preflight answer. No
-    cookies are ever accepted, and every other origin is left untouched.
+    bearer, so it needs an explicit allowlist and a preflight answer. The
+    shell receives no credentialed CORS headers.
     """
 
     _PREFLIGHT = {

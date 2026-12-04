@@ -1,11 +1,12 @@
 // Phone-approved panel sign-in. The browser holds a random session secret in
 // memory only and sends its SHA-256 hash to the server, which shows the phone
 // an opaque intent code. The owner approves that exact intent on the phone;
-// the browser then exchanges the id and (still in-memory) secret once for a
-// short-lived panel bearer. Nothing here touches web storage, and every
+// the browser then exchanges the id and secret once for a panel bearer.
+// The approved session can be restored on reload or app restart. Every
 // attempt carries its own identity so a canceled or superseded attempt can
 // never install a bearer.
 import { apiUrl, setSessionToken } from "./api.js";
+import { persistence, rememberSession, sessionCredentials } from "./panel-session.js";
 
 let pending = null; // { id, intent, secret, expires, controller }
 let attempts = 0;
@@ -82,12 +83,13 @@ export async function startSignIn() {
 export async function exchangeSignIn(id) {
   if (!pending || pending.id !== id) return null;
   const attempt = pending;
+  const query = persistence ? `?persist=${persistence}` : "";
   let res;
   try {
-    res = await fetch(apiUrl("/api/v1/vault/panel-token"), {
+    res = await fetch(apiUrl(`/api/v1/vault/panel-token${query}`), {
       method: "POST",
       cache: "no-store",
-      credentials: "omit",
+      credentials: sessionCredentials,
       signal: attempt.controller.signal,
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ intent: attempt.intent, secret: attempt.secret }),
@@ -101,6 +103,7 @@ export async function exchangeSignIn(id) {
   if (res.status === 401) return null;
   if (!res.ok) throw new Error(describe(body && body.code));
   pending = null;
+  rememberSession(body.token, body.persistent === true);
   setSessionToken(body.token);
   return body.token;
 }

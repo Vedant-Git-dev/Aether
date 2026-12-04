@@ -1936,6 +1936,25 @@ def build_app() -> FastAPI:
     app.state.provider_runtime = FakeProviderRuntime()
     app.state.vault_status = FakeVaultStatus()
 
+    panel_cookie = "__Host-aether-panel"
+    panel_cookie_args = {"secure": True, "httponly": True, "samesite": "strict"}
+
+    @app.post("/api/v1/vault/status")
+    async def resume_panel(request: Request) -> Response:
+        token = request.cookies.get(panel_cookie)
+        if token is None:
+            return Response(status_code=204)
+        status = app.state.vault_status
+        if token not in status.sessions or status.mode in ("unauthorized", "unpaired"):
+            response = JSONResponse({"code": "unauthorized"}, status_code=401)
+            response.delete_cookie(panel_cookie, **panel_cookie_args)
+            return response
+        if status.mode == "unavailable":
+            return JSONResponse({"code": "unavailable"}, status_code=503)
+        if status.state == "locked":
+            return JSONResponse({"code": "locked"}, status_code=423)
+        return JSONResponse({"token": token, "state": status.state, "epoch": status.epoch})
+
     @app.get("/api/v1/vault/status")
     async def vault_status(request: Request) -> Response:
         status = app.state.vault_status
@@ -2025,17 +2044,26 @@ def build_app() -> FastAPI:
         status.sessions.add(token)
         status.intents.pop(code, None)
         status.consented.discard(code)
-        return JSONResponse(
-            {"token": token, "expires": int(time.time()) + 900},
+        mode = request.query_params.get("persist")
+        response = JSONResponse(
+            {"token": token, "persistent": True}
+            if mode in ("browser", "app")
+            else {"token": token, "expires": int(time.time()) + 900},
             headers={"Cache-Control": "no-store"},
         )
+        if mode == "browser":
+            response.set_cookie(panel_cookie, token, max_age=3600, **panel_cookie_args)
+        return response
 
     @app.post("/api/v1/vault/sign-out")
     async def sign_out(request: Request) -> Response:
         auth = request.headers.get("authorization", "")
         bearer = auth[7:] if auth.lower().startswith("bearer ") else ""
         app.state.vault_status.sessions.discard(bearer)
-        return Response(status_code=204, headers={"Cache-Control": "no-store"})
+        response = Response(status_code=204, headers={"Cache-Control": "no-store"})
+        if bearer and request.cookies.get(panel_cookie) == bearer:
+            response.delete_cookie(panel_cookie, **panel_cookie_args)
+        return response
 
     @app.post("/api/v1/vault/ws-ticket")
     async def ws_ticket(request: Request) -> Response:

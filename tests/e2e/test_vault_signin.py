@@ -117,7 +117,7 @@ def test_an_approval_opens_only_the_code_that_was_approved(page, live_server, to
     second = _start(page, live_server)
     assert second != first
     _approve(page, live_server, first)
-    with page.expect_response("**/api/v1/vault/panel-token") as exchange:
+    with page.expect_response("**/api/v1/vault/panel-token*") as exchange:
         pass
     assert exchange.value.status == 401
     assert page.get_by_role("button", name="Sign out").count() == 0

@@ -63,6 +63,17 @@ class ShellStore(
         persist(prefs.edit().remove("token_expires"))
     }
 
+    internal fun panelSession(): String? = whileIssuing(epoch) { readSealed("panel_session") }
+
+    internal fun rememberPanelSession(token: String) = whileIssuing(epoch) {
+        VaultWire.bytes(token, 32)
+        persist(prefs.edit().putString("panel_session", crypto.sealText(token, "panel_session")))
+    }
+
+    internal fun forgetPanelSession() = synchronized(state) {
+        if (prefs.contains("panel_session")) persist(prefs.edit().remove("panel_session"))
+    }
+
     internal var foregroundConnection: Boolean
         get() = prefs.getBoolean("foreground_connection", false)
         set(value) { persist(prefs.edit().putBoolean("foreground_connection", value)) }
@@ -103,7 +114,8 @@ class ShellStore(
     fun beginLock() = synchronized(state) {
         if (!paired || remoteLockPending) return@synchronized false
         persist(prefs.edit().putBoolean("locked", true).putBoolean("remote_lock_pending", true)
-            .putLong("issuance_epoch", epoch + 1).remove("token_sealed").remove("token_expires"))
+            .putLong("issuance_epoch", epoch + 1).remove("token_sealed").remove("token_expires")
+            .remove("panel_session"))
         true
     }
 
@@ -135,6 +147,7 @@ class ShellStore(
                 .putBoolean("locked", locked || keepPendingLock)
                 .putBoolean("remote_lock_pending", keepPendingLock)
                 .remove("token_sealed").remove("token_expires").remove("enable_uncertain")
+                .remove("panel_session")
             if (sealed != null) edit.putString("control_history_sealed", sealed).remove("control_sealed")
             persist(edit)
         }
@@ -231,6 +244,7 @@ class ShellStore(
             .putLong("epoch", epoch).putLong("issuance_epoch", epoch).putBoolean("locked", true)
             .putBoolean("remote_lock_pending", false)
             .putString("token_sealed", crypto.sealText(token, "token_sealed")).putLong("token_expires", expires)
+            .remove("panel_session")
             .remove("pending_sealed").remove("restoration_sealed").remove("wake_topic").remove("wake_registered_at").remove("last_grant"))
     }
 

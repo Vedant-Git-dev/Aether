@@ -11,6 +11,7 @@ import {
   isReady,
   onInvalidate,
   markVerified,
+  restoreSessionToken,
 } from "./lib/api.js";
 import { probeVault, STATUS_INTERVAL_MS } from "./lib/vault.js";
 import { setPeople as bridgePeople } from "./lib/describe.js";
@@ -128,7 +129,7 @@ export function DataProvider({ children }) {
     const controller = new AbortController();
     const generation = currentGeneration();
     probeAbort.current = controller;
-    const next = await probeVault(controller.signal);
+    const { token, ...next } = await probeVault(controller.signal);
     if (
       controller.signal.aborted || generation !== currentGeneration() ||
       !pageActive.current || document.hidden
@@ -136,6 +137,7 @@ export function DataProvider({ children }) {
     probeAbort.current = null;
 
     const previous = vaultRef.current;
+    if (next.state === "available" && token) restoreSessionToken(token);
     if (next.state === "available" && hasToken()) {
       if (previous.state !== "available" || previous.epoch !== next.epoch) {
         invalidate("epoch");
@@ -180,7 +182,7 @@ export function DataProvider({ children }) {
     const poll = setInterval(() => {
       if (!pageActive.current || document.hidden) return;
       const state = vaultRef.current.state;
-      if (!hasToken() && !["loading", "offline", "delayed"].includes(state)) return;
+      if (!hasToken() && !["loading", "offline", "delayed", "locked"].includes(state)) return;
       if (state === "available" && !isReady()) invalidate("expired");
       if (!probeAbort.current) checkVault();
     }, STATUS_INTERVAL_MS);

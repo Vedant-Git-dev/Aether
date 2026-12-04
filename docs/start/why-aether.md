@@ -55,7 +55,7 @@ What is sealed, and what may stay plaintext, is in
 | **Web content** | Fetched pages and searches cannot change policy. They reach the profile only as a proposal you confirm. |
 | **Screen capture** | Perception only. A screenshot is described, and no action tools are registered for the screen. |
 | **Free-tier hosting** | Schedules persist and re-arm on boot, but do not fire while the process is asleep. |
-| **Single owner** | The paired phone approves short-lived panel sessions. |
+| **Single owner** | The paired phone approves revocable panel sessions. |
 
 ## What we do not claim
 

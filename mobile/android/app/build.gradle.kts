@@ -35,7 +35,7 @@ android {
         applicationId = "dev.aether.panel"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
+        versionCode = 7
         versionName = "0.1.0"
         val firebaseResources = mapOf(
             "google_app_id" to "aetherFirebaseAppId",

@@ -657,6 +657,79 @@ async def test_sign_out_revokes_the_session_it_was_issued_against(pairing) -> No
     assert revoked.status_code == 401
 
 
+@pytest.mark.parametrize("persistence", ["browser", "app"])
+async def test_persistent_panel_sessions_keep_origin_and_revocation_checks(pairing, persistence):
+    runtime, store, vault, ticket = pairing
+    paired = await pair(runtime, vault, ticket)
+    assert (await enable(runtime, vault, paired.json())).status_code == 200
+    vault.enable()
+    secret = token_bytes(32)
+    challenge_hash = schema.b64u_encode(sha256(secret).digest())
+    origin = ORIGIN if persistence == "browser" else schema.SHELL_ORIGIN
+    async with client(runtime) as http:
+        intent = (
+            await http.post(
+                schema.vault_path("panel_intent"),
+                json={"challenge_hash": challenge_hash},
+                headers={"Origin": origin},
+            )
+        ).json()
+        intent_id = intent16(intent["intent"])
+        consent = signed(
+            vault,
+            common(
+                vault,
+                "panel_consent",
+                intent=intent_id,
+                challenge_hash=challenge_hash,
+                iat=int(time.time()),
+            ),
+        )
+        assert (
+            await http.post(schema.vault_path("panel_consent"), json=consent)
+        ).status_code == 204
+        response = await http.post(
+            schema.vault_path("panel_token"),
+            params={"persist": persistence},
+            headers={"Origin": origin},
+            json={"intent": intent_id, "secret": schema.b64u_encode(secret)},
+        )
+        assert response.status_code == 200, response.text
+        session = response.json()
+        assert session["persistent"] is True
+        status = schema.vault_path("status")
+        assert (await http.get(status)).json() == {"pairing_required": False}
+        if persistence == "browser":
+            cookie = response.headers["set-cookie"]
+            assert cookie.startswith("__Host-aether-panel=")
+            assert all(flag in cookie for flag in ("HttpOnly", "Secure", "SameSite=strict"))
+            assert (
+                await http.post(status, headers={"Origin": schema.SHELL_ORIGIN})
+            ).status_code == 401
+            resumed = await http.post(status)
+            assert resumed.json() == {
+                "token": session["token"],
+                "state": "available",
+                "epoch": vault.epoch,
+            }
+        else:
+            assert "set-cookie" not in response.headers
+            assert (await http.post(status)).status_code == 204
+
+        token_hash = sha256(schema.b64u_decode(session["token"], field="token")).digest()
+        assert await store._pool.fetchval(
+            "SELECT expires_at = 'infinity' FROM vault_session WHERE session_hash = $1",
+            token_hash,
+        )
+        assert (await http.get(status, headers=bearer(session))).status_code == 200
+        signed_out = await http.post(schema.vault_path("sign_out"), headers=bearer(session))
+        assert signed_out.status_code == 204
+        if persistence == "browser":
+            assert "Max-Age=0" in signed_out.headers["set-cookie"]
+        assert (await http.get(status, headers=bearer(session))).status_code == 401
+        assert (await http.post(status)).status_code == 204
+
+
 async def test_ws_ticket_requires_a_live_panel_session_and_the_pinned_origin(pairing) -> None:
     runtime, _, vault, ticket = pairing
     paired = await pair(runtime, vault, ticket)

@@ -32,6 +32,26 @@ from .store import VaultStore
 router = APIRouter()
 _HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 _MAX_ENVELOPE_BYTES = 128 * 1024
+_PANEL_COOKIE = "__Host-aether-panel"
+_PANEL_COOKIE_AGE = 400 * 24 * 60 * 60
+
+
+def _panel_cookie(response: Response, token: str = "") -> None:
+    response.set_cookie(
+        _PANEL_COOKIE,
+        token,
+        max_age=_PANEL_COOKIE_AGE if token else 0,
+        secure=True,
+        httponly=True,
+        samesite="strict",
+    )
+
+
+def _token_hash(token: str) -> bytes:
+    try:
+        return sha256(b64u_decode(token, field="token", length=NONCE_BYTES)).digest()
+    except VaultProtocolError:
+        raise VaultProtocolError("unauthorized") from None
 
 
 def _error(error: VaultProtocolError) -> Response:
@@ -49,10 +69,7 @@ def bearer_hash(request: Request) -> bytes:
     scheme, _, token = credentials[0].partition(" ")
     if scheme.lower() != "bearer":
         raise VaultProtocolError("unauthorized")
-    try:
-        return sha256(b64u_decode(token, field="token", length=NONCE_BYTES)).digest()
-    except VaultProtocolError:
-        raise VaultProtocolError("unauthorized") from None
+    return _token_hash(token)
 
 
 async def _device(request: Request):
@@ -118,6 +135,41 @@ async def status(request: Request) -> Response:
         return JSONResponse(body, headers=_HEADERS)
     except VaultProtocolError as exc:
         return _error(exc)
+    except STORAGE_ERRORS:
+        return _error(VaultProtocolError("unavailable"))
+
+
+@router.post(vault_path("status"))
+async def resume_panel(request: Request) -> Response:
+    """Restore a browser bearer from a same-origin cookie with a live session."""
+    token = request.cookies.get(_PANEL_COOKIE)
+    if token is None:
+        return Response(status_code=204, headers=_HEADERS)
+    try:
+        runtime = _runtime(request)
+        row = await runtime.store.installation()
+        pinned = pins_of(row).get("origin") if row is not None else None
+        if pinned is None or request.headers.getlist("origin") != [pinned]:
+            return _error(VaultProtocolError("unauthorized"))
+        token_hash = _token_hash(token)
+        session = await runtime.store.active_session(token_hash, "panel")
+        if session is None:
+            if await runtime.store.session_was_locked(token_hash):
+                raise VaultProtocolError("locked")
+            raise VaultProtocolError("unauthorized")
+        if session["state"] != "available":
+            raise VaultProtocolError("locked")
+        response = JSONResponse(
+            {"token": token, "state": session["state"], "epoch": session["epoch"]},
+            headers=_HEADERS,
+        )
+        _panel_cookie(response, token)
+        return response
+    except VaultProtocolError as exc:
+        response = _error(exc)
+        if exc.code == "unauthorized":
+            _panel_cookie(response)
+        return response
     except STORAGE_ERRORS:
         return _error(VaultProtocolError("unavailable"))
 
@@ -387,7 +439,10 @@ async def sign_out(request: Request) -> Response:
     try:
         token = bearer_hash(request)
         await _runtime(request).store.revoke_session(token)
-        return Response(status_code=204, headers=_HEADERS)
+        response = Response(status_code=204, headers=_HEADERS)
+        if request.cookies.get(_PANEL_COOKIE) == request.headers["authorization"].partition(" ")[2]:
+            _panel_cookie(response)
+        return response
     except VaultProtocolError as exc:
         return _error(exc)
     except STORAGE_ERRORS:
@@ -466,10 +521,31 @@ async def panel_consent(request: Request) -> Response:
 
 @router.post(vault_path("panel_token"))
 async def panel_token(request: Request) -> Response:
-    return await _post(
-        request,
-        lambda runtime, body: runtime.pairing.panel_token(body, request.headers.getlist("origin")),
-    )
+    modes = request.query_params.getlist("persist")
+    if modes and (len(modes) != 1 or modes[0] not in {"browser", "app"}):
+        return _error(VaultProtocolError("bad_field"))
+    persistence = modes[0] if modes else None
+    if persistence != "browser":
+        return await _post(
+            request,
+            lambda runtime, body: runtime.pairing.panel_token(
+                body, request.headers.getlist("origin"), persistence=persistence
+            ),
+        )
+    try:
+        body = await _json(request)
+        result = await _runtime(request).pairing.panel_token(
+            body, request.headers.getlist("origin"), persistence=persistence
+        )
+        response = JSONResponse(result, headers=_HEADERS)
+        _panel_cookie(response, result["token"])
+        return response
+    except VaultProtocolError as exc:
+        return _error(exc)
+    except STORAGE_ERRORS:
+        return _error(VaultProtocolError("unavailable"))
+    except RecursionError:
+        return _error(VaultProtocolError("malformed"))
 
 
 @router.post(vault_path("ws_ticket"))

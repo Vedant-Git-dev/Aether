@@ -591,6 +591,19 @@ class MainActivity : Activity() {
 
     private fun installBridge() {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
+        WebViewCompat.addWebMessageListener(webView, "aetherSession", setOf("https://${ShellPolicy.HOST}")) {
+                view, message, origin, mainFrame, reply ->
+            if (!mainFrame || origin.toString() != "https://${ShellPolicy.HOST}" ||
+                !ShellPolicy.isPanelDocument(view.url)) return@addWebMessageListener
+            val data = message.data ?: return@addWebMessageListener
+            if (data.length > 128) return@addWebMessageListener
+            val request = runCatching { JSONObject(data) }.getOrNull() ?: return@addWebMessageListener
+            when (request.optString("method")) {
+                "restore" -> reply.postMessage(runCatching { store.panelSession() }.getOrNull().orEmpty())
+                "remember" -> runCatching { store.rememberPanelSession(request.getString("token")) }
+                "forget" -> runCatching { store.forgetPanelSession() }
+            }
+        }
         WebViewCompat.addWebMessageListener(webView, "aether", setOf("https://${ShellPolicy.HOST}")) {
                 view, message, origin, mainFrame, reply ->
             if (!mainFrame || origin.toString() != "https://${ShellPolicy.HOST}" ||

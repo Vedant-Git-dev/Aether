@@ -596,7 +596,7 @@ class VaultStore:
         await self._pool.execute(
             "INSERT INTO vault_session"
             " (session_hash, vault_id, device_id, kind, epoch, expires_at)"
-            " VALUES ($1, $2, $3, $4, $5, $6)",
+            " VALUES ($1, $2, $3, $4, $5, COALESCE($6::timestamptz, 'infinity'))",
             _digest(session_hash, "session_hash"),
             _id(vault_id, "vault_id"),
             None if device_id is None else _id(device_id, "device_id"),

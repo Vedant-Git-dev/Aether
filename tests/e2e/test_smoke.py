@@ -110,7 +110,6 @@ def test_personality_text_survives_a_full_reload(page, live_server, token) -> No
     page.wait_for_selector('[data-testid="personality-status"]:has-text("Saved")')
 
     page.reload()
-    sign_in(page, live_server)
     page.wait_for_selector('[data-testid="personality-input"]')
     assert page.input_value('[data-testid="personality-input"]') == text
 

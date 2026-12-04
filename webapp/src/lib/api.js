@@ -1,11 +1,12 @@
-// The one private fetch boundary. A panel session bearer lives only in memory:
-// it is minted by the phone-approved sign-in in lib/pairing.js and is never
-// written to local or session storage. Every response is no-store, every
+// The one private fetch boundary. The active bearer stays in memory here.
+// Every response is no-store, every
 // request is tied to a generation, and invalidation aborts what is in flight,
 // drops the in-memory page cache, revokes object URLs and tells views to forget.
 // A 401 is ambiguous until the protocol reports a lock on a channel that
 // survives revocation, so it gets neutral session-ended copy; only a 423 that
 // carries the locked code is treated as an owner lock.
+import { forgetSession, sessionCredentials } from "./panel-session.js";
+
 const PAGE_CACHE = new Map();
 const PAGE_READS = new Set();
 const MAX_CACHED_READS = 32;
@@ -55,13 +56,13 @@ export function clearPanelSession() {
 // even when the request cannot (offline, already expired).
 export async function signOut() {
   const token = sessionToken;
-  invalidate("unauthorized");
+  invalidate("unauthorized", true);
   if (token) {
     try {
       await fetch(apiUrl("/api/v1/vault/sign-out"), {
         method: "POST",
         cache: "no-store",
-        credentials: "omit",
+        credentials: sessionCredentials,
         headers: { authorization: `Bearer ${token}` },
         signal: AbortSignal.timeout(5000),
       });
@@ -69,6 +70,10 @@ export async function signOut() {
       /* the local clear is what the owner asked for */
     }
   }
+}
+
+export function restoreSessionToken(token) {
+  sessionToken = token;
 }
 
 export function setSessionToken(value) {
@@ -112,8 +117,11 @@ function emit(reason) {
   }
 }
 
-export function invalidate(reason = "invalidated") {
-  if (reason === "unauthorized") sessionToken = "";
+export function invalidate(reason = "invalidated", explicitSignOut = false) {
+  if (reason === "unauthorized") {
+    forgetSession(explicitSignOut || hasToken());
+    sessionToken = "";
+  }
   generation += 1;
   clearTimeout(expiryTimer);
   verifiedUntil = 0;

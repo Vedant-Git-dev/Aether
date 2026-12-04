@@ -24,7 +24,6 @@ def _open_apps(page, live_server: str) -> None:
 def _finish_oauth(page, live_server: str, provider: str) -> None:
     page.goto(f"{live_server}/api/oauth/{provider}/callback?code=e2e&state=e2e")
     assert page.url == f"{live_server}/#/apps"
-    _open_apps(page, live_server)
 
 
 def test_direct_apps_use_their_official_icons(page, live_server) -> None:

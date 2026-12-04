@@ -35,7 +35,10 @@ def test_loading_holds_private_pages_until_status_arrives(page, live_server, tok
     held = []
 
     def status(route):
-        held.append(route)
+        if route.request.method == "POST":
+            route.continue_()
+        else:
+            held.append(route)
 
     page.route("**/api/v1/vault/status", status)
     page.goto(f"{live_server}/#/activity")
@@ -238,6 +241,77 @@ def test_session_expiry_clears_and_shows_signed_out(page, live_server, token) ->
     _wake_status(page)
     page.wait_for_selector('[data-testid="vault-state-signed_out"]')
     assert page.locator('[data-testid="event-row"]').count() == 0
+
+
+def test_browser_reopens_signed_in_until_sign_out(page, browser, live_server, token) -> None:
+    _set_token(page, live_server)
+    page.reload()
+    page.get_by_role("button", name="Sign out").wait_for()
+
+    context = browser.new_context(storage_state=page.context.storage_state())
+    try:
+        reopened = context.new_page()
+        reopened.goto(f"{live_server}/#/settings")
+        with reopened.expect_response("**/api/v1/vault/sign-out") as sign_out:
+            reopened.get_by_role("button", name="Sign out").click()
+        assert sign_out.value.ok
+        reopened.reload()
+        reopened.get_by_role("button", name="Sign in with your phone").wait_for()
+        assert all(cookie["name"] != "__Host-aether-panel" for cookie in context.cookies())
+    finally:
+        context.close()
+
+
+def test_browser_offline_sign_out_survives_reload(page, live_server, token) -> None:
+    _set_token(page, live_server)
+    page.route("**/api/v1/vault/sign-out", lambda route: route.abort())
+    page.get_by_role("button", name="Sign out").click()
+    page.reload()
+    page.get_by_role("button", name="Sign in with your phone").wait_for()
+
+
+def test_browser_revoked_session_returns_to_sign_in_on_reload(page, live_server, token) -> None:
+    _set_token(page, live_server)
+    _control(page, live_server, mode="unauthorized")
+    page.reload()
+    page.get_by_role("button", name="Sign in with your phone").wait_for()
+
+
+def test_a_denied_browser_session_is_not_restored(page, live_server, token) -> None:
+    _set_token(page, live_server)
+    _control(page, live_server, mode="unauthorized")
+    _wake_status(page)
+    page.get_by_role("button", name="Sign in with your phone").wait_for()
+    _control(page, live_server, mode="status")
+    page.reload()
+    page.get_by_role("button", name="Sign in with your phone").wait_for()
+
+
+def test_android_shell_restores_then_forgets_a_denied_session(page, live_server, token) -> None:
+    page.add_init_script(
+        """window.__AETHER_SHELL__ = true;
+        window.aetherSession = {
+          postMessage(raw) {
+            const request = JSON.parse(raw);
+            if (request.method === "remember") localStorage.setItem("test-session", request.token);
+            if (request.method === "forget") localStorage.removeItem("test-session");
+            if (request.method === "restore") {
+              const data = localStorage.getItem("test-session") || "";
+              queueMicrotask(() => this.onmessage?.({ data }));
+            }
+          }
+        };"""
+    )
+    _set_token(page, live_server)
+    page.reload()
+    page.get_by_role("button", name="Sign out").wait_for()
+    _control(page, live_server, mode="unauthorized")
+    _wake_status(page)
+    page.get_by_role("button", name="Sign in with your phone").wait_for()
+    assert page.evaluate('localStorage.getItem("test-session")') is None
+    _control(page, live_server, mode="status")
+    page.reload()
+    page.get_by_role("button", name="Sign in with your phone").wait_for()
 
 
 def test_lock_revokes_media_object_urls(page, live_server, token) -> None:

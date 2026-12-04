@@ -20,7 +20,7 @@ Aether reserves a receipt-keyed lock notice before sending and uses Discord's no
 
 ## Panel chat
 
-Open `/ws` from the pinned origin and send the memory-only panel token in the initial JSON frame as `{"token":"…"}`. Subsequent frames carry `id` and `text`. Use a new random UUID v4 for each message and reuse the same ID and text on retry until the server returns `{"type":"receipt","id":"…"}`. Acknowledge means the encrypted receipt committed. The client still needs its own copy until acknowledgement. Session revocation or expiry closes the socket on the next submission.
+The panel requests a short-lived, one-use WebSocket ticket from `/api/v1/vault/ws-ticket` using its active panel bearer. Open `/ws` from the approved origin and send the ticket in the initial JSON frame as `{"ticket":"…"}`. Subsequent frames carry `id` and `text`. Use a new random UUID v4 for each message and reuse the same ID and text on retry until the server returns `{"type":"receipt","id":"…"}`. Acknowledge means the encrypted receipt committed. The client still needs its own copy until acknowledgement. Session revocation or expiry closes the socket on the next submission.
 
 ## Other sources
 

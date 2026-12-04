@@ -24,6 +24,7 @@ from .schema import (
     NONCE_BYTES,
     P256_PUBLIC_BYTES,
     PANEL_ORIGINS,
+    SHELL_ORIGIN,
     b64u_decode,
     b64u_encode,
     canonical_bytes,
@@ -164,20 +165,21 @@ class PairingService:
             raise VaultProtocolError("unpaired")
         return row
 
-    async def _session(self, kind: str, row: Any) -> dict[str, Any]:
+    async def _session(self, kind: str, row: Any, *, persistent: bool = False) -> dict[str, Any]:
         lifetime = policy().device_session_seconds
         token = token_bytes(NONCE_BYTES)
+        expires = int(self._wall()) + lifetime
         await self._store.create_session(
             session_hash=sha256(token).digest(),
             vault_id=bytes(row["vault_id"]),
             device_id=bytes(row["device_id"]),
             kind=kind,
             epoch=row["epoch"],
-            expires_at=datetime.fromtimestamp(int(self._wall()) + lifetime, tz=UTC),
+            expires_at=None if persistent else datetime.fromtimestamp(expires, tz=UTC),
         )
-        return validate_token_payload(
-            {"token": b64u_encode(token), "expires": int(self._wall()) + lifetime}
-        )
+        if persistent:
+            return {"token": b64u_encode(token), "persistent": True}
+        return validate_token_payload({"token": b64u_encode(token), "expires": expires})
 
     # -- pairing -----------------------------------------------------------
 
@@ -494,9 +496,17 @@ class PairingService:
         if not consented:
             raise VaultProtocolError("conflict")
 
-    async def panel_token(self, request: Any, origins: list[str]) -> dict[str, Any]:
+    async def panel_token(
+        self, request: Any, origins: list[str], *, persistence: str | None = None
+    ) -> dict[str, Any]:
         row = await self._installation()
-        panel_origin(origins, pins_of(row).get("origin"))
+        pinned = pins_of(row).get("origin")
+        origin = panel_origin(origins, pinned)
+        if persistence is not None and (
+            (persistence == "browser" and origin != pinned)
+            or (persistence == "app" and origin != SHELL_ORIGIN)
+        ):
+            raise VaultProtocolError("unauthorized")
         data = validate_panel_token_request(request)
         if row["state"] != "available":
             raise VaultProtocolError("locked")
@@ -512,7 +522,7 @@ class PairingService:
         )
         if not consumed:
             raise VaultProtocolError("unauthorized")
-        return await self._session("panel", row)
+        return await self._session("panel", row, persistent=persistence is not None)
 
     # -- socket tickets ----------------------------------------------------
 

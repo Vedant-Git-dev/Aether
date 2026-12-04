@@ -358,8 +358,6 @@ def test_plain_renderings_against_the_fixture(page, live_server, token) -> None:
         in page.locator('[data-testid="contact-mode-text"]').inner_text()
     )
     page.reload()
-    sign_in(page, live_server)
-    page.goto(f"{live_server}/#/contacts")
     page.wait_for_selector('[data-testid="contact-mode-text"]')
     assert page.locator('[data-testid="contact-everyone"]').get_attribute("aria-pressed") == "true"
     page.locator('[data-testid="contact-everyone"]').click()
