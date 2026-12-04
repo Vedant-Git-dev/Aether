@@ -113,21 +113,32 @@ async def pending(client: httpx.AsyncClient) -> dict:
             await asyncio.sleep(0.01)
 
 
-async def test_negotiated_batch_preserves_independent_grants_and_legacy_poll(paired):
+async def test_negotiated_batch_preserves_independent_grants_and_legacy_poll(paired, monkeypatch):
     store, signer, phone = paired
     async with VaultRuntime(store, signer) as runtime, http(runtime) as client:
         service = await until(runtime.serving)
-        tickets = [
-            await service.begin(
-                task=bytes([i]) * 16,
-                operation="panel_read",
-                use_case="panel.people",
-                refs=[REF],
-                ttl=60,
+        checks = 0
+        authorize = runtime.device_service
+
+        async def count_check(token, origin):
+            nonlocal checks
+            checks += 1
+            return await authorize(token, origin)
+
+        async def begin(task):
+            return await service.begin(
+                task=task, operation="panel_read", use_case="panel.people", refs=[REF], ttl=60
             )
-            for i in range(2)
-        ]
-        response = await client.get(PENDING, headers={"X-Aether-Lease-Batch": "1"})
+
+        monkeypatch.setattr(runtime, "device_service", count_check)
+        batch = {"X-Aether-Lease-Batch": "1"}
+        first = await begin(b"t" * 16)
+        response = await client.get(PENDING, headers=batch)
+        assert response.json() == {"requests": [schema.loads_strict(first.wire)]}
+        assert checks == 1
+
+        tickets = [first, await begin(b"u" * 16)]
+        response = await client.get(PENDING, headers=batch)
         requests = response.json()["requests"]
         assert len(requests) == 2
         assert (await client.get(PENDING)).json() == requests[0]

@@ -34,7 +34,6 @@ router = APIRouter()
 _HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 _MAX_ENVELOPE_BYTES = 128 * 1024
 _LEASE_BATCH_LIMIT = 6
-_LEASE_BATCH_WINDOW = 0.04
 _WAKE_POLL_WAIT = 3
 _PANEL_COOKIE = "__Host-aether-panel"
 _PANEL_COOKIE_AGE = 400 * 24 * 60 * 60
@@ -213,12 +212,6 @@ async def _pending_body(request: Request) -> bytes | None:
         if not batch:
             return await service.pending(skip=skip)
         items = await service.pending_batch(skip=skip, limit=_LEASE_BATCH_LIMIT)
-        if len(items) == 1:
-            await asyncio.sleep(_LEASE_BATCH_WINDOW)
-            _, current = await _device(request)
-            if current is not service:
-                raise VaultProtocolError("stale_generation")
-            items = await service.pending_batch(skip=skip, limit=_LEASE_BATCH_LIMIT)
         return b'{"requests":[' + b",".join(items) + b"]}" if items else None
 
     if not wait:

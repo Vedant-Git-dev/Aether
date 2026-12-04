@@ -35,6 +35,34 @@ from aether.vault.runtime import VaultRuntime
 paired = paired_fixture
 
 
+async def test_shell_caches_get_preflight_without_broadening_origin():
+    async def app(scope, receive, send):
+        await keyed_work.Response(status_code=404)(scope, receive, send)
+
+    transport = httpx.ASGITransport(app=keyed_work.ShellCors(app))
+    async with httpx.AsyncClient(
+        transport=transport, base_url="https://vault.example.test"
+    ) as client:
+        origin = {"Origin": schema.SHELL_ORIGIN}
+        read = await client.options(
+            "/api/memory", headers=origin | {"Access-Control-Request-Method": "GET"}
+        )
+        assert read.status_code == 204
+        assert read.headers["access-control-max-age"] == "300"
+        assert read.headers["access-control-allow-methods"] == "GET"
+        assert read.headers["cache-control"] == "no-store"
+        assert read.headers["access-control-allow-origin"] == schema.SHELL_ORIGIN
+
+        write = await client.options(
+            "/api/memory", headers=origin | {"Access-Control-Request-Method": "POST"}
+        )
+        assert write.headers["access-control-max-age"] == "0"
+        assert "POST" in write.headers["access-control-allow-methods"]
+        stranger = await client.options("/api/memory", headers={"Origin": "https://other.example"})
+        assert stranger.status_code == 404
+        assert "access-control-allow-origin" not in stranger.headers
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize("path, list_key", [("/api/tasks", "tasks"), ("/api/providers", "apps")])
 async def test_panel_read_stops_waiting_for_phone_and_can_retry(
@@ -171,8 +199,19 @@ async def test_panel_contact_writes_preserve_both_concurrent_additions(db, paire
         ("/api/memory/claims", "memory_claims", {"memory"}, "claims"),
     ],
 )
-async def test_panel_page_read_is_phone_scoped(db, paired, path, use_case, categories, field):
+async def test_panel_page_read_is_phone_scoped(
+    db, paired, monkeypatch, path, use_case, categories, field
+):
     _, _, phone = paired
+    delivery_checks = 0
+    require_session = keyed_work._require_delivery_session
+
+    async def count_check(conn, token, service):
+        nonlocal delivery_checks
+        delivery_checks += 1
+        await require_session(conn, token, service)
+
+    monkeypatch.setattr(keyed_work, "_require_delivery_session", count_check)
     app = main.create_app(
         settings=Settings.without_env_file(
             database_url=os.environ["AETHER_TEST_DATABASE_URL"],
@@ -200,6 +239,7 @@ async def test_panel_page_read_is_phone_scoped(db, paired, path, use_case, categ
         assert (await device.post(GRANT, json=issued)).status_code == 204
         response = await feed
         assert response.status_code == 200, response.text
+        assert delivery_checks == 1
         assert field in response.json()
         assert response.headers["cache-control"] == "no-store"
         assert re.fullmatch(

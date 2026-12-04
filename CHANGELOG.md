@@ -12,6 +12,9 @@ All notable changes to Aether are documented here.
 
 ### Fixed
 
+- Single Phone Vault requests are delivered as soon as they are ready. Page
+  responses share one final authorization check for their headers and first
+  body chunk, and Android reuses permission checks for repeated page reads.
 - Parallel page reads can share one Phone Vault exchange. After a wake,
   Android briefly waits for follow-up requests before going idle.
   Update both the server and the Android app to use these improvements.
