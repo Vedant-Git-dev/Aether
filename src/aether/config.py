@@ -51,6 +51,9 @@ class BootstrapSettings(BaseSettings):
     vault_wake_relay_origin: str | None = Field(
         default=None, validation_alias="AETHER_VAULT_WAKE_RELAY_ORIGIN"
     )
+    vault_wake_relay_url: str | None = Field(
+        default=None, validation_alias="AETHER_VAULT_WAKE_RELAY_URL"
+    )
     vault_serve_wake_relay: bool = Field(
         default=False, validation_alias="AETHER_VAULT_SERVE_WAKE_RELAY"
     )

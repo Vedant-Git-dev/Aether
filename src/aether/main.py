@@ -30,7 +30,13 @@ from .memory.db import create_pool, run_migrations
 from .memory.storage import StorageGuardError, enforce_schema
 from .vault.discord_ingress import watch_discord
 from .vault.errors import VaultProtocolError
-from .vault.fcm import DEFAULT_WAKE_RELAY_ORIGIN, FcmWakeSender, RelayWakeSender, WakeRelay
+from .vault.fcm import (
+    DEFAULT_WAKE_RELAY_URL,
+    FcmWakeSender,
+    GoogleWakeSender,
+    RelayWakeSender,
+    WakeRelay,
+)
 from .vault.http import router as vault_router
 from .vault.ingress import Ingress, sealed_destination, watch_ingress
 from .vault.keyed_work import (
@@ -161,15 +167,21 @@ def create_app(
                 app.state.wake_relay = (
                     WakeRelay(direct_sender) if bootstrap.vault_serve_wake_relay else None
                 )
+                send_wake = direct_sender
                 relay_origin = bootstrap.vault_wake_relay_origin
-                if relay_origin is None:
-                    relay_origin = DEFAULT_WAKE_RELAY_ORIGIN
-                try:
-                    send_wake = direct_sender or (
-                        RelayWakeSender(relay_origin, push_http) if relay_origin else None
-                    )
-                except VaultProtocolError:
-                    raise StartupError("AETHER_VAULT_WAKE_RELAY_ORIGIN is invalid.") from None
+                if send_wake is None and relay_origin:
+                    try:
+                        send_wake = RelayWakeSender(relay_origin, push_http)
+                    except VaultProtocolError:
+                        raise StartupError("AETHER_VAULT_WAKE_RELAY_ORIGIN is invalid.") from None
+                relay_url = bootstrap.vault_wake_relay_url
+                if relay_url is None and relay_origin is None:
+                    relay_url = DEFAULT_WAKE_RELAY_URL
+                if send_wake is None and relay_url:
+                    try:
+                        send_wake = GoogleWakeSender(relay_url, push_http)
+                    except ValueError:
+                        raise StartupError("AETHER_VAULT_WAKE_RELAY_URL is invalid.") from None
                 async with VaultRuntime(
                     VaultStore(pool),
                     signer,

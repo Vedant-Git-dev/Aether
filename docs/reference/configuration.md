@@ -28,6 +28,25 @@ The app starts from packaged defaults. Private overrides and credentials are
 sealed in Postgres and opened under an authorized lease. Use the paired panel
 to configure them. The examples below show configuration shapes for reference.
 
+### Shared Android wake relay
+
+The Aether maintainer can deploy [the wake relay](../../scripts/wake-relay.gs)
+as a Google Apps Script web app. In Project Settings, set the
+`FCM_SERVICE_ACCOUNT` script property to the Firebase sender JSON for the
+project used by the Android APK. Deploy the web app to run as the owner with
+access set to **Anyone**. Keep the credential in Script Properties.
+
+Set the released server's `DEFAULT_WAKE_RELAY_URL` to the web app's HTTPS
+`/exec` URL. Then owners can pair the APK with a Render deployment and use
+background wakes without setting up Firebase. To test an unpublished relay
+with one server, set `AETHER_VAULT_WAKE_RELAY_URL` to its `/exec` URL in that
+service's environment. An empty value disables the built-in relay.
+
+The relay receives an unguessable wake topic and can send only a fixed,
+short-lived Firebase data message. The app still verifies and grants vault
+requests with the paired server. Android can delay delivery during Doze, and
+after a force stop the owner must open the app once to resume delivery.
+
 ### Example
 
 A small config that picks a model, sets quiet hours, turns on the background worker, and

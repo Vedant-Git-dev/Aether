@@ -17,8 +17,35 @@ from .schema import NONCE_BYTES, b64u_decode, b64u_encode, normalize_origin
 _OAUTH = "https://oauth2.googleapis.com/token"
 _SCOPE = "https://www.googleapis.com/auth/firebase.messaging"
 WAKE_RELAY_PATH = "/api/v1/vault/wake-relay"
-# The release maintainer sets this to the origin of the community wake relay.
-DEFAULT_WAKE_RELAY_ORIGIN = ""
+# The release maintainer sets this to the shared Apps Script deployment URL.
+DEFAULT_WAKE_RELAY_URL = "https://script.google.com/macros/s/AKfycbxiDhdfuO6zDyzUcS9A2X4Zn3p31ERqmx7KyBvn-K0-ZXzb6Rg864m-ubhbmrHcUBgycw/exec"
+_SCRIPT_URL = re.compile(r"https://script\.google\.com/macros/s/[A-Za-z0-9_-]+/exec")
+
+
+class GoogleWakeSender:
+    def __init__(self, url: str, http: httpx.AsyncClient) -> None:
+        if not _SCRIPT_URL.fullmatch(url):
+            raise ValueError("Invalid Google Apps Script relay URL.")
+        self._url = url
+        self._http = http
+
+    async def __call__(self, topic: str) -> None:
+        b64u_decode(topic, field="wake topic", length=NONCE_BYTES)
+        response = await self._http.post(self._url, json={"topic": topic}, follow_redirects=False)
+        if response.status_code in {302, 303} and "location" in response.headers:
+            target = httpx.URL(response.headers["location"])
+            if (
+                target.scheme != "https"
+                or target.host != "script.googleusercontent.com"
+                or target.port is not None
+                or target.userinfo
+                or target.path != "/macros/echo"
+            ):
+                raise ValueError("Unexpected Google Apps Script response URL.")
+            response = await self._http.get(target, follow_redirects=False)
+        response.raise_for_status()
+        if response.status_code != 200 or response.json() != {"ok": True}:
+            raise ValueError("The shared relay did not accept the wake.")
 
 
 class RelayWakeSender:
