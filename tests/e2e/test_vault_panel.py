@@ -569,10 +569,9 @@ def test_tasks_retry_without_loading_unrelated_feeds(page, live_server, token, s
         "**/api/audit?*", lambda route: (unrelated.append(route.request.url), route.continue_())
     )
     page.goto(f"{live_server}/#/tasks")
-    message = "This request took too long." if stalled else "Your phone took too long to respond."
-    page.get_by_text(message, exact=False).wait_for()
-    page.get_by_role("button", name="Try again").click()
     page.get_by_text("Nothing scheduled.", exact=True).wait_for()
+    assert page.get_by_text("Your phone took too long to respond.", exact=False).count() == 0
+    assert page.get_by_text("This request took too long.", exact=False).count() == 0
     assert len(attempted) == 2
     assert not unrelated
 

@@ -261,6 +261,7 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
             "manifest",
             "pins",
             "fcm_topic",
+            "fcm_notices",
             "state",
             "generation",
             "updated_at",

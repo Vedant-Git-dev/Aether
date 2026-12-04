@@ -82,6 +82,37 @@ async def request(service, task=b"t" * 16):
     )
 
 
+async def test_wake_combines_queued_requests_and_skips_work_that_ended(running, monkeypatch):
+    service, *_ = running
+    monkeypatch.setattr("aether.vault.service._WAKE_INTERVAL", 0)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    sent = []
+
+    async def send(installation, notice):
+        sent.append(notice)
+        entered.set()
+        await release.wait()
+
+    service._wake = send
+    async with asyncio.timeout(2):
+        await service.begin(
+            task=b"a" * 16,
+            operation="turn",
+            use_case="test.turn",
+            refs=[REF],
+            ttl=60,
+            wake_notice=True,
+        )
+        await entered.wait()
+        await request(service, b"b" * 16)
+        service.end(b"a" * 16)
+        service.end(b"b" * 16)
+        release.set()
+        await service._wake_task
+    assert sent == [True]
+
+
 def reply(ticket, phone, public, *, deny=False, updates=None):
     request_body = schema.loads_strict(ticket.wire)["body"]
     body = {

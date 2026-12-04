@@ -5,6 +5,18 @@ import org.junit.Test
 
 class VaultBackgroundTest {
     @Test
+    fun backgroundGrantRecoversWithoutWorkManagerBackoff() {
+        val results = listOf(
+            LeaseExchange.Poll.BUSY, LeaseExchange.Poll.RETRY,
+            LeaseExchange.Poll.MORE, LeaseExchange.Poll.IDLE,
+        ).iterator()
+        val waits = mutableListOf<Long>()
+        val retry = drainVaultWake(live = { true }, poll = results::next, pause = { waits.add(it) })
+        assertEquals(false, retry)
+        assertEquals(listOf(250L, 500L), waits)
+    }
+
+    @Test
     fun defaultNetworkLossAndReturnAreVisibleWhenObserversRefresh() {
         val status = DefaultNetworkStatus<String>()
         val observed = mutableListOf<Boolean>()

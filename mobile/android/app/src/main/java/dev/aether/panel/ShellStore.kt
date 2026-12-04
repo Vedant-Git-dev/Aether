@@ -78,18 +78,26 @@ class ShellStore(
         get() = prefs.getBoolean("foreground_connection", false)
         set(value) { persist(prefs.edit().putBoolean("foreground_connection", value)) }
 
+    internal fun markWakePermissionRequested(): Boolean = synchronized(state) {
+        if (prefs.getBoolean("wake_permission_requested", false)) return@synchronized false
+        persist(prefs.edit().putBoolean("wake_permission_requested", true))
+        true
+    }
+
     internal fun wakeTopic(): String? = readSealed("wake_topic")
     internal fun storeWakeTopic(topic: String) =
         persist(prefs.edit().putString("wake_topic", crypto.sealText(topic, "wake_topic")))
 
     internal val wakeRegisteredAt: Long get() = prefs.getLong("wake_registered_at", 0)
+    internal val registeredWakeNotices: Boolean get() = prefs.getBoolean("wake_registered_notices", false)
 
     internal fun expireWakeRegistration() = synchronized(state) {
         persist(prefs.edit().remove("wake_registered_at"))
     }
 
-    internal fun confirmWakeRegistration(epoch: Long) = whileIssuing(epoch) {
-        persist(prefs.edit().putLong("wake_registered_at", System.currentTimeMillis()))
+    internal fun confirmWakeRegistration(epoch: Long, notices: Boolean) = whileIssuing(epoch) {
+        persist(prefs.edit().putLong("wake_registered_at", System.currentTimeMillis())
+            .putBoolean("wake_registered_notices", notices))
     }
 
     private var statusListener: SharedPreferences.OnSharedPreferenceChangeListener? = null

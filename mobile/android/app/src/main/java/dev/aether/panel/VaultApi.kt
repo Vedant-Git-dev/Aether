@@ -25,7 +25,7 @@ internal class VaultApi(
         }
     }
 
-    internal class Call(val longPoll: Boolean = false) {
+    internal class Call(val longPoll: Boolean = false, val backgroundWake: Boolean = false) {
         private val lock = Any()
         @Volatile private var cancelled = false
         private var connection: HttpsURLConnection? = null
@@ -120,8 +120,9 @@ internal class VaultApi(
             call?.attach(connection)
             connection.requestMethod = method
             connection.instanceFollowRedirects = false
-            connection.connectTimeout = 10_000
+            connection.connectTimeout = if (call?.backgroundWake == true) 5_000 else 10_000
             connection.readTimeout = when {
+                call?.backgroundWake == true -> 5_000
                 path == "$PREFIX/grant" || path == "$PREFIX/deny" -> 5_000
                 path == "$PREFIX/pending" && call?.longPoll == false -> 5_000
                 else -> 35_000

@@ -178,6 +178,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        prepareWakeNotifications()
         background.schedule()
         background.startConnection()
         pollLoop.start(background, keepRunning = { true }, canPoll = { !background.connectionRunning })
@@ -186,10 +187,28 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun prepareWakeNotifications() {
+        if (!background.canRegisterWakes()) return
+        if (Build.VERSION.SDK_INT >= 33 &&
+            store.markWakePermissionRequested() &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+            !shouldShowRequestPermissionRationale(android.Manifest.permission.POST_NOTIFICATIONS)
+        ) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 3)
+        } else {
+            background.register()
+        }
+    }
+
     override fun onPause() {
         pollLoop.stop()
         cancelRecoveryWork()
         super.onPause()
+    }
+
+    override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(code, permissions, results)
+        if (code == 3) background.register(force = true)
     }
 
     override fun onBackPressed() {
@@ -786,6 +805,7 @@ class MainActivity : Activity() {
             enable.setOnClickListener {
                 requireOwner("enabling the vault") {
                     work({ vault.enable() }) {
+                        prepareWakeNotifications()
                         background.schedule()
                         background.startConnection()
                         refresh()

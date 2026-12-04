@@ -793,7 +793,7 @@ async def test_push_registration_requires_current_device_and_a_fresh_signature(p
 
     async with client(runtime) as http:
 
-        async def registration(topic, *, purpose="push_registration"):
+        async def registration(topic, *, purpose="push_registration", provider="fcm"):
             challenge = await http.post(
                 schema.vault_path("challenge"),
                 json={
@@ -809,7 +809,7 @@ async def test_push_registration_requires_current_device_and_a_fresh_signature(p
                     vault,
                     "push_registration",
                     challenge=challenge.json()["challenge"],
-                    provider="fcm",
+                    provider=provider,
                     registration=topic,
                     iat=int(time.time()),
                 ),
@@ -824,10 +824,12 @@ async def test_push_registration_requires_current_device_and_a_fresh_signature(p
         wrong = await registration(second, purpose="device_session")
         assert (await http.post(path, json=wrong, headers=bearer(device))).status_code == 410
         assert (await store.installation())["fcm_topic"] == first
-        body = await registration(second)
+        assert not (await store.installation())["fcm_notices"]
+        body = await registration(second, provider="fcm-notify")
         response = await http.post(path, json=body, headers=bearer(device))
         assert response.status_code == 204 and not response.content
         assert (await store.installation())["fcm_topic"] == second
+        assert (await store.installation())["fcm_notices"]
         stale = await registration(first)
         assert (await enable(runtime, vault, device)).status_code == 200
         assert (await http.post(path, json=stale, headers=bearer(device))).status_code == 401

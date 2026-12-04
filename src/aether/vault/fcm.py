@@ -29,9 +29,15 @@ class GoogleWakeSender:
         self._url = url
         self._http = http
 
-    async def __call__(self, topic: str) -> None:
+    async def __call__(self, topic: str, *, notice: bool = False) -> None:
         b64u_decode(topic, field="wake topic", length=NONCE_BYTES)
-        response = await self._http.post(self._url, json={"topic": topic}, follow_redirects=False)
+        if notice and await self._accepted({"topic": topic, "notice": True}):
+            return
+        if not await self._accepted({"topic": topic}):
+            raise ValueError("The shared relay did not accept the wake.")
+
+    async def _accepted(self, payload: dict[str, str | bool]) -> bool:
+        response = await self._http.post(self._url, json=payload, follow_redirects=False)
         if response.status_code in {302, 303} and "location" in response.headers:
             target = httpx.URL(response.headers["location"])
             if (
@@ -44,8 +50,11 @@ class GoogleWakeSender:
                 raise ValueError("Unexpected Google Apps Script response URL.")
             response = await self._http.get(target, follow_redirects=False)
         response.raise_for_status()
-        if response.status_code != 200 or response.json() != {"ok": True}:
-            raise ValueError("The shared relay did not accept the wake.")
+        if response.status_code == 200:
+            result = response.json()
+            if result in ({"ok": True}, {"ok": False}):
+                return result["ok"]
+        raise ValueError("Unexpected response from the shared wake relay.")
 
 
 class RelayWakeSender:
@@ -53,11 +62,12 @@ class RelayWakeSender:
         self._url = normalize_origin(origin) + WAKE_RELAY_PATH
         self._http = http
 
-    async def __call__(self, topic: str) -> None:
+    async def __call__(self, topic: str, *, notice: bool = False) -> None:
         b64u_decode(topic, field="wake topic", length=NONCE_BYTES)
-        response = await self._http.post(
-            self._url, headers={"Authorization": f"Bearer {topic}"}, follow_redirects=False
-        )
+        headers = {"Authorization": f"Bearer {topic}"}
+        if notice:
+            headers["X-Aether-Wake"] = "notice"
+        response = await self._http.post(self._url, headers=headers, follow_redirects=False)
         response.raise_for_status()
         if response.status_code != 204:
             raise ValueError("The wake relay returned an unexpected response.")
@@ -67,7 +77,7 @@ class WakeRelay:
     """Bound the cost of forwarding opaque wake capabilities, without vault access."""
 
     def __init__(
-        self, send: Callable[[str], Awaitable[None]], *, clock: Callable[[], float] = time.monotonic
+        self, send: Callable[..., Awaitable[None]], *, clock: Callable[[], float] = time.monotonic
     ) -> None:
         self.send = send
         self._clock = clock
@@ -140,16 +150,21 @@ class FcmWakeSender:
             self._expires = time.monotonic() + max(0, min(3600, int(token["expires_in"])) - 60)
             return self._token
 
-    async def __call__(self, topic: str) -> None:
+    async def __call__(self, topic: str, *, notice: bool = False) -> None:
         token = await self._access_token()
+        data = {"wake": b64u_encode(token_bytes(32))}
+        android = {"ttl": "30s", "collapse_key": "vault"}
+        if notice:
+            data["notice"] = "1"
+            android["priority"] = "high"
         reply = await self._http.post(
             self._endpoint,
             headers={"Authorization": f"Bearer {token}"},
             json={
                 "message": {
                     "topic": topic,
-                    "data": {"wake": b64u_encode(token_bytes(32))},
-                    "android": {"ttl": "30s", "collapse_key": "vault"},
+                    "data": data,
+                    "android": android,
                 }
             },
         )

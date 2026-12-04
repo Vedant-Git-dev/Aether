@@ -1,22 +1,19 @@
 package dev.aether.panel
 
 /** Fresh signals replace deferred work and request one more pass from a running worker. */
-internal class VaultWakeJob(private val enqueue: () -> Unit) {
-    private val monitor = Object()
+internal class VaultWakeJob(private val enqueue: (Boolean) -> Unit) {
+    private val monitor = Any()
     private var running = false
     private var signalled = false
+    private var expedite = false
 
-    fun signal() = synchronized(monitor) {
+    fun signal(urgent: Boolean = false) = synchronized(monitor) {
         if (running) {
             signalled = true
-            monitor.notifyAll()
+            expedite = expedite || urgent
         } else {
-            enqueue()
+            enqueue(urgent)
         }
-    }
-
-    fun pause(millis: Long) = synchronized(monitor) {
-        if (!signalled) monitor.wait(millis)
     }
 
     fun run(live: () -> Boolean, attempt: () -> Boolean): Boolean {
@@ -32,9 +29,11 @@ internal class VaultWakeJob(private val enqueue: () -> Unit) {
                 synchronized(monitor) {
                     if (signalled && live()) {
                         signalled = false
+                        expedite = false
                     } else {
-                        if (signalled) enqueue()
+                        if (signalled) enqueue(expedite)
                         signalled = false
+                        expedite = false
                         running = false
                         released = true
                         return result
@@ -47,11 +46,42 @@ internal class VaultWakeJob(private val enqueue: () -> Unit) {
                 if (!released) {
                     running = false
                     if (signalled) {
+                        enqueue(expedite)
                         signalled = false
-                        enqueue()
+                        expedite = false
                     }
                 }
             }
         }
     }
+}
+
+internal fun drainVaultWake(
+    live: () -> Boolean,
+    poll: () -> LeaseExchange.Poll,
+    pause: (Long) -> Unit,
+): Boolean {
+    var completed = 0
+    var busy = 0
+    var failures = 0
+    while (completed < 6 && live()) {
+        when (poll()) {
+            LeaseExchange.Poll.IDLE -> return false
+            LeaseExchange.Poll.BUSY -> {
+                if (++busy == 5) return true
+                pause(250)
+            }
+            LeaseExchange.Poll.FOLLOW_UP -> pause(1_000)
+            LeaseExchange.Poll.RETRY -> {
+                if (++failures == 2) return true
+                pause(500)
+            }
+            LeaseExchange.Poll.MORE -> {
+                completed++
+                busy = 0
+                failures = 0
+            }
+        }
+    }
+    return live()
 }

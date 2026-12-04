@@ -12,6 +12,10 @@ All notable changes to Aether are documented here.
 
 ### Fixed
 
+- Page reads retry automatically after temporary phone delays or stalled
+  responses. Android handles brief vault connection conflicts within the
+  running worker, and browser page reads use quiet, priority wakes when
+  Android notifications are allowed.
 - Render setup requests the UptimeRobot activation email after verifying the
   service, including when setup resumes an existing deployment.
 - The panel cancels reads when leaving a page, loads independent Apps and

@@ -400,11 +400,17 @@ class PairingService:
             or body["epoch"] != session["epoch"]
         ):
             raise VaultProtocolError("stale_generation")
-        if body["provider"] != "fcm":
+        if body["provider"] not in {"fcm", "fcm-notify"}:
             raise VaultProtocolError("bad_field")
         self._fresh(body)
         challenge = sha256(b64u_decode(body["challenge"], field="challenge", length=NONCE_BYTES))
-        await self._store.register_fcm(token, session, challenge.digest(), body["registration"])
+        await self._store.register_fcm(
+            token,
+            session,
+            challenge.digest(),
+            body["registration"],
+            notices=body["provider"] == "fcm-notify",
+        )
 
     # -- owner controls ----------------------------------------------------
 

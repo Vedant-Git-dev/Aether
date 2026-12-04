@@ -79,7 +79,7 @@ CONTROL_OPS = ("enable", "lock", "retire")
 CHALLENGE_PURPOSES = ("control", "device_session", "push_registration", "restore")
 ENTRY_STATUSES = ("active", "read_only")
 WRAP_ALGS = ("android-keystore-aes-gcm", "ios-secure-enclave")
-PUSH_PROVIDERS = ("apns", "fcm")
+PUSH_PROVIDERS = ("apns", "fcm", "fcm-notify")
 HPKE_USAGES = ("grant", "ingress", "recovery")
 
 ID_BYTES = 16

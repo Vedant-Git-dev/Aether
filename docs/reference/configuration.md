@@ -43,9 +43,13 @@ with one server, set `AETHER_VAULT_WAKE_RELAY_URL` to its `/exec` URL in that
 service's environment. An empty value disables the built-in relay.
 
 The relay receives an unguessable wake topic and can send only a fixed,
-short-lived Firebase data message. The app still verifies and grants vault
-requests with the paired server. Android can delay delivery during Doze, and
-after a force stop the owner must open the app once to resume delivery.
+short-lived Firebase data message. Update the existing Apps Script deployment
+to the current relay script to support priority delivery. Browser page reads
+use quiet, priority wakes by default when Android notifications are allowed.
+Android's **Phone vault requests** notification channel controls these alerts.
+The notification contains no page or vault data.
+The app still verifies every vault request with the paired server. After a
+force stop the owner must open the app once to resume delivery.
 
 ### Example
 

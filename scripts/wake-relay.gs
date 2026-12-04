@@ -12,7 +12,8 @@ function doPost(event) {
     const raw = event.postData.contents;
     if (raw.length > 100) return reply(false);
     const request = JSON.parse(raw);
-    if (Object.keys(request).length !== 1 || typeof request.topic !== "string" ||
+    const notice = request.notice === true;
+    if (Object.keys(request).length !== (notice ? 2 : 1) || typeof request.topic !== "string" ||
         !TOPIC.test(request.topic) || !admit(request.topic)) return reply(false);
 
     const account = JSON.parse(
@@ -30,8 +31,8 @@ function doPost(event) {
         payload: JSON.stringify({
           message: {
             topic: request.topic,
-            data: { wake: Utilities.getUuid() },
-            android: { ttl: "30s", collapse_key: "vault" },
+            data: { wake: Utilities.getUuid(), ...(notice ? { notice: "1" } : {}) },
+            android: { ttl: "30s", collapse_key: "vault", ...(notice ? { priority: "high" } : {}) },
           },
         }),
         followRedirects: false,

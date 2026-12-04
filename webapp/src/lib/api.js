@@ -38,6 +38,21 @@ export class StaleResponse extends Error {
   }
 }
 
+class RetryableRead extends Error {}
+
+function waitForRetry(signal, delay) {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, delay);
+    signal.addEventListener("abort", finish, { once: true });
+  });
+}
+
 // The packaged shell serves the panel from a local origin and pins the API
 // origin; in a browser the panel is same-origin and this stays empty.
 const API_BASE = (typeof window !== "undefined" && window.__AETHER_ORIGIN__) || "";
@@ -151,7 +166,7 @@ export function releaseObjectUrls() {
   OBJECT_URLS.clear();
 }
 
-async function failure(res, startedAt) {
+async function failure(res, startedAt, pageRead) {
   let payload = null;
   try {
     payload = await res.json();
@@ -168,6 +183,10 @@ async function failure(res, startedAt) {
     invalidate("stale");
     throw new StaleResponse();
   }
+  if (pageRead && (
+    (res.status === 410 && code === "expired_request") ||
+    [502, 503, 504].includes(res.status)
+  )) throw new RetryableRead();
   const detail = FAILURE_TEXT[code] || (payload && payload.detail) || res.statusText;
   throw new Error(detail || `request failed (${res.status})`);
 }
@@ -179,49 +198,60 @@ async function request(path, opts, { blob = false } = {}) {
   if (!isReady() || !hasToken()) throw new StaleResponse();
   const startedAt = generation;
   const controller = new AbortController();
-  const deadline = pageRead ? AbortSignal.timeout(PAGE_READ_TIMEOUT_MS) : null;
-  const signal = deadline ? AbortSignal.any([controller.signal, deadline]) : controller.signal;
   ABORTERS.add(controller);
   if (pageRead) PAGE_READS.add(controller);
   try {
-    const known = pageRead ? PAGE_CACHE.get(path) : null;
-    const res = await fetch(apiUrl(path), {
-      ...rest,
-      cache: "no-store",
-      credentials: "omit",
-      signal,
-      headers: authHeaders({
-        ...(pageRead ? { "if-none-match": known?.etag ?? PAGE_CACHE_PROBE } : {}),
-        ...headers,
-      }),
-    });
-    if (startedAt !== generation) throw new StaleResponse();
-    if (res.status === 401) {
-      invalidate("unauthorized");
-      throw new StaleResponse();
-    }
-    if (res.status === 304) {
-      if (!isReady()) throw new StaleResponse();
-      return known ? structuredClone(known.body) : null;
-    }
-    if (!res.ok) await failure(res, startedAt);
-    let body = null;
-    if (res.status !== 204) body = blob ? await res.blob() : await res.json();
-    if (startedAt !== generation || !isReady()) throw new StaleResponse();
-    const etag = res.headers.get("ETag");
-    if (pageRead) {
-      PAGE_CACHE.delete(path);
-      if (etag && body !== null) {
-        PAGE_CACHE.set(path, { etag, body: structuredClone(body) });
-        if (PAGE_CACHE.size > MAX_CACHED_READS) PAGE_CACHE.delete(PAGE_CACHE.keys().next().value);
+    let delay = 500;
+    while (!controller.signal.aborted && startedAt === generation && isReady()) {
+      const deadline = pageRead ? AbortSignal.timeout(PAGE_READ_TIMEOUT_MS) : null;
+      const signal = deadline ? AbortSignal.any([controller.signal, deadline]) : controller.signal;
+      try {
+        const known = pageRead ? PAGE_CACHE.get(path) : null;
+        const res = await fetch(apiUrl(path), {
+          ...rest,
+          cache: "no-store",
+          credentials: "omit",
+          signal,
+          headers: authHeaders({
+            ...(pageRead ? { "if-none-match": known?.etag ?? PAGE_CACHE_PROBE } : {}),
+            ...headers,
+          }),
+        });
+        if (controller.signal.aborted || startedAt !== generation) throw new StaleResponse();
+        if (res.status === 401) {
+          invalidate("unauthorized");
+          throw new StaleResponse();
+        }
+        if (res.status === 304) {
+          if (!isReady()) throw new StaleResponse();
+          return known ? structuredClone(known.body) : null;
+        }
+        if (!res.ok) await failure(res, startedAt, pageRead);
+        let body = null;
+        if (res.status !== 204) body = blob ? await res.blob() : await res.json();
+        if (controller.signal.aborted || startedAt !== generation || !isReady()) throw new StaleResponse();
+        const etag = res.headers.get("ETag");
+        if (pageRead) {
+          PAGE_CACHE.delete(path);
+          if (etag && body !== null) {
+            PAGE_CACHE.set(path, { etag, body: structuredClone(body) });
+            if (PAGE_CACHE.size > MAX_CACHED_READS) PAGE_CACHE.delete(PAGE_CACHE.keys().next().value);
+          }
+        }
+        return body;
+      } catch (err) {
+        if (controller.signal.aborted || startedAt !== generation || err instanceof StaleResponse) {
+          throw new StaleResponse();
+        }
+        if (!pageRead || !(deadline.aborted || err instanceof RetryableRead || err instanceof TypeError)) {
+          if (err.name === "AbortError") throw new StaleResponse();
+          throw err;
+        }
       }
+      await waitForRetry(controller.signal, delay);
+      delay = Math.min(delay * 2, 5_000);
     }
-    return body;
-  } catch (err) {
-    if (startedAt !== generation || err instanceof StaleResponse) throw new StaleResponse();
-    if (deadline?.aborted) throw new Error("This request took too long. Try again.");
-    if (err.name === "AbortError") throw new StaleResponse();
-    throw err;
+    throw new StaleResponse();
   } finally {
     ABORTERS.delete(controller);
     PAGE_READS.delete(controller);

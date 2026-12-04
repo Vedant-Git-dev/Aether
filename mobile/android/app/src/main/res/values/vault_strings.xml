@@ -3,6 +3,8 @@
     <string name="vault_connection_channel">Phone vault connection</string>
     <string name="vault_connection_title">Phone vault connection active</string>
     <string name="vault_connection_option">Keep a vault connection open in the background when Android allows it</string>
+    <string name="vault_wake_channel">Phone vault requests</string>
+    <string name="vault_wake_notice">Aether is responding to a browser request</string>
     <string name="vault_setup_needed">Pair this phone using the enrollment details from the operator screen.</string>
     <string name="vault_revoke_pending">Locked on this phone. Waiting for the server to confirm the lock.</string>
     <string name="vault_enable_needed">Confirm it’s you to enable the vault again.</string>

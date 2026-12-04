@@ -931,6 +931,7 @@ class PrivateRoutes:
                 refs=requested,
                 ttl=_TTL,
                 grant_wait=_PANEL_GRANT_WAIT,
+                wake_notice=request.headers.get("origin") != SHELL_ORIGIN,
             ) as task:
                 read_started = monotonic()
                 request.state.vault_owner = True
@@ -1185,6 +1186,7 @@ class PrivateRoutes:
                 ttl=_TTL,
                 writes=writes,
                 grant_wait=_PANEL_GRANT_WAIT,
+                wake_notice=not write and request.headers.get("origin") != SHELL_ORIGIN,
             ) as task:
                 await run(task)
                 if buffered:

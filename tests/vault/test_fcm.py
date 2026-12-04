@@ -113,7 +113,8 @@ async def test_wake_relay_caller_never_follows_redirects_with_a_capability():
     assert requests[0].content == b""
 
 
-async def test_google_relay_reads_the_content_service_redirect_without_resending_the_topic():
+@pytest.mark.parametrize("notice", [False, True])
+async def test_google_relay_reads_the_content_service_redirect_without_resending_the_topic(notice):
     url = "https://script.google.com/macros/s/test-deployment/exec"
     target = "https://script.googleusercontent.com/macros/echo?user_content_key=temporary"
     topic = b64u_encode(bytes(32))
@@ -123,7 +124,8 @@ async def test_google_relay_reads_the_content_service_redirect_without_resending
         requests.append(request)
         if request.url == url:
             assert request.method == "POST"
-            assert json.loads(request.content) == {"topic": topic}
+            expected = {"topic": topic, "notice": True} if notice else {"topic": topic}
+            assert json.loads(request.content) == expected
             return httpx.Response(302, headers={"location": target})
         assert request.url == target
         assert request.method == "GET"
@@ -132,7 +134,7 @@ async def test_google_relay_reads_the_content_service_redirect_without_resending
         return httpx.Response(200, json={"ok": True})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
-        await GoogleWakeSender(url, http)(topic)
+        await GoogleWakeSender(url, http)(topic, notice=notice)
     assert len(requests) == 2
 
 
@@ -167,3 +169,17 @@ async def test_google_relay_requires_an_acknowledgment_from_the_script():
         sender = GoogleWakeSender("https://script.google.com/macros/s/test/exec", http)
         with pytest.raises(ValueError, match="did not accept"):
             await sender(b64u_encode(bytes(32)))
+
+
+async def test_google_relay_falls_back_when_an_old_script_rejects_priority():
+    topic = b64u_encode(bytes(32))
+    calls = []
+
+    def handle(request):
+        calls.append(json.loads(request.content))
+        return httpx.Response(200, json={"ok": len(calls) == 2})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
+        sender = GoogleWakeSender("https://script.google.com/macros/s/test/exec", http)
+        await sender(topic, notice=True)
+    assert calls == [{"topic": topic, "notice": True}, {"topic": topic}]

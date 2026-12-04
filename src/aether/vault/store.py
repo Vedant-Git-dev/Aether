@@ -134,7 +134,8 @@ class VaultStore:
 
     async def installation(self) -> asyncpg.Record | None:
         return await self._pool.fetchrow(
-            "SELECT vault_id, device_id, epoch, revision, digest, manifest, pins, state, generation, fcm_topic"
+            "SELECT vault_id, device_id, epoch, revision, digest, manifest, pins, state, generation,"
+            " fcm_topic, fcm_notices"
             " FROM vault_state"
         )
 
@@ -242,7 +243,8 @@ class VaultStore:
             row = await conn.fetchrow(
                 "UPDATE vault_state SET state = $1, epoch = epoch + 1,"
                 " generation = generation + 1, updated_at = now(),"
-                " fcm_topic = CASE WHEN $1 = 'revoked' THEN NULL ELSE fcm_topic END"
+                " fcm_topic = CASE WHEN $1 = 'revoked' THEN NULL ELSE fcm_topic END,"
+                " fcm_notices = fcm_notices AND $1 <> 'revoked'"
                 " WHERE vault_id = $2 AND epoch = $3 AND generation = $4"
                 " AND state = ANY($5::text[]) RETURNING generation",
                 state,
@@ -474,6 +476,7 @@ class VaultStore:
             updated = await conn.fetchval(
                 "UPDATE vault_state SET device_id = $1, epoch = epoch + 1, revision = $2,"
                 " digest = $3, manifest = $4, pins = $5, state = 'locked', fcm_topic = NULL,"
+                " fcm_notices = FALSE,"
                 " generation = generation + 1, updated_at = now()"
                 " WHERE vault_id = $6 AND epoch = $7 AND generation = $8 AND digest = $9"
                 " AND NOT EXISTS (SELECT 1 FROM vault_retired_device"
@@ -614,7 +617,13 @@ class VaultStore:
         return row is not None
 
     async def register_fcm(
-        self, session_hash: bytes, snapshot: Any, challenge: bytes, topic: str
+        self,
+        session_hash: bytes,
+        snapshot: Any,
+        challenge: bytes,
+        topic: str,
+        *,
+        notices: bool = False,
     ) -> None:
         vault, device, epoch, generation = (
             snapshot[key] for key in ("vault_id", "device_id", "epoch", "generation")
@@ -644,7 +653,10 @@ class VaultStore:
             ):
                 raise VaultProtocolError("expired_challenge")
             await conn.execute(
-                "UPDATE vault_state SET fcm_topic = $2 WHERE vault_id = $1", vault, topic
+                "UPDATE vault_state SET fcm_topic = $2, fcm_notices = $3 WHERE vault_id = $1",
+                vault,
+                topic,
+                notices,
             )
 
     async def device_session(self, session_hash: bytes) -> asyncpg.Record | None:

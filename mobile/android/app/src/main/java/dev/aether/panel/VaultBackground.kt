@@ -1,5 +1,9 @@
 package dev.aether.panel
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -7,6 +11,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.os.UserManager
 import android.os.SystemClock
+import android.os.Build
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -18,6 +23,7 @@ import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 import androidx.work.OneTimeWorkRequest
+import androidx.work.OutOfQuotaPolicy
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -113,7 +119,7 @@ internal class VaultBackground(context: Context) {
 
     fun eligible(): Boolean = unlocked(app) && store.paired && (!store.locked || store.remoteLockPending)
 
-    val grantJob = VaultWakeJob { enqueue("vault-wake", VaultWakeWorker::class.java) }
+    val grantJob = VaultWakeJob { expedited -> enqueue("vault-wake", VaultWakeWorker::class.java, expedited) }
     val lockJob = VaultWakeJob { enqueue("vault-lock", VaultLockWorker::class.java) }
     private val listeners = CopyOnWriteArraySet<() -> Unit>()
 
@@ -175,10 +181,14 @@ internal class VaultBackground(context: Context) {
         )
     }
 
+    fun canRegisterWakes(): Boolean = eligible() && !store.locked && FirebaseApp.getApps(app).isNotEmpty()
+
     fun register(force: Boolean = false) {
-        if (!eligible() || store.locked || FirebaseApp.getApps(app).isEmpty()) return
+        if (!canRegisterWakes()) return
         val age = System.currentTimeMillis() - store.wakeRegisteredAt
-        if (!force && age in 0 until TimeUnit.DAYS.toMillis(1)) return
+        if (!force && age in 0 until TimeUnit.DAYS.toMillis(1) &&
+            store.registeredWakeNotices == noticesEnabled()
+        ) return
         val job = OneTimeWorkRequestBuilder<VaultRegistrationWorker>()
             .setConstraints(network)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
@@ -197,15 +207,44 @@ internal class VaultBackground(context: Context) {
         app.stopService(Intent(app, VaultConnectionService::class.java))
     }
 
-    private fun enqueue(name: String, worker: Class<out Worker>) {
-        val request = OneTimeWorkRequest.Builder(worker)
+    private fun enqueue(name: String, worker: Class<out Worker>, expedited: Boolean = false) {
+        val builder = OneTimeWorkRequest.Builder(worker)
             .setConstraints(network)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
+        if (expedited && Build.VERSION.SDK_INT >= 31) {
+            builder.setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+        }
+        WorkManager.getInstance(app).enqueueUniqueWork(name, ExistingWorkPolicy.REPLACE, builder.build())
+    }
+
+    fun noticesEnabled(): Boolean {
+        val manager = app.getSystemService(NotificationManager::class.java)
+        return manager.areNotificationsEnabled() &&
+            manager.getNotificationChannel(WAKE_CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
+    }
+
+    private fun showWakeNotice() {
+        if (!noticesEnabled()) return
+        val manager = app.getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(
+            NotificationChannel(WAKE_CHANNEL, app.getString(R.string.vault_wake_channel), NotificationManager.IMPORTANCE_LOW)
+        )
+        val notice = Notification.Builder(app, WAKE_CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setContentTitle(app.getString(R.string.vault_wake_notice))
+            .setContentIntent(PendingIntent.getActivity(
+                app, 0, Intent(app, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
+            ))
+            .setVisibility(Notification.VISIBILITY_SECRET)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setTimeoutAfter(20_000)
             .build()
-        WorkManager.getInstance(app).enqueueUniqueWork(name, ExistingWorkPolicy.REPLACE, request)
+        runCatching { manager.notify(2, notice) }
     }
 
     companion object {
+        private const val WAKE_CHANNEL = "vault_wake_notice"
         @Volatile private var instance: VaultBackground? = null
         private val network = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
@@ -215,13 +254,14 @@ internal class VaultBackground(context: Context) {
             instance ?: VaultBackground(context).also { instance = it }
         }
 
-        fun wake(context: Context) {
+        fun wake(context: Context, urgent: Boolean = false) {
             if (!unlocked(context)) return
             val background = get(context)
             if (background.store.remoteLockPending) {
                 background.lockJob.signal()
             } else if (background.eligible()) {
-                background.grantJob.signal()
+                if (urgent) background.showWakeNotice()
+                background.grantJob.signal(urgent)
             }
         }
 
@@ -233,7 +273,7 @@ internal class VaultBackground(context: Context) {
 }
 
 class VaultWakeWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
-    private val call = VaultApi.Call()
+    private val call = VaultApi.Call(backgroundWake = true)
 
     override fun doWork(): Result {
         if (!VaultBackground.unlocked(applicationContext)) return Result.success()
@@ -247,20 +287,11 @@ class VaultWakeWorker(context: Context, params: WorkerParameters) : Worker(conte
     private fun poll(background: VaultBackground): Boolean {
         if (!background.eligible() || background.store.locked) return false
         background.register()
-        var completed = 0
-        while (completed < 6 && !isStopped && call.live()) {
-            when (background.poll(call)) {
-                LeaseExchange.Poll.IDLE -> return false
-                LeaseExchange.Poll.BUSY -> return true
-                LeaseExchange.Poll.FOLLOW_UP -> Thread.sleep(1_000)
-                LeaseExchange.Poll.RETRY -> {
-                    background.grantJob.pause(VaultBackground.retryDelay(runAttemptCount))
-                    return true
-                }
-                LeaseExchange.Poll.MORE -> completed++
-            }
-        }
-        return !isStopped && call.live()
+        return drainVaultWake(
+            live = { !isStopped && call.live() },
+            poll = { background.poll(call) },
+            pause = Thread::sleep,
+        )
     }
 
     override fun onStopped() { call.cancel() }
@@ -292,11 +323,12 @@ class VaultRegistrationWorker(context: Context, params: WorkerParameters) : Work
         if (!VaultBackground.unlocked(applicationContext)) return Result.success()
         val background = VaultBackground.get(applicationContext)
         val store = background.store
-        if (!background.eligible() || store.locked || FirebaseApp.getApps(applicationContext).isEmpty()) {
+        if (!background.canRegisterWakes()) {
             return Result.success()
         }
         val epoch = store.issuanceEpoch()
         return try {
+            val notices = background.noticesEnabled()
             val messaging = FirebaseMessaging.getInstance()
             messaging.isAutoInitEnabled = true
             val registration = WakeRegistration(
@@ -307,10 +339,10 @@ class VaultRegistrationWorker(context: Context, params: WorkerParameters) : Work
                     Tasks.await(messaging.subscribeToTopic(topic), 15, TimeUnit.SECONDS)
                     true
                 },
-                publish = { topic -> background.vault.registerPush(epoch, topic, call) },
+                publish = { topic -> background.vault.registerPush(epoch, topic, notices, call) },
             )
             if (!registration.refresh()) return Result.retry()
-            store.confirmWakeRegistration(epoch)
+            store.confirmWakeRegistration(epoch, notices)
             VaultBackground.wake(applicationContext)
             Result.success()
         } catch (_: Exception) {
@@ -323,7 +355,7 @@ class VaultRegistrationWorker(context: Context, params: WorkerParameters) : Work
 
 class VaultMessagingService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
-        VaultBackground.wake(applicationContext)
+        VaultBackground.wake(applicationContext, urgent = message.data["notice"] == "1")
     }
 
     override fun onNewToken(token: String) {

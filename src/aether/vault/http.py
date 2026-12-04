@@ -97,7 +97,10 @@ async def wake_relay(request: Request) -> Response:
     if not relay.admit(source, topic):
         return _error(VaultProtocolError("rate_limited"))
     try:
-        await relay.send(topic)
+        if request.headers.get("x-aether-wake") == "notice":
+            await relay.send(topic, notice=True)
+        else:
+            await relay.send(topic)
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
         return _error(VaultProtocolError("unavailable"))
     return Response(status_code=204, headers=_HEADERS)

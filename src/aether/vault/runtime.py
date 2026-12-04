@@ -63,7 +63,7 @@ def _installation(row: asyncpg.Record) -> Installation:
 
 
 class VaultRuntime:
-    async def _wake_installation(self, item: Installation) -> None:
+    async def _wake_installation(self, item: Installation, notices: bool) -> None:
         send = self._send_wake
         row = await self.store.installation()
         if (
@@ -76,7 +76,10 @@ class VaultRuntime:
             and row["generation"] == item.generation
             and row["fcm_topic"] is not None
         ):
-            await send(row["fcm_topic"])
+            if notices and row["fcm_notices"]:
+                await send(row["fcm_topic"], notice=True)
+            else:
+                await send(row["fcm_topic"])
 
     def __init__(
         self,
@@ -84,7 +87,7 @@ class VaultRuntime:
         signer: RequestSigner | None,
         *,
         pending_wait: float = 0,
-        send_wake: Callable[[str], Awaitable[None]] | None = None,
+        send_wake: Callable[..., Awaitable[None]] | None = None,
         leader_workers: tuple[Callable[[bytes], Awaitable[None]], ...] = (),
         ingress_identity_key: bytes | None = None,
     ) -> None:

@@ -34,6 +34,7 @@ from .store import ServingBoot, VaultStore
 Ref = tuple[str, int]
 _BOUND_FIELDS = ("vault", "device", "epoch", "boot", "task", "request", "nonce")
 _READ_OLD = frozenset({"drain", "panel_read", "maintenance"})
+_WAKE_INTERVAL = 5
 
 
 @dataclass(frozen=True)
@@ -63,6 +64,7 @@ class LeaseTicket:
     accept_deadline: float
     writes: dict[Ref, int]
     ready: asyncio.Event
+    wake_notice: bool = False
     timer: asyncio.TimerHandle | None = None
     scope: KeyScope | None = None
     error: str = "expired_request"
@@ -87,7 +89,7 @@ class LeaseService:
         installation: Installation,
         signer: RequestSigner,
         *,
-        wake: Callable[[Installation], Awaitable[None]] | None = None,
+        wake: Callable[[Installation, bool], Awaitable[None]] | None = None,
         wall: Callable[[], float] = time.time,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -117,6 +119,7 @@ class LeaseService:
         self._wake = wake
         self._wake_requested = False
         self._wake_task: asyncio.Task | None = None
+        self._wake_next = 0.0
         self._receipts: dict[str, tuple[bytes, int, float]] = {}
         self._callbacks = asyncio.Lock()
         self._closed = False
@@ -185,6 +188,7 @@ class LeaseService:
         refs: Iterable[Ref],
         ttl: int,
         writes: Mapping[Ref, int] | None = None,
+        wake_notice: bool = False,
     ) -> LeaseTicket:
         refs = normalize_refs(refs)
         allowed = validate_use_case(use_case, operation)
@@ -224,9 +228,13 @@ class LeaseService:
             ):
                 raise VaultProtocolError("conflict")
             return current
-        return self._new_ticket(task, operation, use_case, wire_refs, ttl, writes)
+        return self._new_ticket(
+            task, operation, use_case, wire_refs, ttl, writes, wake_notice=wake_notice
+        )
 
-    def _new_ticket(self, task, operation, use_case, wire_refs, ttl, writes, *, previous=None):
+    def _new_ticket(
+        self, task, operation, use_case, wire_refs, ttl, writes, *, previous=None, wake_notice=False
+    ):
         item = self._installation
         sent, iat = self._monotonic(), int(self._wall())
         window = policy().accept_window_seconds
@@ -259,6 +267,7 @@ class LeaseService:
             deadline,
             writes,
             asyncio.Event(),
+            wake_notice=wake_notice,
             previous=previous,
         )
         ticket.timer = asyncio.get_running_loop().call_later(
@@ -272,11 +281,23 @@ class LeaseService:
                 self._wake_task = asyncio.create_task(self._send_wake(self._wake))
         return ticket
 
-    async def _send_wake(self, wake: Callable[[Installation], Awaitable[None]]) -> None:
+    async def _send_wake(self, wake: Callable[[Installation, bool], Awaitable[None]]) -> None:
+        clock = asyncio.get_running_loop().time
         while self._wake_requested and not self._closed:
+            delay = self._wake_next - clock()
+            if delay > 0:
+                await asyncio.sleep(delay)
             self._wake_requested = False
+            pending = [
+                ticket
+                for ticket in (*self._tickets.values(), *self._renewals.values())
+                if not ticket.ready.is_set() and self._active(ticket)
+            ]
+            if not pending:
+                return
+            self._wake_next = clock() + _WAKE_INTERVAL
             try:
-                await wake(self._installation)
+                await wake(self._installation, any(ticket.wake_notice for ticket in pending))
             except Exception:
                 logging.getLogger(__name__).warning("Could not send a vault wake hint.")
 
@@ -290,6 +311,7 @@ class LeaseService:
         ttl: int,
         writes: Mapping[Ref, int] | None = None,
         grant_wait: float | None = None,
+        wake_notice: bool = False,
     ) -> AsyncIterator[LeaseWork]:
         """Own all work and renewals under one task and one stable key scope."""
         owner = asyncio.current_task()
@@ -310,6 +332,7 @@ class LeaseService:
                             refs=requested,
                             ttl=ttl,
                             writes=writes,
+                            wake_notice=wake_notice,
                         )
                         try:
                             scope = await ticket.wait()
