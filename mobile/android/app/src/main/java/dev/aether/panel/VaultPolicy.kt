@@ -65,7 +65,8 @@ internal class VaultUseCases(text: String) {
 
     fun permits(operation: String, useCase: String, refs: List<VaultKeyRef>): Boolean {
         val entry = useCases[useCase] ?: return false
-        return operation == entry.operation && operation !in setOf("maintenance", "credential_write") &&
+        return operation == entry.operation && operation != "maintenance" &&
+            (operation != "credential_write" || useCase == "chat.setup") &&
             refs.all { it.category in entry.categories }
     }
 

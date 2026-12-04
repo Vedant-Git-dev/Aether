@@ -141,7 +141,7 @@ def test_ollama_needs_no_provider_key() -> None:
 def test_non_interactive_reports_every_missing_answer() -> None:
     plan = SetupPlan(channels=[], semantic_memory=True)
     joined = " ".join(required_errors(_ctx(plan, {})))
-    for needle in ("DATABASE_URL", "AETHER_VAULT_REQUEST_SIGNING_KEY"):
+    for needle in ("DATABASE_URL", "AETHER_VAULT_REQUEST_SIGNING_KEY", "Telegram or Discord"):
         assert needle in joined
 
 
@@ -158,7 +158,8 @@ def test_complete_answers_have_no_problems() -> None:
             "DATABASE_URL": "postgresql://x",
             "AETHER_VAULT_REQUEST_SIGNING_KEY": "request-signer",
             "ANTHROPIC_KEY": "sk-test",
-            "TELEGRAM_TOKEN": "123:abc",
+            "TELEGRAM_BOT_TOKEN": "123:abc",
+            "TELEGRAM_INGRESS_OWNERS": "[1234]",
         },
     )
     assert required_errors(ctx) == []

@@ -16,6 +16,7 @@ from .plan import (
     BOOTSTRAP_KEYS,
     SECRET_KEYS,
     SetupPlan,
+    configured_bot_channels,
     load_answers,
     write_answers,
     write_env_answers,
@@ -101,13 +102,19 @@ def required_errors(ctx: SetupContext) -> list[str]:
 
     check("DATABASE_URL", ctx.secret("DATABASE_URL"), database_error)
     check("AETHER_VAULT_REQUEST_SIGNING_KEY", ctx.secret("AETHER_VAULT_REQUEST_SIGNING_KEY"))
+    if not configured_bot_channels(ctx.secrets):
+        problems.append("Set up a Telegram or Discord bot with its token and numeric owner ID.")
 
     if ctx.plan.setup_target == "render":
         check("RENDER_API_KEY", ctx.secret("RENDER_API_KEY"), render_api_key_error)
         check(
             "SERVICE_NAME",
             ctx.plan.service_name,
-            lambda value: render_service_name_error(value, ctx.secret("RENDER_API_KEY")),
+            lambda value: (
+                None
+                if value == ctx.existing_render_name
+                else render_service_name_error(value, ctx.secret("RENDER_API_KEY"))
+            ),
         )
         if ctx.plan.deploy_source == "fork":
             url = (ctx.plan.repo_url or "").strip()
@@ -127,6 +134,7 @@ def collect(
     *,
     ui: UI,
     root: Path | None = None,
+    existing_render_name: str = "",
     plan: SetupPlan | None = None,
     secrets: dict[str, str] | None = None,
     interactive: bool = True,
@@ -138,6 +146,7 @@ def collect(
         secrets=dict(secrets or {}),
         ui=ui,
         root=root,
+        existing_render_name=existing_render_name,
         locked_secrets=set(locked_secrets or ()),
     )
     run_flow(ctx, interactive=interactive, stages=stages)

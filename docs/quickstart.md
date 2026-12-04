@@ -72,9 +72,22 @@ for a database that already contains Aether data.
    sign-in** in Phone Vault. To connect another browser, start a fresh sign-in
    there, then enter its code in the same field on your phone.
 
-The paired panel is the current setup milestone. In the sealed release, the
-panel cannot yet save a model credential, and captured chat messages do not
-produce an agent reply.
+## 4. Set up chat
+
+Setup asks for a Telegram or Discord bot token and your numeric user ID. For
+Telegram, create a bot with [BotFather](https://core.telegram.org/bots#how-do-i-create-a-bot)
+and start a private chat with it. For Discord, create a bot in the
+[Developer Portal](https://discord.com/developers/applications) and make sure
+you can open a direct message with it.
+
+In the signed-in panel, open **Settings > Finish setup**. Select your chat
+channel and model provider, load the available models, and search for a model.
+Ollama uses the instance on the Aether server at `127.0.0.1:11434`.
+
+On Android, open **Phone Vault > Approve chat setup** and confirm your device
+credential. Save the model in the panel within one minute, then send a new
+direct message to your bot. Setup finishes when the bot delivers the model's
+reply. The selected provider receives the text sent to the bot.
 
 ## Try the panel with sample data
 

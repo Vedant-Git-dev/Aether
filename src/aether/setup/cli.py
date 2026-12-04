@@ -15,11 +15,11 @@ from rich.markup import escape
 
 from ..vault.errors import VaultProtocolError
 from ..vault.schema import normalize_origin
-from . import brand, catalogs, installation
+from . import brand, catalogs, installation, uptime
 from .capabilities import color_enabled, glyphs, stdout_is_tty
 from .deploy import deploy_engine, deploy_failure
 from .panel import build_panel
-from .plan import SetupPlan, load_answers
+from .plan import SetupPlan, configured_bot_channels, load_answers
 from .prompts import UI, Cancelled, GoBack, ask_text
 from .theme import build_console
 from .wizard import (
@@ -140,6 +140,12 @@ def _launch(
                         raise installation.InstallationError(error or deploy_failure(code))
                 origin = installation.deployed_origin(state_dir)
             installation.guide_pairing(console, client, origin, result, interactive=interactive)
+            if result.plan.setup_target == "render" and result.plan.uptime_mode == "email":
+                uptime.guide_activation(console, client, origin, result.plan.alert_email)
+            if not installation.finish_chat_setup(
+                console, result, process, interactive=interactive
+            ):
+                return 3
             if process is not None:
                 console.print(
                     "Leave this terminal open to keep Aether running. Press Ctrl+C to stop."
@@ -219,6 +225,8 @@ def main(argv: Sequence[str] | None = None, *, stream: TextIO | None = None) -> 
                 (existing_plan.setup_target == "render" or existing_plan.public_origin)
                 and existing_secrets.get("DATABASE_URL")
                 and existing_secrets.get("AETHER_VAULT_REQUEST_SIGNING_KEY")
+                and existing_secrets.get("AETHER_VAULT_INGRESS_IDENTITY_KEY")
+                and configured_bot_channels(existing_secrets)
             ):
                 result = SetupResult(
                     existing_plan, existing_secrets, env_answers_path=state_dir / "answers.env"
@@ -238,6 +246,13 @@ def main(argv: Sequence[str] | None = None, *, stream: TextIO | None = None) -> 
         ctx = collect(
             ui=ui,
             root=root,
+            existing_render_name=(
+                existing_plan.service_name
+                if existing_plan is not None
+                and existing_plan.setup_target == "render"
+                and (state_dir / "deployment-state.env").is_file()
+                else ""
+            ),
             plan=plan,
             secrets=secrets,
             interactive=interactive,
@@ -279,6 +294,7 @@ def main(argv: Sequence[str] | None = None, *, stream: TextIO | None = None) -> 
         console.print("Dry run: nothing was written.")
         return 0
 
+    installation.prepare_bots(ctx.secrets)
     result = persist(ctx, args.state_dir)
     _print_summary(console, result)
     if args.prepare_only:
@@ -286,7 +302,24 @@ def main(argv: Sequence[str] | None = None, *, stream: TextIO | None = None) -> 
     if root is None:
         console.print("Run the setup script from an Aether source checkout.")
         return 1
-    return _launch(console, result, root, state_dir, force=args.force, interactive=interactive)
+    bot_changed = any(
+        existing_secrets.get(key) != result.secrets.get(key)
+        for key in (
+            "AETHER_VAULT_INGRESS_IDENTITY_KEY",
+            "TELEGRAM_BOT_TOKEN",
+            "TELEGRAM_INGRESS_OWNERS",
+            "DISCORD_BOT_TOKEN",
+            "DISCORD_INGRESS_OWNERS",
+        )
+    )
+    return _launch(
+        console,
+        result,
+        root,
+        state_dir,
+        force=args.force or (existing_plan is not None and bot_changed),
+        interactive=interactive,
+    )
 
 
 def run() -> None:

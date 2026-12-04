@@ -7,12 +7,16 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from secrets import token_bytes
 from time import monotonic, sleep
 
+import asyncpg
 import httpx
 from cryptography.hazmat.primitives.asymmetric import ec
 from rich.console import Console
 
+from ..config_validation import normalize_database_url
+from ..secret_store import SecretStore
 from ..vault.errors import VaultProtocolError
 from ..vault.operator_pair import issue
 from ..vault.policy import policy
@@ -20,7 +24,7 @@ from ..vault.schema import KEY_BYTES, b64u_encode, normalize_origin
 from ..vault.signing import RequestSigner
 from . import links
 from .artifacts import build_subprocess_env
-from .plan import BOOTSTRAP_KEYS
+from .plan import BOOTSTRAP_KEYS, bot_owner_ids, configured_bot_channels
 from .wizard import SetupResult
 
 _SIGNER = "AETHER_VAULT_REQUEST_SIGNING_KEY"
@@ -34,6 +38,15 @@ def ensure_signer(secrets: dict[str, str]) -> None:
     if _SIGNER not in secrets:
         private = ec.generate_private_key(ec.SECP256R1()).private_numbers().private_value
         secrets[_SIGNER] = b64u_encode(private.to_bytes(KEY_BYTES, "big"))
+
+
+def prepare_bots(secrets: dict[str, str]) -> None:
+    channels = configured_bot_channels(secrets)
+    if channels and not secrets.get("AETHER_VAULT_INGRESS_IDENTITY_KEY"):
+        secrets["AETHER_VAULT_INGRESS_IDENTITY_KEY"] = b64u_encode(token_bytes(KEY_BYTES))
+    for channel in channels:
+        key = f"{channel.upper()}_INGRESS_OWNERS"
+        secrets[key] = str(bot_owner_ids(secrets[key]))
 
 
 def start_local(root: Path, state_dir: Path, result: SetupResult) -> subprocess.Popen:
@@ -133,3 +146,37 @@ def guide_pairing(
     console.print(panel_url, markup=False, highlight=False, soft_wrap=True)
     if interactive:
         links.open_link(panel_url)
+
+
+async def _chat_ready(database_url: str) -> bool:
+    conn = await asyncpg.connect(normalize_database_url(database_url), timeout=5)
+    try:
+        return await SecretStore.chat_configured(conn)
+    finally:
+        await conn.close()
+
+
+def finish_chat_setup(
+    console: Console,
+    result: SetupResult,
+    process: subprocess.Popen | None,
+    *,
+    interactive: bool,
+) -> bool:
+    try:
+        database_url = result.secrets["DATABASE_URL"]
+        if asyncio.run(_chat_ready(database_url)):
+            return True
+        console.print(
+            "Setup is pending. Open Finish setup in the panel, choose a model, then message your bot."
+        )
+        if not interactive and process is None:
+            return False
+        while process is None or process.poll() is None:
+            sleep(2)
+            if asyncio.run(_chat_ready(database_url)):
+                console.print("Chat setup complete.")
+                return True
+    except (OSError, ValueError, asyncpg.PostgresError, TimeoutError):
+        raise InstallationError("Could not check chat setup. Rerun setup to resume.") from None
+    raise InstallationError("Aether stopped before chat setup finished.")

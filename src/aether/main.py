@@ -28,6 +28,7 @@ from .db_resilience import CircuitBreaker
 from .logging_setup import configure_logging, configure_serving_logging
 from .memory.db import create_pool, run_migrations
 from .memory.storage import StorageGuardError, enforce_schema
+from .vault.chat_setup import reply_to_bot_dm
 from .vault.discord_ingress import watch_discord
 from .vault.errors import VaultProtocolError
 from .vault.fcm import (
@@ -135,22 +136,28 @@ def create_app(
                 apply=sealed_destination(config_path),
             )
             provider_workers = []
+            channels = []
+            reply = partial(reply_to_bot_dm, lambda: runtime.serving())
             if telegram_enabled:
+                channels.append("telegram")
                 provider_workers.append(
                     partial(
                         watch_telegram,
                         ingress,
                         bootstrap.telegram_bot_token,
                         bootstrap.telegram_ingress_owners,
+                        reply=reply,
                     )
                 )
             if discord_enabled:
+                channels.append("discord")
                 provider_workers.append(
                     partial(
                         watch_discord,
                         ingress,
                         bootstrap.discord_bot_token,
                         bootstrap.discord_ingress_owners,
+                        reply=reply,
                     )
                 )
             async with httpx.AsyncClient(timeout=8, trust_env=False) as push_http:
@@ -182,17 +189,19 @@ def create_app(
                         send_wake = GoogleWakeSender(relay_url, push_http)
                     except ValueError:
                         raise StartupError("AETHER_VAULT_WAKE_RELAY_URL is invalid.") from None
-                async with VaultRuntime(
+                runtime = VaultRuntime(
                     VaultStore(pool),
                     signer,
                     pending_wait=bootstrap.vault_pending_wait_seconds,
                     send_wake=send_wake,
                     leader_workers=tuple(provider_workers),
                     ingress_identity_key=identity_key,
-                ) as runtime:
+                )
+                async with runtime:
                     app.state.pool = pool
                     app.state.vault_runtime = runtime
                     app.state.ingress = ingress
+                    app.state.bot_chat_channels = tuple(channels)
                     schedules = asyncio.create_task(watch_schedules(runtime, pool, config_path))
                     refreshes = asyncio.create_task(watch_provider_refresh(runtime, pool))
                     drain = asyncio.create_task(watch_ingress(runtime, ingress))

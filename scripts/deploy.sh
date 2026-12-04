@@ -919,7 +919,11 @@ uptime_manual() {
 run_uptime() {
   case "$UPTIME_MODE" in
     api) uptime_ensure_monitor ;;
-    email) uptime_email_flow ;;
+    email)
+      if [ "${AETHER_SETUP_MANAGES_UPTIME_EMAIL:-0}" != "1" ]; then
+        uptime_email_flow
+      fi
+      ;;
     manual) uptime_manual ;;
     skip) say "  Uptime monitoring skipped at your request." ;;
   esac

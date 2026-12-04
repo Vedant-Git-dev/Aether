@@ -45,4 +45,9 @@ relevant records invalidate that copy after the database transaction commits.
 Locking the vault, signing out, switching away from the panel, or expiring the
 session clears the cache.
 
-A chat receipt confirms capture. The serving runtime currently records inbound messages for later processing and does not run a general conversational agent or send replies from those records.
+A capture receipt confirms that the message was saved. After model setup,
+the selected Telegram or Discord bot sends replies to new text messages from
+the configured owners. Aether requests a vault grant for the model key and
+sends the text to the selected provider. Replies go to the same direct
+conversation. Saved messages captured before model setup do not trigger
+replies.

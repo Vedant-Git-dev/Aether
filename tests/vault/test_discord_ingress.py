@@ -187,7 +187,7 @@ async def test_discord_owner_discovery_retries_independently(monkeypatch):
             raise OSError("unavailable conversation")
         return SimpleNamespace(id=owner.id)
 
-    async def capture(channel, ingress, owner, secret, after=None):
+    async def capture(channel, ingress, owner, secret, after=None, *, reply=None):
         assert channel.id == owner == 43
         healthy.set()
 
@@ -262,8 +262,8 @@ async def test_bot_token_rotation_keeps_discord_checkpoint_and_unconfirmed_notic
     async def client(**kwargs):
         yield SimpleNamespace(login=login, create_dm=create_dm, user=account)
 
-    async def capture(*args):
-        checkpoint = await capture_history(*args)
+    async def capture(*args, **kwargs):
+        checkpoint = await capture_history(*args, **kwargs)
         finished.set()
         return checkpoint
 

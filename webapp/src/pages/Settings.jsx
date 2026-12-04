@@ -736,6 +736,9 @@ export default function SettingsPage() {
           }
         >
           <SettingsContent>
+            {!q && authed && unlocked && (
+              <a href="#/setup" className="my-4 inline-block text-accent underline">Finish setup</a>
+            )}
             {!q && !unlocked ? (
               <div className="pt-4">
                 <SettingsNotice title={VAULT_STATE_TEXT[vault.state].title}>

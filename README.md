@@ -190,8 +190,9 @@ what the installer asks for.
 The installer prepares its own Python environment and checks the HTTPS endpoint
 before it gives you an enrollment ticket. Use the ticket on your phone, save
 your recovery material, enable the vault, and approve your first panel sign-in.
-The current sealed release supports this sign-in flow. Saving a model credential
-and getting an agent reply are still pending.
+Setup requires a Telegram or Discord bot. Open **Finish setup** in the panel
+to search the selected provider's live model catalog. Approve chat setup on
+your phone, then send the bot a direct message to finish.
 
 [Setup options](docs/start/setup-wizard.md) · [Try the panel with sample data](docs/quickstart.md#try-the-panel-with-sample-data)
 

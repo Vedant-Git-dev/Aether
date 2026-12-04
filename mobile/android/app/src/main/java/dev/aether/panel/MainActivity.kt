@@ -762,6 +762,16 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = style.dp(8) })
+            if (!store.locked && store.rotation() == null) {
+                box.addView(recoveryButton(R.string.vault_chat_approve) {
+                    val epoch = store.issuanceEpoch()
+                    requireOwner(getString(R.string.vault_chat_confirm)) {
+                        val approved = vault.approveChatSetup(epoch)
+                        val message = if (approved) R.string.vault_chat_approved else R.string.vault_enable_needed
+                        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                    }
+                })
+            }
             if (store.rotation() == null) {
                 box.addView(recoveryButton(R.string.recovery_save_kit) { selectRecoveryExport(receiptOnly = false) })
                 box.addView(recoveryButton(R.string.recovery_save_receipt) { selectRecoveryExport(receiptOnly = true) })

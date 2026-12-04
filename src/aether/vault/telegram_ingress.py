@@ -5,14 +5,20 @@ from __future__ import annotations
 import asyncio
 import hmac
 import logging
+from typing import TYPE_CHECKING
 
 from telegram import Bot
 from telegram.error import TelegramError
 
+from ..connectors.base import split_message
+from ..connectors.telegram import MESSAGE_CAP_CHARS
 from ..message_catalog import render
 from .errors import VaultProtocolError
 from .ingress import Ingress, TransportDelivery
 from .runtime import STORAGE_ERRORS
+
+if TYPE_CHECKING:
+    from .chat_setup import BotReply
 
 log = logging.getLogger("aether.vault.telegram")
 
@@ -63,7 +69,13 @@ def _attachments(message):
 
 
 async def capture_page(
-    bot: Bot, ingress: Ingress, owners: frozenset[int], secret: bytes, offset: int | None
+    bot: Bot,
+    ingress: Ingress,
+    owners: frozenset[int],
+    secret: bytes,
+    offset: int | None,
+    *,
+    reply: BotReply | None = None,
 ) -> int | None:
     updates = await bot.get_updates(
         offset=offset, timeout=20, read_timeout=30, allowed_updates=["message"]
@@ -84,6 +96,7 @@ async def capture_page(
         attachments = _attachments(message)
 
         async def accept_message(message, sender, source_id, attachments):
+            token = hmac.digest(secret, f"telegram:{source_id}".encode(), "sha256")
             metadata = []
             for attachment, filename in attachments:
                 size = attachment.file_size
@@ -101,7 +114,7 @@ async def capture_page(
 
             async def authenticate():
                 return TransportDelivery(
-                    hmac.digest(secret, f"telegram:{source_id}".encode(), "sha256"),
+                    token,
                     {
                         "source": "telegram",
                         "source_id": source_id,
@@ -122,11 +135,19 @@ async def capture_page(
                     sum(item["length"] for item in metadata),
                 )
 
+            fresh = reply is not None and message.text and not await ingress.received(token)
             receipt = await ingress.accept(body(), authenticate)
             conversation = hmac.digest(
                 secret, f"telegram:{bot.id}:chat:{message.chat.id}".encode(), "sha256"
             )
             await send_lock_notice(bot, ingress, receipt, conversation, message.chat.id)
+            if reply is not None and fresh and message.date:
+
+                async def send(text: str) -> None:
+                    for part in split_message(text, MESSAGE_CAP_CHARS):
+                        await bot.send_message(chat_id=message.chat.id, text=part)
+
+                await reply("telegram", message.text, message.date, send)
 
         await accept_message(message, sender, f"{bot.id}:{update.update_id}", attachments)
 
@@ -134,7 +155,12 @@ async def capture_page(
 
 
 async def watch_telegram(
-    ingress: Ingress, token: str, owners: frozenset[int], secret: bytes
+    ingress: Ingress,
+    token: str,
+    owners: frozenset[int],
+    secret: bytes,
+    *,
+    reply: BotReply | None = None,
 ) -> None:
     if not token or not owners:
         return
@@ -146,7 +172,7 @@ async def watch_telegram(
             async with Bot(token) as bot:
                 offset = None
                 while True:
-                    offset = await capture_page(bot, ingress, owners, secret, offset)
+                    offset = await capture_page(bot, ingress, owners, secret, offset, reply=reply)
         except (TelegramError, OSError, VaultProtocolError, *STORAGE_ERRORS):
             log.warning("Telegram capture incomplete. Waiting to retry from the safe checkpoint.")
             await asyncio.sleep(5)

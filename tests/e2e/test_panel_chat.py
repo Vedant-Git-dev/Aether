@@ -69,3 +69,52 @@ def test_chat_discards_pending_plaintext_when_the_session_ends(page, live_server
     page.wait_for_selector('[data-testid="vault-state-signed_out"]')
     assert page.get_by_label("Message", exact=True).input_value() == ""
     assert len(submissions) == 1
+
+
+def test_finish_setup_uses_a_bot_and_verifies_the_dm_reply(page, live_server):
+    ready = False
+    submissions = []
+
+    def setup(route):
+        if route.request.method == "GET":
+            route.fulfill(json={"ready": ready, "channels": ["telegram", "discord"]})
+        else:
+            submissions.append(route.request.post_data_json)
+            route.fulfill(json={"saved": True})
+
+    page.route("**/api/setup/chat", setup)
+    page.route(
+        "**/api/setup/models",
+        lambda route: route.fulfill(json={"models": ["vendor/fast-chat", "vendor/long-chat"]}),
+    )
+    sign_in(page, live_server)
+    page.get_by_role("link", name="Finish setup").click()
+    channel = page.get_by_label("Chat channel")
+    channel.wait_for()
+    assert channel.locator("option").all_text_contents() == [
+        "Choose a chat channel",
+        "Telegram",
+        "Discord",
+    ]
+    channel.select_option("discord")
+    page.get_by_label("Model provider").select_option("groq")
+    page.get_by_label("API key").fill("fixture-credential")
+    page.get_by_role("button", name="Load available models").click()
+    page.get_by_role("button", name="pick a model").click()
+    search = page.get_by_placeholder("filter models")
+    search.fill("long chat")
+    assert page.get_by_role("button", name="groq/vendor/fast-chat").count() == 0
+    search.press("ArrowDown")
+    page.keyboard.press("Enter")
+    page.get_by_role("button", name="Save model").click()
+    page.get_by_text("Send a new direct message to your Discord bot.", exact=False).wait_for()
+    assert submissions == [
+        {
+            "channel": "discord",
+            "provider": "groq",
+            "key": "fixture-credential",
+            "model": "vendor/long-chat",
+        }
+    ]
+    ready = True
+    page.get_by_text("Your bot replied. Setup is complete.").wait_for()

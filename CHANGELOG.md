@@ -4,8 +4,16 @@ All notable changes to Aether are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- Setup requires a Telegram or Discord bot and a successful direct-message
+  reply from a model chosen from the provider's live searchable catalog.
+  Update the Android app and server together.
+
 ### Fixed
 
+- Render setup requests the UptimeRobot activation email after verifying the
+  service, including when setup resumes an existing deployment.
 - The panel cancels reads when leaving a page, loads independent Apps and
   Memory sections together, and reuses unchanged page data after a server
   check. Revisiting an unchanged page skips a phone grant.

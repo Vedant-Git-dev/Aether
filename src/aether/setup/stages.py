@@ -21,12 +21,14 @@ from pathlib import Path
 from ..config_validation import is_missing, is_placeholder
 from . import catalogs
 from .links import open_hint
-from .plan import SetupPlan
+from .plan import BOT_CHANNELS, SetupPlan, bot_owner_ids, configured_bot_channels
 from .prompts import UI, ask_secret, ask_text, select_many, select_one
 from .validation import (
     database_error,
+    discord_token_error,
     render_api_key_error,
     render_service_name_error,
+    telegram_token_error,
 )
 
 
@@ -36,6 +38,7 @@ class SetupContext:
     secrets: dict[str, str]
     ui: UI
     root: Path | None = None
+    existing_render_name: str = ""
     locked_secrets: set[str] = field(default_factory=set)
     problems: list[str] = field(default_factory=list)
 
@@ -262,6 +265,8 @@ def _render_name_validator(ctx: SetupContext):
     """Say the check is running, then run it on the entered name."""
 
     def validate(value: str) -> str | None:
+        if value == ctx.existing_render_name:
+            return None
         ctx.say(f"  Checking {value} on Render...")
         return render_service_name_error(value, ctx.secret("RENDER_API_KEY"))
 
@@ -271,11 +276,60 @@ def _render_name_validator(ctx: SetupContext):
 def _alert_email_stage() -> Stage:
     return text_stage(
         "alert_email",
-        "Alert email address",
+        "Email address for the UptimeRobot activation link",
         attribute="alert_email",
         required=True,
         visible=lambda c: c.plan.setup_target == "render" and c.plan.uptime_mode == "email",
     )
+
+
+def _bot_stages() -> list[Stage]:
+    def choose(ctx: SetupContext) -> None:
+        current = ctx.plan.channels
+        index = select_one(
+            ctx.ui,
+            "Which chat channel should Aether use?",
+            ["Telegram", "Discord"],
+            default_index=1 if current == ["discord"] else 0,
+        )
+        ctx.plan.channels = [BOT_CHANNELS[index]]
+
+    flow = [
+        Stage(
+            "chat_channel",
+            choose,
+            _noop,
+            visible=lambda ctx: not configured_bot_channels(ctx.secrets),
+        )
+    ]
+    for channel, validate in zip(
+        BOT_CHANNELS, (telegram_token_error, discord_token_error), strict=True
+    ):
+        prefix = channel.upper()
+        selected = lambda ctx, key=channel: ctx.has_channel(key)  # noqa: E731
+        flow.extend(
+            [
+                secret_stage(
+                    f"{channel}_bot_token",
+                    f"{prefix}_BOT_TOKEN",
+                    f"{channel.title()} bot token",
+                    visible=selected,
+                    required=True,
+                    validate=validate,
+                ),
+                secret_stage(
+                    f"{channel}_owner",
+                    f"{prefix}_INGRESS_OWNERS",
+                    f"{channel.title()} numeric user ID",
+                    visible=selected,
+                    required=True,
+                    validate=lambda value: (
+                        None if bot_owner_ids(value) else "Enter your numeric user ID."
+                    ),
+                ),
+            ]
+        )
+    return flow
 
 
 def build_flow(ctx: SetupContext) -> list[Stage]:
@@ -359,5 +413,6 @@ def build_flow(ctx: SetupContext) -> list[Stage]:
             required=True,
             validate=database_error,
         ),
+        *_bot_stages(),
     ]
     return flow

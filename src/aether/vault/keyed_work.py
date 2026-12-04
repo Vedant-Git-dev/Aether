@@ -65,6 +65,7 @@ from ..scheduler.jobs import ScheduledAction, Scheduler
 from ..secret_store import SecretStore
 from ..workspace.store import Workspace
 from ..workspace.transfer import export_bundle, import_bundle, run_bundle
+from .chat_setup import CHAT_ROUTES, serve_chat_setup
 from .errors import VaultProtocolError
 from .http import bearer_hash, wait_for_disconnect
 from .lease_work import LeaseWork
@@ -699,6 +700,15 @@ class PrivateRoutes:
             ):
                 raise VaultProtocolError("unauthorized")
             _require_panel_binding(session, service)
+            if (request.method, request.url.path) in CHAT_ROUTES:
+                try:
+                    await _run_private(serve_chat_setup(request, service, token, receive, track))
+                except* (VaultError, VaultProtocolError, *STORAGE_ERRORS) as exc:
+                    for error in exc.exceptions:
+                        if isinstance(error, VaultProtocolError):
+                            raise error from None
+                    raise VaultProtocolError("category_unavailable") from None
+                return
             etag = self._page_etag(request, service)
             if etag and request.headers.get("if-none-match") == etag:
                 async with service._fence() as conn:

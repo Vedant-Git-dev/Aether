@@ -52,6 +52,18 @@
     ]
   },
   "use_cases": {
+    "chat.setup": {
+      "operation": "credential_write",
+      "categories": [
+        "credentials"
+      ]
+    },
+    "chat.reply": {
+      "operation": "approved_dispatch",
+      "categories": [
+        "credentials"
+      ]
+    },
     "vault.migration": {
       "operation": "maintenance",
       "categories": [

@@ -612,6 +612,7 @@ function Invoke-Run {
       } catch { Out "[warn] UptimeRobot: $($_.Exception.Message)" }
     }
     "email" {
+      if ($env:AETHER_SETUP_MANAGES_UPTIME_EMAIL -eq "1") { break }
       if ($dry) { Out "  [dry-run] would submit the no-API-key monitor request"; break }
       $chUrl = "https://api.uptimerobot.com/agentic/agent-monitor/challenge?email=" + [uri]::EscapeDataString($email) + "&url=" + [uri]::EscapeDataString($target)
       try {

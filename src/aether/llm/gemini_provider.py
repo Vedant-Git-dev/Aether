@@ -9,7 +9,7 @@ from typing import Any
 from google import genai
 from google.genai import types as gtypes
 
-from ..vault.egress import require_unscoped
+from ..vault.egress import require_model_access
 from .base import ProviderError
 from .types import (
     AudioBlock,
@@ -246,7 +246,7 @@ class GeminiProvider:
         self,
         client: genai.Client,
         model: str,
-        max_tokens: int = 16000,
+        max_tokens: int | None = 16000,
         supports_vision: bool = True,
     ) -> None:
         self.client = client
@@ -269,11 +269,12 @@ class GeminiProvider:
         messages: list[Message],
         tools: list[WireSpec],
     ) -> Turn:
-        require_unscoped()
+        require_model_access(self, tools)
         config_kwargs: dict[str, Any] = {
             "system_instruction": system,
-            "max_output_tokens": self.max_tokens,
         }
+        if self.max_tokens is not None:
+            config_kwargs["max_output_tokens"] = self.max_tokens
         if tools:
             config_kwargs["tools"] = tools_to_gemini(tools)
         # free-tier 429s carry a "Please retry in Xs" hint — wait it out a

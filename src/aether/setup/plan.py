@@ -7,12 +7,15 @@ shell scripts used is still accepted, so existing CI files keep working.
 
 from __future__ import annotations
 
+import json
 import tempfile
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
+
+from ..config_validation import is_placeholder
 
 # Only hosting settings are written to deployment artifacts.
 _DEPLOYMENT_FIELDS = {
@@ -56,6 +59,27 @@ BOOTSTRAP_KEYS = (
     "DISCORD_INGRESS_OWNERS",
 )
 SECRET_KEYS = (*BOOTSTRAP_KEYS, "RENDER_API_KEY", "UPTIME_API_KEY")
+BOT_CHANNELS = ("telegram", "discord")
+
+
+def bot_owner_ids(value: str) -> list[int]:
+    try:
+        parsed = json.loads(value)
+    except (ValueError, TypeError):
+        return []
+    owners = parsed if isinstance(parsed, list) else [parsed]
+    if any(type(owner) is not int or owner <= 0 for owner in owners):
+        return []
+    return sorted(set(owners))
+
+
+def configured_bot_channels(secrets: Mapping[str, str]) -> list[str]:
+    return [
+        channel
+        for channel in BOT_CHANNELS
+        if not is_placeholder(secrets.get(f"{channel.upper()}_BOT_TOKEN"))
+        and bot_owner_ids(secrets.get(f"{channel.upper()}_INGRESS_OWNERS", ""))
+    ]
 
 
 def _as_list(value: Any) -> list[str]:

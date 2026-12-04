@@ -109,3 +109,76 @@ def test_pairing_and_browser_use_the_verified_origin(matching, interactive, monk
     assert opened == ([panel_url] if matching and interactive else [])
     assert (panel_url in buffer.getvalue().splitlines()) == matching
     assert signer not in buffer.getvalue()
+
+
+def test_uptime_email_request_on_saved_render_deployment(tmp_path, monkeypatch):
+    from hashlib import sha256
+
+    from aether.setup import cli
+
+    (tmp_path / "deployment-state.env").write_text(
+        "SERVICE_URL=https://test.example\n", encoding="utf-8"
+    )
+    result = SetupResult(
+        SetupPlan(setup_target="render", uptime_mode="email", alert_email="owner+test@example.org"),
+        {},
+        env_answers_path=tmp_path / "answers.env",
+    )
+    original_client = httpx.Client
+    requests = []
+
+    def endpoint(request):
+        import json
+
+        requests.append(request.method)
+        if request.method == "GET":
+            assert request.url.path == "/agentic/agent-monitor/challenge"
+            assert request.url.params["email"] == "owner+test@example.org"
+            assert request.url.params["url"] == "https://test.example/healthz"
+            return httpx.Response(
+                200, json={"nonce": "face", "timestamp": 123, "difficulty": 5, "signature": "abcd"}
+            )
+        assert request.url.path == "/agentic/agent-monitor"
+        payload = json.loads(request.content)
+        assert payload["email"] == "owner+test@example.org"
+        assert payload["url"] == "https://test.example/healthz"
+        assert payload["signature"] == "abcd"
+        proof = sha256(f"face|{payload['counter']}".encode()).digest()
+        assert proof[0] < 8
+        return httpx.Response(200, json={"status": "ok"})
+
+    monkeypatch.setattr(
+        cli.httpx,
+        "Client",
+        lambda **kwargs: original_client(transport=httpx.MockTransport(endpoint), **kwargs),
+    )
+    monkeypatch.setattr(cli.installation, "guide_pairing", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cli.installation, "finish_chat_setup", lambda *args, **kwargs: True)
+    monkeypatch.setattr(cli, "deploy_engine", lambda *args, **kwargs: pytest.fail("redeployed"))
+
+    buffer = io.StringIO()
+    assert (
+        cli._launch(
+            Console(file=buffer, width=120),
+            result,
+            tmp_path,
+            tmp_path,
+            interactive=False,
+            force=False,
+        )
+        == 0
+    )
+    assert requests == ["GET", "POST"]
+    assert "Check your inbox for the activation link." in buffer.getvalue()
+
+
+def test_failed_uptime_request_prints_a_prefilled_browser_link():
+    from aether.setup.uptime import guide_activation
+
+    buffer = io.StringIO()
+    with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(503))) as client:
+        guide_activation(Console(file=buffer), client, "https://test.example", "owner@example.org")
+    output = buffer.getvalue()
+    assert "Could not request the UptimeRobot activation email." in output
+    assert "https://uptimerobot.com/quick-start?" in output
+    assert "email=owner%40example.org" in output

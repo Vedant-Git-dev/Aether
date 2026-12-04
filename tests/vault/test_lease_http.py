@@ -625,7 +625,7 @@ async def test_provider_pollers_follow_leadership_while_locked(
     settled = asyncio.Event()
     promoted = asyncio.Event()
 
-    async def transport(ingress, token, owners, identity_key):
+    async def transport(ingress, token, owners, identity_key, *, reply=None):
         assert not active
         assert owners == frozenset({42})
         identity_keys.append(identity_key)

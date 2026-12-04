@@ -358,10 +358,11 @@ def test_render_yaml_uses_docker_and_prompts_for_secrets() -> None:
 # -- the flow --------------------------------------------------------------------
 
 
-def test_flow_collects_infrastructure_only() -> None:
+def test_flow_collects_hosting_and_bot_configuration() -> None:
     keys = [stage.key for stage in build_flow(ctx_for())]
     assert keys[0:2] == ["setup_target", "database"]
-    assert keys[-1] == "database_url"
+    assert keys.index("database_url") < keys.index("chat_channel")
+    assert "telegram_bot_token" in keys and "discord_bot_token" in keys
     assert set(keys).isdisjoint({"model", "provider_key", "gemini_key", "apps"})
 
 
@@ -650,7 +651,8 @@ def test_cli_answers_with_secrets_writes_state(tmp_path: Path) -> None:
         "LLM_MODEL=claude-opus-5\n"
         "DATABASE_URL=postgresql://x\n"
         "AETHER_VAULT_REQUEST_SIGNING_KEY=synthetic-request-signer\n"
-        "TELEGRAM_TOKEN=123:abc\n",
+        "TELEGRAM_BOT_TOKEN=123:abc\n"
+        "TELEGRAM_INGRESS_OWNERS=1234\n",
         encoding="utf-8",
     )
     state = tmp_path / "state"
@@ -702,6 +704,9 @@ def test_retry_reuses_the_saved_render_service_and_signer(tmp_path, monkeypatch)
 _LOCKED = {
     "DATABASE_URL": "postgresql://example/scratch",
     "AETHER_VAULT_REQUEST_SIGNING_KEY": "synthetic-request-signer",
+    "AETHER_VAULT_INGRESS_IDENTITY_KEY": "a" * 43,
+    "TELEGRAM_BOT_TOKEN": "123:real-token",
+    "TELEGRAM_INGRESS_OWNERS": "[1234]",
 }
 
 

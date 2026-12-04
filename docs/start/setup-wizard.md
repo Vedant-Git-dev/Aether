@@ -22,10 +22,27 @@ whose default branch contains the intended release for API deployment. To use a
 different branch or switch an existing Python service to Docker, use the
 [Render deployment instructions](../../DEPLOYMENT.md#switch-an-existing-render-service-to-docker).
 
+If you enable uptime monitoring, setup requests an activation email for the
+deployed service's health check. Open the email from UptimeRobot and click
+**Activate** on the confirmation page. Rerun setup to request a link for a
+saved deployment. If the email does not arrive, use the quick-start link
+printed by setup.
+
 On a fresh installation, interactive setup checks the HTTPS address and the
 request signer before it issues a short-lived enrollment ticket. Keep the ticket
 in the private terminal and enter it in the Android app. Scripted runs keep
 tickets out of their output.
+
+Setup requires a Telegram or Discord bot token and numeric owner ID. Scripted
+installs use `TELEGRAM_BOT_TOKEN` and `TELEGRAM_INGRESS_OWNERS`, or
+`DISCORD_BOT_TOKEN` and `DISCORD_INGRESS_OWNERS`. Supply a numeric ID or a JSON
+array of IDs.
+
+After pairing, sign in and open **Settings > Finish setup**. Search the
+provider's live model catalog and approve the credential save on your phone.
+The installer reports completion after the bot delivers its first reply in a
+direct message. A scripted Render deployment exits with status 3 while setup
+is pending. Local setup keeps the service running while it waits.
 
 ## Saved setup and retries
 

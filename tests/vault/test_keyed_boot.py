@@ -1252,3 +1252,103 @@ async def test_panel_upload_retries_one_sealed_receipt(db, paired):
         parts = await db.fetch("SELECT ciphertext_enc FROM vault_ingress_part")
         assert parts
         assert all(marker not in bytes(row["ciphertext_enc"]) for row in parts)
+
+
+@pytest.mark.integration
+async def test_chat_setup_requires_a_bot_channel_and_a_successful_dm_reply(db, paired, monkeypatch):
+    from aether.secret_store import CHAT_SETUP_RECORD
+    from aether.vault import chat_setup
+
+    store, _, phone = paired
+    outgoing = []
+    delivered = []
+
+    async def send(text):
+        delivered.append(text)
+
+    async def model_list(provider, key):
+        assert (provider, key) == ("openai", "fixture-model-key")
+        return ["fixture-chat", "fixture-embeddings"]
+
+    async def reply(settings, messages):
+        assert settings["key"] == "fixture-model-key"
+        outgoing.append([message.text for message in messages])
+        return "A real model reply" if messages[-1].text != "Fail" else ""
+
+    monkeypatch.setattr(chat_setup, "_models", model_list)
+    monkeypatch.setattr(chat_setup, "_reply", reply)
+    app = main.create_app(
+        settings=Settings.without_env_file(
+            database_url=os.environ["AETHER_TEST_DATABASE_URL"],
+            vault_request_signing_key=schema.b64u_encode(SERVER_PRIVATE_RAW),
+            vault_pending_wait_seconds=0,
+        )
+    )
+    transport = httpx.ASGITransport(app=app)
+    credentials = {"provider": "openai", "key": "fixture-model-key"}
+    values = {"channel": "telegram", **credentials, "model": "fixture-chat"}
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"p" * 32)
+        ) as panel,
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"d" * 32)
+        ) as device,
+    ):
+        service = await until(app.state.vault_runtime.serving)
+        app.state.bot_chat_channels = ("telegram", "discord")
+
+        async def request(path, body, use_case):
+            call = asyncio.create_task(panel.post(path, json=body))
+            proof = await pending(device)
+            assert proof["body"]["use_case"] == use_case
+            if use_case == "chat.setup":
+                phone.consent(proof)
+            issued = phone.issue(proof, now=int(time.time())).envelope
+            assert (await device.post(GRANT, json=issued)).status_code == 204
+            return await asyncio.wait_for(call, timeout=3)
+
+        assert (await panel.get("/api/setup/chat")).json() == {
+            "ready": False,
+            "channels": ["telegram", "discord"],
+        }
+        assert (await panel.post("/api/setup/models", json=credentials)).json() == {
+            "models": ["fixture-chat", "fixture-embeddings"]
+        }
+        for invalid in (dict(values, channel="web"), dict(values, model="invented-model")):
+            assert (await panel.post("/api/setup/chat", json=invalid)).status_code == 400
+
+        completed = await request("/api/setup/chat", values, "chat.setup")
+        assert completed.json() == {"saved": True}
+        assert not (await panel.get("/api/setup/chat")).json()["ready"]
+        sealed = await db.fetchval(
+            "SELECT value_enc FROM app_secrets WHERE name = $1", CHAT_SETUP_RECORD
+        )
+        assert b"fixture-model-key" not in sealed
+
+        async def dm(channel, text, sent_at=None):
+            reply = asyncio.create_task(
+                chat_setup.reply_to_bot_dm(
+                    lambda: service, channel, text, sent_at or datetime.now(UTC), send
+                )
+            )
+            proof = await pending(device)
+            assert proof["body"]["use_case"] == "chat.reply"
+            issued = phone.issue(proof, now=int(time.time())).envelope
+            assert (await device.post(GRANT, json=issued)).status_code == 204
+            await asyncio.wait_for(reply, timeout=3)
+
+        await dm("discord", "Wrong channel")
+        await dm("telegram", "Old message", datetime.now(UTC) - timedelta(days=1))
+        await dm("telegram", "Fail")
+        assert not delivered
+        assert not (await panel.get("/api/setup/chat")).json()["ready"]
+        await dm("telegram", "Hello")
+        assert delivered == ["A real model reply"]
+        assert outgoing == [["Fail"], ["Hello"]]
+        assert (await panel.get("/api/setup/chat")).json()["ready"]
+        assert (await panel.post("/api/chat/reply", json={"messages": ["Hi"]})).status_code == 423
+
+        await store.revoke_session(sha256(b"p" * 32).digest())
+        assert (await panel.get("/api/setup/chat")).status_code == 401

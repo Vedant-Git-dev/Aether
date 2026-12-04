@@ -1,10 +1,8 @@
 """Hand the collected answers to the platform's deploy engine.
 
-The wizard is the only interactive step. When the user chooses "Deploy to
-Render", the engine that creates the service and the uptime monitor runs
-here, non-interactively, from the answers just written — so the user never
-runs a second script. A missing engine or a non-zero exit is reported
-plainly; nothing is retried behind the user's back.
+When the user chooses "Deploy to Render", the engine creates the service
+non-interactively from the answers. Setup requests the uptime activation
+email after verifying either a new deployment or the saved service.
 """
 
 from __future__ import annotations
@@ -57,7 +55,12 @@ def deploy_engine(
         return 1, f"deploy engine not found: {script}"
     try:
         completed = subprocess.run(
-            command, env={**os.environ, "AETHER_SETUP_PYTHON": sys.executable}
+            command,
+            env={
+                **os.environ,
+                "AETHER_SETUP_PYTHON": sys.executable,
+                "AETHER_SETUP_MANAGES_UPTIME_EMAIL": "1",
+            },
         )
     except OSError as exc:
         return 1, f"could not start the deploy engine: {exc}"

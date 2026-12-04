@@ -106,6 +106,12 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
         if (!call.live()) return null
         val pin = store.whileIssuing(request.epoch, store::manifestPin) ?: return null
         if (pin.digest != request.manifest) throw LeaseExchange.Denied("manifest")
+        if (request.operation == "credential_write") {
+            val consent = chatSetupConsent.getAndSet(null)
+            if (consent == null || consent.first != request.epoch ||
+                SystemClock.elapsedRealtime() >= consent.second
+            ) throw LeaseExchange.Denied("user_required")
+        }
         val header = request.grantHeader(b64u(crypto.randomBytes(VaultCrypto.ID_BYTES)), at)
         return try {
             val context = VaultCrypto.grantContext(request.recipient)
@@ -125,6 +131,12 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
             throw LeaseExchange.Denied("unavailable")
         }
     }
+
+    internal fun approveChatSetup(epoch: Long): Boolean =
+        store.whileIssuing(epoch) {
+            chatSetupConsent.set(epoch to SystemClock.elapsedRealtime() + 60_000)
+            true
+        } == true
 
     internal data class MigrationPin(val origin: String, val kid: String, val task: String)
 
@@ -931,6 +943,7 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
         private val issuanceCall = AtomicReference<VaultApi.Call?>()
         private val enableCall = AtomicReference<VaultApi.Call?>()
         private val consentCall = AtomicReference<VaultApi.Call?>()
+        private val chatSetupConsent = AtomicReference<Pair<Long, Long>?>()
 
         fun transitionLock(base: Long, possibleEnable: Boolean, transition: (Long) -> Boolean): Boolean =
             transition(base) || possibleEnable && transition(base + 1)
