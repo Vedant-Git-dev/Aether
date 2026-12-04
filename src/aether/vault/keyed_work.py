@@ -15,6 +15,7 @@ from time import monotonic
 from uuid import UUID
 
 import httpx
+from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -965,23 +966,35 @@ class PrivateRoutes:
                     if await task.step(workspace.scaffold_pending):
                         await task.step(lambda: scaffold_workspace(service))
 
+                response_start: Message | None = None
+
                 async def guarded(message: Message) -> None:
+                    nonlocal response_start
+                    if read != _MEDIA and message["type"] == "http.response.start":
+                        response_start = message
+                        return
                     async with task.transaction() as conn:
                         await _require_delivery_session(conn, token, service)
+                        start = response_start
                         if message["type"] == "http.response.start":
+                            start = message
+                        if start is not None:
                             timing = (
                                 f"admission;dur={(grant_started - started) * 1000:.0f}, "
                                 f"grant;dur={(read_started - grant_started) * 1000:.0f}, "
                                 f"read;dur={(monotonic() - read_started) * 1000:.0f}"
                             )
-                            message["headers"] = [
+                            start["headers"] = [
                                 (k, v)
-                                for k, v in message["headers"]
+                                for k, v in start["headers"]
                                 if k not in {b"etag", b"cache-control", b"server-timing"}
                             ] + [
                                 (b"cache-control", b"no-store"),
                                 (b"server-timing", timing.encode("ascii")),
                             ]
+                        if response_start is not None:
+                            await send(response_start)
+                            response_start = None
                         await send(message)
 
                 endpoint = await self._endpoint(request, service, task, config, refs, token)
@@ -1394,6 +1407,7 @@ class ShellCors:
         "Access-Control-Allow-Headers": "authorization, content-type, if-none-match, idempotency-key",
         "Access-Control-Max-Age": "0",
         "Cache-Control": "no-store",
+        "Vary": "Origin, Access-Control-Request-Method",
     }
 
     def __init__(self, app: ASGIApp) -> None:
@@ -1415,7 +1429,14 @@ class ShellCors:
             await self.app(scope, receive, send)
             return
         if scope["method"] == "OPTIONS":
-            await Response(status_code=204, headers=self._PREFLIGHT)(scope, receive, send)
+            headers = self._PREFLIGHT
+            if Headers(scope=scope).get("access-control-request-method") == "GET":
+                headers = {
+                    **headers,
+                    "Access-Control-Allow-Methods": "GET",
+                    "Access-Control-Max-Age": "300",
+                }
+            await Response(status_code=204, headers=headers)(scope, receive, send)
             return
 
         async def send_cors(message: Message) -> None:
