@@ -38,4 +38,11 @@ The repository has no dedicated Slack messenger adapter. Connected apps run thro
 | Scheduled workspace operations | Named due job and the local workspace tool allowlist. | Sealed workspace records |
 | Generic model calls, connector tools, messaging fanout, exports and workbench | Private work denies these paths unless a dedicated scoped operation is implemented. | No external delivery |
 
+The panel keeps recently opened page data in memory for the current session.
+On revisit, the server checks the active session and compares the page
+revision. An unchanged revision lets the panel reuse its copy. Changes to the
+relevant records invalidate that copy after the database transaction commits.
+Locking the vault, signing out, switching away from the panel, or expiring the
+session clears the cache.
+
 A chat receipt confirms capture. The serving runtime currently records inbound messages for later processing and does not run a general conversational agent or send replies from those records.

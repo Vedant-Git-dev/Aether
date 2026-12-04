@@ -17,7 +17,15 @@ from .errors import VaultProtocolError
 from .fcm import WAKE_RELAY_PATH
 from .pairing import device_origin, panel_origin, pins_of, verified_manifest
 from .runtime import STORAGE_ERRORS, VaultRuntime
-from .schema import MEDIA_TYPE, NONCE_BYTES, b64u_decode, b64u_encode, loads_strict, vault_path
+from .schema import (
+    ID_BYTES,
+    MEDIA_TYPE,
+    NONCE_BYTES,
+    b64u_decode,
+    b64u_encode,
+    loads_strict,
+    vault_path,
+)
 from .scope import VaultError
 from .store import VaultStore
 
@@ -114,25 +122,28 @@ async def status(request: Request) -> Response:
         return _error(VaultProtocolError("unavailable"))
 
 
-async def _disconnected(request: Request) -> None:
+async def wait_for_disconnect(request: Request) -> None:
     while (await request.receive())["type"] != "http.disconnect":
         pass
 
 
 async def _pending_body(request: Request) -> bytes | None:
     runtime, service = await _device(request)
+    skip = request.headers.get("x-aether-skip-request")
+    if skip is not None:
+        b64u_decode(skip, field="request", length=ID_BYTES)
     if not runtime.pending_wait or request.headers.get("prefer") == "wait=0":
-        return await service.pending()
+        return await service.pending(skip=skip)
     if runtime.pending_poll.locked():
         raise VaultProtocolError("conflict")
     async with runtime.pending_poll:
         clock = asyncio.get_running_loop().time
         deadline = clock() + runtime.pending_wait
-        disconnect = asyncio.create_task(_disconnected(request))
+        disconnect = asyncio.create_task(wait_for_disconnect(request))
         try:
             while True:
                 changed = service.pending_changed
-                body = await service.pending()
+                body = await service.pending(skip=skip)
                 remaining = deadline - clock()
                 if body is not None or remaining <= 0 or disconnect.done():
                     return body if not disconnect.done() else None

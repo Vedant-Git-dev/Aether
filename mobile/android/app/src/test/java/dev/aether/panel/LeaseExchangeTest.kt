@@ -57,6 +57,7 @@ class LeaseExchangeTest {
         var prepares = 0
         var afterPrepare: () -> Unit = {}
         var afterFetch: () -> Unit = {}
+        var skipped: String? = null
         var afterVerify: () -> Unit = {}
         var afterConsume: () -> Unit = {}
         var afterRecord: () -> Unit = {}
@@ -79,7 +80,10 @@ class LeaseExchangeTest {
                 LeaseExchange.Time(second, LeaseLedger.Stamp(1, ms), ms - suspendMillis)
             },
             active = { unlocked },
-            fetch = { envelope.takeIf { pending != null }.also { afterFetch() } },
+            fetch = { _, skip ->
+                skipped = skip
+                envelope.takeIf { pending != null }.also { afterFetch() }
+            },
             verify = { checkNotNull(pending).also { afterVerify() } },
             record = { _, decision -> decisions.add(decision); afterRecord() },
             prepare = { _, _ ->
@@ -105,6 +109,7 @@ class LeaseExchangeTest {
         h.second++
         h.acknowledge = true
         assertEquals(LeaseExchange.Poll.MORE, exchange.poll(h.request.epoch))
+        assertNull(h.skipped)
         h.pending = null
         assertEquals(LeaseExchange.Poll.IDLE, exchange.poll(h.request.epoch))
         assertEquals(1, h.prepares)
@@ -185,6 +190,7 @@ class LeaseExchangeTest {
         )
         h.acknowledge = true
         assertEquals(LeaseExchange.Poll.MORE, exchange.poll(h.request.epoch))
+        assertEquals(h.request.marker.request, h.skipped)
         assertEquals(1, h.prepares)
         assertEquals(1, h.posted.size)
         h.pending = null

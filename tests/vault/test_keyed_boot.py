@@ -6,6 +6,7 @@ import os
 import re
 import time
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 
 import httpx
 import pytest
@@ -39,7 +40,8 @@ paired = paired_fixture
 async def test_panel_read_stops_waiting_for_phone_and_can_retry(
     db, paired, monkeypatch, path, list_key
 ):
-    _, _, phone = paired
+    store, _, phone = paired
+    cache_probe = {"If-None-Match": '"aether-page-cache-v1"'}
     monkeypatch.setattr(keyed_work, "_PANEL_GRANT_WAIT", 0.15, raising=False)
     app = main.create_app(
         settings=Settings.without_env_file(
@@ -63,13 +65,47 @@ async def test_panel_read_stops_waiting_for_phone_and_can_retry(
         assert response.status_code == 410
         assert response.json() == {"code": "expired_request"}
         assert (await device.get(schema.vault_path("pending"))).status_code == 204
-        feed = asyncio.create_task(panel.get(path))
+        feed = asyncio.create_task(panel.get(path, headers=cache_probe))
         proof = await pending(device)
         issued = phone.issue(proof, now=int(time.time())).envelope
         assert (await device.post(GRANT, json=issued)).status_code == 204
         response = await asyncio.wait_for(feed, timeout=3)
         assert response.status_code == 200
         assert isinstance(response.json()[list_key], list)
+
+        conditional = {"If-None-Match": response.headers["etag"]}
+        assert (await panel.get(path, headers=conditional)).status_code == 304
+        assert (await device.get(schema.vault_path("pending"))).status_code == 204
+        service = app.state.vault_runtime.serving()
+        group, table = (
+            ("tasks", "scheduled_actions")
+            if path == "/api/tasks"
+            else ("providers", "provider_connections")
+        )
+        old = service.panel_etag((group,), path)
+        await db.execute(f"DELETE FROM {table}")
+        await until(lambda: service.panel_etag((group,), path) != old)
+
+        changed = asyncio.create_task(panel.get(path, headers=conditional))
+        proof = await pending(device)
+        issued = phone.issue(proof, now=int(time.time())).envelope
+        assert (await device.post(GRANT, json=issued)).status_code == 204
+        fresh = await asyncio.wait_for(changed, timeout=3)
+        assert fresh.status_code == 200
+        assert fresh.headers["etag"] != response.headers["etag"]
+
+        legacy = asyncio.create_task(panel.get(path))
+        proof = await pending(device)
+        issued = phone.issue(proof, now=int(time.time())).envelope
+        assert (await device.post(GRANT, json=issued)).status_code == 204
+        response = await asyncio.wait_for(legacy, timeout=3)
+        assert response.status_code == 200
+        assert "etag" not in response.headers
+
+        await store.revoke_session(sha256(b"p" * 32).digest())
+        assert (
+            await panel.get(path, headers={"If-None-Match": fresh.headers["etag"]})
+        ).status_code == 401
 
 
 @pytest.mark.integration

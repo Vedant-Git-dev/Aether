@@ -73,8 +73,8 @@ internal class VaultApi(
     internal fun migrationGrant(origin: String, bytes: ByteArray, call: Call, live: () -> Boolean): Reply =
         send("POST", "$PREFIX/migration-grant", bytes, false, origin, call, live)
 
-    internal fun pending(call: Call, live: () -> Boolean): Reply =
-        send("GET", "$PREFIX/pending", null, true, null, call, live)
+    internal fun pending(call: Call, skip: String? = null, live: () -> Boolean): Reply =
+        send("GET", "$PREFIX/pending", null, true, null, call, live, skipPending = skip)
 
     internal fun callback(path: String, body: ByteArray, call: Call, live: () -> Boolean): Reply {
         require(path == "$PREFIX/grant" || path == "$PREFIX/deny")
@@ -108,6 +108,7 @@ internal class VaultApi(
         call: Call? = null,
         live: () -> Boolean = { true },
         requestToken: String? = null,
+        skipPending: String? = null,
     ): Reply {
         fun requireLive() {
             if (call?.live() == false || !live()) throw IOException("The vault request ended.")
@@ -120,13 +121,18 @@ internal class VaultApi(
             connection.requestMethod = method
             connection.instanceFollowRedirects = false
             connection.connectTimeout = 10_000
-            connection.readTimeout = 35_000
+            connection.readTimeout = when {
+                path == "$PREFIX/grant" || path == "$PREFIX/deny" -> 5_000
+                path == "$PREFIX/pending" && call?.longPoll == false -> 5_000
+                else -> 35_000
+            }
             connection.useCaches = false
             connection.setRequestProperty("Cache-Control", "no-store")
             connection.setRequestProperty("Accept", "application/json")
             if (path == "$PREFIX/pending" && call?.longPoll == false) {
                 connection.setRequestProperty("Prefer", "wait=0")
             }
+            if (skipPending != null) connection.setRequestProperty("X-Aether-Skip-Request", skipPending)
             if (bearer) {
                 val value = requestToken ?: token() ?: throw IOException("The device session ended.")
                 connection.setRequestProperty("Authorization", "Bearer $value")

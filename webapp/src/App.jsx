@@ -1,7 +1,7 @@
 // App shell: sidebar + topbar + the routed page. Private pages render only
 // while the vault says it is available; everything else gets one plain
 // connection state instead of the last page's data.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useData } from "./store.jsx";
 import ChatComposer from "./components/ChatComposer.jsx";
 import BottomNav from "./components/BottomNav.jsx";
@@ -9,7 +9,7 @@ import Sidebar from "./components/Sidebar.jsx";
 import Topbar from "./components/Topbar.jsx";
 import VaultState from "./components/VaultState.jsx";
 import { useHashRoute } from "./hooks/useHashRoute.js";
-import { currentGeneration, hasToken } from "./lib/api.js";
+import { abortPageReads, currentGeneration, hasToken } from "./lib/api.js";
 import SettingsPage from "./pages/Settings.jsx";
 import ActivityPage from "./pages/Activity.jsx";
 import TracesPage from "./pages/Traces.jsx";
@@ -55,6 +55,8 @@ export default function App() {
   const { title, el: Page } = PAGES[route];
   const showPage = route === "settings" || vault.state === "available";
   const generation = currentGeneration();
+
+  useLayoutEffect(() => abortPageReads, [route, pageRevision]);
 
   useEffect(() => {
     if (vault.state === "available") refreshPage(route);

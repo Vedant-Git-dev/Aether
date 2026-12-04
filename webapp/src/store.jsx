@@ -29,7 +29,6 @@ export function DataProvider({ children }) {
   const [auditStatus, setAuditStatus] = useState({ loaded: false, error: "" });
   const [traces, setTraces] = useState([]);
   const [tracesError, setTracesError] = useState("");
-  const [policy, setPolicy] = useState(null);
   const [people, setPeople] = useState([]);
   const [approvalUi, setApprovalUi] = useState({});
   const [tracesOpen, setTracesOpen] = useState(() => new Set());
@@ -54,7 +53,6 @@ export function DataProvider({ children }) {
     setAuditStatus({ loaded: false, error: "" });
     setTraces([]);
     setTracesError("");
-    setPolicy(null);
     setPeople([]);
     bridgePeople([]);
     setApprovalUi({});
@@ -281,18 +279,10 @@ export function DataProvider({ children }) {
     setTraceDetails((details) => ({ ...details, [id]: detail }));
   }, []);
 
-  const ensurePolicy = useCallback(async () => {
-    if (!hasToken() || !isReady()) return null;
-    if (policy && policy.rules) return policy;
-    const data = await api("/api/policy");
-    setPolicy(data);
-    return data;
-  }, [policy]);
-
   const value = {
-    approvals, events, eventsStatus, audit, auditStatus, traces, tracesError, policy, people,
+    approvals, events, eventsStatus, audit, auditStatus, traces, tracesError, people,
     approvalUi, tracesOpen, traceDetails, vault,
-    refreshApprovals, refreshPage, updatePeople, ensurePeople, decide, toggleTrace, ensurePolicy,
+    refreshApprovals, refreshPage, updatePeople, ensurePeople, decide, toggleTrace,
     retryVault: checkVault,
   };
 

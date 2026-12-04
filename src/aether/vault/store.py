@@ -31,6 +31,7 @@ _JOURNAL_STATES = ("pending", "done", "failed")
 _SERVING_LOCK = (0x41455448, 1)
 _INGRESS_LOCK = (0x41455448, 2)
 _PAIR_LOCK = (0x41455448, 3)
+_PANEL_CHANGE = "aether_panel_change"
 
 
 def _id(value: Any, name: str) -> bytes:
@@ -75,6 +76,8 @@ class VaultStore:
                 # Pool release resets the session, including its advisory locks.
                 # Asyncpg may already have detached the proxy on connection loss.
                 with suppress(asyncpg.InterfaceError):
+                    if boot.panel_changes is not None:
+                        await conn.remove_listener(_PANEL_CHANGE, boot._panel_changed)
                     conn.remove_termination_listener(boot._connection_lost)
 
     async def create(
@@ -1098,6 +1101,27 @@ class ServingBoot:
         self.lost = asyncio.Event()
         self.publication = asyncio.Lock()
         self.authorization_revision = 0
+        self.panel_changes: dict[str, int] | None = None
+
+    async def listen_for_panel_changes(self) -> None:
+        self.panel_changes = {}
+        await self._connection.add_listener(_PANEL_CHANGE, self._panel_changed)
+
+    def _panel_changed(self, _connection, _pid: int, _channel: str, group: str) -> None:
+        if self.panel_changes is not None and group in {
+            "config",
+            "personality",
+            "workspace",
+            "events",
+            "memory",
+            "people",
+            "tasks",
+            "alerts",
+            "audit",
+            "traces",
+            "providers",
+        }:
+            self.panel_changes[group] = self.panel_changes.get(group, 0) + 1
 
     def _connection_lost(self, _connection: asyncpg.Connection) -> None:
         self.lost.set()

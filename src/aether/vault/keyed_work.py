@@ -7,9 +7,10 @@ import base64
 import logging
 import re
 from collections.abc import Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from hashlib import sha256
+from pathlib import Path
 from time import monotonic
 from uuid import UUID
 
@@ -65,7 +66,7 @@ from ..secret_store import SecretStore
 from ..workspace.store import Workspace
 from ..workspace.transfer import export_bundle, import_bundle, run_bundle
 from .errors import VaultProtocolError
-from .http import bearer_hash
+from .http import bearer_hash, wait_for_disconnect
 from .lease_work import LeaseWork
 from .runtime import STORAGE_ERRORS, VaultRuntime
 from .schema import PANEL_ORIGINS, SHELL_ORIGIN, loads_strict
@@ -121,6 +122,28 @@ _ROUTES = {
 }
 _MEDIA = Read("panel.media", ("operations", "media"))
 _MEMORY_SEARCH = Read("panel.memory_search", ("memory", "operations"))
+_PAGE_CACHE_PROBE = '"aether-page-cache-v1"'
+_PAGE_REVISIONS = {
+    "/api/settings/apps": ("config",),
+    "/api/settings/fields": ("config",),
+    "/api/settings/models": ("config",),
+    "/api/settings/personality": ("personality",),
+    "/api/workspace": ("config", "workspace"),
+    "/api/profile": ("config", "workspace"),
+    "/api/policy": ("config",),
+    "/api/contacts": ("config", "providers"),
+    "/api/events": ("events",),
+    "/api/memory": ("people",),
+    "/api/memory/items": ("config", "events", "memory"),
+    "/api/memory/overview": ("config", "events", "memory", "alerts"),
+    "/api/memory/claims": ("memory",),
+    "/api/tasks": ("tasks",),
+    "/api/proactive/tasks": ("tasks",),
+    "/api/alerts": ("config", "alerts"),
+    "/api/audit": ("audit",),
+    "/api/traces": ("traces",),
+    "/api/providers": ("config", "providers"),
+}
 _WORKSPACE_TRANSFERS = {
     "/api/workspace/export": ("panel_read", "panel.workspace_export"),
     "/api/workspace/import": ("panel_write", "panel.workspace_import"),
@@ -541,20 +564,73 @@ async def memory_search(
         return await reader.step(lambda: index_task.step(lambda: pipeline.search_text(query)))
 
 
-async def _run_private(work) -> None:
+async def _run_private(work, *, cancel_on_disconnect: Request | None = None) -> None:
     worker = asyncio.create_task(work)
+    disconnect = (
+        asyncio.create_task(wait_for_disconnect(cancel_on_disconnect))
+        if cancel_on_disconnect is not None
+        else None
+    )
     try:
+        if disconnect is not None:
+            await asyncio.wait((worker, disconnect), return_when=asyncio.FIRST_COMPLETED)
+            if disconnect.done() and not worker.done():
+                worker.cancel()
+                with suppress(asyncio.CancelledError):
+                    await worker
+                return
         await worker
     except asyncio.CancelledError:
         if asyncio.current_task().cancelling():
+            if not worker.done():
+                worker.cancel()
+                with suppress(asyncio.CancelledError):
+                    await worker
             raise
         raise VaultProtocolError("locked") from None
+    finally:
+        if disconnect is not None:
+            disconnect.cancel()
+            with suppress(asyncio.CancelledError):
+                await disconnect
 
 
 class PrivateRoutes:
     def __init__(self, app: ASGIApp, *, config_path: str | None) -> None:
         self.app = app
         self.config_path = config_path
+
+    def _page_etag(self, request: Request, service: LeaseService) -> str | None:
+        dependencies = _PAGE_REVISIONS.get(request.url.path)
+        validator = request.headers.get("if-none-match", "")
+        if (
+            dependencies is None
+            or request.method != "GET"
+            or (
+                validator != _PAGE_CACHE_PROBE
+                and not re.fullmatch(r'"aether-page-cache-v1-[0-9a-f]{64}"', validator)
+            )
+            or "refresh" in request.query_params
+        ):
+            return None
+        live_inputs = None
+        if request.url.path == "/api/settings/apps":
+            state = request.app.state
+            if (
+                getattr(state, "tools", None) is not None
+                or getattr(state, "resolver", None) is not None
+            ):
+                return None
+            live_inputs = getattr(state, "screen_vision", None) is not None
+        config_stamp = None
+        if "config" in dependencies and self.config_path is not None:
+            try:
+                stat = Path(self.config_path).stat()
+                config_stamp = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns)
+            except OSError:
+                return None
+        resource = repr((request.url.path, request.url.query, config_stamp, live_inputs))
+        return service.panel_etag(dependencies, resource)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "websocket" and scope["path"] == "/ws":
@@ -590,11 +666,18 @@ class PrivateRoutes:
         request = Request({**scope, "state": dict(scope.get("state", {}))}, receive)
         sent = False
         started = monotonic()
+        etag = None
 
         async def track(message: Message) -> None:
             nonlocal sent
             if message["type"] == "http.response.start":
                 sent = True
+                if etag and message["status"] == 200:
+                    message["headers"] = [
+                        (key, value)
+                        for key, value in message["headers"]
+                        if key not in {b"etag", b"cache-control"}
+                    ] + [(b"etag", etag.encode("ascii")), (b"cache-control", b"no-store")]
             await send(message)
 
         try:
@@ -616,6 +699,16 @@ class PrivateRoutes:
             ):
                 raise VaultProtocolError("unauthorized")
             _require_panel_binding(session, service)
+            etag = self._page_etag(request, service)
+            if etag and request.headers.get("if-none-match") == etag:
+                async with service._fence() as conn:
+                    await _require_delivery_session(conn, token, service)
+                    if self._page_etag(request, service) == etag:
+                        await Response(
+                            status_code=304, headers={"ETag": etag, "Cache-Control": "no-store"}
+                        )(request.scope, receive, track)
+                        return
+                etag = self._page_etag(request, service)
 
             if request.method == "POST" and request.url.path == "/api/media":
                 await self._upload(request, service, token, receive, track)
@@ -630,14 +723,15 @@ class PrivateRoutes:
             if request.url.path == "/api/settings/apps" or request.url.path.startswith(
                 "/api/providers"
             ):
-                await self._providers(
-                    request,
-                    service,
-                    token,
-                    receive,
-                    send,
-                    write=request.method != "GET" and not request.url.path.endswith("/drive/files"),
-                )
+                write = request.method != "GET" and not request.url.path.endswith("/drive/files")
+                work = self._providers(request, service, token, receive, track, write=write)
+                if request.method == "GET" and request.url.path in {
+                    "/api/settings/apps",
+                    "/api/providers",
+                }:
+                    await _run_private(work, cancel_on_disconnect=request)
+                else:
+                    await work
                 return
 
             for method, pattern, mutation in _PANEL_MUTATIONS:
@@ -657,7 +751,12 @@ class PrivateRoutes:
             if read is None:
                 raise VaultProtocolError("category_unavailable")
 
-            await _run_private(self._read(request, service, read, token, receive, track, started))
+            await _run_private(
+                self._read(request, service, read, token, receive, track, started),
+                cancel_on_disconnect=request
+                if request.method == "GET" and read != _MEDIA
+                else None,
+            )
         except VaultProtocolError as exc:
             if sent:
                 raise

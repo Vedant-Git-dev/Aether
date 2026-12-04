@@ -61,9 +61,9 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
         )
     }
 
-    private fun fetchPending(epoch: Long): JSONObject? {
+    private fun fetchPending(epoch: Long, skip: String?): JSONObject? {
         val call = issuanceCall.get() ?: return null
-        val reply = api.pending(call) { issuing(epoch) }
+        val reply = api.pending(call, skip) { issuing(epoch) }
         return when (reply.code) {
             204 -> null
             200 -> checkNotNull(reply.body)

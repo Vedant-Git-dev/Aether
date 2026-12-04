@@ -134,6 +134,14 @@ class LeaseService:
     def pending_changed(self) -> asyncio.Event:
         return self._pending_changed
 
+    def panel_etag(self, dependencies: tuple[str, ...], resource: str) -> str | None:
+        self._require_live()
+        changes = self._boot.panel_changes
+        if changes is None:
+            return None
+        version = (self._boot_id, resource, *(changes.get(group, 0) for group in dependencies))
+        return f'"aether-page-cache-v1-{sha256(canonical_bytes(list(version))).hexdigest()}"'
+
     def _notify_pending(self) -> None:
         self._pending_changed.set()
         self._pending_changed = asyncio.Event()
@@ -342,15 +350,17 @@ class LeaseService:
             previous=previous,
         )
 
-    async def pending(self) -> bytes | None:
+    async def pending(self, *, skip: str | None = None) -> bytes | None:
         async with self._fence():
             pass
         self._require_live()
         for task, ticket in [*self._tickets.items(), *self._renewals.items()]:
             if ticket.scope is None:
                 if self._active(ticket):
-                    return ticket.wire
-                self._expire(task, ticket)
+                    if ticket.body["request"] != skip:
+                        return ticket.wire
+                else:
+                    self._expire(task, ticket)
         return None
 
     def _active(self, ticket: LeaseTicket) -> bool:
@@ -421,18 +431,20 @@ class LeaseService:
         self, task: bytes, ticket: LeaseTicket, body: dict[str, Any], expires: float
     ) -> None:
         vault_id = self._installation.vault_id
-        async with self._fence() as connection:
-            writes = {
-                (cat, ver): await self._store.reserve_aead(
-                    vault_id=vault_id,
-                    cat=cat,
-                    ver=ver,
-                    count=count,
-                    connection=connection,
-                )
-                for (cat, ver), count in ticket.writes.items()
-            }
-            self._check_install(task, ticket, expires)
+        writes = {}
+        if ticket.writes:
+            async with self._fence() as connection:
+                writes = {
+                    (cat, ver): await self._store.reserve_aead(
+                        vault_id=vault_id,
+                        cat=cat,
+                        ver=ver,
+                        count=count,
+                        connection=connection,
+                    )
+                    for (cat, ver), count in ticket.writes.items()
+                }
+                self._check_install(task, ticket, expires)
         async with self._boot.publication:
             async with self._fence():
                 pass

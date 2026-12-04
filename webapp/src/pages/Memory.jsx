@@ -76,6 +76,7 @@ export default function MemoryPage() {
   const [loaded, setLoaded] = useState(false);
   const [overview, setOverview] = useState(null);
   const [items, setItems] = useState([]);
+  const [itemsLoaded, setItemsLoaded] = useState(false);
   const [claims, setClaims] = useState([]);
   const [busy, setBusy] = useState("");
   const previousSearch = useRef("");
@@ -93,23 +94,20 @@ export default function MemoryPage() {
   useEffect(() => {
     if (!hasToken()) return;
     let alive = true;
-    Promise.all([
-      api("/api/memory/overview"),
-      api("/api/memory/items"),
-      api("/api/memory/claims"),
-    ])
-      .then(([o, i, c]) => {
-        if (!alive) return;
-        setOverview(o);
-        setItems(i.items || []);
-        setClaims(c.claims || []);
-      })
-      .catch((e) => alive && setError(e.message));
+    const failed = (err) => { if (alive && err.message) setError(err.message); };
+    api("/api/memory/overview")
+      .then((value) => { if (alive) setOverview(value); }).catch(failed);
+    api("/api/memory/items")
+      .then((value) => { if (alive) setItems(value.items || []); })
+      .catch(failed)
+      .finally(() => { if (alive) setItemsLoaded(true); });
+    api("/api/memory/claims")
+      .then((value) => { if (alive) setClaims(value.claims || []); }).catch(failed);
     return () => { alive = false; };
   }, []);
 
   useEffect(() => {
-    if (!hasToken() || !loaded || search === previousSearch.current) return;
+    if (!hasToken() || !itemsLoaded || search === previousSearch.current) return;
     let alive = true;
     const timer = setTimeout(() => {
       previousSearch.current = search;
@@ -118,7 +116,7 @@ export default function MemoryPage() {
         .catch((e) => alive && setError(e.message));
     }, 250);
     return () => { alive = false; clearTimeout(timer); };
-  }, [search, loaded]);
+  }, [search, itemsLoaded]);
 
   const handleCount = useMemo(
     () => people.reduce((n, p) => n + p.handles.length, 0),
@@ -159,12 +157,6 @@ export default function MemoryPage() {
       />
       {!hasToken() ? (
         <Card><NoToken /></Card>
-      ) : !loaded && error ? (
-        <Card className="px-4 py-3">
-          <p className="text-[13px] text-danger">{error}</p>
-        </Card>
-      ) : !loaded ? (
-        <Card><Loading /></Card>
       ) : (
         <>
           <StatusLine overview={overview} />
@@ -186,7 +178,9 @@ export default function MemoryPage() {
                 data-testid="memory-search"
               />
             </div>
-            {items.length === 0 ? (
+            {!itemsLoaded ? (
+              <Loading />
+            ) : items.length === 0 ? (
               <EmptyState
                 title={search ? "Nothing matches." : "Nothing remembered yet."}
                 sub={
@@ -245,7 +239,7 @@ export default function MemoryPage() {
             </Card>
           )}
 
-          <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-ink-3">
+          {loaded && <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-ink-3">
             <span className="font-medium text-ink-2 tabular-nums">{people.length}</span> recognized
             people
             <span aria-hidden="true">·</span>
@@ -253,8 +247,8 @@ export default function MemoryPage() {
             identities
             <span aria-hidden="true">·</span>
             <span>encrypted at rest</span>
-          </div>
-          {people.length === 0 ? (
+          </div>}
+          {!loaded ? null : people.length === 0 ? (
             <Card>
               <EmptyState
                 title="No one recognized yet."

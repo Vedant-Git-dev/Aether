@@ -331,6 +331,7 @@ class VaultRuntime:
         while True:
             try:
                 async with self.store.serving_boot() as boot:
+                    await boot.listen_for_panel_changes()
                     self._leader = boot
                     workers = ()
                     capture_vault = None

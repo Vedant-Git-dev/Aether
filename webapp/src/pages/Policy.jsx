@@ -4,24 +4,22 @@ import { useEffect, useState } from "react";
 import PageHead from "../components/PageHead.jsx";
 import { Card } from "../components/ui.jsx";
 import EmptyState, { NoToken } from "../components/EmptyState.jsx";
-import { useData } from "../store.jsx";
-import { hasToken } from "../lib/api.js";
+import { api, hasToken } from "../lib/api.js";
 import { describeToolPattern, humanize, DECISION_LABELS, BUILTIN_PLAIN } from "../lib/describe.js";
 import { statusColor } from "../lib/status.js";
 
 export default function PolicyPage() {
-  const { ensurePolicy } = useData();
   const [policy, setPolicy] = useState(null);
   const [error, setError] = useState("");
 
   useEffect(() => {
     if (!hasToken()) return;
     let alive = true;
-    ensurePolicy()
+    api("/api/policy")
       .then((d) => alive && setPolicy(d))
       .catch((e) => alive && setError(e.message));
     return () => { alive = false; };
-  }, [ensurePolicy]);
+  }, []);
 
   return (
     <div>

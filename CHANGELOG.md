@@ -9,6 +9,11 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Fixed
 
+- The panel cancels reads when leaving a page, loads independent Apps and
+  Memory sections together, and reuses unchanged page data after a server
+  check. Revisiting an unchanged page skips a phone grant.
+- Android can move past an abandoned grant while newer panel requests are
+  waiting, and a stalled grant response releases the connection sooner.
 - The visible Android panel answers vault requests directly, so page loads
   can proceed without waiting for a background wake. Apps and permissions
   loads use one database connection and stop waiting for a missing phone

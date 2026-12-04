@@ -255,6 +255,14 @@ async def test_pending_wait_wakes_for_work_and_revocation(paired):
             )
             response = await asyncio.wait_for(polling, 2)
             assert response.content == ticket.wire
+            skip = {"Prefer": "wait=0", "X-Aether-Skip-Request": ticket.body["request"]}
+            assert (await client.get(PENDING, headers=skip)).status_code == 204
+            later = await service.begin(
+                task=b"u" * 16, operation="turn", use_case="turn", refs=[REF], ttl=60
+            )
+            assert (await client.get(PENDING, headers=skip)).content == later.wire
+            assert (await client.get(PENDING)).content == ticket.wire
+            service.end(b"u" * 16)
             service.end(b"t" * 16)
 
             polling = asyncio.create_task(client.get(PENDING))

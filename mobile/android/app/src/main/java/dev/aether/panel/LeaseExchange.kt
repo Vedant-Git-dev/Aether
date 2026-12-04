@@ -5,7 +5,7 @@ internal class LeaseExchange(
     private val consume: (LeaseLedger.Marker, LeaseLedger.Stamp) -> LeaseLedger.Result?,
     private val clock: () -> Time,
     private val active: (Long) -> Boolean,
-    private val fetch: (Long) -> org.json.JSONObject?,
+    private val fetch: (Long, String?) -> org.json.JSONObject?,
     private val verify: (org.json.JSONObject) -> LeaseRequest,
     private val record: (LeaseRequest, String) -> Unit,
     private val prepare: (LeaseRequest, Long) -> ByteArray?,
@@ -80,7 +80,10 @@ internal class LeaseExchange(
     private fun exchange(epoch: Long, canIssue: () -> Boolean): Poll {
         if (!canIssue()) return stopped(epoch)
         val started = clock()
-        val envelope = fetch(epoch)
+        val skip = followUp?.takeIf { retry == null && it.marker.epoch == epoch &&
+            it.boot == started.stamp.boot && started.stamp.elapsed < it.deadline
+        }?.marker?.request
+        val envelope = fetch(epoch, skip)
         if (!canIssue()) return stopped(epoch)
         if (envelope == null) return waitForReplacement(epoch)
         val request = verify(envelope)

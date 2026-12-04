@@ -313,7 +313,33 @@ def test_lock_clears_etags_before_the_next_read(page, live_server, token) -> Non
     page.locator('[data-testid="vault-retry"]').click()
     page.wait_for_selector('[data-testid="event-row"]')
     assert seen
-    assert all("if-none-match" not in headers for headers in seen)
+    assert all(headers["if-none-match"] == '"aether-page-cache-v1"' for headers in seen)
+
+
+def test_returning_to_a_page_reuses_the_validated_response(page, live_server, token) -> None:
+    _set_token(page, live_server)
+    etag = '"activity-revision"'
+    seen = []
+
+    def events(route):
+        conditional = route.request.headers.get("if-none-match")
+        seen.append(conditional)
+        if conditional == etag:
+            route.fulfill(status=304, headers={"etag": etag})
+        else:
+            response = route.fetch()
+            assert response.ok
+            route.fulfill(response=response, headers={**response.headers, "etag": etag})
+
+    page.route("**/api/events?limit=100", events)
+    page.goto(f"{live_server}/#/activity")
+    page.get_by_test_id("event-row").first.wait_for()
+    page.evaluate("location.hash = '#/contacts'")
+    page.locator('[data-testid="page-title"]:text-is("Contacts")').wait_for()
+    with page.expect_response(lambda response: response.status == 304):
+        page.evaluate("location.hash = '#/activity'")
+    page.get_by_test_id("event-row").first.wait_for()
+    assert seen == ['"aether-page-cache-v1"', etag]
 
 
 def test_held_mutation_does_not_report_success_after_lock(page, live_server, token) -> None:

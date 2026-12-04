@@ -2,11 +2,14 @@
 // it is minted by the phone-approved sign-in in lib/pairing.js and is never
 // written to local or session storage. Every response is no-store, every
 // request is tied to a generation, and invalidation aborts what is in flight,
-// drops ETags, revokes object URLs and tells mounted views to forget.
+// drops the in-memory page cache, revokes object URLs and tells views to forget.
 // A 401 is ambiguous until the protocol reports a lock on a channel that
 // survives revocation, so it gets neutral session-ended copy; only a 423 that
 // carries the locked code is treated as an owner lock.
-const ETAGS = new Map();
+const PAGE_CACHE = new Map();
+const PAGE_READS = new Set();
+const MAX_CACHED_READS = 32;
+const PAGE_CACHE_PROBE = '"aether-page-cache-v1"';
 const ABORTERS = new Set();
 const OBJECT_URLS = new Set();
 const LISTENERS = new Set();
@@ -114,11 +117,16 @@ export function invalidate(reason = "invalidated") {
   generation += 1;
   clearTimeout(expiryTimer);
   verifiedUntil = 0;
-  ETAGS.clear();
+  PAGE_CACHE.clear();
   for (const controller of ABORTERS) controller.abort();
   ABORTERS.clear();
   releaseObjectUrls();
   emit(reason);
+}
+
+export function abortPageReads() {
+  for (const controller of PAGE_READS) controller.abort();
+  PAGE_READS.clear();
 }
 
 export function trackObjectUrl(url) {
@@ -159,21 +167,23 @@ async function failure(res, startedAt) {
 async function request(path, opts, { blob = false } = {}) {
   const { headers, ...rest } = opts || {};
   const method = String(rest.method || "GET").toUpperCase();
+  const pageRead = method === "GET" && !blob;
   if (!isReady() || !hasToken()) throw new StaleResponse();
   const startedAt = generation;
   const controller = new AbortController();
-  const deadline = method === "GET" && !blob ? AbortSignal.timeout(PAGE_READ_TIMEOUT_MS) : null;
+  const deadline = pageRead ? AbortSignal.timeout(PAGE_READ_TIMEOUT_MS) : null;
   const signal = deadline ? AbortSignal.any([controller.signal, deadline]) : controller.signal;
   ABORTERS.add(controller);
+  if (pageRead) PAGE_READS.add(controller);
   try {
-    const known = method === "GET" ? ETAGS.get(path) : "";
+    const known = pageRead ? PAGE_CACHE.get(path) : null;
     const res = await fetch(apiUrl(path), {
       ...rest,
       cache: "no-store",
       credentials: "omit",
       signal,
       headers: authHeaders({
-        ...(known ? { "if-none-match": known } : {}),
+        ...(pageRead ? { "if-none-match": known?.etag ?? PAGE_CACHE_PROBE } : {}),
         ...headers,
       }),
     });
@@ -182,13 +192,22 @@ async function request(path, opts, { blob = false } = {}) {
       invalidate("unauthorized");
       throw new StaleResponse();
     }
-    if (res.status === 304) return null;
+    if (res.status === 304) {
+      if (!isReady()) throw new StaleResponse();
+      return known ? structuredClone(known.body) : null;
+    }
     if (!res.ok) await failure(res, startedAt);
     let body = null;
     if (res.status !== 204) body = blob ? await res.blob() : await res.json();
     if (startedAt !== generation || !isReady()) throw new StaleResponse();
     const etag = res.headers.get("ETag");
-    if (etag && method === "GET") ETAGS.set(path, etag);
+    if (pageRead) {
+      PAGE_CACHE.delete(path);
+      if (etag && body !== null) {
+        PAGE_CACHE.set(path, { etag, body: structuredClone(body) });
+        if (PAGE_CACHE.size > MAX_CACHED_READS) PAGE_CACHE.delete(PAGE_CACHE.keys().next().value);
+      }
+    }
     return body;
   } catch (err) {
     if (startedAt !== generation || err instanceof StaleResponse) throw new StaleResponse();
@@ -197,6 +216,7 @@ async function request(path, opts, { blob = false } = {}) {
     throw err;
   } finally {
     ABORTERS.delete(controller);
+    PAGE_READS.delete(controller);
   }
 }
 

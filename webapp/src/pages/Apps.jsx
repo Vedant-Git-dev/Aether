@@ -300,13 +300,15 @@ export default function AppsPage() {
   const [error, setError] = useState("");
 
   const load = useCallback(async () => {
-    try {
-      const d = await api("/api/settings/apps");
-      setData(d);
-      try { setProviders(await api("/api/providers")); } catch { setProviders(null); }
-    } catch (err) {
-      setError(err.message);
-    }
+    await Promise.all([
+      api("/api/settings/apps").then((value) => {
+        setData(value);
+        setError("");
+      }).catch((err) => { if (err.message) setError(err.message); }),
+      api("/api/providers").then(setProviders).catch((err) => {
+        if (err.message) setProviders(null);
+      }),
+    ]);
   }, []);
 
   useEffect(() => { if (hasToken()) load(); }, [load]);
