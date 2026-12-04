@@ -3,30 +3,46 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import re
 from collections.abc import Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
+from time import monotonic
+from uuid import UUID
 
 import httpx
+from starlette.exceptions import HTTPException
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..agent import AgentLoop, CaptureRequestBox, SurfaceFanout, register_native_tools
+from ..agent.settings import AgentSettings
 from ..agent.traces import Traces
+from ..alerts.engine import AlertEngine
+from ..alerts.notifications import AlertNotifications
+from ..alerts.store import AlertStore
+from ..api.uploads import bounded_body, read_upload
 from ..authz.approvals import Approvals
-from ..authz.audit import AuditLog
+from ..authz.audit import AuditLog, audit_page_versions
 from ..authz.policy import Policy
 from ..config import AppConfig, Settings, load_config
 from ..config_store import ConfigManager, ConfigOverrides
 from ..connectors.registry import ToolRegistry
+from ..counters import DailyCounters
 from ..llm.base import ProviderError as ModelProviderError
 from ..llm.embeddings import GeminiEmbedder
 from ..llm.model_list import is_sentinel
+from ..logging_setup import PANEL_TIMING
 from ..media.store import MediaStore
 from ..memory.commitments import Commitments
+from ..memory.control import MemoryControl
+from ..memory.crypto import CryptoError
+from ..memory.entities import Entities
 from ..memory.event_rows import ScopedEventRows
 from ..memory.events import EventStore
 from ..memory.facts import Facts
@@ -37,22 +53,31 @@ from ..memory.rows import ScopedRows
 from ..memory.summaries import Summaries
 from ..memory.vectors import VectorMemory
 from ..memory.views import Views
+from ..proactive.budget import Budget
+from ..proactive.store import ProactiveStore
+from ..proactive.worker import ProactiveWorker
 from ..providers.catalog import PROVIDERS
-from ..providers.oauth import OAuthEngine
+from ..providers.oauth import OAuthEngine, app_return
+from ..providers.runtime import ProviderRuntime
 from ..providers.store import ProviderStore
 from ..providers.types import ProviderError
 from ..scheduler.jobs import ScheduledAction, Scheduler
 from ..secret_store import SecretStore
 from ..workspace.store import Workspace
+from ..workspace.transfer import export_bundle, import_bundle, run_bundle
+from .chat_setup import CHAT_ROUTES, serve_chat_setup
 from .errors import VaultProtocolError
-from .http import bearer_hash
+from .http import bearer_hash, wait_for_disconnect
 from .lease_work import LeaseWork
 from .runtime import STORAGE_ERRORS, VaultRuntime
+from .schema import PANEL_ORIGINS, SHELL_ORIGIN, loads_strict
 from .scope import KeyScope, VaultError
 from .service import LeaseService
 from .store import VaultStore
 
 _TTL = 30
+_PANEL_GRANT_WAIT = 12
+_PROVIDER_WRITES = 16
 _SCHEDULE_INTERVAL = 20
 _REFRESH_INTERVAL = 60
 _LOCAL_SCHEDULE_TOOLS = frozenset(
@@ -75,16 +100,70 @@ class Read:
 _WORKSPACE = Read("panel.workspace", ("operations", "workspace"))
 _ROUTES = {
     "/api/events": Read("panel.events", ("memory",)),
+    "/api/audit": Read("panel.audit", ("operations",)),
     "/api/approvals": Read("panel.approvals", ("operations",)),
     "/api/workspace": _WORKSPACE,
     "/api/workspace/daily": _WORKSPACE,
     "/api/workspace/search": _WORKSPACE,
     "/api/profile": _WORKSPACE,
     "/api/tasks": Read("panel.tasks", ("operations",)),
+    "/api/alerts": Read("panel.alerts", ("operations",)),
+    "/api/proactive/tasks": Read("panel.proactive", ("operations",)),
+    "/api/traces": Read("panel.traces", ("operations",)),
+    "/api/policy": Read("panel.policy", ("operations",)),
+    "/api/contacts": Read("panel.contacts", ("operations",)),
+    "/api/settings/fields": Read("panel.settings", ("operations",)),
+    "/api/settings/models": Read("panel.models", ("operations",)),
+    "/api/settings/personality": Read("panel.personality", ("operations",)),
+    "/api/memory": Read("panel.people", ("memory",)),
+    "/api/memory/items": Read("panel.memory_items", ("memory", "operations")),
+    "/api/memory/overview": Read("panel.memory_overview", ("memory", "operations")),
+    "/api/memory/claims": Read("panel.memory_claims", ("memory",)),
     "/v1/models": Read("panel.models", ("operations",)),
 }
 _MEDIA = Read("panel.media", ("operations", "media"))
 _MEMORY_SEARCH = Read("panel.memory_search", ("memory", "operations"))
+_PAGE_CACHE_PROBE = '"aether-page-cache-v1"'
+_PAGE_REVISIONS = {
+    "/api/settings/apps": ("config",),
+    "/api/settings/fields": ("config",),
+    "/api/settings/models": ("config",),
+    "/api/settings/personality": ("personality",),
+    "/api/workspace": ("config", "workspace"),
+    "/api/profile": ("config", "workspace"),
+    "/api/policy": ("config",),
+    "/api/contacts": ("config", "providers"),
+    "/api/events": ("events",),
+    "/api/memory": ("people",),
+    "/api/memory/items": ("config", "events", "memory"),
+    "/api/memory/overview": ("config", "events", "memory", "alerts"),
+    "/api/memory/claims": ("memory",),
+    "/api/tasks": ("tasks",),
+    "/api/proactive/tasks": ("tasks",),
+    "/api/alerts": ("config", "alerts"),
+    "/api/audit": ("audit",),
+    "/api/traces": ("traces",),
+    "/api/providers": ("config", "providers"),
+}
+_WORKSPACE_TRANSFERS = {
+    "/api/workspace/export": ("panel_read", "panel.workspace_export"),
+    "/api/workspace/import": ("panel_write", "panel.workspace_import"),
+}
+_MAX_TRANSFER_BODY = 32 * 1024 * 1024
+_PANEL_MUTATIONS = (
+    ("PUT", r"/api/settings/personality", "personality_set"),
+    ("PUT", r"/api/settings/fields/[^/]+", "setting_set"),
+    ("DELETE", r"/api/settings/fields/[^/]+", "setting_reset"),
+    ("POST", r"/api/contacts/(apps/[^/]+/)?allowlist", "contact_add"),
+    ("DELETE", r"/api/contacts/(apps/[^/]+/)?allowlist", "contact_remove"),
+    ("PUT", r"/api/contacts/(apps/[^/]+/)?mode", "contact_mode"),
+    ("PATCH", r"/api/alerts/[0-9]+", "alert_toggle"),
+    ("DELETE", r"/api/alerts/[0-9]+", "alert_delete"),
+    ("POST", r"/api/proactive/tasks/[0-9]+/decide", "proactive_feedback"),
+    ("POST", r"/api/memory/forget", "memory_forget"),
+    ("POST", r"/api/profile/confirm", "profile_confirm"),
+    ("PUT", r"/api/workspace/(identity|soul|agents|user|memory)", "workspace_save"),
+)
 
 
 def active_refs(service: LeaseService, categories: tuple[str, ...]) -> dict[str, int]:
@@ -112,13 +191,52 @@ class TransactionPool:
         return getattr(self._conn, name)
 
 
-async def scoped_config(pool, scope: KeyScope, ver: int, config_path: str | None) -> AppConfig:
-    config = load_config(config_path)
+async def _config_manager(pool, scope: KeyScope, ver: int, config_path: str | None):
+    config = AppConfig() if config_path is None else load_config(config_path)
     manager = ConfigManager(
-        ConfigOverrides.scoped(pool, scope, ver=ver), Settings.model_construct(), config
+        ConfigOverrides.scoped(pool, scope, ver=ver),
+        Settings.model_construct(),
+        config,
+        apply_live=False,
     )
     await manager.bootstrap()
+    return config, manager
+
+
+async def scoped_config(pool, scope: KeyScope, ver: int, config_path: str | None) -> AppConfig:
+    config, _ = await _config_manager(pool, scope, ver, config_path)
     return config
+
+
+async def _panel_memory(request: Request, pool, task: LeaseWork, config: AppConfig, refs):
+    scope = task.scope
+    ver = refs["memory"]
+    index = MemoryIndex()
+    lexical = LexicalIndex(hot_chunks=config.memory.hot_chunks, cold_batch=config.memory.cold_batch)
+    task.finalizers.callback(index.clear)
+    task.finalizers.callback(lexical.clear)
+    path = request.url.path
+    if path in {"/api/memory/items", "/api/memory/overview"}:
+        await index.rebuild(
+            pool, ScopedEventRows(scope, ver=ver), hot_limit=config.memory.hot_events
+        )
+    if path == "/api/memory/items" and request.query_params.get("q", "").strip():
+        await lexical.rebuild(pool, ScopedRows(scope, cat="memory", ver=ver))
+    operations = refs.get("operations")
+    audit = AuditLog.scoped(pool, scope, ver=operations) if operations is not None else None
+    return MemoryControl(
+        pool=pool,
+        cipher=None,
+        audit=audit,
+        events=EventStore.scoped(pool, scope, None, config.contacts, ver=ver),
+        index=index,
+        lexical=lexical,
+        facts=Facts.scoped(pool, scope, ver=ver),
+        commitments=Commitments.scoped(pool, scope, audit, ver=ver),
+        summaries=Summaries.scoped(pool, scope, ver=ver),
+        alerts=AlertStore.scoped(pool, scope, audit, ver=operations) if audit else None,
+        memory=config.memory,
+    )
 
 
 async def scaffold_workspace(service: LeaseService) -> None:
@@ -447,10 +565,73 @@ async def memory_search(
         return await reader.step(lambda: index_task.step(lambda: pipeline.search_text(query)))
 
 
+async def _run_private(work, *, cancel_on_disconnect: Request | None = None) -> None:
+    worker = asyncio.create_task(work)
+    disconnect = (
+        asyncio.create_task(wait_for_disconnect(cancel_on_disconnect))
+        if cancel_on_disconnect is not None
+        else None
+    )
+    try:
+        if disconnect is not None:
+            await asyncio.wait((worker, disconnect), return_when=asyncio.FIRST_COMPLETED)
+            if disconnect.done() and not worker.done():
+                worker.cancel()
+                with suppress(asyncio.CancelledError):
+                    await worker
+                return
+        await worker
+    except asyncio.CancelledError:
+        if asyncio.current_task().cancelling():
+            if not worker.done():
+                worker.cancel()
+                with suppress(asyncio.CancelledError):
+                    await worker
+            raise
+        raise VaultProtocolError("locked") from None
+    finally:
+        if disconnect is not None:
+            disconnect.cancel()
+            with suppress(asyncio.CancelledError):
+                await disconnect
+
+
 class PrivateRoutes:
     def __init__(self, app: ASGIApp, *, config_path: str | None) -> None:
         self.app = app
         self.config_path = config_path
+
+    def _page_etag(self, request: Request, service: LeaseService) -> str | None:
+        dependencies = _PAGE_REVISIONS.get(request.url.path)
+        validator = request.headers.get("if-none-match", "")
+        if (
+            dependencies is None
+            or request.method != "GET"
+            or (
+                validator != _PAGE_CACHE_PROBE
+                and not re.fullmatch(r'"aether-page-cache-v1-[0-9a-f]{64}"', validator)
+            )
+            or "refresh" in request.query_params
+        ):
+            return None
+        live_inputs = None
+        if request.url.path == "/api/settings/apps":
+            state = request.app.state
+            if (
+                getattr(state, "tools", None) is not None
+                or getattr(state, "resolver", None) is not None
+            ):
+                return None
+            live_inputs = getattr(state, "screen_vision", None) is not None
+        config_stamp = None
+        if "config" in dependencies and self.config_path is not None:
+            try:
+                stat = Path(self.config_path).stat()
+                config_stamp = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns)
+            except OSError:
+                return None
+        resource = repr((request.url.path, request.url.query, config_stamp, live_inputs))
+        return service.panel_etag(dependencies, resource)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "websocket" and scope["path"] == "/ws":
@@ -458,10 +639,23 @@ class PrivateRoutes:
 
             await panel_socket(scope, receive, send)
             return
+        if (
+            scope["type"] == "http"
+            and scope["method"] == "GET"
+            and (scope["path"].startswith("/api/oauth/"))
+        ):
+            # A provider sign-in returns to a browser that holds no panel
+            # session. The single-use OAuth state is the authorization; the
+            # exchange still runs under an owner-granted credential lease.
+            await self._oauth_return(scope, receive, send)
+            return
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
         path = scope["path"]
+        if path.startswith("/api/workbench/"):
+            await JSONResponse({"code": "unavailable"}, status_code=503)(scope, receive, send)
+            return
         if path.startswith("/api/v1/vault/") or not (
             path.startswith("/api/") or path.startswith("/v1/")
         ):
@@ -472,11 +666,19 @@ class PrivateRoutes:
     async def _private(self, scope: Scope, receive: Receive, send: Send) -> None:
         request = Request({**scope, "state": dict(scope.get("state", {}))}, receive)
         sent = False
+        started = monotonic()
+        etag = None
 
         async def track(message: Message) -> None:
             nonlocal sent
             if message["type"] == "http.response.start":
                 sent = True
+                if etag and message["status"] == 200:
+                    message["headers"] = [
+                        (key, value)
+                        for key, value in message["headers"]
+                        if key not in {b"etag", b"cache-control"}
+                    ] + [(b"etag", etag.encode("ascii")), (b"cache-control", b"no-store")]
             await send(message)
 
         try:
@@ -491,11 +693,67 @@ class PrivateRoutes:
                 raise VaultProtocolError("locked")
             service = runtime.serving()
             origins = request.headers.getlist("origin")
-            if origins and origins != [service.installation.origin]:
+            if (
+                origins
+                and origins != [service.installation.origin]
+                and origins[0] not in PANEL_ORIGINS
+            ):
                 raise VaultProtocolError("unauthorized")
             _require_panel_binding(session, service)
+            if (request.method, request.url.path) in CHAT_ROUTES:
+                try:
+                    await _run_private(serve_chat_setup(request, service, token, receive, track))
+                except* (VaultError, VaultProtocolError, *STORAGE_ERRORS) as exc:
+                    for error in exc.exceptions:
+                        if isinstance(error, VaultProtocolError):
+                            raise error from None
+                    raise VaultProtocolError("category_unavailable") from None
+                return
+            etag = self._page_etag(request, service)
+            if etag and request.headers.get("if-none-match") == etag:
+                async with service._fence() as conn:
+                    await _require_delivery_session(conn, token, service)
+                    if self._page_etag(request, service) == etag:
+                        await Response(
+                            status_code=304, headers={"ETag": etag, "Cache-Control": "no-store"}
+                        )(request.scope, receive, track)
+                        return
+                etag = self._page_etag(request, service)
+
+            if request.method == "POST" and request.url.path == "/api/media":
+                await self._upload(request, service, token, receive, track)
+                return
+
+            if request.method == "POST" and request.url.path in _WORKSPACE_TRANSFERS:
+                await _run_private(
+                    self._transfer_workspace(request, service, token, receive, track)
+                )
+                return
+
+            if request.url.path == "/api/settings/apps" or request.url.path.startswith(
+                "/api/providers"
+            ):
+                write = request.method != "GET" and not request.url.path.endswith("/drive/files")
+                work = self._providers(request, service, token, receive, track, write=write)
+                if request.method == "GET" and request.url.path in {
+                    "/api/settings/apps",
+                    "/api/providers",
+                }:
+                    await _run_private(work, cancel_on_disconnect=request)
+                else:
+                    await work
+                return
+
+            for method, pattern, mutation in _PANEL_MUTATIONS:
+                if request.method == method and re.fullmatch(pattern, request.url.path):
+                    await _run_private(
+                        self._panel_write(request, service, mutation, token, receive, track)
+                    )
+                    return
 
             read = _ROUTES.get(request.url.path) if request.method == "GET" else None
+            if request.method == "GET" and re.fullmatch(r"/api/traces/[0-9]+", request.url.path):
+                read = _ROUTES["/api/traces"]
             if request.method == "POST" and request.url.path == "/api/memory/search":
                 read = _MEMORY_SEARCH
             if request.method == "GET" and request.url.path.startswith("/api/media/"):
@@ -503,16 +761,12 @@ class PrivateRoutes:
             if read is None:
                 raise VaultProtocolError("category_unavailable")
 
-            async def serve() -> None:
-                await self._read(request, service, read, token, receive, track)
-
-            worker = asyncio.create_task(serve())
-            try:
-                await worker
-            except asyncio.CancelledError:
-                if asyncio.current_task().cancelling():
-                    raise
-                raise VaultProtocolError("locked") from None
+            await _run_private(
+                self._read(request, service, read, token, receive, track, started),
+                cancel_on_disconnect=request
+                if request.method == "GET" and read != _MEDIA
+                else None,
+            )
         except VaultProtocolError as exc:
             if sent:
                 raise
@@ -526,6 +780,124 @@ class PrivateRoutes:
                 {"code": "unavailable"}, status_code=503, headers={"Cache-Control": "no-store"}
             )(scope, receive, send)
 
+    async def _transfer_workspace(
+        self, request: Request, service: LeaseService, token: bytes, receive: Receive, send: Send
+    ) -> None:
+        operation, use_case = _WORKSPACE_TRANSFERS[request.url.path]
+        importing = operation == "panel_write"
+        fields = {"passphrase", "gesture", "bundle"} if importing else {"passphrase", "gesture"}
+        try:
+            body = loads_strict(
+                b"".join([chunk async for chunk in bounded_body(request, _MAX_TRANSFER_BODY)])
+            )
+        except (HTTPException, VaultProtocolError):
+            raise VaultProtocolError("malformed") from None
+        if (
+            not isinstance(body, dict)
+            or body.keys() != fields
+            or body["gesture"] is not True
+            or not isinstance(body["passphrase"], str)
+            or not body["passphrase"]
+        ):
+            raise VaultProtocolError("bad_field")
+        passphrase = body["passphrase"]
+        try:
+            passphrase.encode("utf-8")
+        except UnicodeEncodeError:
+            raise VaultProtocolError("bad_field") from None
+        files = {}
+        if importing:
+            try:
+                bundle = base64.b64decode(body["bundle"], validate=True)
+                files = await run_bundle(import_bundle, bundle, passphrase)
+                Workspace.validate_import(files, trusted=True)
+            except (CryptoError, ValueError, TypeError):
+                raise VaultProtocolError("bad_field") from None
+        refs = active_refs(service, _WORKSPACE.categories)
+        ver = refs["workspace"]
+        writes = {("workspace", ver): 2 * len(files)} if files else {}
+        pool = request.app.state.pool
+        try:
+            async with service.work(
+                operation=operation, use_case=use_case, refs=refs.items(), ttl=_TTL, writes=writes
+            ) as task:
+                config = await task.step(
+                    lambda: scoped_config(pool, task.scope, refs["operations"], self.config_path)
+                )
+                if not config.workspace.enabled:
+                    raise VaultProtocolError("category_unavailable")
+                async with task.transaction() as conn:
+                    await _require_delivery_session(conn, token, service)
+                    workspace = Workspace.scoped(TransactionPool(conn), task.scope, ver=ver)
+                    if importing:
+                        written = await workspace.import_files(files, trusted=True)
+                        await _require_delivery_session(conn, token, service)
+                    else:
+                        files = await workspace.export_files()
+                if importing:
+                    response = JSONResponse({"ok": True, "files": written})
+                else:
+                    encrypted = await task.step(
+                        lambda: run_bundle(export_bundle, files, passphrase)
+                    )
+                    response = Response(
+                        encrypted,
+                        media_type="application/octet-stream",
+                        headers={
+                            "Content-Disposition": 'attachment; filename="aether-workspace.aeth"'
+                        },
+                    )
+                async with task.transaction() as conn:
+                    await _require_delivery_session(conn, token, service)
+                    await response(request.scope, receive, send)
+        except* (VaultError, VaultProtocolError, *STORAGE_ERRORS) as exc:
+            for error in exc.exceptions:
+                if isinstance(error, VaultProtocolError):
+                    raise error from None
+            raise VaultProtocolError("category_unavailable") from None
+
+    async def _upload(
+        self, request: Request, service: LeaseService, token: bytes, receive: Receive, send: Send
+    ) -> None:
+        from .ingress import TransportDelivery
+
+        ids = request.headers.getlist("idempotency-key")
+        try:
+            upload_id = UUID(ids[0]) if len(ids) == 1 else None
+        except ValueError:
+            raise VaultProtocolError("bad_field") from None
+        if upload_id is None or upload_id.version != 4 or str(upload_id) != ids[0]:
+            raise VaultProtocolError("bad_field")
+        try:
+            data, filename, _, note = await read_upload(request)
+        except HTTPException:
+            raise VaultProtocolError("malformed") from None
+        delivery = TransportDelivery(
+            sha256(b"web:upload:" + upload_id.bytes).digest(),
+            {
+                "source": "web",
+                "source_id": f"web:upload:{upload_id}",
+                "chat_ref": "web",
+                "text": note,
+                "attachments": [{"filename": filename, "length": len(data)}],
+            },
+            len(data),
+        )
+
+        async def authenticate():
+            return delivery
+
+        async def authorize(conn, vault):
+            if not await VaultStore.lock_ingress_installation(conn, vault):
+                raise VaultProtocolError("unauthorized")
+            await _require_delivery_session(conn, token, service)
+
+        async def stream():
+            yield data
+
+        await request.app.state.ingress.accept(stream(), authenticate, authorize=authorize)
+        await JSONResponse({"accepted": True}, status_code=202)(request.scope, receive, send)
+
     async def _read(
         self,
         request: Request,
@@ -534,15 +906,51 @@ class PrivateRoutes:
         token: bytes,
         receive: Receive,
         send: Send,
+        started: float,
     ) -> None:
-        pool = request.app.state.pool
         refs = active_refs(service, read.categories)
+        pool = request.app.state.pool
+        requested = set(refs.items())
+        grant_started = monotonic()
+        read_started = None
         try:
+            if read.use_case == "panel.audit":
+                from ..api.routes import _page_limit
+
+                try:
+                    page = _page_limit(int(request.query_params.get("limit", "100")), default=100)
+                    offset = int(request.query_params.get("offset", "0"))
+                except ValueError:
+                    raise VaultProtocolError("bad_field") from None
+                requested.update(
+                    ("operations", ver) for ver in await audit_page_versions(pool, page, offset)
+                )
             async with service.work(
-                operation="panel_read", use_case=read.use_case, refs=refs.items(), ttl=_TTL
+                operation="panel_read",
+                use_case=read.use_case,
+                refs=requested,
+                ttl=_TTL,
+                grant_wait=_PANEL_GRANT_WAIT,
+                wake_notice=request.headers.get("origin") != SHELL_ORIGIN,
             ) as task:
+                read_started = monotonic()
                 request.state.vault_owner = True
-                if "operations" in refs:
+                if read.use_case == "panel.settings":
+                    config, manager = await task.step(
+                        lambda: _config_manager(
+                            pool, task.scope, refs["operations"], self.config_path
+                        )
+                    )
+                    request.state.config_manager = manager
+                    request.state.vault_credential_entry = False
+                elif "operations" in refs and read.use_case not in {
+                    "panel.audit",
+                    "panel.tasks",
+                    "panel.approvals",
+                    "panel.traces",
+                    "panel.proactive",
+                    "panel.personality",
+                }:
                     config = await task.step(
                         lambda: scoped_config(
                             pool, task.scope, refs["operations"], self.config_path
@@ -550,6 +958,7 @@ class PrivateRoutes:
                     )
                 else:
                     config = AppConfig()
+                request.state.config = config
 
                 if request.url.path == "/api/workspace" and config.workspace.enabled:
                     workspace = Workspace.scoped(pool, task.scope, ver=refs["workspace"])
@@ -560,15 +969,111 @@ class PrivateRoutes:
                     async with task.transaction() as conn:
                         await _require_delivery_session(conn, token, service)
                         if message["type"] == "http.response.start":
+                            timing = (
+                                f"admission;dur={(grant_started - started) * 1000:.0f}, "
+                                f"grant;dur={(read_started - grant_started) * 1000:.0f}, "
+                                f"read;dur={(monotonic() - read_started) * 1000:.0f}"
+                            )
                             message["headers"] = [
                                 (k, v)
                                 for k, v in message["headers"]
-                                if k not in {b"etag", b"cache-control"}
-                            ] + [(b"cache-control", b"no-store")]
+                                if k not in {b"etag", b"cache-control", b"server-timing"}
+                            ] + [
+                                (b"cache-control", b"no-store"),
+                                (b"server-timing", timing.encode("ascii")),
+                            ]
                         await send(message)
 
-                endpoint = self._endpoint(request, service, task, config, refs, token)
+                endpoint = await self._endpoint(request, service, task, config, refs, token)
                 await endpoint(receive, guarded)
+        except* (VaultError, VaultProtocolError, *STORAGE_ERRORS) as exc:
+            for error in exc.exceptions:
+                if isinstance(error, VaultProtocolError):
+                    raise error from None
+            raise VaultProtocolError("category_unavailable") from None
+        finally:
+            finished = monotonic()
+            log.info(
+                PANEL_TIMING,
+                int((grant_started - started) * 1000),
+                int(((read_started or finished) - grant_started) * 1000),
+                int((finished - read_started) * 1000) if read_started else 0,
+                read_started is not None,
+            )
+            request.scope.pop("state", None)
+
+    async def _panel_write(
+        self,
+        request: Request,
+        service: LeaseService,
+        mutation: str,
+        token: bytes,
+        receive: Receive,
+        send: Send,
+    ) -> None:
+        categories = {
+            "memory_forget": ("memory", "operations"),
+            "profile_confirm": ("operations", "workspace"),
+            "workspace_save": ("operations", "workspace"),
+        }.get(mutation, ("operations",))
+        refs = active_refs(service, categories)
+        ver = refs["operations"]
+        messages: list[Message] = []
+
+        async def capture(message: Message) -> None:
+            messages.append(message)
+
+        try:
+            async with service.work(
+                operation="panel_write",
+                use_case=f"panel.{mutation}",
+                refs=refs.items(),
+                ttl=_TTL,
+                writes=dict.fromkeys(refs.items(), 32),
+                grant_wait=_PANEL_GRANT_WAIT,
+            ) as task:
+                async with task.transaction() as conn:
+                    await _require_delivery_session(conn, token, service)
+                    tx = TransactionPool(conn)
+                    state = request.state
+                    state.vault_owner = True
+                    state.audit = audit = AuditLog.scoped(tx, task.scope, ver=ver)
+                    if mutation.startswith(("contact_", "setting_")):
+                        await conn.execute("SELECT pg_advisory_xact_lock(201112159, 10)")
+                        state.config, state.config_manager = await _config_manager(
+                            tx, task.scope, ver, self.config_path
+                        )
+                        state.vault_credential_entry = False
+                    elif mutation == "personality_set":
+                        state.agent_settings = AgentSettings.scoped(tx, task.scope, ver=ver)
+                    elif mutation.startswith("alert_"):
+                        state.alerts = await self._alert_engine(tx, task, ver)
+                    elif mutation == "memory_forget":
+                        config = await scoped_config(tx, task.scope, ver, self.config_path)
+                        state.memory_control = await _panel_memory(request, tx, task, config, refs)
+                    elif "workspace" in refs:
+                        await conn.execute("SELECT pg_advisory_xact_lock(201112159, 11)")
+                        config = await scoped_config(tx, task.scope, ver, self.config_path)
+                        if not config.workspace.enabled:
+                            raise VaultProtocolError("category_unavailable")
+                        state.workspace = Workspace.scoped(tx, task.scope, ver=refs["workspace"])
+                    elif mutation == "proactive_feedback":
+                        config = await scoped_config(tx, task.scope, ver, self.config_path)
+                        store = ProactiveStore.scoped(tx, task.scope, audit, ver=ver)
+                        state.proactive_worker = ProactiveWorker(
+                            store=store,
+                            config=config,
+                            budget=Budget(DailyCounters(tx), config.proactive),
+                            approvals=Approvals.scoped(tx, task.scope, audit, ver=ver),
+                        )
+                        state.local_proactive_feedback = True
+                        state.proactive_store = store
+                    await self.app(request.scope, receive, capture)
+                    await _require_delivery_session(conn, token, service)
+                async with task.transaction() as conn:
+                    await _require_delivery_session(conn, token, service)
+                    for message in messages:
+                        await send(message)
         except* (VaultError, VaultProtocolError, *STORAGE_ERRORS) as exc:
             for error in exc.exceptions:
                 if isinstance(error, VaultProtocolError):
@@ -577,7 +1082,209 @@ class PrivateRoutes:
         finally:
             request.scope.pop("state", None)
 
-    def _endpoint(
+    async def _alert_engine(self, pool, task: LeaseWork, ver: int) -> AlertEngine:
+        config = await scoped_config(pool, task.scope, ver, self.config_path)
+        return AlertEngine(
+            config=config,
+            store=AlertStore.scoped(
+                pool, task.scope, AuditLog.scoped(pool, task.scope, ver=ver), ver=ver
+            ),
+            notifications=AlertNotifications.scoped(pool, task.scope, ver=ver),
+            timezone=config.memory.default_timezone,
+        )
+
+    async def _provider_runtime(
+        self, request: Request, conn, task: LeaseWork, service: LeaseService, refs
+    ):
+        """A provider runtime over this request's fenced transaction.
+
+        Every provider read and write goes through the scoped stores, so a
+        lock or an epoch change closes the door mid-flight, and the caller
+        commits before the response is sent.
+        """
+        tx = TransactionPool(conn)
+        config = await task.step(
+            lambda: scoped_config(tx, task.scope, refs["operations"], self.config_path)
+        )
+        http = httpx.AsyncClient(follow_redirects=False, trust_env=False)
+        store = ProviderStore.scoped(tx, task.scope, ver=refs["credentials"])
+        secrets = SecretStore.scoped(tx, task.scope, ver=refs["credentials"])
+        resolver = _StoredSecrets(secrets)
+        audit = AuditLog.scoped(tx, task.scope, ver=refs["operations"])
+        request.state.provider_config = config
+        runtime = ProviderRuntime(
+            definitions=list(PROVIDERS),
+            store=store,
+            oauth=OAuthEngine(
+                store=store,
+                resolver=resolver,
+                http=http,
+                audit=audit,
+                vault_epoch=service.installation.epoch,
+            ),
+            http=http,
+            registry=ToolRegistry(),
+            audit=audit,
+            resolver=resolver,
+            config=config,
+            public_base_url=service.installation.origin or "",
+            secrets=secrets,
+        )
+        return runtime, http
+
+    async def _providers(
+        self,
+        request: Request,
+        service: LeaseService,
+        token: bytes,
+        receive: Receive,
+        send: Send,
+        *,
+        write: bool,
+    ) -> None:
+        path = request.url.path.rstrip("/").split("/")
+        if (
+            len(path) == 5
+            and path[1:3] == ["api", "providers"]
+            and (request.method, path[4]) in {("PUT", "client"), ("POST", "token")}
+        ):
+            raise VaultProtocolError("category_unavailable")
+        refs = active_refs(service, ("credentials", "operations"))
+        use_case = "provider.panel_write" if write else "provider.panel_read"
+        may_update_credentials = write or request.url.path == "/api/providers/drive/files"
+        writes = (
+            {
+                ("credentials", refs["credentials"]): _PROVIDER_WRITES,
+                ("operations", refs["operations"]): _PROVIDER_WRITES,
+            }
+            if may_update_credentials
+            else None
+        )
+        buffered: list[Message] = []
+
+        async def capture(message: Message) -> None:
+            buffered.append(message)
+
+        async def run(task: LeaseWork) -> None:
+            async with task.transaction() as conn:
+                await _require_delivery_session(conn, token, service)
+                runtime, http = await self._provider_runtime(request, conn, task, service, refs)
+                request.state.vault_owner = True
+                request.state.provider_runtime = runtime
+                try:
+                    await self.app(
+                        request.scope, receive, capture if may_update_credentials else send
+                    )
+                finally:
+                    await http.aclose()
+
+        try:
+            async with service.work(
+                operation="approved_dispatch",
+                use_case=use_case,
+                refs=refs.items(),
+                ttl=_TTL,
+                writes=writes,
+                grant_wait=_PANEL_GRANT_WAIT,
+                wake_notice=not write and request.headers.get("origin") != SHELL_ORIGIN,
+            ) as task:
+                await run(task)
+                if buffered:
+                    async with task.transaction() as conn:
+                        await _require_delivery_session(conn, token, service)
+                        for message in buffered:
+                            await send(message)
+        except* (VaultError, VaultProtocolError, *STORAGE_ERRORS) as exc:
+            for error in exc.exceptions:
+                if isinstance(error, VaultProtocolError):
+                    raise error from None
+            raise VaultProtocolError("category_unavailable") from None
+
+    async def _oauth_return(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """The provider sign-in return, which carries no panel session."""
+        request = Request({**scope, "state": dict(scope.get("state", {}))}, receive)
+        route = re.fullmatch(r"/api/oauth/([a-z][a-z0-9_]*)/callback", scope["path"])
+        state = request.query_params.get("state", "")
+        reject = Response(
+            "The sign-in did not finish. Open Apps and start a new sign-in.",
+            status_code=400,
+            media_type="text/plain",
+        )
+        if route is None or not re.fullmatch(r"[A-Za-z0-9_-]{43}", state):
+            await reject(scope, receive, send)
+            return
+        provider_key = route.group(1)
+        state_hash = sha256(state.encode("ascii")).hexdigest()
+        try:
+            runtime: VaultRuntime | None = getattr(request.app.state, "vault_runtime", None)
+            if runtime is None:
+                raise VaultProtocolError("unavailable")
+            service = runtime.serving()
+            pool = request.app.state.pool
+            epoch = service.installation.epoch
+            if request.query_params.get("error"):
+                mode = await ProviderStore.claim_callback(
+                    pool, state_hash, provider_key, epoch, cancelled=True
+                )
+                response = app_return(connected=False) if mode == "app" else reject
+                await response(scope, receive, send)
+                return
+            if not request.query_params.get("code") or not await ProviderStore.callback_pending(
+                pool, state_hash, provider_key, epoch
+            ):
+                await reject(scope, receive, send)
+                return
+        except VaultProtocolError as exc:
+            await JSONResponse(
+                exc.payload(), status_code=exc.status, headers={"Cache-Control": "no-store"}
+            )(scope, receive, send)
+            return
+        refs = active_refs(service, ("credentials", "operations"))
+        buffered: list[Message] = []
+
+        async def capture(message: Message) -> None:
+            buffered.append(message)
+
+        try:
+            async with service.work(
+                operation="approved_dispatch",
+                use_case="provider.oauth_callback",
+                refs=refs.items(),
+                ttl=_TTL,
+                writes={
+                    ("credentials", refs["credentials"]): _PROVIDER_WRITES,
+                    ("operations", refs["operations"]): _PROVIDER_WRITES,
+                },
+            ) as task:
+                if not await ProviderStore.claim_callback(pool, state_hash, provider_key, epoch):
+                    await reject(scope, receive, send)
+                    return
+                async with task.transaction() as conn:
+                    provider, http = await self._provider_runtime(
+                        request, conn, task, service, refs
+                    )
+                    request.state.vault_owner = True
+                    request.state.provider_runtime = provider
+                    try:
+                        await self.app(request.scope, receive, capture)
+                    finally:
+                        await http.aclose()
+        except VaultError:
+            await JSONResponse(
+                {"code": "category_unavailable"},
+                status_code=423,
+                headers={"Cache-Control": "no-store"},
+            )(scope, receive, send)
+            return
+        except VaultProtocolError as exc:
+            await JSONResponse(
+                exc.payload(), status_code=exc.status, headers={"Cache-Control": "no-store"}
+            )(scope, receive, send)
+            return
+        for message in buffered:
+            await send(message)
+
+    async def _endpoint(
         self,
         request: Request,
         service: LeaseService,
@@ -588,22 +1295,28 @@ class PrivateRoutes:
     ) -> Callable[[Receive, Send], Awaitable[None]]:
         pool = request.app.state.pool
         scope = task.scope
-        if request.url.path == "/v1/models":
+        if request.url.path in {"/v1/models", "/api/settings/models"}:
             llm = config.llm
             ids = {llm.model} | {
                 model
                 for model in (llm.image_model, llm.audio_model, llm.video_model, llm.salience_model)
                 if model and not is_sentinel(model)
             }
-            return lambda receive, send: JSONResponse(
-                {
+            if request.url.path == "/v1/models":
+                payload = {
                     "object": "list",
                     "data": [
                         {"id": model, "object": "model", "owned_by": llm.provider}
                         for model in sorted(ids)
                     ],
                 }
-            )(request.scope, receive, send)
+            else:
+                payload = {
+                    "configured": True,
+                    "saved_only": True,
+                    "providers": [{"provider": llm.provider, "models": sorted(ids), "error": ""}],
+                }
+            return lambda receive, send: JSONResponse(payload)(request.scope, receive, send)
         if request.url.path == "/api/memory/search":
 
             async def search(receive: Receive, send: Send) -> None:
@@ -621,6 +1334,8 @@ class PrivateRoutes:
             request.state.events = EventStore.scoped(
                 pool, scope, None, config.contacts, ver=refs["memory"]
             )
+        if request.url.path == "/api/audit":
+            request.state.audit = AuditLog.scoped(pool, scope, ver=refs["operations"])
         if request.url.path == "/api/approvals":
             ver = refs["operations"]
             request.state.approvals = Approvals.scoped(
@@ -631,6 +1346,31 @@ class PrivateRoutes:
             request.state.scheduler = Scheduler.scoped(
                 pool, scope, AuditLog.scoped(pool, scope, ver=ver), ver=ver
             )
+        if request.url.path == "/api/traces" or request.url.path.startswith("/api/traces/"):
+            request.state.traces = Traces.scoped(pool, scope, ver=refs["operations"])
+        if request.url.path == "/api/proactive/tasks":
+            ver = refs["operations"]
+            request.state.local_proactive_feedback = True
+            request.state.proactive_store = ProactiveStore.scoped(
+                pool, scope, AuditLog.scoped(pool, scope, ver=ver), ver=ver
+            )
+        if request.url.path == "/api/settings/personality":
+            request.state.agent_settings = AgentSettings.scoped(pool, scope, ver=refs["operations"])
+        if request.url.path == "/api/alerts":
+            ver = refs["operations"]
+            request.state.alerts_store = alerts = AlertStore.scoped(
+                pool, scope, AuditLog.scoped(pool, scope, ver=ver), ver=ver
+            )
+            request.state.alerts = AlertEngine(
+                config=config,
+                store=alerts,
+                notifications=AlertNotifications.scoped(pool, scope, ver=ver),
+                timezone=config.memory.default_timezone,
+            )
+        if request.url.path == "/api/memory":
+            request.state.entities = Entities.scoped(pool, scope, None, None, ver=refs["memory"])
+        if request.url.path in {"/api/memory/items", "/api/memory/overview", "/api/memory/claims"}:
+            request.state.memory_control = await _panel_memory(request, pool, task, config, refs)
         if "workspace" in refs and config.workspace.enabled:
             request.state.workspace = Workspace.scoped(pool, scope, ver=refs["workspace"])
         if "media" in refs:
@@ -638,3 +1378,57 @@ class PrivateRoutes:
                 pool, scope, config.media, ver=refs["media"]
             )
         return lambda receive, send: self.app(request.scope, receive, send)
+
+
+class ShellCors:
+    """CORS for the packaged shell's fixed local origin and nothing else.
+
+    A browser page served from the shell origin calls the paired server with a
+    bearer, so it needs an explicit allowlist and a preflight answer. The
+    shell receives no credentialed CORS headers.
+    """
+
+    _PREFLIGHT = {
+        "Access-Control-Allow-Origin": SHELL_ORIGIN,
+        "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+        "Access-Control-Allow-Headers": "authorization, content-type, if-none-match, idempotency-key",
+        "Access-Control-Max-Age": "0",
+        "Cache-Control": "no-store",
+    }
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        origin = next(
+            (
+                value.decode("latin-1")
+                for key, value in scope.get("headers", ())
+                if key == b"origin"
+            ),
+            None,
+        )
+        if origin != SHELL_ORIGIN:
+            await self.app(scope, receive, send)
+            return
+        if scope["method"] == "OPTIONS":
+            await Response(status_code=204, headers=self._PREFLIGHT)(scope, receive, send)
+            return
+
+        async def send_cors(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                message["headers"] = [
+                    (key, value)
+                    for key, value in message["headers"]
+                    if key not in {b"access-control-allow-origin", b"vary"}
+                ] + [
+                    (b"access-control-allow-origin", SHELL_ORIGIN.encode("ascii")),
+                    (b"access-control-expose-headers", b"etag"),
+                    (b"vary", b"Origin"),
+                ]
+            await send(message)
+
+        await self.app(scope, receive, send_cors)

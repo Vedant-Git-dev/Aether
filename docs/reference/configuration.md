@@ -1,6 +1,6 @@
 ---
 title: "Configuration reference"
-summary: "Every environment variable and config.yaml field, with precedence, chat edits, and validation."
+summary: "Serving bootstrap variables and private settings edited in the paired panel."
 read_when:
   - You are looking up a config key or an environment variable
   - You are setting a value from chat with /config
@@ -9,181 +9,49 @@ read_when:
 
 # Configuration reference
 
-Aether splits configuration in two on purpose:
+The service manager sets infrastructure values for startup. The owner uses the
+paired panel to manage private overrides and credentials. Resetting a setting
+restores its packaged default.
 
-- **Secrets** go in `.env` (or the encrypted store, if pasted through the panel or chat).
-- **Structure and policy** go in `config.yaml`.
-
-Both are read at boot. Settings changed from the Settings panel or `/config` are stored
-in Postgres and override the YAML. `config.yaml`, or the built-in defaults when no file
-exists, remains the baseline you can reset to.
-
-**On this page**
-
-- [Precedence](#precedence)
-- [Environment variables](#environment-variables)
-- [`config.yaml`](#configyaml)
+- [Serving bootstrap](#serving-bootstrap)
 - [Setting values from chat](#setting-values-from-chat)
 - [Validation](#validation)
 
----
+## Serving bootstrap
 
-## Precedence
+Set `DATABASE_URL` and `AETHER_VAULT_REQUEST_SIGNING_KEY` in the service manager.
+Optional settings include the port, pending request wait, ingress quota and the
+scoped Telegram, Discord and FCM infrastructure credentials listed in
+[.env.example](../../.env.example).
 
-For a **secret**, Aether resolves in this order:
+The app starts from packaged defaults. Private overrides and credentials are
+sealed in Postgres and opened under an authorized lease. Use the paired panel
+to configure them. The examples below show configuration shapes for reference.
 
-1. A value pasted through the panel or the `/apps` walk, stored encrypted.
-2. The process environment.
-3. `.env`, re-read on demand.
+### Shared Android wake relay
 
-For a **setting**, the order is:
+The Aether maintainer can deploy [the wake relay](../../scripts/wake-relay.gs)
+as a Google Apps Script web app. In Project Settings, set the
+`FCM_SERVICE_ACCOUNT` script property to the Firebase sender JSON for the
+project used by the Android APK. Deploy the web app to run as the owner with
+access set to **Anyone**. Keep the credential in Script Properties.
 
-1. A stored override from chat or the panel.
-2. `config.yaml`.
-3. The built-in default in `src/aether/config.py`.
+Set the released server's `DEFAULT_WAKE_RELAY_URL` to the web app's HTTPS
+`/exec` URL. Then owners can pair the APK with a Render deployment and use
+background wakes without setting up Firebase. To test an unpublished relay
+with one server, set `AETHER_VAULT_WAKE_RELAY_URL` to its `/exec` URL in that
+service's environment. An empty value disables the built-in relay.
 
-`/config reset <path>` removes an override and returns that path to the YAML or default
-value.
-
----
-
-## Environment variables
-
-### Required
-
-These three are the minimum to boot.
-
-| Name | Purpose |
-| --- | --- |
-| `DATABASE_URL` | Postgres connection string. Aether runs its migrations on boot. |
-| `AETHER_ENCRYPTION_KEY` | Base64 of 32 random bytes. Encrypts content at rest. Losing it loses the data. |
-| `AETHER_TOKEN` | Shared token for the API, web chat, and companion uploads. |
-
-Boot also refuses to start when `llm.model` is empty, the chosen provider's key
-is missing (Ollama excepted), `llm.embedding_model` is on without
-`GEMINI_API_KEY`, or an enabled chat surface has no bot token. It prints one
-list of every missing value and the fix, rather than running a feature that
-would quietly do nothing. A placeholder such as `change-me` or `your_key_here`
-counts as missing.
-
-### Content key rotation
-
-| Name | Default | Purpose |
-| --- | --- | --- |
-| `AETHER_ENCRYPTION_KEY_ID` | `k1` | Short label for the active key, such as `2026-10`. Written into every new sealed value. |
-| `AETHER_ENCRYPTION_KEY_PREVIOUS` | unset | Previous content key, only during rotation. Values written under it stay readable. |
-| `AETHER_ENCRYPTION_KEY_PREVIOUS_ID` | unset | Label for the previous content key. Required when the previous key is set. |
-
-Content keys carry a version label. A rotation sets the new key as active and the old
-one as previous: old rows stay readable, and new writes use the new version.
-
-> [!IMPORTANT]
-> Keyed blind indexes (address lookups, dedup tokens) are derived from the active key.
-> After a rotation, run the re-tokenize pass before those lookups see old rows again:
->
-> ```bash
-> python -m aether.memory.seal_migrate --retokenize
-> ```
-
-See [sealed storage](../concepts/sealed-storage.md) for the plaintext allowlist and the sealer.
-
-### Core options
-
-| Name | Default | Purpose |
-| --- | --- | --- |
-| `PORT` | `8000` | HTTP port. `aether` binds `0.0.0.0`. |
-| `LOG_LEVEL` | `INFO` | Python logging level. |
-| `AETHER_PUBLIC_URL` | empty | This deployment's public address. Required for the GitHub Actions batch queue. |
-| `AETHER_DEV_EPHEMERAL_KEY` | unset | Set to `1` for a throwaway instance with a key that changes every boot. **Never for real data.** |
-| `AETHER_CONFIG` | `config.yaml` | Path to a different config file. |
-
-### Provider tokens
-
-| Name | Purpose |
-| --- | --- |
-| `AETHER_TOKEN_ENCRYPTION_KEY` | Base64 key for provider OAuth tokens. Separate from the content key. |
-| `AETHER_TOKEN_ENCRYPTION_KEY_ID` | A short label for the active token key, such as `2026-10`. |
-| `AETHER_TOKEN_ENCRYPTION_KEY_PREVIOUS` | Previous token key, for rotation. |
-| `AETHER_TOKEN_ENCRYPTION_KEY_PREVIOUS_ID` | Label for the previous token key. |
-
-Check token-key rotation with:
-
-```bash
-python -m aether.providers.rotate_tokens --check
-```
-
-> [!NOTE]
-> Without `AETHER_TOKEN_ENCRYPTION_KEY`, direct provider connections stay disabled. The
-> rest of Aether still boots.
-
-### LLM providers
-
-Set the key for the provider you use. Several can be set at once, because each model
-slot may route to a different provider.
-
-| Name | Purpose |
-| --- | --- |
-| `ANTHROPIC_API_KEY` | Anthropic |
-| `OPENAI_API_KEY` | OpenAI |
-| `GEMINI_API_KEY` | Google Gemini, and the free embedding model |
-| `NVIDIA_API_KEY` | NVIDIA NIM |
-| `NVIDIA_BASE_URL` | Defaults to `https://integrate.api.nvidia.com/v1` |
-| `GROQ_API_KEY` | Groq, and voice-note transcription |
-| `GROQ_BASE_URL` | Defaults to `https://api.groq.com/openai/v1` |
-| `OLLAMA_BASE_URL` | Defaults to `http://localhost:11434/v1` |
-
-Requests to Groq carry no `max_tokens` cap: Groq counts the requested maximum against the
-model's tokens-per-minute budget, so Aether lets the model's own ceiling apply instead.
-Free-tier Groq models have low per-minute budgets; see [Models](../models/index.md).
-
-### Chat surfaces
-
-| Name | Purpose |
-| --- | --- |
-| `TELEGRAM_BOT_TOKEN` | Telegram bot, from BotFather. |
-| `DISCORD_BOT_TOKEN` | Discord bot token. |
-
-Enable the surface in `config.yaml` as well. A token without the toggle, or the toggle
-without the token, logs why it was skipped and boots without it.
-
-### OAuth apps
-
-Only needed for direct provider connections. The `/apps` walk can also collect these one
-at a time.
-
-| Name | Purpose |
-| --- | --- |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google OAuth client for Gmail, Calendar, Drive, and Docs. |
-| `GOOGLE_PICKER_API_KEY`, `GOOGLE_PICKER_APP_ID` | Google Picker, used by Drive and Docs. |
-| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | GitHub OAuth App. A fine-grained personal token also works. |
-| `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET` | LinkedIn OAuth app. Tokens last about 60 days. |
-
-### Tools and sandboxes
-
-| Name | Purpose |
-| --- | --- |
-| `TAVILY_API_KEY` | Web search. Without it, `web_search` refuses in plain words. `web_fetch` still works. |
-| `GROQ_API_KEY` | Also Groq as a model provider. Voice-note transcription with `whisper-large-v3`. |
-| `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET` | Modal sandbox, the default workbench. |
-| `VERCEL_TOKEN`, `VERCEL_TEAM_ID`, `VERCEL_PROJECT_ID` | Vercel sandbox, the fallback. |
-| `GITHUB_ACTIONS_TOKEN` | GitHub Actions batch queue. Also needs `workbench.actions_repo` and the public URL. |
-
-> [!TIP]
-> Most of these can be pasted in the panel under **Settings > Credentials**, where they
-> are stored encrypted and never shown back.
-
----
-
-## `config.yaml`
-
-Every section is optional. A missing file means all defaults, and Aether boots with the
-web panel and no external connectors.
-
-**Sections:** [`llm`](#llm) · [`agent`](#agent) · [`memory`](#memory) ·
-[`salience`](#salience) · [`mcp_servers`](#mcp_servers) · [`messaging`](#messaging) ·
-[`contacts`](#contacts) · [`authz`](#authz) · [`workspace`](#workspace) ·
-[`proactive`](#proactive) · [`workbench`](#workbench) · [`media`](#media) ·
-[`providers`](#providers)
+The relay receives the paired phone's Firebase registration token or its
+legacy wake topic and can send only a fixed, short-lived Firebase data
+message. Keep registration tokens private. Update the existing Apps Script
+deployment to the current relay script before releasing the Android update.
+Browser page reads use quiet, priority wakes by default when Android
+notifications are allowed.
+Android's **Phone vault requests** notification channel controls these alerts.
+The notification contains no page or vault data.
+The app still verifies every vault request with the paired server. After a
+force stop the owner must open the app once to resume delivery.
 
 ### Example
 
@@ -450,5 +318,5 @@ walk.
 
 ## Validation
 
-A bad YAML shape fails boot with a pydantic error naming the field. A bad regex fails
-boot with the rule that could not compile. Neither is silently ignored.
+Invalid bootstrap values stop startup. The panel validates changes to private
+settings before saving them. Authorization rule patterns must be valid regular expressions.

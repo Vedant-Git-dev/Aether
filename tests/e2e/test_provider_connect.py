@@ -11,16 +11,23 @@ from __future__ import annotations
 
 import pytest
 
+from .signin import sign_in
+
 pytestmark = pytest.mark.e2e
 
 
-def _set_token(page, token: str) -> None:
-    page.add_init_script(f"localStorage.setItem('aether_token', '{token}')")
-
-
-def test_direct_apps_use_their_official_icons(page, live_server, token) -> None:
-    _set_token(page, token)
+def _open_apps(page, live_server: str) -> None:
+    sign_in(page, live_server)
     page.goto(f"{live_server}/#/apps")
+
+
+def _finish_oauth(page, live_server: str, provider: str) -> None:
+    page.goto(f"{live_server}/api/oauth/{provider}/callback?code=e2e&state=e2e")
+    assert page.url == f"{live_server}/#/apps"
+
+
+def test_direct_apps_use_their_official_icons(page, live_server) -> None:
+    _open_apps(page, live_server)
     page.wait_for_selector('[data-testid="provider-grid"]')
 
     icons = {
@@ -36,9 +43,8 @@ def test_direct_apps_use_their_official_icons(page, live_server, token) -> None:
         assert filename in (src or "")
 
 
-def test_github_token_card_connects_and_disconnects(page, live_server, token) -> None:
-    _set_token(page, token)
-    page.goto(f"{live_server}/#/apps")
+def test_github_token_card_connects_and_disconnects(page, live_server) -> None:
+    _open_apps(page, live_server)
     page.wait_for_selector('[data-testid="provider-github"]')
 
     card = page.locator('[data-testid="provider-github"]')
@@ -63,9 +69,8 @@ def test_github_token_card_connects_and_disconnects(page, live_server, token) ->
     page.wait_for_selector('[data-testid="provider-github"]:has-text("Not connected")')
 
 
-def test_drive_picker_setup_is_saved_from_the_panel(page, live_server, token) -> None:
-    _set_token(page, token)
-    page.goto(f"{live_server}/#/apps")
+def test_drive_file_can_be_added_from_the_panel(page, live_server) -> None:
+    _open_apps(page, live_server)
     page.wait_for_selector('[data-testid="provider-gmail"]')
 
     card = page.locator('[data-testid="provider-gmail"]')
@@ -76,20 +81,18 @@ def test_drive_picker_setup_is_saved_from_the_panel(page, live_server, token) ->
     form.get_by_role("button", name="Save client").click()
     page.wait_for_selector('[data-testid="provider-gmail"]:has-text("Not connected")')
 
-    page.goto(f"{live_server}/api/oauth/google/callback?code=e2e&state=e2e")
+    _finish_oauth(page, live_server, "google")
     page.wait_for_selector('[data-testid="provider-drive"]:has-text("Connected")')
 
-    picker = page.locator('[data-testid="drive-picker"]')
-    picker.get_by_placeholder("Google API key").fill("picker-api-key")
-    picker.get_by_placeholder("Google Cloud project number").fill("123456")
-    picker.get_by_role("button", name="Save picker setup").click()
-    page.wait_for_selector('[data-testid="drive-picker"]:has-text("Choose files")')
-    assert "Choose the Google Docs" in picker.inner_text()
+    drive = page.get_by_test_id("provider-drive")
+    drive.get_by_role("button", name="Choose files").click()
+    drive.get_by_role("checkbox", name="Planning notes").check()
+    drive.get_by_role("button", name="Add selected files").click()
+    drive.get_by_text("Added 1 file.").wait_for()
 
 
-def test_linkedin_setup_callback_note_and_disconnect(page, live_server, token) -> None:
-    _set_token(page, token)
-    page.goto(f"{live_server}/#/apps")
+def test_linkedin_setup_callback_note_and_disconnect(page, live_server) -> None:
+    _open_apps(page, live_server)
     page.wait_for_selector('[data-testid="provider-linkedin"]')
 
     card = page.locator('[data-testid="provider-linkedin"]')
@@ -105,7 +108,7 @@ def test_linkedin_setup_callback_note_and_disconnect(page, live_server, token) -
     form.get_by_role("button", name="Save client").click()
     page.wait_for_selector('[data-testid="provider-linkedin"]:has-text("Not connected")')
 
-    page.goto(f"{live_server}/api/oauth/linkedin/callback?code=e2e&state=e2e")
+    _finish_oauth(page, live_server, "linkedin")
     page.wait_for_selector('[data-testid="provider-linkedin"]:has-text("Connected")')
     card = page.locator('[data-testid="provider-linkedin"]')
     assert "ada@example.com" in card.inner_text()
@@ -115,9 +118,8 @@ def test_linkedin_setup_callback_note_and_disconnect(page, live_server, token) -
     page.wait_for_selector('[data-testid="provider-linkedin"]:has-text("Not connected")')
 
 
-def test_direct_gmail_setup_callback_and_disconnect(page, live_server, token) -> None:
-    _set_token(page, token)
-    page.goto(f"{live_server}/#/apps")
+def test_direct_gmail_setup_callback_and_disconnect(page, live_server) -> None:
+    _open_apps(page, live_server)
     page.wait_for_selector('[data-testid="provider-gmail"]')
 
     card = page.locator('[data-testid="provider-gmail"]')
@@ -140,7 +142,7 @@ def test_direct_gmail_setup_callback_and_disconnect(page, live_server, token) ->
 
     # the browser would land here after consent; the fake runtime stores
     # the connection and the real route redirects back to the panel
-    page.goto(f"{live_server}/api/oauth/google/callback?code=e2e&state=e2e")
+    _finish_oauth(page, live_server, "google")
     page.wait_for_selector('[data-testid="provider-gmail"]:has-text("Connected")')
     card = page.locator('[data-testid="provider-gmail"]')
     assert "me@example.com" in card.inner_text()

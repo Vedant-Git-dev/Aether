@@ -161,12 +161,18 @@ async def test_vault_http_authenticates_only_current_device_and_never_returns_gr
         assert response.status_code == 400
         assert response.json() == {"code": "duplicate_field"}
         grant = phone.issue(proof, now=int(time.time())).envelope
-        for _ in range(2):
-            response = await client.post(GRANT, headers=token, json=grant)
+        payload = schema.canonical_bytes(grant)
+        callback_headers = token | {"Content-Type": "application/json"}
+        # The phone may lose the first acknowledgement after the scope is installed.
+        first = await client.post(GRANT, headers=callback_headers, content=payload)
+        scope = await ticket.wait()
+        retry = await client.post(GRANT, headers=callback_headers, content=payload)
+        for response in (first, retry):
             assert response.status_code == 204
             assert response.content == b""
             assert response.headers["cache-control"] == "no-store"
-        assert (await ticket.wait()).refs == (REF,)
+        assert scope.refs == (REF,)
+        assert (await ticket.wait()) is scope
         denied = await service.begin(
             task=b"n" * 16, operation="turn", use_case="turn", refs=[REF], ttl=60
         )
@@ -238,6 +244,8 @@ async def test_pending_wait_wakes_for_work_and_revocation(paired):
         try:
             await until(runtime.pending_poll.locked)
             assert (await client.get(PENDING)).status_code == 409
+            assert (await client.get(PENDING, headers={"Prefer": "wait=0"})).status_code == 204
+            assert not polling.done()
             ticket = await service.begin(
                 task=b"t" * 16,
                 operation="turn",
@@ -247,6 +255,14 @@ async def test_pending_wait_wakes_for_work_and_revocation(paired):
             )
             response = await asyncio.wait_for(polling, 2)
             assert response.content == ticket.wire
+            skip = {"Prefer": "wait=0", "X-Aether-Skip-Request": ticket.body["request"]}
+            assert (await client.get(PENDING, headers=skip)).status_code == 204
+            later = await service.begin(
+                task=b"u" * 16, operation="turn", use_case="turn", refs=[REF], ttl=60
+            )
+            assert (await client.get(PENDING, headers=skip)).content == later.wire
+            assert (await client.get(PENDING)).content == ticket.wire
+            service.end(b"u" * 16)
             service.end(b"t" * 16)
 
             polling = asyncio.create_task(client.get(PENDING))
@@ -609,7 +625,7 @@ async def test_provider_pollers_follow_leadership_while_locked(
     settled = asyncio.Event()
     promoted = asyncio.Event()
 
-    async def transport(ingress, token, owners, identity_key):
+    async def transport(ingress, token, owners, identity_key, *, reply=None):
         assert not active
         assert owners == frozenset({42})
         identity_keys.append(identity_key)

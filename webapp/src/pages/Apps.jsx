@@ -6,10 +6,15 @@ import PageHead from "../components/PageHead.jsx";
 import { Button, Card, Field, SectionLabel } from "../components/ui.jsx";
 import EmptyState, { NoToken } from "../components/EmptyState.jsx";
 import IntegrationCard, { BrandLogo } from "../components/IntegrationCard.jsx";
-import GooglePicker from "../components/GooglePicker.jsx";
+import DrivePicker from "../components/DrivePicker.jsx";
 import { useToast } from "../components/Toasts.jsx";
-import { api, hasToken } from "../lib/api.js";
+import { api, hasToken, onInvalidate } from "../lib/api.js";
 import { assetUrl, ASSET_V } from "../lib/assets.js";
+
+let pendingProviderReturn = null;
+onInvalidate((reason) => {
+  if (["unauthorized", "locked", "stale", "session"].includes(reason)) pendingProviderReturn = null;
+});
 
 const CONNECTOR_META = {
   telegram: { imgSrc: assetUrl(`icon-telegram.png?v=${ASSET_V}`), subtitle: "Bot API", permission: "Read, reply, monitor" },
@@ -212,7 +217,7 @@ function ProviderCard({ app, onConnect, onDisconnect, onSaveClient, onSaveToken,
       ) : null}
 
       {app.key === "drive" && connected && !needsAccess ? (
-        <GooglePicker app={app} onSelected={onRefresh} />
+        <DrivePicker onSelected={onRefresh} />
       ) : null}
       {app.key === "docs" && connected && !needsAccess ? (
         <div className="text-xs text-ink-3">
@@ -295,23 +300,73 @@ export default function AppsPage() {
   const [error, setError] = useState("");
 
   const load = useCallback(async () => {
-    try {
-      const d = await api("/api/settings/apps");
-      setData(d);
-      try { setProviders(await api("/api/providers")); } catch { setProviders(null); }
-    } catch (err) {
-      setError(err.message);
-    }
+    await Promise.all([
+      api("/api/settings/apps").then((value) => {
+        setData(value);
+        setError("");
+      }).catch((err) => { if (err.message) setError(err.message); }),
+      api("/api/providers").then(setProviders).catch((err) => {
+        if (err.message) setProviders(null);
+      }),
+    ]);
   }, []);
 
   useEffect(() => { if (hasToken()) load(); }, [load]);
 
+  useEffect(() => {
+    if (!pendingProviderReturn || document.hidden || !hasToken()) return;
+    let stopped = false;
+    let timer;
+    async function check() {
+      const pending = pendingProviderReturn;
+      if (stopped || !pending) return;
+      try {
+        const { result } = await api("/api/v1/vault/provider-return", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ state: pending }),
+        });
+        if (stopped || pendingProviderReturn !== pending) return;
+        if (result === "pending") {
+          timer = setTimeout(check, 1500);
+          return;
+        }
+        pendingProviderReturn = null;
+        if (result === "connected") {
+          toast("The account is connected.");
+          load();
+        } else if (result === "cancelled") {
+          toast("Sign-in was canceled.");
+        } else {
+          toast("The sign-in expired. Start again.");
+        }
+      } catch {
+        if (!stopped) timer = setTimeout(check, 2000);
+      }
+    }
+    check();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [load, toast]);
+
   const connectProvider = async (app, mode) => {
     try {
-      const query = mode ? `?mode=${encodeURIComponent(mode)}` : "";
+      const params = new URLSearchParams();
+      if (mode) params.set("mode", mode);
+      if (window.__AETHER_SHELL__) params.set("surface", "app");
+      const query = params.toString() ? `?${params}` : "";
       const r = await api(`/api/providers/${encodeURIComponent(app.key)}/connect${query}`, { method: "POST" });
       if (r.redirect_url) {
-        window.open(r.redirect_url, "_blank", "noopener");
+        if (window.__AETHER_SHELL__) {
+          // The shell opens an https sign-in in the system browser; the panel
+          // never runs a provider page inside the WebView.
+          pendingProviderReturn = new URL(r.redirect_url).searchParams.get("state");
+          location.assign(r.redirect_url);
+        } else {
+          window.open(r.redirect_url, "_blank", "noopener");
+        }
         toast(`Approve ${app.name} in the tab that just opened. Aether will confirm once it's connected.`);
       } else if (r.setup_required) {
         toast(`Finish the ${app.name} setup below, then connect.`);

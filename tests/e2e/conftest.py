@@ -5,6 +5,8 @@ key. `pytest-playwright` supplies the `page` fixture this pairs with.
 
 from __future__ import annotations
 
+import os
+import shutil
 import socket
 import threading
 import time
@@ -37,6 +39,16 @@ class _ServerThread(threading.Thread):
 
     def stop(self) -> None:
         self.server.should_exit = True
+
+
+@pytest.fixture(scope="session")
+def browser_type_launch_args(browser_type_launch_args):
+    """Prefer a system Chromium when one is installed (AETHER_E2E_CHROMIUM
+    overrides); fall back to the browser Playwright manages."""
+    executable = os.environ.get("AETHER_E2E_CHROMIUM") or shutil.which("chromium")
+    if executable:
+        return {**browser_type_launch_args, "executable_path": executable}
+    return browser_type_launch_args
 
 
 @pytest.fixture

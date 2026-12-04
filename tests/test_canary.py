@@ -42,13 +42,14 @@ from aether.providers.crypto import TokenKeyring
 from aether.providers.store import ProviderStore
 from aether.scheduler.jobs import Scheduler
 from aether.workspace.store import Workspace
+from scripts.check_release_canaries import representations
 
 _IDENT = re.compile(r"^[a-z_][a-z0-9_]*$")
 
 
 async def _sweep(db, needle: str) -> list[str]:
     """Every column of every table, checked for the canary bytes."""
-    token = needle.encode()
+    patterns = representations([needle.encode()])
     found: list[str] = []
     columns = await db.fetch(
         "SELECT table_name, column_name FROM information_schema.columns"
@@ -64,7 +65,7 @@ async def _sweep(db, needle: str) -> list[str]:
             if value is None:
                 continue
             blob = value if isinstance(value, bytes) else str(value).encode("utf-8", "replace")
-            if token in blob:
+            if any(pattern in blob for pattern in patterns):
                 found.append(f"{table}.{column}")
                 break
     return found
@@ -255,3 +256,204 @@ async def test_no_canary_leaks_into_any_column(db, caplog) -> None:
 
     # and nothing in the captured log lines
     assert canary not in caplog.text
+
+
+def test_canary_scanner_detects_encoded_and_nested_artifacts(tmp_path):
+    import base64
+    import gzip
+    import zipfile
+
+    from scripts.check_release_canaries import scan
+
+    marker = b"synthetic+release/marker?"
+    bundle = tmp_path / "release.zip"
+    with zipfile.ZipFile(bundle, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("safe.txt", "regular build output")
+        archive.writestr("encoded.gz", gzip.compress(base64.urlsafe_b64encode(marker)))
+        archive.writestr("raw.log", marker)
+        archive.writestr("hex.log", marker.hex())
+        archive.writestr("query.log", b"synthetic%2Brelease%2Fmarker%3F")
+    assert set(scan(bundle, [marker])) == {
+        "release.zip!encoded.gz!gzip",
+        "release.zip!raw.log",
+        "release.zip!hex.log",
+        "release.zip!query.log",
+    }
+
+
+def test_deployment_blueprint_does_not_materialize_private_configuration():
+    from pathlib import Path
+
+    import yaml
+
+    blueprint = Path(__file__).resolve().parents[1] / "render.yaml"
+    service = yaml.safe_load(blueprint.read_text())["services"][0]
+    assert service["runtime"] == "docker"
+    assert service["dockerfilePath"] == "./Dockerfile"
+    assert {"buildCommand", "startCommand"}.isdisjoint(service)
+    assert {entry["key"] for entry in service["envVars"]} == {
+        "DATABASE_URL",
+        "AETHER_VAULT_REQUEST_SIGNING_KEY",
+        "AETHER_PUBLIC_URL",
+    }
+
+
+def test_deployment_launcher_fresh_and_resume(tmp_path):
+    import json
+    import os
+    import subprocess
+    import sys
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from pathlib import Path
+    from threading import Thread
+
+    from aether.setup.deploy import windows_command
+    from scripts.check_release_canaries import scan
+
+    root = Path(__file__).resolve().parents[1]
+    state = tmp_path / "artifacts"
+    state.mkdir()
+    stale = tmp_path / "old-deployment.env"
+    marker = b"private-upgrade-canary-7b3ff"
+    stale.write_text(
+        "".join(
+            f"{key}={marker.decode()}\n"
+            for key in (
+                "AETHER_ENCRYPTION_KEY",
+                "AETHER_TOKEN_ENCRYPTION_KEY",
+                "AETHER_TOKEN",
+                "AETHER_CONFIG_B64",
+                "OPENAI_KEY",
+            )
+        )
+    )
+    database = "postgresql://example.invalid/candidate"
+    signer = "synthetic-request-signer"
+    deployed = {}
+    actions = []
+    legacy_host = False
+
+    class RenderFixture(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def respond(self, payload, status=200):
+            data = json.dumps(payload).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            if self.path.startswith("/owners?"):
+                self.respond([{"owner": {"id": "tea-fixture"}}])
+            elif self.path.startswith("/services?"):
+                self.respond([])
+            elif self.path.startswith("/services/srv-fixture/deploys"):
+                self.respond(
+                    {"status": "live"}
+                    if self.path.endswith("/dep-fixture")
+                    else [{"deploy": {"status": "live"}}]
+                )
+            elif self.path.startswith("/services/srv-fixture/events"):
+                self.respond([])
+            elif self.path == "/services/srv-fixture":
+                self.respond(
+                    {
+                        "id": "srv-fixture",
+                        "ownerId": "tea-fixture",
+                        "serviceDetails": {
+                            "url": base,
+                            "runtime": "docker",
+                            "envSpecificDetails": {
+                                "dockerfilePath": "./Dockerfile",
+                                "dockerContext": ".",
+                            },
+                        },
+                    }
+                )
+            elif self.path.startswith("/services/srv-fixture/env-vars?"):
+                current = dict(deployed)
+                if legacy_host:
+                    current["AETHER_TOKEN_ENCRYPTION_KEY"] = marker.decode()
+                self.respond(
+                    [{"envVar": {"key": key, "value": value}} for key, value in current.items()]
+                )
+            elif self.path.startswith(("/env-groups?", "/services/srv-fixture/secret-files?")):
+                self.respond([])
+            elif self.path == "/healthz":
+                self.respond({"ok": True})
+            elif self.path == "/":
+                self.respond({"panel": True})
+            else:
+                self.respond({}, 404)
+
+        def do_POST(self):
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            actions.append((self.path, payload))
+            if self.path == "/services":
+                deployed.update((item["key"], item["value"]) for item in payload["envVars"])
+                self.respond({"service": {"id": "srv-fixture"}})
+            else:
+                self.respond({"id": "dep-fixture"})
+
+        def do_PUT(self):
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            actions.append((self.path, payload))
+            deployed[self.path.rsplit("/", 1)[-1]] = payload["value"]
+            self.respond({})
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), RenderFixture) as server:
+        base = f"http://127.0.0.1:{server.server_port}"
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        args = ["--state-dir", str(state), "--secrets", str(stale), "--non-interactive", "--force"]
+        command = (
+            windows_command(root / "scripts/deploy.bat", args)
+            if sys.platform == "win32"
+            else ["bash", str(root / "scripts/deploy.sh"), *args]
+        )
+        environ = {
+            **os.environ,
+            "AETHER_RENDER_API": base,
+            "AETHER_SETUP_PYTHON": sys.executable,
+            "DATABASE_URL": database,
+            "AETHER_VAULT_REQUEST_SIGNING_KEY": signer,
+            "RENDER_API_KEY": "synthetic-render-credential",
+        }
+
+        def deploy(label):
+            log = state / f"{label}.log"
+            with log.open("wb") as stream:
+                return subprocess.run(
+                    command, env=environ, stdout=stream, stderr=subprocess.STDOUT, timeout=90
+                ).returncode
+
+        try:
+            assert deploy("fresh") == 0, (state / "fresh.log").read_text(errors="replace")
+            assert set(deployed) == {
+                "DATABASE_URL",
+                "AETHER_VAULT_REQUEST_SIGNING_KEY",
+                "AETHER_PUBLIC_URL",
+            }
+            details = actions[0][1]["serviceDetails"]
+            assert details["runtime"] == "docker"
+            assert details["envSpecificDetails"] == {
+                "dockerfilePath": "./Dockerfile",
+                "dockerContext": ".",
+            }
+            before = list(actions)
+            legacy_host = True
+            assert deploy("refused") != 0
+            assert actions == before
+            legacy_host = False
+            assert deploy("resumed") == 0, (state / "resumed.log").read_text(errors="replace")
+            assert sum(path == "/services" for path, _ in actions) == 1
+            assert deployed["DATABASE_URL"] == database
+            assert deployed["AETHER_VAULT_REQUEST_SIGNING_KEY"] == signer
+        finally:
+            server.shutdown()
+            worker.join()
+    assert not scan(state, [marker, signer.encode(), b"synthetic-render-credential"])
+    assert marker in stale.read_bytes()

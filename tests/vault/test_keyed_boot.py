@@ -6,6 +6,7 @@ import os
 import re
 import time
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 
 import httpx
 import pytest
@@ -16,6 +17,7 @@ from test_software_vault import SERVER_PRIVATE_RAW
 from aether import main
 from aether.authz.audit import AuditLog
 from aether.config import ContactsConfig, Settings
+from aether.memory import db as memory_db
 from aether.memory.commitments import Commitments
 from aether.memory.events import EventStore
 from aether.memory.facts import Facts
@@ -34,11 +36,253 @@ paired = paired_fixture
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("path, list_key", [("/api/tasks", "tasks"), ("/api/providers", "apps")])
+async def test_panel_read_stops_waiting_for_phone_and_can_retry(
+    db, paired, monkeypatch, path, list_key
+):
+    store, _, phone = paired
+    cache_probe = {"If-None-Match": '"aether-page-cache-v1"'}
+    monkeypatch.setattr(keyed_work, "_PANEL_GRANT_WAIT", 0.15, raising=False)
+    app = main.create_app(
+        settings=Settings.without_env_file(
+            database_url=os.environ["AETHER_TEST_DATABASE_URL"],
+            vault_request_signing_key=schema.b64u_encode(SERVER_PRIVATE_RAW),
+            vault_pending_wait_seconds=0,
+        )
+    )
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"p" * 32)
+        ) as panel,
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"d" * 32)
+        ) as device,
+    ):
+        await until(app.state.vault_runtime.serving)
+        response = await asyncio.wait_for(panel.get(path), timeout=1)
+        assert response.status_code == 410
+        assert response.json() == {"code": "expired_request"}
+        assert (await device.get(schema.vault_path("pending"))).status_code == 204
+        feed = asyncio.create_task(panel.get(path, headers=cache_probe))
+        proof = await pending(device)
+        issued = phone.issue(proof, now=int(time.time())).envelope
+        assert (await device.post(GRANT, json=issued)).status_code == 204
+        response = await asyncio.wait_for(feed, timeout=3)
+        assert response.status_code == 200
+        assert isinstance(response.json()[list_key], list)
+
+        conditional = {"If-None-Match": response.headers["etag"]}
+        assert (await panel.get(path, headers=conditional)).status_code == 304
+        assert (await device.get(schema.vault_path("pending"))).status_code == 204
+        service = app.state.vault_runtime.serving()
+        group, table = (
+            ("tasks", "scheduled_actions")
+            if path == "/api/tasks"
+            else ("providers", "provider_connections")
+        )
+        old = service.panel_etag((group,), path)
+        await db.execute(f"DELETE FROM {table}")
+        await until(lambda: service.panel_etag((group,), path) != old)
+
+        changed = asyncio.create_task(panel.get(path, headers=conditional))
+        proof = await pending(device)
+        issued = phone.issue(proof, now=int(time.time())).envelope
+        assert (await device.post(GRANT, json=issued)).status_code == 204
+        fresh = await asyncio.wait_for(changed, timeout=3)
+        assert fresh.status_code == 200
+        assert fresh.headers["etag"] != response.headers["etag"]
+
+        legacy = asyncio.create_task(panel.get(path))
+        proof = await pending(device)
+        issued = phone.issue(proof, now=int(time.time())).envelope
+        assert (await device.post(GRANT, json=issued)).status_code == 204
+        response = await asyncio.wait_for(legacy, timeout=3)
+        assert response.status_code == 200
+        assert "etag" not in response.headers
+
+        await store.revoke_session(sha256(b"p" * 32).digest())
+        assert (
+            await panel.get(path, headers={"If-None-Match": fresh.headers["etag"]})
+        ).status_code == 401
+
+
+@pytest.mark.integration
+async def test_panel_contact_writes_preserve_both_concurrent_additions(db, paired):
+    _, _, phone = paired
+    app = main.create_app(
+        settings=Settings.without_env_file(
+            database_url=os.environ["AETHER_TEST_DATABASE_URL"],
+            vault_request_signing_key=schema.b64u_encode(SERVER_PRIVATE_RAW),
+            vault_pending_wait_seconds=0,
+        )
+    )
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"p" * 32)
+        ) as panel,
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"d" * 32)
+        ) as device,
+    ):
+        await until(app.state.vault_runtime.serving)
+        first = "synthetic-first-contact"
+        second = "synthetic-second-contact"
+        async with asyncio.TaskGroup() as work:
+            writes = [
+                work.create_task(panel.post("/api/contacts/allowlist", json={"handle": handle}))
+                for handle in (first, second)
+            ]
+            for _ in writes:
+                proof = await pending(device)
+                assert proof["body"]["use_case"] == "panel.contact_add"
+                grant = phone.issue(proof, now=int(time.time())).envelope
+                assert (await device.post(GRANT, json=grant)).status_code == 204
+        assert all(result.result().status_code == 200 for result in writes)
+        reading = asyncio.create_task(panel.get("/api/contacts"))
+        proof = await pending(device)
+        grant = phone.issue(proof, now=int(time.time())).envelope
+        assert (await device.post(GRANT, json=grant)).status_code == 204
+        handles = {entry["handle"] for entry in (await reading).json()["allowlist"]}
+        assert handles == {first, second}
+        encrypted = await db.fetchval(
+            "SELECT value_enc FROM config_overrides WHERE path = 'contacts.allowlist'"
+        )
+        assert encrypted and first.encode() not in encrypted and second.encode() not in encrypted
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("path", "use_case", "categories", "field"),
+    [
+        ("/api/alerts", "alerts", {"operations"}, "alerts"),
+        ("/api/proactive/tasks", "proactive", {"operations"}, "tasks"),
+        ("/api/traces", "traces", {"operations"}, "traces"),
+        ("/api/policy", "policy", {"operations"}, "rules"),
+        ("/api/contacts", "contacts", {"operations"}, "allowlist"),
+        ("/api/settings/fields", "settings", {"operations"}, "groups"),
+        ("/api/settings/personality", "personality", {"operations"}, "text"),
+        ("/api/memory", "people", {"memory"}, "people"),
+        ("/api/memory/items", "memory_items", {"memory", "operations"}, "items"),
+        ("/api/memory/overview", "memory_overview", {"memory", "operations"}, "indexed_chunks"),
+        ("/api/memory/claims", "memory_claims", {"memory"}, "claims"),
+    ],
+)
+async def test_panel_page_read_is_phone_scoped(db, paired, path, use_case, categories, field):
+    _, _, phone = paired
+    app = main.create_app(
+        settings=Settings.without_env_file(
+            database_url=os.environ["AETHER_TEST_DATABASE_URL"],
+            vault_request_signing_key=schema.b64u_encode(SERVER_PRIVATE_RAW),
+            vault_pending_wait_seconds=0,
+        )
+    )
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=transport, base_url=phone.origin) as panel,
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"d" * 32)
+        ) as device,
+    ):
+        await until(app.state.vault_runtime.serving)
+        assert (await panel.get(path)).status_code == 401
+        feed = asyncio.create_task(panel.get(path, headers=headers(b"p" * 32)))
+        proof = await pending(device)
+        assert proof["body"]["operation"] == "panel_read"
+        assert proof["body"]["use_case"] == f"panel.{use_case}"
+        assert {ref["cat"] for ref in proof["body"]["refs"]} == categories
+        assert not feed.done()
+        issued = phone.issue(proof, now=int(time.time())).envelope
+        assert (await device.post(GRANT, json=issued)).status_code == 204
+        response = await feed
+        assert response.status_code == 200, response.text
+        assert field in response.json()
+        assert response.headers["cache-control"] == "no-store"
+        assert re.fullmatch(
+            r"admission;dur=\d+, grant;dur=\d+, read;dur=\d+", response.headers["server-timing"]
+        )
+
+
+@pytest.mark.integration
+async def test_panel_personality_write_is_encrypted_and_expired_session_cannot_write(db, paired):
+    _, _, phone = paired
+    path = "/api/settings/personality"
+    text = "synthetic private personality canary"
+    app = main.create_app(
+        settings=Settings.without_env_file(
+            database_url=os.environ["AETHER_TEST_DATABASE_URL"],
+            vault_request_signing_key=schema.b64u_encode(SERVER_PRIVATE_RAW),
+            vault_pending_wait_seconds=0,
+        )
+    )
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"p" * 32)
+        ) as panel,
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"d" * 32)
+        ) as device,
+    ):
+        await until(app.state.vault_runtime.serving)
+        request = asyncio.create_task(panel.put(path, json={"text": text}))
+        proof = await pending(device)
+        assert proof["body"]["operation"] == "panel_write"
+        assert proof["body"]["use_case"] == "panel.personality_set"
+        assert await db.fetchval("SELECT personality_enc FROM agent_settings WHERE id = 1") is None
+        grant = phone.issue(proof, now=int(time.time())).envelope
+        assert (await device.post(GRANT, json=grant)).status_code == 204
+        result = await request
+        assert result.json() == {"ok": True, "text": text}
+        ciphertext = await db.fetchval("SELECT personality_enc FROM agent_settings WHERE id = 1")
+        assert ciphertext and text.encode() not in ciphertext
+        request = asyncio.create_task(panel.put(path, json={"text": "must not land"}))
+        proof = await pending(device)
+        await db.execute("UPDATE vault_session SET expires_at = now() WHERE kind = 'panel'")
+        grant = phone.issue(proof, now=int(time.time())).envelope
+        assert (await device.post(GRANT, json=grant)).status_code == 204
+        assert (await request).status_code == 401
+        assert (
+            await db.fetchval("SELECT personality_enc FROM agent_settings WHERE id = 1")
+            == ciphertext
+        )
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "AETHER_ENCRYPTION_KEY",
+        "AETHER_TOKEN_ENCRYPTION_KEY_PREVIOUS",
+        "AETHER_DEV_EPHEMERAL_KEY",
+        "AETHER_TOKEN",
+        "AETHER_CONFIG_B64",
+        "AETHER_CONFIG",
+    ],
+)
+def test_release_boot_rejects_legacy_environment(monkeypatch, name):
+    monkeypatch.setenv(name, "private-deployment-canary")
+    with pytest.raises(main.StartupError, match=name) as failure:
+        main._release_bootstrap()
+    assert "private-deployment-canary" not in str(failure.value)
+
+
+def test_release_boot_refuses_legacy_files_without_opening_them(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "config.yaml").symlink_to(tmp_path / "missing-private-source")
+    with pytest.raises(main.StartupError, match=r"config\.yaml"):
+        main._release_bootstrap()
+
+
+@pytest.mark.integration
 async def test_offline_boot_never_uses_content_keys_or_starts_private_workers(db, monkeypatch):
     def forbidden(*args, **kwargs):
         pytest.fail("public boot touched a keyed dependency")
 
-    monkeypatch.setattr(main, "_build_cipher", forbidden)
     monkeypatch.setattr(keyed_work, "load_config", forbidden)
     monkeypatch.setattr(keyed_work, "scoped_config", forbidden)
     monkeypatch.setattr(keyed_work.Workspace, "scoped", forbidden)
@@ -65,7 +309,21 @@ async def test_offline_boot_never_uses_content_keys_or_starts_private_workers(db
             endpoint = re.sub(r"\{[^}]+\}", "1", path)
             for method in methods:
                 response = await client.request(method, endpoint)
-                assert response.status_code in (401, 423), (method, endpoint)
+                assert response.status_code != 200, (method, endpoint)
+                if path.startswith("/api/v1/vault/"):
+                    # protocol routes close on malformed or unauthenticated input
+                    assert response.status_code in (400, 401, 410, 423, 503), (
+                        method,
+                        endpoint,
+                    )
+                elif path.startswith(("/api/workbench/", "/api/oauth/")):
+                    # single-use capability routes: refused by their own check
+                    assert response.status_code in (400, 401, 403, 404, 422, 503), (
+                        method,
+                        endpoint,
+                    )
+                else:
+                    assert response.status_code in (401, 423), (method, endpoint)
         await asyncio.sleep(0.01)
         assert (await client.get("/v1/models")).status_code == 401
 
@@ -83,6 +341,75 @@ async def test_offline_boot_never_uses_content_keys_or_starts_private_workers(db
             send,
         )
         assert frames == [{"type": "websocket.close", "code": 1008}]
+
+
+@pytest.mark.integration
+async def test_provider_paths_run_through_the_panel_guard(db, paired, monkeypatch):
+    _, _, phone = paired
+    calls = []
+
+    # One connection is pinned by the serving leader, leaving one for each request's work.
+    monkeypatch.setattr(memory_db, "POOL_MAX_SIZE", 2)
+
+    async def fake_drive_files(self, app_key, *, query="", limit=25):
+        calls.append((app_key, query, limit))
+        return {"files": [{"id": "f1", "name": "Notes", "mime_type": "text/plain"}]}
+
+    monkeypatch.setattr(keyed_work.ProviderRuntime, "drive_files", fake_drive_files)
+    app = main.create_app(
+        settings=Settings.without_env_file(
+            database_url=os.environ["AETHER_TEST_DATABASE_URL"],
+            vault_request_signing_key=schema.b64u_encode(SERVER_PRIVATE_RAW),
+            vault_pending_wait_seconds=0,
+        )
+    )
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=transport, base_url=phone.origin) as client,
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"d" * 32)
+        ) as device,
+    ):
+        await until(app.state.vault_runtime.serving)
+
+        for method, path in (
+            ("PUT", "/api/providers/google/client"),
+            ("POST", "/api/providers/github/token"),
+        ):
+            response = await asyncio.wait_for(
+                client.request(method, path, headers=headers(b"p" * 32), json={}), timeout=1
+            )
+            assert response.status_code == 423
+            assert response.json() == {"code": "category_unavailable"}
+            assert (await device.get(schema.vault_path("pending"))).status_code == 204
+
+        feed = asyncio.create_task(client.get("/api/providers", headers=headers(b"p" * 32)))
+        proof = await pending(device)
+        assert proof["body"]["operation"] == "approved_dispatch"
+        assert proof["body"]["use_case"] == "provider.panel_read"
+        assert {ref["cat"] for ref in proof["body"]["refs"]} == {"credentials", "operations"}
+        grant = phone.issue(proof, now=int(time.time())).envelope
+        assert (await device.post(GRANT, json=grant)).status_code == 204
+        response = await asyncio.wait_for(feed, timeout=5)
+        assert response.status_code == 200, response.text
+        assert "apps" in response.json()
+
+        listing = asyncio.create_task(
+            client.post(
+                "/api/providers/drive/files",
+                headers=headers(b"p" * 32),
+                json={"query": "notes", "limit": 5},
+            )
+        )
+        proof = await pending(device)
+        assert proof["body"]["use_case"] == "provider.panel_read"
+        grant = phone.issue(proof, now=int(time.time())).envelope
+        assert (await device.post(GRANT, json=grant)).status_code == 204
+        response = await asyncio.wait_for(listing, timeout=5)
+        assert response.status_code == 200, response.text
+        assert response.json()["files"][0]["id"] == "f1"
+        assert calls == [("drive", "notes", 5)]
 
 
 @pytest.mark.integration
@@ -624,7 +951,6 @@ async def test_private_routes_reject_wrong_surface_and_expired_panel_before_scop
         ("GET", "/api/audit"),
         ("GET", "/api/traces/1"),
         ("POST", "/api/workspace/export"),
-        ("POST", "/api/workbench/input/opaque-token"),
         ("PUT", "/api/settings/credentials/telegram_bot_token"),
         ("GET", "/v1/models"),
     )
@@ -642,6 +968,10 @@ async def test_private_routes_reject_wrong_surface_and_expired_panel_before_scop
                 response = await client.request(method, route, headers=request_headers)
                 assert (response.status_code, response.json()) == (401, {"code": "unauthorized"})
                 assert response.headers["cache-control"] == "no-store"
+        # A workbench transfer carries its own single-use capability token and
+        # is refused by that check, not by a panel session.
+        transfer = await client.post("/api/workbench/input/opaque-token", json={})
+        assert transfer.status_code in (404, 422, 503)
 
 
 @pytest.mark.integration
@@ -652,15 +982,26 @@ async def test_panel_socket_acknowledges_durable_receipt_and_revalidates_session
     app = main.create_app(
         settings=Settings.without_env_file(database_url=os.environ["AETHER_TEST_DATABASE_URL"])
     )
-    token = schema.b64u_encode(b"p" * 32)
     message = '{"id":"41fba788-d5e1-4c33-b540-5a0a9530de7d","text":"synthetic panel message"}'
     sent = []
+
+    async def mint() -> str:
+        ticket = os.urandom(32)
+        await store.create_ws_ticket(
+            ticket_hash=sha256(ticket).digest(),
+            session_hash=sha256(b"p" * 32).digest(),
+            vault_id=phone.vault_id,
+            epoch=phone.epoch,
+            origin=phone.origin,
+            expires_at=datetime.now(UTC) + timedelta(seconds=30),
+        )
+        return '{"ticket":"' + schema.b64u_encode(ticket) + '"}'
 
     async def exchange(origin):
         frames = iter(
             [
                 {"type": "websocket.connect"},
-                {"type": "websocket.receive", "text": f'{{"token":"{token}"}}'},
+                {"type": "websocket.receive", "text": await mint()},
                 {"type": "websocket.receive", "text": message},
                 {"type": "websocket.receive", "text": message},
                 {"type": "websocket.receive", "text": message},
@@ -777,3 +1118,237 @@ async def test_private_embedding_sends_only_the_authorized_query(monkeypatch):
         "taskType": "RETRIEVAL_QUERY",
         "outputDimensionality": 768,
     }
+
+
+@pytest.mark.integration
+async def test_workspace_bundle_requires_owner_intent_and_round_trips(
+    db, paired, tmp_path, monkeypatch
+):
+    import base64
+
+    from aether.workspace.transfer import export_bundle, import_bundle
+
+    _, _, phone = paired
+    config = tmp_path / "transfer-test.yaml"
+    config.write_text("workspace:\n  enabled: true\n", encoding="utf-8")
+    app = main.create_app(
+        settings=Settings.without_env_file(
+            database_url=os.environ["AETHER_TEST_DATABASE_URL"],
+            vault_request_signing_key=schema.b64u_encode(SERVER_PRIVATE_RAW),
+            vault_pending_wait_seconds=0,
+        ),
+        config_path=str(config),
+    )
+    transport = httpx.ASGITransport(app=app)
+    owner = headers(b"p" * 32)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=transport, base_url=phone.origin) as client,
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"d" * 32)
+        ) as device,
+    ):
+        runtime = app.state.vault_runtime
+        service = await until(runtime.serving)
+        missing_intent = await client.post(
+            "/api/workspace/export", headers=owner, json={"passphrase": "fixture"}
+        )
+        assert missing_intent.status_code == 400
+        assert (await device.get(schema.vault_path("pending"))).status_code == 204
+
+        assert (
+            await client.post(
+                "/api/workspace/import",
+                headers=owner,
+                json={
+                    "bundle": base64.b64encode(
+                        export_bundle({"USER.md": "discard", "invalid.bin": "discard"}, "fixture")
+                    ).decode(),
+                    "passphrase": "fixture",
+                    "gesture": True,
+                },
+            )
+        ).json() == {"code": "bad_field"}
+        assert await db.fetchval("SELECT count(*) FROM workspace_files") == 0
+
+        for action in ("import", "export"):
+            body = {"passphrase": "fixture", "gesture": True}
+            if action == "import":
+                body["bundle"] = base64.b64encode(
+                    export_bundle({"USER.md": "private transfer marker"}, "fixture")
+                ).decode()
+            request = asyncio.create_task(
+                client.post(f"/api/workspace/{action}", headers=owner, json=body)
+            )
+            proof = await pending(device)
+            expected = "panel_write" if action == "import" else "panel_read"
+            assert proof["body"]["operation"] == expected
+            assert proof["body"]["use_case"] == f"panel.workspace_{action}"
+            grant = phone.issue(proof, now=int(time.time())).envelope
+            assert (await device.post(GRANT, json=grant)).status_code == 204
+            response = await asyncio.wait_for(request, timeout=5)
+            assert response.status_code == 200, response.text
+            assert response.headers["cache-control"] == "no-store"
+        assert import_bundle(response.content, "fixture") == {"USER.md": "private transfer marker"}
+
+        entered = asyncio.Event()
+
+        async def stalled_bundle(*args):
+            entered.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(keyed_work, "run_bundle", stalled_bundle)
+        request = asyncio.create_task(
+            client.post(
+                "/api/workspace/export",
+                headers=owner,
+                json={"passphrase": "fixture", "gesture": True},
+            )
+        )
+        proof = await pending(device)
+        grant = phone.issue(proof, now=int(time.time())).envelope
+        assert (await device.post(GRANT, json=grant)).status_code == 204
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        current = service.installation
+        assert await runtime.apply_verified_control(
+            vault_id=current.vault_id,
+            generation=current.generation,
+            epoch=current.epoch,
+            state="locked",
+        )
+        response = await asyncio.wait_for(request, timeout=5)
+        assert response.status_code == 423
+        assert response.json() == {"code": "locked"}
+
+
+@pytest.mark.integration
+async def test_panel_upload_retries_one_sealed_receipt(db, paired):
+    _, _, phone = paired
+    app = main.create_app(
+        settings=Settings.without_env_file(
+            database_url=os.environ["AETHER_TEST_DATABASE_URL"],
+            vault_request_signing_key=schema.b64u_encode(SERVER_PRIVATE_RAW),
+            vault_pending_wait_seconds=0,
+        )
+    )
+    owner = {**headers(b"p" * 32), "idempotency-key": "ecd46817-8614-4805-a942-a3bce5086832"}
+    marker = b"release attachment marker 9fe701b"
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=phone.origin) as client,
+    ):
+        await until(app.state.vault_runtime.serving)
+        for _ in range(2):
+            response = await client.post(
+                "/api/media",
+                headers=owner,
+                data={"note": marker.decode()},
+                files={"file": (f"{marker.decode()}.bin", marker)},
+            )
+            assert response.status_code == 202, response.text
+            assert response.headers["cache-control"] == "no-store"
+            assert marker not in response.content
+        assert await db.fetchval("SELECT count(*) FROM vault_ingress_receipt") == 1
+        parts = await db.fetch("SELECT ciphertext_enc FROM vault_ingress_part")
+        assert parts
+        assert all(marker not in bytes(row["ciphertext_enc"]) for row in parts)
+
+
+@pytest.mark.integration
+async def test_chat_setup_requires_a_bot_channel_and_a_successful_dm_reply(db, paired, monkeypatch):
+    from aether.secret_store import CHAT_SETUP_RECORD
+    from aether.vault import chat_setup
+
+    store, _, phone = paired
+    outgoing = []
+    delivered = []
+
+    async def send(text):
+        delivered.append(text)
+
+    async def model_list(provider, key):
+        assert (provider, key) == ("openai", "fixture-model-key")
+        return ["fixture-chat", "fixture-embeddings"]
+
+    async def reply(settings, messages):
+        assert settings["key"] == "fixture-model-key"
+        outgoing.append([message.text for message in messages])
+        return "A real model reply" if messages[-1].text != "Fail" else ""
+
+    monkeypatch.setattr(chat_setup, "_models", model_list)
+    monkeypatch.setattr(chat_setup, "_reply", reply)
+    app = main.create_app(
+        settings=Settings.without_env_file(
+            database_url=os.environ["AETHER_TEST_DATABASE_URL"],
+            vault_request_signing_key=schema.b64u_encode(SERVER_PRIVATE_RAW),
+            vault_pending_wait_seconds=0,
+        )
+    )
+    transport = httpx.ASGITransport(app=app)
+    credentials = {"provider": "openai", "key": "fixture-model-key"}
+    values = {"channel": "telegram", **credentials, "model": "fixture-chat"}
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"p" * 32)
+        ) as panel,
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"d" * 32)
+        ) as device,
+    ):
+        service = await until(app.state.vault_runtime.serving)
+        app.state.bot_chat_channels = ("telegram", "discord")
+
+        async def request(path, body, use_case):
+            call = asyncio.create_task(panel.post(path, json=body))
+            proof = await pending(device)
+            assert proof["body"]["use_case"] == use_case
+            if use_case == "chat.setup":
+                phone.consent(proof)
+            issued = phone.issue(proof, now=int(time.time())).envelope
+            assert (await device.post(GRANT, json=issued)).status_code == 204
+            return await asyncio.wait_for(call, timeout=3)
+
+        assert (await panel.get("/api/setup/chat")).json() == {
+            "ready": False,
+            "channels": ["telegram", "discord"],
+        }
+        assert (await panel.post("/api/setup/models", json=credentials)).json() == {
+            "models": ["fixture-chat", "fixture-embeddings"]
+        }
+        for invalid in (dict(values, channel="web"), dict(values, model="invented-model")):
+            assert (await panel.post("/api/setup/chat", json=invalid)).status_code == 400
+
+        completed = await request("/api/setup/chat", values, "chat.setup")
+        assert completed.json() == {"saved": True}
+        assert not (await panel.get("/api/setup/chat")).json()["ready"]
+        sealed = await db.fetchval(
+            "SELECT value_enc FROM app_secrets WHERE name = $1", CHAT_SETUP_RECORD
+        )
+        assert b"fixture-model-key" not in sealed
+
+        async def dm(channel, text, sent_at=None):
+            reply = asyncio.create_task(
+                chat_setup.reply_to_bot_dm(
+                    lambda: service, channel, text, sent_at or datetime.now(UTC), send
+                )
+            )
+            proof = await pending(device)
+            assert proof["body"]["use_case"] == "chat.reply"
+            issued = phone.issue(proof, now=int(time.time())).envelope
+            assert (await device.post(GRANT, json=issued)).status_code == 204
+            await asyncio.wait_for(reply, timeout=3)
+
+        await dm("discord", "Wrong channel")
+        await dm("telegram", "Old message", datetime.now(UTC) - timedelta(days=1))
+        await dm("telegram", "Fail")
+        assert not delivered
+        assert not (await panel.get("/api/setup/chat")).json()["ready"]
+        await dm("telegram", "Hello")
+        assert delivered == ["A real model reply"]
+        assert outgoing == [["Fail"], ["Hello"]]
+        assert (await panel.get("/api/setup/chat")).json()["ready"]
+        assert (await panel.post("/api/chat/reply", json={"messages": ["Hi"]})).status_code == 423
+
+        await store.revoke_session(sha256(b"p" * 32).digest())
+        assert (await panel.get("/api/setup/chat")).status_code == 401

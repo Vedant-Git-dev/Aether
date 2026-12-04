@@ -6,7 +6,8 @@ import hashlib
 import hmac
 import json
 import warnings
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from getpass import GetPassWarning, getpass
 from pathlib import Path
@@ -23,14 +24,13 @@ from ..authz.audit import (
     verify_entries,
 )
 from ..connectors.processed import update_token_input
-from ..memory.allowlist import SEALED_COLUMNS, STORAGE_CATEGORIES, classify
+from ..memory.allowlist import SEALED_COLUMNS, classify
 from ..memory.crypto import Cipher, CryptoError
-from ..memory.entities import normalize_handle
-from ..memory.events import canonical_payload
-from ..memory.storage import ScopedStore
+from ..memory.storage import ScopedStore, upsert_workspace_file, workspace_row
 from ..providers.crypto import TokenKeyError, TokenKeyring
 from ..workspace.store import _ENC_MAGIC, _FILE_BY_KEY, Workspace
 from .scope import KeyScope, VaultLocked, historical_challenge
+from .storage_layout import SPECS, SealedColumn, TableSpec, TokenColumn, _decode, _quoted
 from .store import VaultStore
 
 
@@ -97,14 +97,6 @@ def read_legacy_keys(
     return LegacyKeys(active, previous, keyring)
 
 
-def _decode(raw: bytes, codec: str) -> Any:
-    if codec == "json":
-        return json.loads(raw.decode("utf-8"))
-    if codec == "text":
-        return raw.decode("utf-8")
-    return raw
-
-
 def open_legacy(
     keys: LegacyKeys,
     blob: bytes,
@@ -135,478 +127,6 @@ def open_legacy(
     raise MaintenanceRefused("no held key opens a legacy content field")
 
 
-@dataclass(frozen=True)
-class SealedColumn:
-    column: str
-    codec: str  # "json" | "text" | "bytes"
-    aad: Callable[[asyncpg.Record], str]
-    family: str = "content"
-
-
-@dataclass(frozen=True)
-class TokenColumn:
-    column: str
-    domain: str
-    legacy_purpose: str | None
-    # the token input, derived from the row's already-opened plaintexts
-    derive: Callable[[dict[str, Any], asyncpg.Record], str | bytes]
-    # a content dedup tag (scope.dedup) rather than an equality lookup
-    dedup: bool = False
-
-
-@dataclass(frozen=True)
-class TableSpec:
-    table: str
-    pk: str
-    cat: str
-    columns: tuple[SealedColumn, ...]
-    tokens: tuple[TokenColumn, ...] = ()
-    key_id_column: str | None = None
-    ver: int = 1
-    # a companion table whose rows are tombstone inputs that cannot be
-    # reconstructed — its presence can stop the job
-    tombstone: str | None = None
-    extra_keys: tuple[str, ...] = ()
-
-
-def _plain_aad(table: str, column: str, key: str = "id") -> Callable[[asyncpg.Record], str]:
-    return lambda row: f"{table}:{column}:{row[key]}"
-
-
-def _composite_aad(table: str, column: str, key: str) -> Callable[[asyncpg.Record], str]:
-    return lambda row: f"{table}:{column}:{row[key]}"
-
-
-def _row_spec(
-    table: str,
-    fields: tuple[tuple[str, str], ...],
-    *,
-    pk: str = "id",
-    legacy_table: str | None = None,
-    tokens: tuple[TokenColumn, ...] = (),
-) -> TableSpec:
-    return TableSpec(
-        table,
-        pk,
-        STORAGE_CATEGORIES[table],
-        tuple(
-            SealedColumn(column, codec, _plain_aad(legacy_table or table, column, pk))
-            for column, codec in fields
-        ),
-        tokens,
-    )
-
-
-def _event_dedup(meta: dict[str, Any], payload: dict[str, Any]) -> bytes:
-    if (key := meta.get("dedup_key")) is not None:
-        return b"dedup:" + key.encode("utf-8")
-    return canonical_payload(meta["kind"], payload)
-
-
-def _fact_input(plains: dict[str, Any], row: asyncpg.Record) -> str:
-    body = plains["body_enc"]
-    subject = " ".join(str(body.get("subject") or "").split()).lower()
-    return f"{row['subject_identity_id'] or 0}\x1f{subject}\x1f{body['key']}"
-
-
-# The migration registry. Every family whose row can be re-sealed from data
-# already on the row has a spec; a table without one is refused, never
-# guessed at.
-SPECS: dict[str, TableSpec] = {
-    "events": TableSpec(
-        table="events",
-        pk="id",
-        cat="memory",
-        columns=(
-            SealedColumn("payload_enc", "json", _plain_aad("events", "payload_enc")),
-            SealedColumn("meta_enc", "json", _plain_aad("events", "meta_enc")),
-        ),
-        tokens=(
-            TokenColumn(
-                "source_token",
-                "event.source",
-                "source",
-                lambda plains, _: plains["meta_enc"]["source"],
-            ),
-            TokenColumn(
-                "dedup_mac",
-                "event.dedup",
-                "dedup",
-                lambda plains, _: _event_dedup(plains["meta_enc"], plains["payload_enc"]),
-                dedup=True,
-            ),
-        ),
-        tombstone="forgotten_events",
-    ),
-    "workspace_files": TableSpec(
-        table="workspace_files",
-        pk="id",
-        cat="workspace",
-        columns=(
-            SealedColumn("name_enc", "text", _plain_aad("workspace_files", "name_enc")),
-            SealedColumn("content_enc", "text", _plain_aad("workspace_files", "content_enc")),
-        ),
-        tokens=(
-            TokenColumn(
-                "name_token",
-                "workspace.name",
-                "workspace",
-                lambda plains, _: plains["name_enc"],
-            ),
-        ),
-    ),
-    "media_blobs": TableSpec(
-        table="media_blobs",
-        pk="id",
-        cat="media",
-        columns=(
-            SealedColumn("bytes_enc", "bytes", lambda row: f"media:bytes_enc:{row['id']}"),
-            SealedColumn("meta_enc", "json", _plain_aad("media_blobs", "meta_enc")),
-        ),
-        tokens=(
-            TokenColumn(
-                "dedup_mac",
-                "media.content",
-                "dedup",
-                lambda plains, _: plains["bytes_enc"],
-                dedup=True,
-            ),
-            TokenColumn(
-                "origin_token",
-                "media.origin",
-                "source",
-                lambda plains, _: plains["meta_enc"]["origin"],
-            ),
-        ),
-        tombstone="forgotten_events",
-    ),
-    "deliveries": TableSpec(
-        table="deliveries",
-        pk="id",
-        cat="operations",
-        columns=(
-            SealedColumn("body_enc", "json", _plain_aad("deliveries", "body_enc")),
-            SealedColumn("message_id_enc", "text", _plain_aad("deliveries", "message_id_enc")),
-            SealedColumn("error_enc", "text", _plain_aad("deliveries", "error_enc")),
-        ),
-        tokens=(
-            TokenColumn(
-                "surface_token",
-                "delivery.surface",
-                "delivery",
-                lambda plains, _: plains["body_enc"]["surface"],
-            ),
-        ),
-    ),
-    "provider_connections": TableSpec(
-        table="provider_connections",
-        pk="provider",
-        cat="credentials",
-        columns=(
-            SealedColumn(
-                "access_enc",
-                "text",
-                lambda row: f"provider_connections:access_enc:{row['provider']}",
-                "token",
-            ),
-            SealedColumn(
-                "refresh_enc",
-                "text",
-                lambda row: f"provider_connections:refresh_enc:{row['provider']}",
-                "token",
-            ),
-            SealedColumn(
-                "account_label_enc",
-                "text",
-                _composite_aad("provider_connections", "account_label_enc", "provider"),
-            ),
-            SealedColumn(
-                "account_id_enc",
-                "text",
-                _composite_aad("provider_connections", "account_id_enc", "provider"),
-            ),
-            SealedColumn(
-                "last_error_enc",
-                "text",
-                _composite_aad("provider_connections", "last_error_enc", "provider"),
-            ),
-        ),
-        key_id_column="key_id",
-    ),
-    "provider_oauth_states": TableSpec(
-        table="provider_oauth_states",
-        pk="state_hash",
-        cat="credentials",
-        columns=(
-            SealedColumn(
-                "code_verifier_enc",
-                "text",
-                lambda row: f"provider_oauth_states:code_verifier_enc:{row['state_hash']}",
-                "token",
-            ),
-        ),
-        key_id_column="key_id",
-    ),
-    "identities": _row_spec("identities", (("profile_enc", "json"),)),
-    "identity_handles": _row_spec(
-        "identity_handles",
-        (("handle_enc", "json"),),
-        tokens=(
-            TokenColumn(
-                "platform_token",
-                "identity.platform",
-                "platform",
-                lambda p, _: p["handle_enc"]["platform"],
-            ),
-            TokenColumn(
-                "normalized_token",
-                "identity.handle",
-                "handle",
-                lambda p, _: normalize_handle(
-                    p["handle_enc"]["platform"], p["handle_enc"]["handle"]
-                ),
-            ),
-        ),
-    ),
-    "entity_notes": _row_spec("entity_notes", (("payload_enc", "json"),)),
-    "chat_messages": _row_spec(
-        "chat_messages",
-        (("payload_enc", "json"),),
-        tokens=(
-            TokenColumn(
-                "surface_token", "chat.surface", "source", lambda p, _: p["payload_enc"]["surface"]
-            ),
-        ),
-    ),
-    "memory_chunks": TableSpec(
-        "memory_chunks",
-        "id",
-        "memory",
-        (
-            SealedColumn("text_enc", "text", _plain_aad("chunks", "text_enc")),
-            SealedColumn("embedding_enc", "bytes", _plain_aad("chunks", "embedding_enc")),
-            SealedColumn("meta_enc", "json", _plain_aad("memory_chunks", "meta_enc")),
-        ),
-        (
-            TokenColumn(
-                "embed_model_token",
-                "embed.model",
-                "embed_model",
-                lambda p, _: p["meta_enc"]["embed_model"],
-            ),
-        ),
-    ),
-    "facts": _row_spec(
-        "facts",
-        (("body_enc", "json"),),
-        tokens=(TokenColumn("key_token", "fact.subject", "fact_key", _fact_input),),
-    ),
-    "summaries": _row_spec(
-        "summaries",
-        (("body_enc", "json"),),
-        tokens=(
-            TokenColumn(
-                "period_token",
-                "summary.period",
-                "summary_period",
-                lambda p, row: f"{row['kind']}\x1f{p['body_enc']['period']}",
-            ),
-        ),
-    ),
-    "commitments": _row_spec("commitments", (("body_enc", "json"),)),
-    "commitment_reminders": TableSpec("commitment_reminders", "id", "memory", ()),
-    "daily_counters": TableSpec("daily_counters", "day", "operations", ()),
-    "workbench_minutes": TableSpec("workbench_minutes", "month", "operations", ()),
-    "held_notes": _row_spec("held_notes", (("body_enc", "json"),)),
-    "focus": TableSpec(
-        "focus",
-        "chat_ref_token",
-        "memory",
-        (
-            SealedColumn(
-                "state_enc",
-                "json",
-                lambda row: f"focus:state_enc:{bytes(row['chat_ref_token']).hex()}",
-            ),
-        ),
-        (
-            TokenColumn(
-                "chat_ref_token",
-                "focus.chat",
-                "focus",
-                lambda plains, _: plains["state_enc"]["lookup_chat"],
-            ),
-        ),
-    ),
-    "conclusions": TableSpec(
-        "conclusions",
-        "key_token",
-        "memory",
-        (
-            SealedColumn(
-                "value_enc",
-                "json",
-                lambda row: f"conclusions:value_enc:{bytes(row['key_token']).hex()}",
-            ),
-        ),
-        (
-            TokenColumn(
-                "key_token",
-                "conclusion.key",
-                "conclusion",
-                lambda plains, _: plains["value_enc"]["lookup_key"],
-            ),
-        ),
-    ),
-    "pending_approvals": _row_spec(
-        "pending_approvals",
-        (("params_enc", "json"), ("rules_matched_enc", "text"), ("note_enc", "text")),
-    ),
-    "scheduled_actions": _row_spec(
-        "scheduled_actions", (("payload_enc", "json"), ("meta_enc", "json"))
-    ),
-    "alerts": _row_spec(
-        "alerts",
-        (("spec_enc", "json"), ("origin_enc", "json")),
-        tokens=(
-            TokenColumn(
-                "scope_token",
-                "alert.scope",
-                "alert_scope",
-                lambda plains, _: str(plains["spec_enc"].get("scope", "")),
-            ),
-        ),
-    ),
-    "alert_notifications": _row_spec(
-        "alert_notifications",
-        (("event_enc", "json"),),
-        tokens=(
-            TokenColumn(
-                "key_token",
-                "alert.notification",
-                "alert_notification",
-                lambda plains, _: (
-                    plains["event_enc"].get("dedup_key")
-                    or f"{plains['event_enc']['alert_id']}:{plains['event_enc']['event_id']}"
-                ),
-            ),
-        ),
-    ),
-    "inbound_messages": _row_spec(
-        "inbound_messages",
-        (("reason_enc", "text"), ("outcome_enc", "text"), ("identity_enc", "json")),
-        tokens=(
-            TokenColumn(
-                "chat_token",
-                "inbound.chat",
-                "inbound-chat",
-                lambda plains, _: plains["identity_enc"]["chat"],
-            ),
-            TokenColumn(
-                "message_token",
-                "inbound.message",
-                "inbound-message",
-                lambda plains, _: plains["identity_enc"]["message"],
-            ),
-            TokenColumn(
-                "key_token",
-                "inbound.key",
-                "inbound-key",
-                lambda plains, _: plains["identity_enc"]["key"],
-            ),
-        ),
-    ),
-    "decision_traces": _row_spec("decision_traces", (("label_enc", "text"), ("trace_enc", "json"))),
-    "agent_settings": _row_spec("agent_settings", (("personality_enc", "json"),)),
-    "config_overrides": _row_spec("config_overrides", (("value_enc", "json"),), pk="path"),
-    "connector_cursors": _row_spec("connector_cursors", (("last_seen_enc", "text"),), pk="source"),
-    "routines_legacy": _row_spec(
-        "routines_legacy",
-        (("label_enc", "text"), ("trigger_enc", "json"), ("action_enc", "json")),
-        legacy_table="routines",
-    ),
-    "app_secrets": TableSpec(
-        "app_secrets",
-        "name",
-        "credentials",
-        (SealedColumn("value_enc", "text", _plain_aad("app_secrets", "value", "name")),),
-    ),
-    "oauth_tokens": _row_spec(
-        "oauth_tokens",
-        (("access_enc", "text"), ("refresh_enc", "text")),
-        pk="provider",
-    ),
-    "processed_updates": TableSpec(
-        "processed_updates",
-        "id",
-        "operations",
-        (),
-        (
-            TokenColumn(
-                "dedup_token",
-                "processed.update",
-                None,
-                lambda _, row: update_token_input(row["source"], row["update_id"]),
-            ),
-        ),
-    ),
-    "workbench_transfers": TableSpec(
-        "workbench_transfers",
-        "token_hash",
-        "operations",
-        (
-            SealedColumn(
-                "payload_enc",
-                "json",
-                lambda row: f"workbench:transfer:{bytes(row['token_hash']).hex()}",
-            ),
-        ),
-    ),
-    "provider_sync_state": TableSpec(
-        "provider_sync_state",
-        "provider",
-        "credentials",
-        (
-            SealedColumn(
-                "value_enc",
-                "text",
-                lambda row: (
-                    f"provider_sync_state:value_enc:{row['provider']}\x1f"
-                    f"{row['app']}\x1f{row['key']}"
-                ),
-            ),
-        ),
-        extra_keys=("app", "key"),
-    ),
-    "proactive_tasks": _row_spec(
-        "proactive_tasks",
-        (
-            ("label_enc", "text"),
-            ("meta_enc", "json"),
-            ("opportunity_enc", "json"),
-            ("plan_enc", "json"),
-            ("result_enc", "text"),
-            ("feedback_note_enc", "text"),
-        ),
-        tokens=(
-            TokenColumn(
-                "opportunity_token",
-                "proactive.opportunity",
-                "opportunity",
-                lambda plains, _: (
-                    f"{plains['meta_enc']['skill']}\x1f{plains['meta_enc']['opportunity_key']}"
-                ),
-            ),
-            TokenColumn(
-                "day_token",
-                "proactive.day",
-                "day",
-                lambda plains, _: plains["meta_enc"]["day"],
-            ),
-        ),
-    ),
-}
-
 _AUDIT_SPEC = TableSpec("audit_log", "seq", "operations", ())
 
 
@@ -636,6 +156,19 @@ def stable_id(table: str, pk: Any) -> bytes:
     return hashlib.sha256(f"{table}:{pk}".encode()).digest()
 
 
+MigrationFence = Callable[[asyncpg.Connection], Awaitable[None]]
+
+
+@asynccontextmanager
+async def _write_transaction(connection: asyncpg.Connection, fence: MigrationFence | None):
+    async with connection.transaction():
+        if fence is not None:
+            await fence(connection)
+        yield
+        if fence is not None:
+            await fence(connection)
+
+
 async def migrate_workspace_disk(
     target: asyncpg.Pool,
     root: str | Path,
@@ -643,6 +176,7 @@ async def migrate_workspace_disk(
     scope: KeyScope,
     keys: LegacyKeys,
     job_id: bytes,
+    fence: MigrationFence | None = None,
 ) -> TableReport:
     """Copy a legacy disk workspace into the encrypted shadow, retaining files."""
     _check_scope(scope, [SPECS["workspace_files"]])
@@ -692,34 +226,46 @@ async def migrate_workspace_disk(
                 except UnicodeDecodeError:
                     raise MaintenanceRefused("a legacy workspace file is not UTF-8") from None
                 stable = scope.token("workspace.name", name)
-                entry = await journal.journal_entry(
-                    vault_id=scope.vault_id,
-                    job_id=job_id,
-                    table_name="workspace_files",
-                    stable_id=stable,
-                    connection=connection,
-                )
-                row = await workspace._row(name)
-                if row is not None:
-                    if await workspace._read_name(name) != content:
-                        raise MaintenanceRefused("a workspace file conflicts with the shadow")
-                    report.resumed += 1
-                else:
-                    if entry is not None:
-                        raise MaintenanceRefused("a workspace journal entry has no matching row")
-                    await workspace._put(name, content)
-                    if await workspace._read_name(name) != content:
-                        raise MaintenanceRefused("a workspace file failed its round trip")
-                    report.migrated += 1
-                _check_scope(scope, [SPECS["workspace_files"]])
-                await journal.journal(
-                    vault_id=scope.vault_id,
-                    job_id=job_id,
-                    table_name="workspace_files",
-                    stable_id=stable,
-                    state="done",
-                    connection=connection,
-                )
+                async with _write_transaction(connection, fence):
+                    args = {
+                        "vault_id": scope.vault_id,
+                        "job_id": job_id,
+                        "table_name": "workspace_files",
+                        "stable_id": stable,
+                        "connection": connection,
+                    }
+                    entry = await journal.journal_entry(**args)
+                    row = await workspace_row(connection, stable)
+                    new_row = row is None
+                    if new_row:
+                        if entry is not None:
+                            raise MaintenanceRefused(
+                                "a workspace journal entry has no matching row"
+                            )
+                        await upsert_workspace_file(
+                            target,
+                            workspace._rows,
+                            token=stable,
+                            name=name,
+                            content=content,
+                            connection=connection,
+                        )
+                        row = await workspace_row(connection, stable)
+                        report.migrated += 1
+                    else:
+                        report.resumed += 1
+                    if row is None or (
+                        workspace._open_text(row["name_enc"], "name_enc", row["id"]) != name
+                        or workspace._open_text(row["content_enc"], "content_enc", row["id"])
+                        != content
+                    ):
+                        raise MaintenanceRefused(
+                            "a workspace file failed its round trip"
+                            if new_row
+                            else "a workspace file conflicts with the shadow"
+                        )
+                    _check_scope(scope, [SPECS["workspace_files"]])
+                    await journal.journal(**args, state="done")
         finally:
             await connection.fetchval(
                 "SELECT pg_advisory_unlock(hashtextextended(current_schema(), 41307))"
@@ -783,6 +329,8 @@ def _verified_token(keys: LegacyKeys, spec: TableSpec, token: TokenColumn, row, 
 
 def _legacy_value(spec: TableSpec, column: SealedColumn, row, keys: LegacyKeys) -> bytes | None:
     blob = row.get(column.column)
+    if spec.table == "processed_updates" and type(row.get("update_id")) is int and not blob:
+        return update_token_input(row["source"], row["update_id"]).encode("utf-8")
     if blob:
         key_id = row[spec.key_id_column] if spec.key_id_column else None
         try:
@@ -823,6 +371,7 @@ async def migrate(
     audit_signer: Ed25519PublicKey | None = None,
     audit_signature: bytes | None = None,
     historical_source_complete: bool = False,
+    fence: MigrationFence | None = None,
 ) -> MigrationReport:
     """Copy supported records with atomic row/journal writes and verified resume.
 
@@ -880,6 +429,7 @@ async def migrate(
                         inventory - set(registry) - {"schema_migrations", "forgotten_events"}
                     ):
                         await _refuse_rows(old, table, "has no approved conversion")
+                    await _check_shadow_pairing(new, scope.vault_id)
                     for table in sorted(
                         target_inventory
                         - set(registry)
@@ -889,6 +439,9 @@ async def migrate(
                             "vault_state",
                             "vault_manifest",
                             "vault_aead_budget",
+                            "vault_ticket",
+                            "vault_session",
+                            "vault_challenge",
                             "historical_lookup_requirements",
                             "forgotten_events",
                         }
@@ -896,7 +449,15 @@ async def migrate(
                         await _refuse_rows(new, table, "is outside the conversion")
                 if "forgotten_events" in companions:
                     await _migrate_forgotten(
-                        old, new, scope, keys, historical_source_complete, report, journal, job_id
+                        old,
+                        new,
+                        scope,
+                        keys,
+                        historical_source_complete,
+                        report,
+                        journal,
+                        job_id,
+                        fence,
                     )
                 if "audit_log" in names:
                     await _archive_audit(
@@ -908,6 +469,7 @@ async def migrate(
                         report.for_table("audit_log"),
                         signer=audit_signer,
                         signature=audit_signature,
+                        fence=fence,
                     )
                 for spec in specs:
                     if spec.table == "audit_log":
@@ -923,6 +485,7 @@ async def migrate(
                         report.for_table(spec.table),
                         exists=spec.table in inventory,
                         history_confirmed=historical_source_complete,
+                        fence=fence,
                     )
                 _check_scope(scope, specs)
         finally:
@@ -932,8 +495,23 @@ async def migrate(
     return report
 
 
-def _quoted(identifier: str) -> str:
-    return '"' + identifier.replace('"', '""') + '"'
+async def _check_shadow_pairing(connection: asyncpg.Connection, vault_id: bytes) -> None:
+    unexpected = await connection.fetchval(
+        "WITH pairing AS (SELECT vault_id, device_id, epoch FROM vault_state"
+        " WHERE vault_id = $1 AND state = 'locked' AND revision = 1)"
+        " SELECT EXISTS (SELECT 1 FROM vault_ticket AS ticket WHERE NOT EXISTS"
+        " (SELECT 1 FROM pairing WHERE pairing.vault_id = ticket.vault_id))"
+        " OR EXISTS (SELECT 1 FROM vault_session AS session WHERE session.kind <> 'device'"
+        " OR NOT EXISTS (SELECT 1 FROM pairing WHERE pairing.vault_id = session.vault_id"
+        " AND pairing.device_id = session.device_id AND pairing.epoch = session.epoch))"
+        " OR EXISTS (SELECT 1 FROM vault_challenge AS challenge"
+        " WHERE challenge.purpose <> 'device_session' OR NOT EXISTS"
+        " (SELECT 1 FROM pairing WHERE pairing.vault_id = challenge.vault_id"
+        " AND pairing.device_id = challenge.device_id AND pairing.epoch = challenge.epoch))",
+        vault_id,
+    )
+    if unexpected:
+        raise MaintenanceRefused("the shadow has credentials outside the migration pairing")
 
 
 async def _refuse_rows(conn: asyncpg.Connection, table: str, reason: str) -> None:
@@ -950,6 +528,7 @@ async def _migrate_forgotten(
     report: MigrationReport,
     journal: VaultStore,
     job_id: bytes,
+    fence: MigrationFence | None,
 ) -> None:
     query = "SELECT dedup_mac, source_token, forgotten_at FROM forgotten_events ORDER BY dedup_mac"
     rows = await old.fetch(query)
@@ -962,7 +541,7 @@ async def _migrate_forgotten(
 
     info = report.for_table("forgotten_events")
     info.rows = len(rows)
-    async with new.transaction():
+    async with _write_transaction(new, fence):
         await _save_proofs(new, "event.dedup", proofs)
         current = await new.fetch(query)
         if current:
@@ -1049,6 +628,7 @@ async def _migrate_table(
     *,
     exists: bool,
     history_confirmed: bool,
+    fence: MigrationFence | None,
 ) -> None:
     # All identifiers here belong to the checked registry.
     table = spec.table
@@ -1195,7 +775,7 @@ async def _migrate_table(
             continue
 
         placeholders = ", ".join(f"${index}" for index in range(1, len(copied) + 1))
-        async with new.transaction():
+        async with _write_transaction(new, fence):
             for domain, proofs in retained.items():
                 await _save_proofs(new, domain, proofs)
             await new.execute(
@@ -1219,9 +799,10 @@ async def _migrate_table(
             )
             highest = max(source_last or 0, max((int(row[pk_name]) for row in rows), default=0))
             if highest:
-                await new.fetchval(
-                    "SELECT setval($1::text::regclass, $2::bigint)", sequence, highest
-                )
+                async with _write_transaction(new, fence):
+                    await new.fetchval(
+                        "SELECT setval($1::text::regclass, $2::bigint)", sequence, highest
+                    )
 
 
 async def _archive_audit(
@@ -1234,6 +815,7 @@ async def _archive_audit(
     *,
     signer: Ed25519PublicKey | None,
     signature: bytes | None,
+    fence: MigrationFence | None,
 ) -> None:
     rows = await old.fetch("SELECT * FROM audit_log ORDER BY seq")
     existing = await new.fetch("SELECT * FROM audit_log ORDER BY seq")
@@ -1302,7 +884,7 @@ async def _archive_audit(
         report.resumed = len(rows)
         return
     prev_hash = GENESIS_HASH
-    async with new.transaction():
+    async with _write_transaction(new, fence):
         for seq, created_at, entry in records:
             sealed = storage.seal(entry, table="audit_log", column="payload_enc", row_id=seq)
             if storage.unseal(sealed, table="audit_log", column="payload_enc", row_id=seq) != entry:

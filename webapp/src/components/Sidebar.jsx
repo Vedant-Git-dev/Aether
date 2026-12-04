@@ -34,13 +34,16 @@ function Mark({ className }) {
 export default function Sidebar({ page, collapsed, navOpen, onCollapse, onNavigate }) {
   return (
     <aside
+      id="aether-nav-drawer"
       className={`aether-chrome fixed inset-y-0 left-0 z-40 w-60 flex-col border-r border-[var(--aether-hairline)]
         max-[900px]:shadow-2xl
         min-[901px]:sticky min-[901px]:top-0 min-[901px]:h-screen min-[901px]:flex
         ${collapsed ? "min-[901px]:w-16" : "min-[901px]:w-60"} ${navOpen ? "flex" : "hidden"}`}
-      aria-label="Primary"
+      role={navOpen ? "dialog" : undefined}
+      aria-modal={navOpen || undefined}
+      aria-label="Navigation"
     >
-      <div className={`flex items-center gap-2.5 px-4 ${collapsed ? "min-[901px]:justify-center min-[901px]:px-0" : ""} py-4`}>
+      <div className={`flex items-center gap-2.5 px-4 pt-[calc(1rem+env(safe-area-inset-top))] pb-4 ${collapsed ? "min-[901px]:justify-center min-[901px]:px-0" : ""}`}>
         <Mark className="h-6 w-6 shrink-0 text-ink" />
         {!collapsed && (
           <span className="text-[15px] font-semibold text-ink">Aether</span>
@@ -54,10 +57,10 @@ export default function Sidebar({ page, collapsed, navOpen, onCollapse, onNaviga
             <a
               key={id}
               href={`#/${id}`}
-              onClick={onNavigate}
+              onClick={() => onNavigate(id)}
               aria-current={active ? "page" : undefined}
               title={collapsed ? label : undefined}
-              className={`flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-[13px]
+              className={`flex h-11 items-center gap-2.5 rounded-lg px-2.5 text-[13px] min-[901px]:h-9
                 ${collapsed ? "min-[901px]:justify-center min-[901px]:px-0" : ""}
                 ${active ? "aether-nav-active font-medium text-ink" : "text-ink-2 hover:bg-subtle hover:text-ink"}`}
             >

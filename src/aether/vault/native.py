@@ -279,6 +279,16 @@ class NativeKeyHandle:
             finally:
                 lib.sodium_memzero(prk, mmap.PAGESIZE - KEY_BYTES)
 
+    def historical_lookup(self, function: str, namespace: str) -> NativeHistoricalLookup:
+        slot = _KeySlot()
+        try:
+            with self._subkey(function, namespace) as (_, subkey, _):
+                c.memmove(slot.address, subkey, KEY_BYTES)
+            return NativeHistoricalLookup(slot)
+        except BaseException:
+            slot.close()
+            raise
+
     def seal(self, location: Location, plaintext: bytes) -> bytes:
         aad = self._aad(location)
         with self._subkey("aead", location.purpose) as (lib, subkey, state):

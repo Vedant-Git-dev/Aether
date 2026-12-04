@@ -542,18 +542,21 @@ class Workspace:
         a legacy file may legitimately contain something that looks like a
         key, and refusing the whole import would make the backup
         unrestorable."""
-        written = 0
+        self.validate_import(files, trusted=trusted)
         for name, content in files.items():
-            self._check_import_name(name)
+            await self._put(name, content)
+        return len(files)
+
+    @classmethod
+    def validate_import(cls, files: dict[str, str], *, trusted: bool = False) -> None:
+        for name, content in files.items():
+            cls._check_import_name(name)
             if not isinstance(content, str):
                 raise ValueError("every imported file must be text")
             if not trusted and looks_like_secret(content):
                 raise SecretRejected(
                     f"{name} looks like it contains a secret or API key — import refused"
                 )
-            await self._put(name, content)
-            written += 1
-        return written
 
     @staticmethod
     def _check_import_name(name: str) -> None:

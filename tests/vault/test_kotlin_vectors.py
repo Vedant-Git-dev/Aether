@@ -108,3 +108,43 @@ def test_kotlin_es256_vector_rejects_a_changed_body() -> None:
             wire.ec_public_key(schema.b64u_decode(fixture["public"], field="public")),
         )
     assert caught.value.code == "bad_signature"
+
+
+@pytest.mark.parametrize(
+    ("name", "kind"), (("grant", "lease_grant"), ("deny", "lease_denied"), ("control", "control"))
+)
+def test_kotlin_lease_exchange(name: str, kind: str) -> None:
+    fixture = json.loads((KOTLIN.parent / "lease_exchange.json").read_text(encoding="utf-8"))
+    envelope = load("lease_exchange.json")[name]
+    body = wire.verify_body(
+        envelope,
+        wire.ec_public_key(schema.b64u_decode(fixture["phone_public"], field="phone_public")),
+    )
+    schema.validate_body(body, expected_type=kind)
+    request = fixture["envelope"]["body"]
+    for field in ("vault", "device", "epoch"):
+        assert body[field] == request[field]
+    if name == "control":
+        assert body["op"] == "lock"
+        assert body["next_epoch"] == request["epoch"] + 1
+        return
+    assert body["request_digest"] == fixture["digest"]
+    for field in ("boot", "task", "request", "nonce"):
+        assert body[field] == request[field]
+    if name == "grant":
+        header = {key: value for key, value in body.items() if key != "box"}
+        plaintext = wire.hpke_open(
+            schema.b64u_decode(fixture["recipient_private"], field="recipient_private"),
+            "grant",
+            header,
+            body["box"],
+        )
+        assert json.loads(plaintext) == {
+            "keys": [
+                {**ref, "key": schema.b64u_encode(bytes([index + 1]) * 32)}
+                for index, ref in enumerate(request["refs"])
+            ]
+        }
+        assert body["exp"] == min(body["iat"], request["iat"]) + request["ttl"]
+    else:
+        assert body["reason"] == "bad_scope"

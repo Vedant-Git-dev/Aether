@@ -2,7 +2,7 @@
 // place it can be made to forget. The backend authors every sentence this
 // page shows (the `plain` field); nothing internal — an id, an event kind, a
 // raw timestamp — is rendered. The context graph below is unchanged.
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import PageHead from "../components/PageHead.jsx";
 import { Card, Button, Field, Loading } from "../components/ui.jsx";
 import EmptyState, { NoToken } from "../components/EmptyState.jsx";
@@ -70,14 +70,16 @@ function StatusLine({ overview }) {
 }
 
 export default function MemoryPage() {
-  const { people, updatePeople, ensurePeople } = useData();
+  const { people, updatePeople } = useData();
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [overview, setOverview] = useState(null);
   const [items, setItems] = useState([]);
+  const [itemsLoaded, setItemsLoaded] = useState(false);
   const [claims, setClaims] = useState([]);
   const [busy, setBusy] = useState("");
+  const previousSearch = useRef("");
 
   useEffect(() => {
     if (!hasToken() || loaded) return;
@@ -86,39 +88,35 @@ export default function MemoryPage() {
     api("/api/memory")
       .then((d) => { if (alive) { updatePeople(d.people); setLoaded(true); } })
       .catch((e) => alive && setError(e.message));
-    // but describe() only needs people once per session
-    ensurePeople();
     return () => { alive = false; };
-  }, [loaded, updatePeople, ensurePeople]);
+  }, [loaded, updatePeople]);
 
   useEffect(() => {
     if (!hasToken()) return;
     let alive = true;
-    Promise.all([
-      api("/api/memory/overview"),
-      api("/api/memory/items"),
-      api("/api/memory/claims"),
-    ])
-      .then(([o, i, c]) => {
-        if (!alive) return;
-        setOverview(o);
-        setItems(i.items || []);
-        setClaims(c.claims || []);
-      })
-      .catch((e) => alive && setError(e.message));
+    const failed = (err) => { if (alive && err.message) setError(err.message); };
+    api("/api/memory/overview")
+      .then((value) => { if (alive) setOverview(value); }).catch(failed);
+    api("/api/memory/items")
+      .then((value) => { if (alive) setItems(value.items || []); })
+      .catch(failed)
+      .finally(() => { if (alive) setItemsLoaded(true); });
+    api("/api/memory/claims")
+      .then((value) => { if (alive) setClaims(value.claims || []); }).catch(failed);
     return () => { alive = false; };
-  }, [loaded]);
+  }, []);
 
   useEffect(() => {
-    if (!hasToken() || !loaded) return;
+    if (!hasToken() || !itemsLoaded || search === previousSearch.current) return;
     let alive = true;
     const timer = setTimeout(() => {
+      previousSearch.current = search;
       api(`/api/memory/items?q=${encodeURIComponent(search)}`)
         .then((d) => alive && setItems(d.items || []))
         .catch((e) => alive && setError(e.message));
     }, 250);
     return () => { alive = false; clearTimeout(timer); };
-  }, [search, loaded]);
+  }, [search, itemsLoaded]);
 
   const handleCount = useMemo(
     () => people.reduce((n, p) => n + p.handles.length, 0),
@@ -159,8 +157,6 @@ export default function MemoryPage() {
       />
       {!hasToken() ? (
         <Card><NoToken /></Card>
-      ) : !loaded ? (
-        <Card><Loading /></Card>
       ) : (
         <>
           <StatusLine overview={overview} />
@@ -178,11 +174,13 @@ export default function MemoryPage() {
                 placeholder="Search memory"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                className="w-full max-w-xs"
+                className="w-full sm:max-w-xs"
                 data-testid="memory-search"
               />
             </div>
-            {items.length === 0 ? (
+            {!itemsLoaded ? (
+              <Loading />
+            ) : items.length === 0 ? (
               <EmptyState
                 title={search ? "Nothing matches." : "Nothing remembered yet."}
                 sub={
@@ -197,10 +195,10 @@ export default function MemoryPage() {
                   <li
                     key={item.id}
                     data-testid={`memory-item-${item.id}`}
-                    className="flex items-center justify-between gap-3 py-2.5"
+                    className="flex flex-col items-start gap-2 py-3 sm:flex-row sm:items-center sm:gap-3"
                   >
                     <div className="min-w-0">
-                      <p className="truncate text-[13px] text-ink">{describeMemoryItem(item)}</p>
+                      <p className="break-words text-[13px] text-ink">{describeMemoryItem(item)}</p>
                       <p className="text-[11.5px] text-ink-3">{fmtTime(item.at)}</p>
                     </div>
                     <ForgetControl
@@ -222,13 +220,13 @@ export default function MemoryPage() {
                   <li
                     key={`${claim.kind}:${claim.id}`}
                     data-testid={`memory-claim-${claim.kind}-${claim.id}`}
-                    className="flex items-center justify-between gap-3 py-2.5"
+                    className="flex flex-col items-start gap-2 py-3 sm:flex-row sm:items-center sm:gap-3"
                   >
                     <div className="min-w-0">
                       <p className="text-[11px] uppercase tracking-wide text-ink-3">
                         {describeClaimKind(claim.kind)}
                       </p>
-                      <p className="truncate text-[13px] text-ink">{claim.plain}</p>
+                      <p className="break-words text-[13px] text-ink">{claim.plain}</p>
                     </div>
                     <ForgetControl
                       id={claim.id}
@@ -241,7 +239,7 @@ export default function MemoryPage() {
             </Card>
           )}
 
-          <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-ink-3">
+          {loaded && <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-ink-3">
             <span className="font-medium text-ink-2 tabular-nums">{people.length}</span> recognized
             people
             <span aria-hidden="true">·</span>
@@ -249,8 +247,8 @@ export default function MemoryPage() {
             identities
             <span aria-hidden="true">·</span>
             <span>encrypted at rest</span>
-          </div>
-          {people.length === 0 ? (
+          </div>}
+          {!loaded ? null : people.length === 0 ? (
             <Card>
               <EmptyState
                 title="No one recognized yet."

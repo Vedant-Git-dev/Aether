@@ -78,6 +78,8 @@ SQL_MODULES = frozenset(
         "src/aether/secret_store.py",
         "src/aether/vault/store.py",
         "src/aether/vault/operator_migrate.py",
+        "src/aether/vault/operator_cutover.py",
+        "src/aether/vault/rotation.py",
         "src/aether/workbench/minutes.py",
         "src/aether/workbench/transfers.py",
     }

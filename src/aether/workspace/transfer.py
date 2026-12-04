@@ -13,6 +13,7 @@ and streams the bytes back. Import is the reverse.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import secrets
@@ -32,6 +33,26 @@ KEY_BYTES = 32
 _SCRYPT_N = 2**14
 _SCRYPT_R = 8
 _SCRYPT_P = 1
+
+
+async def run_bundle(operation, *args):
+    worker = asyncio.create_task(asyncio.to_thread(operation, *args))
+    cancelled = None
+    while True:
+        try:
+            result = await asyncio.shield(worker)
+            break
+        except asyncio.CancelledError as exc:
+            if worker.cancelled():
+                raise
+            cancelled = exc
+        except Exception:
+            if cancelled is not None:
+                raise cancelled from None
+            raise
+    if cancelled is not None:
+        raise cancelled
+    return result
 
 
 def _key(passphrase: str, salt: bytes) -> bytes:

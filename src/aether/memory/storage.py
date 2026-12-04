@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Mapping
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any
 
 import asyncpg
@@ -41,6 +42,15 @@ if TYPE_CHECKING:
     from .rows import Rows
 
 log = logging.getLogger("aether.memory.storage")
+
+
+async def retained_lookup_versions(db: Any, vault: bytes, domain: str) -> tuple[int, ...]:
+    rows = await db.fetch(
+        "SELECT version FROM vault_rotation_lookup WHERE vault_id = $1 AND domain = $2 ORDER BY version",
+        vault,
+        domain,
+    )
+    return tuple(row["version"] for row in rows)
 
 
 async def historical_lookup_proofs(db: Any, domain: str) -> list[bytes]:
@@ -280,9 +290,8 @@ class ScopedStore:
     def unseal(
         self, blob: bytes, *, table: str, column: str, row_id: Any, purpose: str = "content"
     ) -> Any:
-        plaintext = self._scope.open(
-            self.location(table=table, column=column, row_id=row_id, purpose=purpose),
-            blob,
+        plaintext = self.unseal_bytes(
+            blob, table=table, column=column, row_id=row_id, purpose=purpose
         )
         return json.loads(plaintext)
 
@@ -297,7 +306,7 @@ class ScopedStore:
     def unseal_bytes(
         self, blob: bytes, *, table: str, column: str, row_id: Any, purpose: str = "content"
     ) -> bytes:
-        return self._scope.open(
+        return self._scope.open_versioned(
             self.location(table=table, column=column, row_id=row_id, purpose=purpose),
             blob,
         )
@@ -336,7 +345,9 @@ async def older_chunk_rows(pool: asyncpg.Pool, before_id: int, limit: int) -> li
 # the storage guard's "SQL lives in the storage API" rule holds.
 
 
-async def workspace_row(pool: asyncpg.Pool, token: bytes) -> asyncpg.Record | None:
+async def workspace_row(
+    pool: asyncpg.Pool | asyncpg.Connection, token: bytes
+) -> asyncpg.Record | None:
     return await pool.fetchrow(
         "SELECT id, name_enc, content_enc FROM workspace_files WHERE name_token = $1",
         token,
@@ -348,11 +359,20 @@ async def workspace_rows(pool: asyncpg.Pool) -> list[asyncpg.Record]:
 
 
 async def upsert_workspace_file(
-    pool: asyncpg.Pool, rows: Rows, *, token: bytes, name: str, content: str
+    pool: asyncpg.Pool,
+    rows: Rows,
+    *,
+    token: bytes,
+    name: str,
+    content: str,
+    connection: asyncpg.Connection | None = None,
 ) -> None:
     """Insert the row first so the AAD can bind to its id, then seal both
     the display name and the content."""
-    async with pool.acquire() as conn, conn.transaction():
+    async with (
+        pool.acquire() if connection is None else nullcontext(connection) as conn,
+        conn.transaction(),
+    ):
         row = await conn.fetchrow("SELECT id FROM workspace_files WHERE name_token = $1", token)
         if row is None:
             row = await conn.fetchrow(

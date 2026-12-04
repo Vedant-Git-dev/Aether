@@ -217,6 +217,15 @@ class NativeIngressKey:
     def close(self) -> None:
         self._slot.close()
 
+    def public_key(self) -> bytes:
+        lib = _openssl()
+        public = c.create_string_buffer(X25519_BYTES)
+        size = _SIZE(X25519_BYTES)
+        with _recipient(lib, self._slot) as recipient:
+            if lib.EVP_PKEY_get_raw_public_key(recipient, public, c.byref(size)) != 1:
+                raise VaultLocked("could not read the ingress public key")
+        return public.raw
+
     def open_ingress(self, enc: bytes, ct: bytes, aad: bytes) -> bytes:
         if len(enc) != X25519_BYTES or len(ct) < GCM_TAG_BYTES:
             raise VaultProtocolError("bad_field")

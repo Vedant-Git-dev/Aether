@@ -126,7 +126,7 @@ class ScopedEntityRows:
         return self._store.unseal(blob, table="entity_notes", column="payload_enc", row_id=note_id)
 
     def platform_token(self, platform: str) -> bytes:
-        return self._scope.token("identity.platform", platform)
+        return self._scope.token("identity.platform", platform, version=self._ver)
 
     def handle_token(self, normalized: str) -> bytes:
-        return self._scope.token("identity.handle", normalized)
+        return self._scope.token("identity.handle", normalized, version=self._ver)

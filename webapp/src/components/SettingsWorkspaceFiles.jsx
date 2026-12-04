@@ -5,7 +5,13 @@
 import { useEffect, useState } from "react";
 import { Button } from "./ui.jsx";
 import { SettingsSection } from "./SettingsFrame.jsx";
-import { api, token } from "../lib/api.js";
+import {
+  api,
+  currentGeneration,
+  fetchBlob,
+  trackObjectUrl,
+  untrackObjectUrl,
+} from "../lib/api.js";
 import { useToast } from "./Toasts.jsx";
 
 const FILES = [
@@ -67,29 +73,22 @@ export default function SettingsWorkspaceFiles() {
       return;
     }
     try {
-      const res = await fetch("/api/workspace/export", {
+      const startedAt = currentGeneration();
+      const blob = await fetchBlob("/api/workspace/export", {
         method: "POST",
-        headers: { "x-aether-token": token(), "content-type": "application/json" },
-        body: JSON.stringify({ passphrase }),
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ passphrase, gesture: true }),
       });
-      if (!res.ok) {
-        let detail = `export failed (${res.status})`;
-        try {
-          detail = (await res.json()).detail || detail;
-        } catch {
-          /* not json */
-        }
-        throw new Error(detail);
-      }
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
+      if (startedAt !== currentGeneration()) return;
+      const url = trackObjectUrl(URL.createObjectURL(blob));
       const link = document.createElement("a");
       link.href = url;
       link.download = `aether-workspace-${new Date().toISOString().slice(0, 10)}.aeth`;
       link.click();
-      URL.revokeObjectURL(url);
+      untrackObjectUrl(url);
       setStatus({ text: "Exported.", bad: false });
     } catch (err) {
+      if (err.name === "StaleResponse") return;
       setStatus({ text: err.message, bad: true });
     }
   };
@@ -100,7 +99,9 @@ export default function SettingsWorkspaceFiles() {
       return;
     }
     try {
+      const generation = currentGeneration();
       const bytes = new Uint8Array(await bundle.arrayBuffer());
+      if (generation !== currentGeneration()) return;
       let binary = "";
       for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
       const response = await api("/api/workspace/import", {
@@ -108,6 +109,7 @@ export default function SettingsWorkspaceFiles() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           passphrase,
+          gesture: true,
           bundle: btoa(binary),
         }),
       });
@@ -139,7 +141,7 @@ export default function SettingsWorkspaceFiles() {
                 type="button"
                 data-testid={`workspace-file-${key}`}
                 onClick={() => pick(key)}
-                className={`rounded-full border px-3 py-1 text-[11.5px] ${
+                className={`rounded-full border px-3 py-1 text-[11.5px] max-[900px]:min-h-11 ${
                   file === key
                     ? "border-[var(--color-line-strong)] bg-card text-ink"
                     : "border-transparent text-ink-3 hover:text-ink"
@@ -186,7 +188,7 @@ export default function SettingsWorkspaceFiles() {
               accept=".aeth,application/octet-stream"
               data-testid="workspace-import-file"
               onChange={(event) => setBundle(event.target.files?.[0] ?? null)}
-              className="text-[11.5px] text-ink-3"
+              className="max-w-full text-[11.5px] text-ink-3 max-[900px]:min-h-11"
             />
             <Button kind="neutral" data-testid="workspace-import" onClick={doImport}>
               Import

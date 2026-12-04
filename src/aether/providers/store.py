@@ -27,6 +27,7 @@ class OAuthState:
     scopes: str
     code_verifier: str
     redirect_uri: str
+    return_mode: str = "panel"
 
 
 def _access_aad(provider: str) -> str:
@@ -360,7 +361,11 @@ class ProviderStore:
         code_verifier: str,
         redirect_uri: str,
         expires_at: datetime,
+        return_mode: str = "panel",
+        vault_epoch: int | None = None,
     ) -> None:
+        if return_mode not in ("panel", "app"):
+            raise ValueError(f"unknown return mode {return_mode!r}")
         self._preflight()
         if self._scoped:
             assert self._rows is not None
@@ -377,8 +382,8 @@ class ProviderStore:
         await self._pool.execute(
             "INSERT INTO provider_oauth_states"
             " (state_hash, provider, app, scopes, code_verifier_enc, key_id,"
-            "  redirect_uri, expires_at)"
-            " VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+            "  redirect_uri, expires_at, return_mode, vault_epoch)"
+            " VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
             state_hash,
             provider,
             app,
@@ -387,6 +392,54 @@ class ProviderStore:
             key_id,
             redirect_uri,
             expires_at,
+            return_mode,
+            vault_epoch,
+        )
+
+    @staticmethod
+    async def callback_pending(pool, state_hash: str, provider: str, epoch: int) -> bool:
+        return bool(
+            await pool.fetchval(
+                "SELECT EXISTS (SELECT 1 FROM provider_oauth_states WHERE state_hash = $1"
+                " AND provider = $2 AND vault_epoch = $3 AND consumed_at IS NULL"
+                " AND exchange_started_at IS NULL AND expires_at > clock_timestamp())",
+                state_hash,
+                provider,
+                epoch,
+            )
+        )
+
+    @staticmethod
+    async def claim_callback(
+        pool, state_hash: str, provider: str, epoch: int, *, cancelled: bool = False
+    ) -> str | None:
+        return await pool.fetchval(
+            "UPDATE provider_oauth_states SET exchange_started_at = clock_timestamp(), return_result = $4"
+            " WHERE state_hash = $1 AND provider = $2 AND vault_epoch = $3"
+            " AND consumed_at IS NULL AND exchange_started_at IS NULL"
+            " AND expires_at > clock_timestamp() RETURNING return_mode",
+            state_hash,
+            provider,
+            epoch,
+            "cancelled" if cancelled else None,
+        )
+
+    async def finish_callback(self, state_hash: str) -> None:
+        await self._pool.execute(
+            "UPDATE provider_oauth_states SET return_result = 'connected' WHERE state_hash = $1",
+            state_hash,
+        )
+
+    @staticmethod
+    async def return_status(pool, state_hash: str, epoch: int) -> str:
+        return (
+            await pool.fetchval(
+                "SELECT COALESCE(return_result, 'pending') FROM provider_oauth_states"
+                " WHERE state_hash = $1 AND vault_epoch = $2 AND expires_at > clock_timestamp()",
+                state_hash,
+                epoch,
+            )
+            or "expired"
         )
 
     async def consume_state(self, state_hash: str) -> OAuthState | None:
@@ -395,7 +448,7 @@ class ProviderStore:
             "UPDATE provider_oauth_states SET consumed_at = now()"
             " WHERE state_hash = $1 AND consumed_at IS NULL AND expires_at > now()"
             " RETURNING state_hash, provider, app, scopes, code_verifier_enc,"
-            " key_id, redirect_uri",
+            " key_id, redirect_uri, return_mode",
             state_hash,
         )
         if row is None:
@@ -425,6 +478,7 @@ class ProviderStore:
             scopes=row["scopes"],
             code_verifier=verifier,
             redirect_uri=row["redirect_uri"],
+            return_mode=row["return_mode"],
         )
 
     async def delete_expired_states(self) -> int:

@@ -18,6 +18,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from .artifacts import build_subprocess_env
+
 
 def needs_build(repo_root: Path) -> bool:
     """True when the built panel is absent or older than the panel sources."""
@@ -44,21 +46,16 @@ def build_panel(repo_root: Path) -> str | None:
     webapp = repo_root / "webapp"
     npm = shutil.which("npm")
     if npm is None:
-        return (
-            "Node 22+ is needed for the local panel. Install it, then run "
-            "`cd webapp && npm ci && npm run build`."
-        )
+        return "Install Node 22 or newer, then rerun the setup script."
+    env = build_subprocess_env()
     try:
         if not (webapp / "node_modules").is_dir():
-            install = subprocess.run([npm, "ci"], cwd=webapp)
+            install = subprocess.run([npm, "ci"], cwd=webapp, env=env)
             if install.returncode != 0:
-                return (
-                    "the panel dependencies did not install. Run "
-                    "`cd webapp && npm ci` and fix the error it prints."
-                )
-        build = subprocess.run([npm, "run", "build"], cwd=webapp)
+                return "Fix the panel dependency error above, then rerun the setup script."
+        build = subprocess.run([npm, "run", "build"], cwd=webapp, env=env)
     except OSError as exc:
         return f"the panel build could not start: {exc}"
     if build.returncode != 0:
-        return "the panel build failed. Run `cd webapp && npm run build` to see why."
+        return "Fix the panel build error above, then rerun the setup script."
     return None

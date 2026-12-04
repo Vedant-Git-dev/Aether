@@ -17,7 +17,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from ..vault.scope import KeyScope
 from .crypto import Cipher
-from .storage import ScopedStore, historical_lookup_proofs
+from .storage import ScopedStore, historical_lookup_proofs, retained_lookup_versions
 
 _TABLE = "events"
 
@@ -41,7 +41,7 @@ class EventRows(Protocol):
 
     def historical_dedup_tags(self, data: bytes) -> tuple[bytes, ...]: ...
 
-    async def verify_historical_dedup(self, connection: Any) -> None: ...
+    async def verify_historical_dedup(self, connection: Any, data: bytes) -> tuple[bytes, ...]: ...
 
 
 class CipherEventRows:
@@ -74,8 +74,8 @@ class CipherEventRows:
     def historical_dedup_tags(self, data: bytes) -> tuple[bytes, ...]:
         return ()
 
-    async def verify_historical_dedup(self, connection: Any) -> None:
-        pass
+    async def verify_historical_dedup(self, connection: Any, data: bytes) -> tuple[bytes, ...]:
+        return ()
 
 
 class ScopedEventRows:
@@ -110,15 +110,17 @@ class ScopedEventRows:
         return self._store.unseal(blob, table=_TABLE, column=column, row_id=row_id)
 
     def source_token(self, source: str) -> bytes:
-        return self._scope.token("event.source", source)
+        return self._scope.token("event.source", source, version=self._ver)
 
     def dedup_tag(self, data: bytes) -> bytes:
-        return self._scope.dedup("event.dedup", data)
+        return self._scope.dedup("event.dedup", data, version=self._ver)
 
     def historical_dedup_tags(self, data: bytes) -> tuple[bytes, ...]:
         return self._scope.historical_tags("event.dedup", data)
 
-    async def verify_historical_dedup(self, connection: Any) -> None:
+    async def verify_historical_dedup(self, connection: Any, data: bytes) -> tuple[bytes, ...]:
         required = await historical_lookup_proofs(connection, "event.dedup")
         if required:
             self._scope.require_historical("event.dedup", required)
+        versions = await retained_lookup_versions(connection, self._scope.vault_id, "event.dedup")
+        return self._scope.retained_tags("event.dedup", data, versions)

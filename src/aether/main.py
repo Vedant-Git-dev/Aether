@@ -3,29 +3,49 @@
 from __future__ import annotations
 
 import asyncio
+import faulthandler
 import logging
+import os
+import sys
+import threading
+import tracemalloc
 from contextlib import asynccontextmanager, suppress
 from functools import partial
 from pathlib import Path
 
+import httpx
 from fastapi import FastAPI, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException
 
 from . import __version__, restart
 from .api import router as api_router
-from .chat.ws import router as chat_router
-from .config import BootstrapSettings, Settings
+from .api.headers import PrivateNoStore, private_http_error, private_validation_error
+from .config import LEGACY_SERVING_ENV, BootstrapSettings, Settings
 from .db_resilience import CircuitBreaker
-from .logging_setup import configure_logging
-from .memory.crypto import Cipher, CryptoError, generate_key_b64
+from .logging_setup import configure_logging, configure_serving_logging
 from .memory.db import create_pool, run_migrations
 from .memory.storage import StorageGuardError, enforce_schema
+from .vault.chat_setup import reply_to_bot_dm
 from .vault.discord_ingress import watch_discord
 from .vault.errors import VaultProtocolError
+from .vault.fcm import (
+    DEFAULT_WAKE_RELAY_URL,
+    FcmWakeSender,
+    GoogleWakeSender,
+    RelayWakeSender,
+    WakeRelay,
+)
 from .vault.http import router as vault_router
 from .vault.ingress import Ingress, sealed_destination, watch_ingress
-from .vault.keyed_work import PrivateRoutes, watch_provider_refresh, watch_schedules
+from .vault.keyed_work import (
+    PrivateRoutes,
+    ShellCors,
+    watch_provider_refresh,
+    watch_schedules,
+)
 from .vault.runtime import VaultRuntime
 from .vault.schema import KEY_BYTES, b64u_decode
 from .vault.signing import RequestSigner
@@ -41,29 +61,19 @@ class StartupError(RuntimeError):
     """Fatal misconfiguration — boot refuses to continue."""
 
 
-def _build_cipher(settings: Settings) -> Cipher:
-    if settings.encryption_key:
-        try:
-            return Cipher.from_b64(
-                settings.encryption_key,
-                key_id=settings.encryption_key_id or "k1",
-                previous_b64=settings.encryption_key_previous,
-                previous_id=settings.encryption_key_previous_id,
-            )
-        except CryptoError as exc:
-            raise StartupError(f"AETHER_ENCRYPTION_KEY is invalid: {exc}") from exc
-    if settings.dev_ephemeral_key:
-        log.warning(
-            "AETHER_ENCRYPTION_KEY not set — using an EPHEMERAL key. "
-            "Encrypted data will be unreadable after a restart. "
-            "Set AETHER_DEV_EPHEMERAL_KEY=0 and configure a real key for anything real."
-        )
-        return Cipher.from_b64(generate_key_b64(), key_id="dev")
-    raise StartupError(
-        "AETHER_ENCRYPTION_KEY is not set. Generate one with:\n"
-        '  python -c "from aether.memory.crypto import generate_key_b64; print(generate_key_b64())"\n'
-        "(or set AETHER_DEV_EPHEMERAL_KEY=1 for a throwaway dev instance)"
+def _release_bootstrap() -> BootstrapSettings:
+    obsolete = sorted(
+        name
+        for name in os.environ
+        if name.upper() in LEGACY_SERVING_ENV
+        or name.upper().startswith(("AETHER_ENCRYPTION_KEY", "AETHER_TOKEN_ENCRYPTION_KEY"))
     )
+    obsolete.extend(
+        name for name in (".env", "config.yaml", "config.generated.yaml") if os.path.lexists(name)
+    )
+    if obsolete:
+        raise StartupError("Remove legacy serving inputs before startup: " + ", ".join(obsolete))
+    return BootstrapSettings()
 
 
 def create_app(
@@ -72,12 +82,15 @@ def create_app(
 ) -> FastAPI:
     configure_logging()
     if settings is None:
-        bootstrap = BootstrapSettings()
+        bootstrap = _release_bootstrap()
     else:
         bootstrap = BootstrapSettings(
             database_url=settings.database_url,
             vault_request_signing_key=settings.vault_request_signing_key,
             vault_pending_wait_seconds=settings.vault_pending_wait_seconds,
+            vault_fcm_service_account=settings.vault_fcm_service_account,
+            vault_wake_relay_origin=settings.vault_wake_relay_origin,
+            vault_serve_wake_relay=settings.vault_serve_wake_relay,
             vault_ingress_quota_bytes=settings.vault_ingress_quota_bytes,
             vault_ingress_identity_key=settings.vault_ingress_identity_key,
             telegram_bot_token=settings.telegram_bot_token,
@@ -123,55 +136,97 @@ def create_app(
                 apply=sealed_destination(config_path),
             )
             provider_workers = []
+            channels = []
+            reply = partial(reply_to_bot_dm, lambda: runtime.serving())
             if telegram_enabled:
+                channels.append("telegram")
                 provider_workers.append(
                     partial(
                         watch_telegram,
                         ingress,
                         bootstrap.telegram_bot_token,
                         bootstrap.telegram_ingress_owners,
+                        reply=reply,
                     )
                 )
             if discord_enabled:
+                channels.append("discord")
                 provider_workers.append(
                     partial(
                         watch_discord,
                         ingress,
                         bootstrap.discord_bot_token,
                         bootstrap.discord_ingress_owners,
+                        reply=reply,
                     )
                 )
-            async with VaultRuntime(
-                VaultStore(pool),
-                signer,
-                pending_wait=bootstrap.vault_pending_wait_seconds,
-                leader_workers=tuple(provider_workers),
-                ingress_identity_key=identity_key,
-            ) as runtime:
-                app.state.pool = pool
-                app.state.vault_runtime = runtime
-                app.state.ingress = ingress
-                schedules = asyncio.create_task(watch_schedules(runtime, pool, config_path))
-                refreshes = asyncio.create_task(watch_provider_refresh(runtime, pool))
-                drain = asyncio.create_task(watch_ingress(runtime, ingress))
-                workers = (schedules, refreshes, drain)
+            async with httpx.AsyncClient(timeout=8, trust_env=False) as push_http:
                 try:
-                    yield
-                finally:
-                    for worker in workers:
-                        worker.cancel()
-                    for worker in workers:
-                        with suppress(asyncio.CancelledError):
-                            await worker
+                    direct_sender = (
+                        FcmWakeSender(bootstrap.vault_fcm_service_account, push_http)
+                        if bootstrap.vault_fcm_service_account
+                        else None
+                    )
+                except (ValueError, TypeError, KeyError, AttributeError):
+                    raise StartupError("AETHER_VAULT_FCM_SERVICE_ACCOUNT is invalid.") from None
+                if bootstrap.vault_serve_wake_relay and direct_sender is None:
+                    raise StartupError("The wake relay requires a Firebase service account.")
+                app.state.wake_relay = (
+                    WakeRelay(direct_sender) if bootstrap.vault_serve_wake_relay else None
+                )
+                send_wake = direct_sender
+                relay_origin = bootstrap.vault_wake_relay_origin
+                if send_wake is None and relay_origin:
+                    try:
+                        send_wake = RelayWakeSender(relay_origin, push_http)
+                    except VaultProtocolError:
+                        raise StartupError("AETHER_VAULT_WAKE_RELAY_ORIGIN is invalid.") from None
+                relay_url = bootstrap.vault_wake_relay_url
+                if relay_url is None and relay_origin is None:
+                    relay_url = DEFAULT_WAKE_RELAY_URL
+                if send_wake is None and relay_url:
+                    try:
+                        send_wake = GoogleWakeSender(relay_url, push_http)
+                    except ValueError:
+                        raise StartupError("AETHER_VAULT_WAKE_RELAY_URL is invalid.") from None
+                runtime = VaultRuntime(
+                    VaultStore(pool),
+                    signer,
+                    pending_wait=bootstrap.vault_pending_wait_seconds,
+                    send_wake=send_wake,
+                    leader_workers=tuple(provider_workers),
+                    ingress_identity_key=identity_key,
+                )
+                async with runtime:
+                    app.state.pool = pool
+                    app.state.vault_runtime = runtime
+                    app.state.ingress = ingress
+                    app.state.bot_chat_channels = tuple(channels)
+                    schedules = asyncio.create_task(watch_schedules(runtime, pool, config_path))
+                    refreshes = asyncio.create_task(watch_provider_refresh(runtime, pool))
+                    drain = asyncio.create_task(watch_ingress(runtime, ingress))
+                    workers = (schedules, refreshes, drain)
+                    try:
+                        yield
+                    finally:
+                        for worker in workers:
+                            worker.cancel()
+                        for worker in workers:
+                            with suppress(asyncio.CancelledError):
+                                await worker
         except StorageGuardError as exc:
             raise StartupError(str(exc)) from exc
         finally:
             await pool.close()
 
     app = FastAPI(title="Aether", version=__version__, lifespan=lifespan)
+    app.add_exception_handler(HTTPException, private_http_error)
+    app.add_exception_handler(RequestValidationError, private_validation_error)
     app.add_middleware(PrivateRoutes, config_path=config_path)
+    app.add_middleware(PrivateNoStore)
+    # Outermost: answer the packaged shell's preflight before any gate runs.
+    app.add_middleware(ShellCors)
     app.include_router(api_router)
-    app.include_router(chat_router)
     app.include_router(vault_router)
     # the panel is a Vite build artifact (source lives in webapp/) — serve it
     # when present, and say so plainly when it isn't, so a fresh checkout
@@ -198,6 +253,25 @@ def create_app(
     return app
 
 
+def _harden_serving_process() -> None:
+    faulthandler.disable()
+    tracemalloc.stop()
+    sys.setprofile(None)
+    sys.settrace(None)
+    threading.setprofile(None)
+    threading.settrace(None)
+    if sys.platform != "win32":
+        import resource
+
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    if sys.platform == "linux":
+        import ctypes
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(4, 0, 0, 0, 0) != 0:  # PR_SET_DUMPABLE
+            raise StartupError("Could not disable serving-process dumps.")
+
+
 def main() -> None:
     """Console entry point (`aether` / `uv run aether`). A serve loop, not a
     single run: a chat-made llm.* change arms restart.request(), which flips
@@ -206,15 +280,28 @@ def main() -> None:
     merge) without the process ever leaving the container — nobody restarts
     Aether by hand. A real SIGINT/SIGTERM never arms a restart, so the loop
     exits."""
-    import os
-
     import uvicorn
 
-    port = int(os.environ.get("PORT", "8000"))
+    _harden_serving_process()
+    configure_serving_logging()
     while True:
-        server = uvicorn.Server(
-            uvicorn.Config(create_app(), host="0.0.0.0", port=port, log_level="info")
-        )
+        try:
+            port = int(os.environ.get("PORT", "8000"))
+            server = uvicorn.Server(
+                uvicorn.Config(
+                    create_app(),
+                    host=os.environ.get("AETHER_LISTEN_HOST", "0.0.0.0"),
+                    port=port,
+                    log_config=None,
+                    access_log=False,
+                )
+            )
+        except StartupError as exc:
+            log.error("%s", exc)
+            raise SystemExit(1) from None
+        except Exception:
+            log.error("Serving startup failed.")
+            raise SystemExit(1) from None
         restart.register(server)
         server.run()
         if not restart.take_pending():

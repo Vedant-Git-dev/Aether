@@ -6,7 +6,7 @@ from typing import Any
 
 from anthropic import AsyncAnthropic
 
-from ..vault.egress import require_unscoped
+from ..vault.egress import require_model_access
 from .base import ProviderError
 from .types import (
     AudioBlock,
@@ -217,7 +217,7 @@ class AnthropicProvider:
         messages: list[Message],
         tools: list[WireSpec],
     ) -> Turn:
-        require_unscoped()
+        require_model_access(self, tools)
         kwargs: dict[str, Any] = {
             "model": self.model,
             "max_tokens": self.max_tokens,

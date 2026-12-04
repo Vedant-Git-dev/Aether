@@ -20,7 +20,7 @@ Aether reserves a receipt-keyed lock notice before sending and uses Discord's no
 
 ## Panel chat
 
-Open `/ws` from the pinned origin and send the memory-only panel token in the initial JSON frame as `{"token":"…"}`. Subsequent frames carry `id` and `text`. Use a new random UUID v4 for each message and reuse the same ID and text on retry until the server returns `{"type":"receipt","id":"…"}`. Acknowledge means the encrypted receipt committed. The client still needs its own copy until acknowledgement. Session revocation or expiry closes the socket on the next submission.
+The panel requests a short-lived, one-use WebSocket ticket from `/api/v1/vault/ws-ticket` using its active panel bearer. Open `/ws` from the approved origin and send the ticket in the initial JSON frame as `{"ticket":"…"}`. Subsequent frames carry `id` and `text`. Use a new random UUID v4 for each message and reuse the same ID and text on retry until the server returns `{"type":"receipt","id":"…"}`. Acknowledge means the encrypted receipt committed. The client still needs its own copy until acknowledgement. Session revocation or expiry closes the socket on the next submission.
 
 ## Other sources
 
@@ -38,4 +38,16 @@ The repository has no dedicated Slack messenger adapter. Connected apps run thro
 | Scheduled workspace operations | Named due job and the local workspace tool allowlist. | Sealed workspace records |
 | Generic model calls, connector tools, messaging fanout, exports and workbench | Private work denies these paths unless a dedicated scoped operation is implemented. | No external delivery |
 
-A chat receipt confirms capture. The serving runtime currently records inbound messages for later processing and does not run a general conversational agent or send replies from those records.
+The panel keeps recently opened page data in memory for the current session.
+On revisit, the server checks the active session and compares the page
+revision. An unchanged revision lets the panel reuse its copy. Changes to the
+relevant records invalidate that copy after the database transaction commits.
+Locking the vault, signing out, switching away from the panel, or expiring the
+session clears the cache.
+
+A capture receipt confirms that the message was saved. After model setup,
+the selected Telegram or Discord bot sends replies to new text messages from
+the configured owners. Aether requests a vault grant for the model key and
+sends the text to the selected provider. Replies go to the same direct
+conversation. Saved messages captured before model setup do not trigger
+replies.

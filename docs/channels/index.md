@@ -30,37 +30,19 @@ on `/`. It includes:
 | Contacts | The cross-app and per-app allowlists |
 | Settings | Models, behavior, credentials, profile, personality, access, workbench, media |
 
-The chat is a WebSocket at `/ws`. The token rides in the connection query string
-because WebSocket clients cannot set arbitrary headers in every browser. Every REST
-call uses the `x-aether-token` header instead. Either way, use TLS in front of the
-process when it is reachable from the internet.
-
-The panel token is stored in the browser's local storage. It is not a cookie and is not
-sent to third parties.
+The panel requests phone consent once and restores the approved session when
+you refresh the browser or reopen the Android app. The browser uses a secure,
+HTTP-only cookie and Android uses encrypted app storage. Signing out, locking
+the vault, or revoking access ends the approval. Chat uses a short-lived
+one-use WebSocket ticket. Serve the panel over HTTPS.
 
 ## Telegram
 
 1. Create a bot with [BotFather](https://t.me/BotFather) and copy the token.
-2. Put it in `.env`:
-
-   ```dotenv
-   TELEGRAM_BOT_TOKEN=123456:your-token
-   ```
-
-3. Enable it in `config.yaml`:
-
-   ```yaml
-   messaging:
-     telegram:
-       enabled: true
-   ```
-
-4. Restart Aether.
-5. Open a direct chat with the bot and send any message.
-
-The step 5 message matters: the connector learns which chat to answer from the first
-inbound message. Approvals and results that arrive before you have ever messaged the
-bot are still visible in the web panel, but they have nowhere to land in Telegram.
+2. Set `TELEGRAM_BOT_TOKEN`, `TELEGRAM_INGRESS_OWNERS` and
+   `AETHER_VAULT_INGRESS_IDENTITY_KEY` in the service manager. Use a JSON array
+   of explicit owner IDs.
+3. Restart Aether and send a direct message from an approved owner account.
 
 Telegram supports:
 
@@ -85,21 +67,10 @@ logs the conflict and does not take the surface down; the first one keeps it.
 1. Create an application at the [Discord Developer Portal](https://discord.com/developers/applications).
 2. Add a bot and copy its token.
 3. Enable the **Message Content** privileged intent for the application.
-4. Put the token in `.env`:
-
-   ```dotenv
-   DISCORD_BOT_TOKEN=your-token
-   ```
-
-5. Enable it in `config.yaml`:
-
-   ```yaml
-   messaging:
-     discord:
-       enabled: true
-   ```
-
-6. Restart Aether, then send the bot a direct message.
+4. Set `DISCORD_BOT_TOKEN`, `DISCORD_INGRESS_OWNERS` and
+   `AETHER_VAULT_INGRESS_IDENTITY_KEY` in the service manager. Use a JSON array
+   of explicit owner IDs.
+5. Restart Aether, then send the bot a direct message from an approved account.
 
 Discord only answers direct messages. It ignores guild channels and other bots. As with
 Telegram, the first DM gives the connector a channel to reply to. Until then,
@@ -139,35 +110,9 @@ The Contacts page in the panel edits the same values.
 
 ## Screen capture
 
-There is no action API for the screen. The companion captures an image, Aether describes
-it with the image model, and stores the description as memory. Any later action
-proposed from what it saw goes through the same policy gate as everything else.
-
-Requirements:
-
-- Wayland
-- `grim` installed
-- an image model configured (`llm.image_model`)
-
-One-shot capture:
-
-```bash
-python companion/aether_snap.py --url http://localhost:8000 --token "$AETHER_TOKEN"
-```
-
-Daemon mode, which fulfills the agent's capture requests:
-
-```bash
-python companion/aether_snap.py --url http://localhost:8000 --token "$AETHER_TOKEN" --poll
-```
-
-A note can ride along:
-
-```bash
-python companion/aether_snap.py --token "$AETHER_TOKEN" --note "the deployment dashboard"
-```
-
-X11, macOS, and Windows capture are not implemented.
+The legacy screen-capture companion depends on shared-token authentication.
+The phone-vault release does not accept that credential. Use an authorized
+panel upload to send a screenshot.
 
 ## Choosing a surface
 

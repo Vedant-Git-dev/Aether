@@ -1,4 +1,10 @@
-"""Authenticated panel WebSocket capture with durable retry receipts."""
+"""Authenticated panel WebSocket capture with durable retry receipts.
+
+The socket's first frame is a one-use ticket minted by POST /ws-ticket for one
+panel session, origin and epoch. No application data is read before the ticket
+is consumed and the bound session is still live; the ticket alone dies with its
+session, so a lock or epoch change closes the door for unopened sockets too.
+"""
 
 from __future__ import annotations
 
@@ -13,7 +19,7 @@ from .errors import VaultProtocolError
 from .ingress import TransportDelivery
 from .keyed_work import TransactionPool
 from .runtime import STORAGE_ERRORS
-from .schema import NONCE_BYTES, b64u_decode, loads_strict
+from .schema import NONCE_BYTES, PANEL_ORIGINS, b64u_decode, loads_strict
 from .store import VaultStore
 
 
@@ -30,6 +36,14 @@ async def _object(socket: WebSocket, fields: set[str]) -> dict:
     return obj
 
 
+def _pinned(installation) -> str | None:
+    try:
+        pins = loads_strict(installation["pins"])
+    except (VaultProtocolError, TypeError):
+        return None
+    return pins.get("origin") if isinstance(pins, dict) else None
+
+
 async def panel_socket(scope: Scope, receive: Receive, send: Send) -> None:
     socket = WebSocket(scope, receive=receive, send=send)
     await socket.receive()
@@ -37,19 +51,32 @@ async def panel_socket(scope: Scope, receive: Receive, send: Send) -> None:
     runtime = getattr(socket.app.state, "vault_runtime", None)
     try:
         installation = await runtime.store.installation() if runtime and len(origins) == 1 else None
+        pinned = _pinned(installation) if installation is not None else None
         if (
             installation is None
             or scope.get("query_string")
-            or origins != [loads_strict(installation["pins"])["origin"]]
+            or (origins != [pinned] and origins[0] not in PANEL_ORIGINS)
         ):
             await send({"type": "websocket.close", "code": 1008})
             return
 
         await socket.accept()
         async with asyncio.timeout(5):
-            auth = await _object(socket, {"token"})
-            token = sha256(b64u_decode(auth["token"], field="token", length=NONCE_BYTES)).digest()
-            if await runtime.store.active_session(token, "panel") is None:
+            auth = await _object(socket, {"ticket"})
+            ticket = sha256(
+                b64u_decode(auth["ticket"], field="ticket", length=NONCE_BYTES)
+            ).digest()
+            claim = await runtime.store.consume_ws_ticket(ticket)
+            if claim is None or claim["origin"] != origins[0]:
+                raise VaultProtocolError("unauthorized")
+            token = bytes(claim["session_hash"])
+            session = await runtime.store.active_session(token, "panel")
+            if (
+                session is None
+                or claim["vault_id"] != session["vault_id"]
+                or claim["epoch"] != session["epoch"]
+                or claim["vault_id"] != installation["vault_id"]
+            ):
                 raise VaultProtocolError("unauthorized")
 
         ingress = socket.app.state.ingress

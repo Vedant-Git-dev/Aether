@@ -23,8 +23,11 @@ import {
   SettingsWorkspace,
 } from "../components/SettingsFrame.jsx";
 import { useToast } from "../components/Toasts.jsx";
+import PanelSignIn, { OpenPhoneVaultButton } from "../components/PanelSignIn.jsx";
+import { VAULT_STATE_TEXT } from "../lib/describe.js";
+import { useData } from "../store.jsx";
 import { useTheme } from "../hooks/useTheme.js";
-import { api, token, hasToken } from "../lib/api.js";
+import { api, hasToken, signOut } from "../lib/api.js";
 import {
   CHOICE_LABELS,
   GROUP_ORDER,
@@ -51,9 +54,10 @@ function ServiceMark({ face }) {
 
 export default function SettingsPage() {
   const toast = useToast();
+  const { vault, retryVault } = useData();
   const authed = hasToken();
+  const unlocked = vault.state === "available";
   const { preference, setPreference } = useTheme();
-  const [tokenValue, setTokenValue] = useState(() => token());
   const [personality, setPersonality] = useState("");
   const [personalityLoaded, setPersonalityLoaded] = useState(false);
   const [personalityStatus, setPersonalityStatus] = useState({ text: "", bad: false });
@@ -78,44 +82,37 @@ export default function SettingsPage() {
       );
 
   useEffect(() => {
-    if (!authed) return;
+    if (!authed || !unlocked) {
+      setPersonality("");
+      setPersonalityLoaded(false);
+      setPersonalityStatus({ text: "", bad: false });
+      setDrafts({});
+      setErrors({});
+      setFeed(null);
+      setFeedError("");
+      setModels(null);
+      return;
+    }
+    setFeed(null);
+    setFeedError("");
     api("/api/settings/personality")
       .then((d) => {
         setPersonality(d.text);
         setPersonalityLoaded(true);
       })
       .catch((err) => {
-        setPersonalityStatus({ text: `Could not load: ${err.message}`, bad: true });
-        setPersonalityLoaded(true);
+        if (err.message) {
+          setPersonalityStatus({ text: `Could not load: ${err.message}`, bad: true });
+          setPersonalityLoaded(true);
+        }
       });
     api("/api/settings/fields")
       .then(setFeed)
-      .catch((err) => setFeedError(err.message));
+      .catch((err) => {
+        if (err.message) setFeedError(err.message);
+      });
     loadModels();
-  }, [authed]);
-
-  const saveToken = () => {
-    const val = tokenValue.trim();
-    if (!val) {
-      toast("Enter a token first.", "err");
-      return;
-    }
-    try {
-      localStorage.setItem("aether_token", val);
-    } catch {
-      /* private mode */
-    }
-    location.reload();
-  };
-
-  const clearToken = () => {
-    try {
-      localStorage.removeItem("aether_token");
-    } catch {
-      /* private mode */
-    }
-    location.reload();
-  };
+  }, [authed, unlocked, vault.epoch]);
 
   const savePersonality = async () => {
     setPersonalityStatus({ text: "Saving…", bad: false });
@@ -306,6 +303,9 @@ export default function SettingsPage() {
     credentialsAvailable && (!q || credentialsTitleHit || visibleCredentials.length > 0);
 
   const sections = SECTION_META.map((section) => {
+    if (!unlocked && section.key !== "general" && section.key !== "access") {
+      return { ...section, available: false, visible: false };
+    }
     if (section.key === "general") {
       return {
         ...section,
@@ -549,21 +549,6 @@ export default function SettingsPage() {
               onChange={(e) => toggleHints(e.target.checked)}
             />
           </SettingsRow>
-          {!authed ? (
-            <div className="pb-1 pt-3">
-              <SettingsNotice title="A token unlocks the rest">
-                Aether needs the API token for this instance before it can read or change
-                configuration. The token stays in this browser.
-                <button
-                  type="button"
-                  onClick={() => goSection("access")}
-                  className="ml-2 font-medium text-accent hover:underline"
-                >
-                  Go to Access
-                </button>
-              </SettingsNotice>
-            </div>
-          ) : null}
         </SettingsSection>
       );
     }
@@ -575,7 +560,9 @@ export default function SettingsPage() {
           key="credentials"
           id="credentials"
           title="Credentials"
-          note="Paste-only. The value is stored encrypted and never shown back; this page only knows whether one is stored."
+          note={feed?.credential_entry_available === false
+            ? "Credential setup from this panel requires a phone approval flow that is still unavailable."
+            : "Paste-only. The value is stored encrypted and never shown back; this page only knows whether one is stored."}
           badge={credentials.length ? `${stored} stored` : null}
         >
           {visibleCredentials.map((cred) => (
@@ -600,8 +587,10 @@ export default function SettingsPage() {
       );
     }
 
-    if (section.key === "profile") return <SettingsProfile key="profile" />;
-    if (section.key === "workspace") return <SettingsWorkspaceFiles key="workspace" />;
+    if (section.key === "profile") return <SettingsProfile key={`profile-${vault.epoch}`} />;
+    if (section.key === "workspace") {
+      return <SettingsWorkspaceFiles key={`workspace-${vault.epoch}`} />;
+    }
 
     if (section.key === "personality") {
       return (
@@ -622,7 +611,7 @@ export default function SettingsPage() {
                 placeholder={
                   authed
                     ? "e.g. Be terse and a little dry. Never use emoji."
-                    : "Set your API token under Access first"
+                    : "Connect this panel under Access"
                 }
                 value={personality}
                 onChange={(e) => setPersonality(e.target.value)}
@@ -657,29 +646,27 @@ export default function SettingsPage() {
           key="access"
           id="access"
           title="Access"
-          note="The token this browser sends with every request. It is stored only in local storage on this device."
+          note="Use your paired phone to approve access to the panel."
         >
-          <SettingsRow
-            label="API token"
-            hint="Required to reach the chat, approvals, activity, audit and policy endpoints."
-            hideHint={!showHints}
-          >
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              <QuietInput
-                type="password"
-                placeholder="API token"
-                value={tokenValue}
-                onChange={(e) => setTokenValue(e.target.value)}
-                className="quiet-field-edge w-56"
-              />
-              <Button kind="primary" onClick={saveToken} className="text-[12px]">
-                Save
-              </Button>
-              <Button onClick={clearToken} className="text-[12px]">
-                Clear
-              </Button>
-            </div>
-          </SettingsRow>
+          <div className="settings-row space-y-3 py-4">
+            {authed ? (
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <p className="text-sm font-medium text-ink">This browser is signed in.</p>
+                  <p className="text-sm text-ink-2">
+                    To sign in on another browser, open Aether there and approve its new code on your phone.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <OpenPhoneVaultButton />
+                  {vault.state !== "loading" && <Button onClick={retryVault}>Check again</Button>}
+                  <Button onClick={signOut}>Sign out</Button>
+                </div>
+              </div>
+            ) : (
+              <PanelSignIn onSignedIn={retryVault} />
+            )}
+          </div>
         </SettingsSection>
       );
     }
@@ -721,7 +708,7 @@ export default function SettingsPage() {
           value={active}
           onChange={(e) => goSection(e.target.value)}
           aria-label="Settings section"
-          className="aether-field aether-select w-full px-3 py-1.5 text-sm text-ink"
+          className="aether-field aether-select w-full px-3 py-1.5 text-sm text-ink max-[900px]:min-h-11"
         >
           {availableSections.map((section) => (
             <option key={section.key} value={section.key}>
@@ -749,12 +736,22 @@ export default function SettingsPage() {
           }
         >
           <SettingsContent>
-            {!q && authed && feedError ? (
+            {!q && authed && unlocked && (
+              <a href="#/setup" className="my-4 inline-block text-accent underline">Finish setup</a>
+            )}
+            {!q && !unlocked ? (
+              <div className="pt-4">
+                <SettingsNotice title={VAULT_STATE_TEXT[vault.state].title}>
+                  {VAULT_STATE_TEXT[vault.state].body}
+                </SettingsNotice>
+              </div>
+            ) : null}
+            {!q && authed && unlocked && feedError ? (
               <div className="pt-4">
                 <SettingsNotice title="Configuration isn't available.">{feedError}</SettingsNotice>
               </div>
             ) : null}
-            {!q && authed && !feed && !feedError ? (
+            {!q && authed && unlocked && !feed && !feedError ? (
               <div className="pt-4">
                 <SettingsNotice title="Reading configuration">
                   The editable surface arrives from the backend in a moment.
@@ -768,7 +765,7 @@ export default function SettingsPage() {
                 <SettingsNotice title="Nothing matches that search">
                   {authed
                     ? "Try a plain word like theme, model, token, or quiet hours."
-                    : "General and Access are open until the API token is set."}
+                    : "General and Access are available while signed out."}
                 </SettingsNotice>
               </div>
             )}

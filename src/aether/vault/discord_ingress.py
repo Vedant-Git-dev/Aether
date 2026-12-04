@@ -6,13 +6,19 @@ import asyncio
 import hmac
 import logging
 from secrets import token_hex
+from typing import TYPE_CHECKING
 
 import discord
 
+from ..connectors.base import split_message
+from ..connectors.discord import MESSAGE_CAP_CHARS
 from ..message_catalog import render
 from .errors import VaultProtocolError
 from .ingress import Ingress, TransportDelivery
 from .runtime import STORAGE_ERRORS
+
+if TYPE_CHECKING:
+    from .chat_setup import BotReply
 
 log = logging.getLogger("aether.vault.discord")
 _POLL_SECONDS = 10
@@ -26,8 +32,9 @@ def _token(secret: bytes, value: str) -> bytes:
     return hmac.digest(secret, value.encode(), "sha256")
 
 
-async def _capture(channel, ingress, message, secret):
+async def _capture(channel, ingress, message, secret, reply):
     source_id = _source_id(channel, message)
+    token = _token(secret, source_id)
     attachments = [{"filename": item.filename, "length": item.size} for item in message.attachments]
     if any(type(item["length"]) is not int or item["length"] <= 0 for item in attachments):
         raise VaultProtocolError("transient")
@@ -41,7 +48,7 @@ async def _capture(channel, ingress, message, secret):
 
     async def authenticate():
         return TransportDelivery(
-            _token(secret, source_id),
+            token,
             {
                 "source": "discord",
                 "source_id": source_id,
@@ -59,6 +66,7 @@ async def _capture(channel, ingress, message, secret):
             sum(item["length"] for item in attachments),
         )
 
+    fresh = reply is not None and message.content and not await ingress.received(token)
     receipt = await ingress.accept(body(), authenticate)
 
     async def send():
@@ -69,8 +77,29 @@ async def _capture(channel, ingress, message, secret):
     except (discord.HTTPException, TimeoutError):
         log.warning("Discord lock notice delivery could not be confirmed.")
 
+    if reply is not None and fresh and message.created_at:
 
-async def capture_history(channel, ingress: Ingress, owner: int, secret: bytes, after=None):
+        async def send_reply(text: str) -> None:
+            for part in split_message(text, MESSAGE_CAP_CHARS):
+                await channel.send(
+                    part,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                    nonce=token_hex(12),
+                    enforce_nonce=True,
+                )
+
+        await reply("discord", message.content, message.created_at, send_reply)
+
+
+async def capture_history(
+    channel,
+    ingress: Ingress,
+    owner: int,
+    secret: bytes,
+    after=None,
+    *,
+    reply: BotReply | None = None,
+):
     def belongs_to_owner(message):
         return message.author.id == owner and not message.author.bot
 
@@ -86,19 +115,23 @@ async def capture_history(channel, ingress: Ingress, owner: int, secret: bytes, 
 
     async for message in channel.history(limit=None, after=after, oldest_first=True):
         if belongs_to_owner(message):
-            await _capture(channel, ingress, message, secret)
+            await _capture(channel, ingress, message, secret, reply)
         after = discord.Object(id=message.id)
     return after
 
 
-async def _watch_owner(client, ingress: Ingress, owner: int, secret: bytes) -> None:
+async def _watch_owner(
+    client, ingress: Ingress, owner: int, secret: bytes, reply: BotReply | None
+) -> None:
     channel = None
     checkpoint = None
     while True:
         try:
             if channel is None:
                 channel = await client.create_dm(discord.Object(id=owner))
-            checkpoint = await capture_history(channel, ingress, owner, secret, checkpoint)
+            checkpoint = await capture_history(
+                channel, ingress, owner, secret, checkpoint, reply=reply
+            )
         except discord.NotFound:
             channel = None
             checkpoint = None
@@ -111,7 +144,12 @@ async def _watch_owner(client, ingress: Ingress, owner: int, secret: bytes) -> N
 
 
 async def watch_discord(
-    ingress: Ingress, token: str, owners: frozenset[int], secret: bytes
+    ingress: Ingress,
+    token: str,
+    owners: frozenset[int],
+    secret: bytes,
+    *,
+    reply: BotReply | None = None,
 ) -> None:
     if not token or not owners:
         return
@@ -123,7 +161,7 @@ async def watch_discord(
                 bot_secret = _token(secret, f"discord:bot:{client.user.id}")
                 async with asyncio.TaskGroup() as workers:
                     for owner in sorted(owners):
-                        workers.create_task(_watch_owner(client, ingress, owner, bot_secret))
+                        workers.create_task(_watch_owner(client, ingress, owner, bot_secret, reply))
         except (discord.DiscordException, *STORAGE_ERRORS):
             log.warning("Discord is unavailable. Waiting to reconnect.")
             await asyncio.sleep(_POLL_SECONDS)

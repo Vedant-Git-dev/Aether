@@ -17,6 +17,7 @@ import json
 import re
 from collections.abc import Iterable
 from ipaddress import IPv6Address
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -29,6 +30,12 @@ PROTOCOL_VERSION = 1
 MEDIA_TYPE = "application/json"
 API_PREFIX = "/api/v1/vault"
 
+# The packaged Android shell serves the panel from a fixed local origin. It is
+# the only origin besides the pinned one a panel request may carry; the native
+# network layer still restricts every request to the pinned server origin.
+SHELL_ORIGIN = "https://appassets.androidplatform.net"
+PANEL_ORIGINS = (SHELL_ORIGIN,)
+
 # ASCII order matters: key refs sort by category name, then version.
 CATEGORIES = ("credentials", "ingress", "media", "memory", "operations", "workspace")
 HISTORICAL_LOOKUP_CATEGORIES = {
@@ -40,49 +47,20 @@ HISTORICAL_LOOKUP_CATEGORIES = {
     "inbound.message": "operations",
 }
 
-OPERATIONS = (
-    "approved_dispatch",
-    "credential_write",
-    "drain",
-    "index",
-    "maintenance",
-    "panel_read",
-    "panel_write",
-    "scheduled",
-    "turn",
-)
-
-# The maximum category set an operation may ask for. The use-case registry may
-# ask for a strict subset of this.
+# The same versioned registry is packaged as an Android asset.
+_registry = json.loads(Path(__file__).with_name("use_cases.v1.json").read_text(encoding="utf-8"))
+if _registry["v"] != PROTOCOL_VERSION:
+    raise ValueError("unsupported vault use-case registry version")
 OPERATION_CATEGORIES: dict[str, frozenset[str]] = {
-    "turn": frozenset({"memory", "workspace", "operations"}),
-    "panel_read": frozenset({"memory", "workspace", "operations", "media"}),
-    "panel_write": frozenset({"memory", "workspace", "operations", "media"}),
-    "approved_dispatch": frozenset({"operations", "credentials", "media", "workspace", "memory"}),
-    "drain": frozenset({"ingress", "operations", "memory", "media"}),
-    "index": frozenset({"memory"}),
-    "scheduled": frozenset({"operations", "memory", "workspace"}),
-    "maintenance": frozenset(CATEGORIES),
-    "credential_write": frozenset({"credentials"}),
+    name: frozenset(categories) for name, categories in _registry["operations"].items()
 }
-
-# Serving callers must supply the approved, shared registry. Entries are
-# added when the corresponding serving entry points are approved.
+OPERATIONS = tuple(OPERATION_CATEGORIES)
 USE_CASES: dict[str, tuple[str, frozenset[str]]] = {
-    "ingress.drain": ("drain", OPERATION_CATEGORIES["drain"]),
-    "memory.search_index": ("index", frozenset({"memory"})),
-    "memory.embed_query": ("approved_dispatch", frozenset({"credentials"})),
-    "panel.approvals": ("panel_read", frozenset({"operations"})),
-    "panel.events": ("panel_read", frozenset({"memory"})),
-    "panel.media": ("panel_read", frozenset({"media", "operations"})),
-    "panel.memory_search": ("panel_read", frozenset({"memory", "operations"})),
-    "panel.models": ("panel_read", frozenset({"operations"})),
-    "panel.workspace": ("panel_read", frozenset({"operations", "workspace"})),
-    "panel.tasks": ("panel_read", frozenset({"operations"})),
-    "provider.refresh": ("approved_dispatch", frozenset({"credentials"})),
-    "scheduler.local": ("scheduled", frozenset({"operations", "workspace"})),
-    "workspace.scaffold": ("scheduled", frozenset({"workspace"})),
+    name: (entry["operation"], frozenset(entry["categories"]))
+    for name, entry in _registry["use_cases"].items()
 }
+del _registry
+
 
 MESSAGE_TYPES = (
     "control",
@@ -98,9 +76,10 @@ MESSAGE_TYPES = (
 )
 
 CONTROL_OPS = ("enable", "lock", "retire")
+CHALLENGE_PURPOSES = ("control", "device_session", "push_registration", "restore")
 ENTRY_STATUSES = ("active", "read_only")
 WRAP_ALGS = ("android-keystore-aes-gcm", "ios-secure-enclave")
-PUSH_PROVIDERS = ("apns", "fcm")
+PUSH_PROVIDERS = ("apns", "fcm", "fcm-notify", "fcm-device", "fcm-device-notify")
 HPKE_USAGES = ("grant", "ingress", "recovery")
 
 ID_BYTES = 16
@@ -130,7 +109,12 @@ PATHS: dict[str, str] = {
     "panel_intent": "/panel-intent",
     "panel_consent": "/panel-consent",
     "panel_token": "/panel-token",
+    "sign_out": "/sign-out",
+    "provider_return": "/provider-return",
+    "panel_receipt": "/panel-receipt",
     "restore": "/restore",
+    "rotation": "/rotation",
+    "recovery_authority": "/recovery-authority",
     "ws_ticket": "/ws-ticket",
 }
 
@@ -405,6 +389,40 @@ def validate_panel_consent(body: Any) -> dict[str, Any]:
     return data
 
 
+# ---------------------------------------------------------------------------
+# unsigned request and response bodies
+
+
+def validate_pair_request(body: Any) -> dict[str, Any]:
+    data = _exact(body, ("ticket", "signed", "manifest"), "pair request")
+    _bytes(data["ticket"], "ticket", NONCE_BYTES)
+    validate_envelope(data["signed"])
+    validate_envelope(data["manifest"])
+    return data
+
+
+def validate_challenge_request(body: Any) -> dict[str, Any]:
+    data = _exact(body, ("vault", "device", "purpose"), "challenge request")
+    _bytes(data["vault"], "vault", ID_BYTES)
+    _bytes(data["device"], "device", ID_BYTES)
+    if data["purpose"] not in CHALLENGE_PURPOSES:
+        raise VaultProtocolError("bad_field", "challenge purpose is not in the closed enum")
+    return data
+
+
+def validate_panel_intent_request(body: Any) -> dict[str, Any]:
+    data = _exact(body, ("challenge_hash",), "panel intent request")
+    _digest(data["challenge_hash"], "challenge_hash")
+    return data
+
+
+def validate_panel_token_request(body: Any) -> dict[str, Any]:
+    data = _exact(body, ("intent", "secret"), "panel token request")
+    _bytes(data["intent"], "intent", ID_BYTES)
+    _bytes(data["secret"], "secret", NONCE_BYTES)
+    return data
+
+
 def validate_control(body: Any) -> dict[str, Any]:
     data = _exact_body(body, ("op", "next_epoch", "challenge", "iat"), "control")
     if data["op"] not in CONTROL_OPS:
@@ -527,12 +545,21 @@ def _validate_historical_manifest(entries: Any, revision: int) -> None:
         raise VaultProtocolError("bad_field", "historical lookup entries must be unique and sorted")
 
 
+def validate_fcm_device_token(token: Any) -> str:
+    if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{32,512}", token):
+        raise VaultProtocolError("bad_field", "invalid FCM device token")
+    return token
+
+
 def validate_push_registration(body: Any) -> dict[str, Any]:
     data = _exact_body(body, ("challenge", "provider", "registration", "iat"), "push_registration")
     _bytes(data["challenge"], "challenge", NONCE_BYTES)
     if data["provider"] not in PUSH_PROVIDERS:
         raise VaultProtocolError("bad_field", "provider is not in the closed enum")
-    _bytes(data["registration"], "registration", NONCE_BYTES)
+    if data["provider"] in {"fcm-device", "fcm-device-notify"}:
+        validate_fcm_device_token(data["registration"])
+    else:
+        _bytes(data["registration"], "registration", NONCE_BYTES)
     _int(data["iat"], "iat")
     return data
 
@@ -690,4 +717,36 @@ def validate_status_payload(payload: Any) -> dict[str, Any]:
     if data["state"] not in VAULT_STATES:
         raise VaultProtocolError("bad_field", "status state is not locked or available")
     _epoch(data["epoch"], "epoch")
+    return data
+
+
+def _token_payload(payload: Any, where: str) -> dict[str, Any]:
+    data = _exact(payload, ("token", "expires"), where)
+    _bytes(data["token"], "token", NONCE_BYTES)
+    _int(data["expires"], "expires")
+    return data
+
+
+def validate_token_payload(payload: Any) -> dict[str, Any]:
+    return _token_payload(payload, "token payload")
+
+
+def validate_ws_ticket_payload(payload: Any) -> dict[str, Any]:
+    return _token_payload(payload, "ws ticket payload")
+
+
+def validate_challenge_payload(payload: Any) -> dict[str, Any]:
+    data = _exact(payload, ("challenge", "expires"), "challenge payload")
+    _bytes(data["challenge"], "challenge", NONCE_BYTES)
+    _int(data["expires"], "expires")
+    return data
+
+
+def validate_intent_payload(payload: Any) -> dict[str, Any]:
+    # The value shown to the owner is the browser's challenge hash, so the
+    # phone can bind its consent to it without any extra lookup: the 16-byte
+    # intent on the wire is that hash's leading bytes.
+    data = _exact(payload, ("intent", "expires"), "intent payload")
+    _bytes(data["intent"], "intent", NONCE_BYTES)
+    _int(data["expires"], "expires")
     return data

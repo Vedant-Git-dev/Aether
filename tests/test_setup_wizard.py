@@ -264,7 +264,8 @@ def test_toml_round_trip(tmp_path: Path) -> None:
     )
     path = write_answers(tmp_path / "answers.toml", plan)
     loaded, secrets = load_answers(path)
-    assert loaded == plan
+    assert loaded == SetupPlan(database_mode=plan.database_mode, plan=plan.plan, local_copy=True)
+    assert plan.llm_model not in path.read_text()
     assert secrets == {}
 
 
@@ -325,68 +326,44 @@ def test_apply_dependencies_clears_unselected_services() -> None:
 # -- artifacts -------------------------------------------------------------------
 
 
-def test_generated_config_reflects_the_plan() -> None:
-    plan = SetupPlan(llm_provider="openai", llm_model="openai/gpt-5.1", channels=["telegram"])
-    config = artifacts.build_config(plan)
-    assert "provider: openai" in config
-    assert "model: openai/gpt-5.1" in config
-    assert "enabled: true" in config
-
-
-def test_build_env_maps_secret_names() -> None:
-    plan = SetupPlan(llm_provider="anthropic")
-    env = artifacts.build_env(plan, {"ANTHROPIC_KEY": "sk-x", "AETHER_TOKEN": "t", "": ""})
-    assert env["ANTHROPIC_API_KEY"] == "sk-x"
-    assert env["AETHER_TOKEN"] == "t"
-    assert "AETHER_CONFIG_B64" in env
-    assert "PYTHON_VERSION" in env
-
-
-def test_core_secrets_are_generated_once() -> None:
-    secrets: dict[str, str] = {}
-    artifacts.ensure_core_secrets(secrets)
-    first = dict(secrets)
-    artifacts.ensure_core_secrets(secrets)
-    assert secrets == first
-    assert set(first) == {
-        "AETHER_ENCRYPTION_KEY",
-        "AETHER_TOKEN",
-        "TOKEN_ENC_KEY",
-        "TOKEN_ENC_KEY_ID",
+def test_build_env_only_exports_bootstrap_inputs() -> None:
+    env = artifacts.build_env(
+        {
+            "DATABASE_URL": "postgresql://example/scratch",
+            "AETHER_VAULT_REQUEST_SIGNING_KEY": "request-signer",
+            "ANTHROPIC_KEY": "private-model-credential",
+            "AETHER_TOKEN": "retired-panel-credential",
+            "AETHER_CONFIG_B64": "private-config",
+        },
+    )
+    assert env == {
+        "DATABASE_URL": "postgresql://example/scratch",
+        "AETHER_VAULT_REQUEST_SIGNING_KEY": "request-signer",
     }
 
 
-def test_render_yaml_prompts_for_secrets_and_adds_a_disk_on_paid() -> None:
+def test_render_yaml_uses_docker_and_prompts_for_secrets() -> None:
     free = artifacts.render_yaml(SetupPlan(plan="free"))
     paid = artifacts.render_yaml(SetupPlan(plan="starter", service_name="my-aether"))
+    assert "runtime: docker" in free
+    assert "dockerfilePath: ./Dockerfile" in free
+    assert "buildCommand:" not in free
+    assert "startCommand:" not in free
     assert "sync: false" in free
     assert "disk:" not in free
-    assert "disk:" in paid
+    assert "disk:" not in paid
     assert "name: my-aether" in paid
 
 
 # -- the flow --------------------------------------------------------------------
 
 
-def test_flow_covers_every_question_in_order() -> None:
+def test_flow_collects_hosting_and_bot_configuration() -> None:
     keys = [stage.key for stage in build_flow(ctx_for())]
-    assert keys[0] == "setup_target"
-    assert "database" in keys
-    assert keys[-1] == "discord_token"
-    for expected in (
-        "provider",
-        "model",
-        "semantic_memory",
-        "services",
-        "apps",
-        "channels",
-        "plan",
-        "region",
-        "database_url",
-        "provider_key",
-        "gemini_key",
-    ):
-        assert expected in keys
+    assert keys[0:2] == ["setup_target", "database"]
+    assert keys.index("database_url") < keys.index("chat_channel")
+    assert "telegram_bot_token" in keys and "discord_bot_token" in keys
+    assert set(keys).isdisjoint({"model", "provider_key", "gemini_key", "apps"})
 
 
 def test_render_api_key_is_asked_before_the_service_name() -> None:
@@ -416,18 +393,16 @@ def test_windows_engine_reads_itself_before_parsing_args() -> None:
     script = (root / "scripts" / "deploy.bat").read_text(encoding="utf-8")
     # the helper path is captured before SHIFT moves %0; the read uses it
     assert 'set "SELF=%~f0"' in script
-    assert "$p='%SELF%'" in script
+    assert "$p=$env:SELF" in script
     after_args = script.split(":parse_args", 1)[1]
     assert "%~f0" not in after_args
 
 
-def test_windows_engine_never_reuses_a_poisoned_run_file() -> None:
+def test_windows_engine_keeps_credentials_out_of_temporary_files() -> None:
     root = Path(__file__).resolve().parents[1]
     script = (root / "scripts" / "deploy.bat").read_text(encoding="utf-8")
-    # a per-run file name, and no fragile icacls grant that can strip access
-    assert "run-%RANDOM%%RANDOM%.env" in script
-    assert "/inheritance:r /grant:r" not in script
-    assert "Protect-OwnerOnly" in script
+    assert "RUNENV" not in script
+    assert "[Environment]::GetEnvironmentVariable" in script
 
 
 def test_a_render_service_name_must_be_subdomain_safe() -> None:
@@ -483,24 +458,13 @@ def test_a_taken_render_service_name_is_refused(monkeypatch) -> None:
 def test_dependent_questions_appear_only_when_relevant() -> None:
     ctx = ctx_for()
     stages = {stage.key: stage for stage in build_flow(ctx)}
-    assert stages["image_provider"].visible(ctx) is False
-    assert stages["workbench_provider"].visible(ctx) is False
-    assert stages["repo_url"].visible(ctx) is False
+    assert not stages["repo_url"].visible(ctx)
     ctx.plan.setup_target = "render"
-    assert stages["repo_url"].visible(ctx) is False
+    assert not stages["repo_url"].visible(ctx)
     ctx.plan.deploy_source = "fork"
-    assert stages["repo_url"].visible(ctx) is True
-    ctx.plan.services = ["Image generation", "Background jobs"]
-    assert stages["image_provider"].visible(ctx) is True
-    assert stages["workbench_provider"].visible(ctx) is True
+    assert stages["repo_url"].visible(ctx)
     ctx.plan.uptime_mode = "email"
-    assert stages["alert_email"].visible(ctx) is True
-    ctx.plan.semantic_memory = True
-    assert stages["gemini_key"].visible(ctx) is True
-    ctx.plan.semantic_memory = False
-    assert stages["gemini_key"].visible(ctx) is False
-    ctx.plan.apps = ["gmail"]
-    assert stages["google_client_id"].visible(ctx) is True
+    assert stages["alert_email"].visible(ctx)
 
 
 def test_non_interactive_mode_fills_defaults() -> None:
@@ -572,7 +536,6 @@ def test_persist_writes_every_artifact(tmp_path: Path) -> None:
         result.answers_path,
         result.env_answers_path,
         result.secrets_path,
-        result.config_path,
         result.render_path,
     ):
         assert path is not None and path.is_file()
@@ -584,7 +547,34 @@ def test_preload_state_reads_an_earlier_run(tmp_path: Path) -> None:
     persist(ctx_for(), tmp_path)
     plan, secrets = preload_state(tmp_path)
     assert plan is not None and plan.database_mode == "neon"
-    assert "AETHER_TOKEN" in secrets
+    assert "AETHER_TOKEN" not in secrets
+
+
+def test_legacy_resume_cannot_reemit_private_settings(tmp_path: Path) -> None:
+    legacy = {
+        "AETHER_ENCRYPTION_KEY": "legacy-content-canary",
+        "TOKEN_ENC_KEY": "legacy-oauth-canary",
+        "AETHER_TOKEN": "legacy-panel-canary",
+        "AETHER_CONFIG_B64": "legacy-config-canary",
+        "OPENAI_KEY": "legacy-processor-canary",
+    }
+    (tmp_path / "secrets.env").write_text(
+        "DATABASE_URL=postgresql://example/scratch\n"
+        + "".join(f"{key}={value}\n" for key, value in legacy.items())
+    )
+    _, resumed = preload_state(tmp_path)
+    ctx = ctx_for()
+    assert resumed == {}
+    ctx.secrets["DATABASE_URL"] = "postgresql://example/scratch"
+    ctx.plan.llm_model = "private-model-canary"
+    result = persist(ctx, tmp_path / "release")
+    assert result.secrets == {"DATABASE_URL": "postgresql://example/scratch"}
+    for path in (tmp_path / "release").iterdir():
+        body = path.read_text()
+        assert not any(value in body for value in legacy.values())
+        assert "private-model-canary" not in body
+    assert not (tmp_path / "release" / "config.generated.yaml").exists()
+    assert "legacy-content-canary" in (tmp_path / "secrets.env").read_text()
 
 
 # -- prompt rendering ------------------------------------------------------------
@@ -624,7 +614,7 @@ def test_a_missing_node_reports_the_fix(tmp_path: Path, monkeypatch) -> None:
     (tmp_path / "webapp" / "package.json").write_text("{}", encoding="utf-8")
     monkeypatch.delenv("AETHER_SETUP_SKIP_PANEL", raising=False)
     monkeypatch.setattr("aether.setup.panel.shutil.which", lambda name: None)
-    assert "Node 22+" in build_panel(tmp_path)
+    assert "Node 22" in build_panel(tmp_path)
 
 
 def test_the_opt_out_skips_the_build(tmp_path: Path, monkeypatch) -> None:
@@ -648,7 +638,7 @@ def test_cli_yes_without_required_values_fails_fast(tmp_path: Path) -> None:
     stream = io.StringIO()
     assert main(["--yes", "--no-animation", "--state-dir", str(tmp_path)], stream=stream) == 2
     assert not (tmp_path / "answers.toml").exists()
-    assert "choose at least one chat channel" in stream.getvalue()
+    assert "DATABASE_URL" in stream.getvalue()
 
 
 def test_cli_answers_with_secrets_writes_state(tmp_path: Path) -> None:
@@ -660,21 +650,29 @@ def test_cli_answers_with_secrets_writes_state(tmp_path: Path) -> None:
         "LLM_PROVIDER=anthropic\n"
         "LLM_MODEL=claude-opus-5\n"
         "DATABASE_URL=postgresql://x\n"
-        "ANTHROPIC_KEY=sk-test\n"
-        "TELEGRAM_TOKEN=123:abc\n",
+        "AETHER_VAULT_REQUEST_SIGNING_KEY=synthetic-request-signer\n"
+        "TELEGRAM_BOT_TOKEN=123:abc\n"
+        "TELEGRAM_INGRESS_OWNERS=1234\n",
         encoding="utf-8",
     )
     state = tmp_path / "state"
     assert (
         main(
-            ["--answers", str(source), "--no-animation", "--state-dir", str(state)],
+            [
+                "--answers",
+                str(source),
+                "--no-animation",
+                "--state-dir",
+                str(state),
+                "--prepare-only",
+            ],
             stream=io.StringIO(),
         )
         == 0
     )
     assert (state / "answers.toml").is_file()
-    assert (state / "secrets.env").is_file()
-    assert (state / "config.generated.yaml").is_file()
+    assert (state / "deployment.env").is_file()
+    assert not (state / "config.generated.yaml").exists()
 
 
 def test_cli_dry_run_writes_nothing(tmp_path: Path) -> None:
@@ -682,13 +680,33 @@ def test_cli_dry_run_writes_nothing(tmp_path: Path) -> None:
     assert list(tmp_path.iterdir()) == []
 
 
+def test_retry_reuses_the_saved_render_service_and_signer(tmp_path, monkeypatch) -> None:
+    state = tmp_path / "operator profile"
+    ctx = ctx_for(SetupPlan(setup_target="render"), dict(_LOCKED))
+    persist(ctx, state)
+    launched = []
+
+    def launch(console, result, root, state_dir, *, force, interactive):
+        assert not interactive
+        launched.append((result, state_dir, force))
+        return 0
+
+    monkeypatch.setattr("aether.setup.cli._launch", launch)
+    monkeypatch.setattr("aether.setup.cli.collect", lambda **kwargs: pytest.fail("asked again"))
+    assert main(["--yes", "--force", "--state-dir", str(state)], stream=io.StringIO()) == 0
+    ((result, state_dir, force),) = launched
+    assert (state_dir, force) == (state, True)
+    assert result.secrets == _LOCKED
+
+
 # -- end to end: only arrows, Space and Enter ------------------------------------
 
 _LOCKED = {
-    "DATABASE_URL": "postgresql://x",
-    "ANTHROPIC_KEY": "sk-x",
-    "GEMINI_KEY": "g-x",
-    "TELEGRAM_TOKEN": "123:abc",
+    "DATABASE_URL": "postgresql://example/scratch",
+    "AETHER_VAULT_REQUEST_SIGNING_KEY": "synthetic-request-signer",
+    "AETHER_VAULT_INGRESS_IDENTITY_KEY": "a" * 43,
+    "TELEGRAM_BOT_TOKEN": "123:real-token",
+    "TELEGRAM_INGRESS_OWNERS": "[1234]",
 }
 
 
@@ -703,38 +721,19 @@ def _ctx_locked(pipe):
 
 
 def test_e2e_enter_through_the_whole_flow() -> None:
-    # setup_target, database, provider, model, memory, services, apps;
-    # then Space picks Telegram and Enter confirms the channel.
     with create_pipe_input() as pipe:
-        pipe.send_text("\r" * 7 + " \r" + "\r" * 10)
+        pipe.send_text("\r" * 2)
         ctx = _ctx_locked(pipe)
     assert ctx.plan.setup_target == "local"
     assert ctx.plan.database_mode == "neon"
-    assert ctx.plan.llm_provider == "anthropic"
-    assert "telegram" in ctx.plan.channels
+    assert not ctx.problems
 
 
 def test_e2e_arrow_keys_pick_a_different_option() -> None:
     with create_pipe_input() as pipe:
-        # keep the local target, then choose the second database option
-        pipe.send_text("\r\x1b[B\r" + "\r" * 5 + " \r" + "\r" * 10)
+        pipe.send_text("\r\x1b[B\r")
         ctx = _ctx_locked(pipe)
     assert ctx.plan.database_mode == "existing"
-
-
-def test_e2e_space_toggles_a_multi_select() -> None:
-    with create_pipe_input() as pipe:
-        # setup_target, database, provider, model, memory; then toggle the
-        # first optional service, keep apps empty, pick a channel.
-        pipe.send_text("\r" * 5 + " \r" + "\r" + " \r" + "\r" * 10)
-        ctx = collect(
-            ui=make_ui(pipe),
-            root=catalogs.repo_root(),
-            interactive=True,
-            secrets={**_LOCKED, "TAVILY_KEY": "tavily-x"},
-            locked_secrets={*_LOCKED, "TAVILY_KEY"},
-        )
-    assert "Web search" in ctx.plan.services
 
 
 def test_e2e_ctrl_c_cancels_cleanly() -> None:
@@ -745,9 +744,64 @@ def test_e2e_ctrl_c_cancels_cleanly() -> None:
 
 
 def test_e2e_backspace_returns_to_the_previous_question() -> None:
-    # choose the second database option, go forward to the provider, go
-    # back twice to the database, then take the first option.
     with create_pipe_input() as pipe:
-        pipe.send_text("\r" + "\x1b[B\r" + "\x08" + "\x1b[A\r" + "\r" * 5 + " \r" + "\r" * 10)
+        pipe.send_text("\r\x08\r\r")
         ctx = _ctx_locked(pipe)
     assert ctx.plan.database_mode == "neon"
+
+
+@pytest.mark.parametrize(
+    "stale",
+    ["runtime", "dockerfile", "context", "command", "env", "secret-file", "env-group", "identity"],
+)
+def test_existing_deployment_is_checked_before_update(stale):
+    from aether.setup.deploy import check_existing_service
+
+    service_id = "srv-test"
+    signer = {"key": "AETHER_VAULT_REQUEST_SIGNING_KEY", "value": "existing-signer"}
+    database = {"key": "DATABASE_URL", "value": "postgresql://example/shadow"}
+    responses = {
+        f"/services/{service_id}": {
+            "ownerId": "tea-test",
+            "serviceDetails": {
+                "runtime": "docker",
+                "envSpecificDetails": {"dockerfilePath": "./Dockerfile", "dockerContext": "."},
+            },
+        },
+        f"/services/{service_id}/env-vars?limit=100": [
+            {"envVar": signer},
+            {"envVar": database},
+        ],
+        f"/services/{service_id}/secret-files?limit=1": [],
+        "/env-groups?ownerId=tea-test&limit=100": [],
+    }
+    desired = {entry["key"]: entry["value"] for entry in (database, signer)}
+    check_existing_service(responses.__getitem__, service_id, desired)
+
+    details = responses[f"/services/{service_id}"]["serviceDetails"]
+    if stale == "runtime":
+        details["runtime"] = "python"
+    elif stale == "dockerfile":
+        details["envSpecificDetails"]["dockerfilePath"] = "Other.Dockerfile"
+    elif stale == "context":
+        details["envSpecificDetails"]["dockerContext"] = "unreviewed"
+    elif stale == "command":
+        details["envSpecificDetails"]["dockerCommand"] = "restore legacy config"
+    elif stale == "env":
+        responses[f"/services/{service_id}/env-vars?limit=100"].append(
+            {"envVar": {"key": "AETHER_ENCRYPTION_KEY", "value": "legacy-material"}}
+        )
+    elif stale == "secret-file":
+        responses[f"/services/{service_id}/secret-files?limit=1"].append(
+            {"secretFile": {"name": "legacy-config", "content": "legacy-material"}}
+        )
+    elif stale == "env-group":
+        responses["/env-groups?ownerId=tea-test&limit=100"].append(
+            {"serviceLinks": [{"id": service_id}]}
+        )
+    else:
+        desired["DATABASE_URL"] = "postgresql://example/legacy"
+
+    with pytest.raises(ValueError) as failure:
+        check_existing_service(responses.__getitem__, service_id, desired)
+    assert "legacy-material" not in str(failure.value)

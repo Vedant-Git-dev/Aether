@@ -1,25 +1,24 @@
-"""The web chat surface: one WebSocket endpoint, token-guarded, with
-server-side history persisted encrypted. Reconnection (exponential backoff
-with jitter) lives in the client, web/index.html.
+"""The panel chat transcript and hub.
+
+The authenticated socket lives with the vault panel ingress: it accepts a
+one-use ticket for a live panel session, so no token ever rides in a query or
+a header here. This module keeps the encrypted transcript and the broadcast
+fan-out that the agent and the tests use.
 """
 
 from __future__ import annotations
 
-import hmac
 import logging
 from typing import Any
 
 import asyncpg
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import WebSocket
 
-from ..connectors.base import InboundMessage
 from ..memory.crypto import Cipher
 from ..memory.rows import CipherRows, Rows, ScopedRows
 from ..vault.scope import KeyScope
 
 log = logging.getLogger("aether.chat")
-
-router = APIRouter()
 
 
 class ChatHistory:
@@ -125,44 +124,3 @@ class ChatHub:
                 dead.append(websocket)
         for websocket in dead:
             self.disconnect(websocket)
-
-
-def _authorized(websocket: WebSocket, token: str | None, expected: str) -> bool:
-    candidate = token or websocket.headers.get("x-aether-token", "")
-    return bool(candidate) and hmac.compare_digest(candidate, expected)
-
-
-@router.websocket("/ws")
-async def chat_ws(websocket: WebSocket) -> None:
-    """Chat with the agent from the browser. History replays on connect;
-    everything the user types goes to the agent loop like any other surface."""
-    settings = websocket.app.state.settings
-    if not _authorized(websocket, websocket.query_params.get("token"), settings.api_token):
-        await websocket.close(code=1008, reason="bad or missing token")
-        return
-
-    await websocket.accept()
-    hub: ChatHub = websocket.app.state.chat_hub
-    history: ChatHistory = websocket.app.state.chat_history
-    agent = getattr(websocket.app.state, "agent", None)
-    hub.connect(websocket)
-    log.info("web chat client connected (%d live)", hub.connected)
-    try:
-        await websocket.send_json({"type": "history", "messages": await history.recent()})
-        while True:
-            data = await websocket.receive_json()
-            text = str(data.get("text", "")).strip()
-            if not text:
-                continue
-            await history.append("web", "in", text)
-            if agent is not None:
-                agent.submit_message(
-                    InboundMessage(surface="web", handle="user", text=text, chat_ref="web")
-                )
-    except WebSocketDisconnect:
-        pass
-    except Exception:
-        log.exception("web chat client errored")
-    finally:
-        hub.disconnect(websocket)
-        log.info("web chat client left (%d live)", hub.connected)

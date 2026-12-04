@@ -2,10 +2,110 @@
 
 All notable changes to Aether are documented here.
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-
 ## [Unreleased]
+
+### Added
+
+- Setup requires a Telegram or Discord bot and a successful direct-message
+  reply from a model chosen from the provider's live searchable catalog.
+  Update the Android app and server together.
+
+### Fixed
+
+- The panel preserves a pending phone sign-in when the initial signed-out status arrives.
+- Android background wakes target the paired phone directly. Priority wakes
+  avoid Firebase's throttling for collapsible messages.
+- Page reads retry automatically after temporary phone delays or stalled
+  responses. Android handles brief vault connection conflicts within the
+  running worker, and browser page reads use quiet, priority wakes when
+  Android notifications are allowed.
+- Render setup requests the UptimeRobot activation email after verifying the
+  service, including when setup resumes an existing deployment.
+- The panel cancels reads when leaving a page, loads independent Apps and
+  Memory sections together, and reuses unchanged page data after a server
+  check. Revisiting an unchanged page skips a phone grant.
+- Android can move past an abandoned grant while newer panel requests are
+  waiting, and a stalled grant response releases the connection sooner.
+- The visible Android panel answers vault requests directly, so page loads
+  can proceed without waiting for a background wake. Apps and permissions
+  loads use one database connection and stop waiting for a missing phone
+  grant after 12 seconds.
+- The panel times out stalled page reads and recovers from a hosting startup
+  page without forcing another phone approval.
+- Phone-vault sessions can load Memory, Contacts, Alerts, Decision Traces,
+  Authorization, Settings, and Proactive tasks. Update the Android app and the
+  server together to pick up the new grant policy.
+- The panel loads data for the current page and stops waiting for a phone
+  grant after 12 seconds. Scheduled actions offers a retry, and Memory shows
+  a failed load instead of continuing to spin.
+- Private responses, including unhandled 500s, are sent with `Cache-Control:
+  no-store`.
+- A status check that arrives after the tab was hidden is discarded, and a
+  visible tab rechecks the vault on a bounded interval so a lock is noticed
+  without user input. A stalled check times out and clears the private view.
+- A response body that finishes parsing after a lock can no longer return
+  stale content or save its ETag.
+- A route refusal (`category_unavailable`) no longer shows the owner-lock card;
+  only a 423 that carries the locked code does. Settings explains when
+  phone-approved panel sign-in is unavailable.
+- A healthy status recheck no longer empties the activity feed.
+- An epoch change remounts page-local state, and Settings clears private
+  drafts when the vault stops being available. A delayed status response
+  cannot reopen a revoked view.
+
+### Changed
+
+- Android release builds can bundle the maintainer's Firebase configuration
+  from `google-services.json`. Independent servers can use a maintainer-operated
+  relay for Firebase wake hints after ordinary phone pairing.
+- Android recovery uses the phone keyboard, allows screenshots on the first
+  recovery words screen, and keeps progress when switching apps. Phone Vault
+  keeps a dedicated field for approving the next browser sign-in.
+
+- Deploy with a bootstrap-only environment. Setup no longer creates storage keys, shared
+  panel credentials, or build-time configuration. Existing Render services require a
+  clean deployment configuration before automated updates.
+
+### Added
+
+- Disposable cutover rehearsal with a one-time Android-approved workstation grant,
+  protected legacy key input, and migration count and audit reports.
+
+- Phone-approved panel access: a panel shows a short intent code, the owner
+  approves it on the paired phone, and the browser exchanges it once for a
+  memory-only session bearer. The legacy deployment header and the query-token
+  paths are gone, and the panel keeps no credential in web storage.
+- Enrollment and owner controls in the protocol: one single-use ticket installs
+  the genesis pairing atomically, signed challenges mint device sessions,
+  signed controls lock, enable or retire the vault, and a retired or copied
+  configuration cannot re-pair.
+- A one-use WebSocket ticket per chat connection, bound to the panel session,
+  origin and epoch and read under a short timeout before any message.
+- The packaged Android shell loads only its packaged document, reaches only
+  the pinned API destinations, serves a strict content policy before any app
+  script, keeps file access, cache, debugging and OS backup off, seals its
+  credentials under a keystore key, and exposes exactly four bridge methods
+  gated by a per-load nonce. A lock is local first and confirmed remotely
+  after; owner consent and reenabling require the device credential. Provider
+  sign-in opens in the system browser and returns through the app's verified
+  return link.
+- The Drive file picker reads the server-side list from the granted scope; the
+  remote Google Picker scripts and their browser API key are gone.
+- The phone saves pending locks before contacting the server, and browser
+  sign-out clears local access immediately. The panel can check the receipt
+  for an interrupted chat submission before the owner sends again.
+- `python -m aether.vault.operator_pair` issues one enrollment ticket and
+  prints the four pairing values once.
+- The web panel now reads the vault connection state before opening private
+  pages: ready, locked, waiting for the phone, offline, loading, unpaired and
+  signed out each get their own plain-language card, and Settings stays
+  reachable in every state.
+- Lock, logout, backgrounding, session expiry and an epoch change drop cached
+  lists, in-flight reads, ETags, media object URLs and chat sockets before any
+  new request runs.
+- Phone layout: bottom navigation with a More button into the full drawer,
+  card layouts for tasks, alerts, audit, memory and traces, safe-area padding,
+  larger touch targets, and focus restoration for the drawer and detail views.
 
 ## [0.1.0] - 2026-11-21
 

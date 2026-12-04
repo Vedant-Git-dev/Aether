@@ -48,21 +48,20 @@ What is sealed, and what may stay plaintext, is in
 
 | Area | What you get |
 | --- | --- |
-| **Encryption at rest** | AES-256-GCM with a server-held key. Protects stored history against a database-level compromise such as a leaked backup. Does **not** protect against a compromised server process. |
-| **Secrets** | The same encrypted store. Provider tokens use a separate keyring so they can be rotated. The audit log stores a parameter digest, never values. |
+| **Encryption at rest** | The phone holds the vault keys and grants short-lived access to the categories an authorized task needs. |
+| **Secrets** | Provider tokens and private credentials stay sealed in the vault. The audit chain records a digest of action parameters. |
 | **Model providers** | They see prompts, recent context, tool results, and files in a perception call. Choose a provider and retention policy you accept; there is no end-to-end encryption. |
 | **Sandboxes** | Receive only the files a job needs, never the database URL, encryption key, or provider tokens. |
 | **Web content** | Fetched pages and searches cannot change policy. They reach the profile only as a proposal you confirm. |
 | **Screen capture** | Perception only. A screenshot is described, and no action tools are registered for the screen. |
 | **Free-tier hosting** | Schedules persist and re-arm on boot, but do not fire while the process is asleep. |
-| **Single owner** | `AETHER_TOKEN` is shared by the API, web chat, and companion. Aether is not multi-tenant. |
+| **Single owner** | The paired phone approves revocable panel sessions. |
 
 ## What we do not claim
 
 - No independent security audit.
 - No end-to-end encryption.
-- No protection from a compromised host: whoever can read `AETHER_ENCRYPTION_KEY` and
-  query the database can read the same rows the app does.
+- A compromised live backend can see the content it handles during an authorized lease.
 - No guarantee that a model provider excludes your data from training.
 - No hosted service-level agreement.
 

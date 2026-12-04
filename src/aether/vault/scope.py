@@ -17,7 +17,7 @@ from threading import Lock
 from typing import Protocol, cast, runtime_checkable
 
 from .errors import VaultProtocolError
-from .registry import resolve_dedup, resolve_token
+from .registry import ROTATION_LOOKUP_DOMAINS, resolve_dedup, resolve_token
 from .schema import (
     AE2_MAGIC,
     CATEGORIES,
@@ -25,6 +25,7 @@ from .schema import (
     MAX_SAFE_INTEGER,
     OPERATION_CATEGORIES,
     OPERATIONS,
+    loads_strict,
 )
 
 _ROW_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
@@ -54,6 +55,16 @@ class LegacyCiphertextError(VaultError):
 
 class VaultFormatError(VaultError):
     """A location or blob is malformed for the scoped API."""
+
+
+def envelope_version(blob: bytes) -> int:
+    if not blob.startswith(AE2_MAGIC):
+        raise LegacyCiphertextError("ciphertext is not an AE2 envelope")
+    envelope = loads_strict(bytes(blob[len(AE2_MAGIC) :]))
+    version = envelope.get("ver") if isinstance(envelope, dict) else None
+    if type(version) is not int or not 1 <= version <= MAX_SAFE_INTEGER:
+        raise VaultFormatError("invalid AE2 version")
+    return version
 
 
 class ReservedWrites:
@@ -158,12 +169,14 @@ class KeyScope:
         handles: Mapping[tuple[str, int], KeyResource],
         historical: Mapping[str, tuple[HistoricalLookup, ...]] | None = None,
         guard: Callable[[], None] | None = None,
+        rotation_lookups: Mapping[tuple[str, int], HistoricalLookup] | None = None,
     ) -> None:
         self.vault_id = vault_id
         self.task = task
         self.operation = operation
         self._handles = dict(handles)
         self._historical = dict(historical or {})
+        self._rotation_lookups = dict(rotation_lookups or {})
         self._guard = guard
         if any(domain not in HISTORICAL_LOOKUP_CATEGORIES for domain in self._historical):
             raise VaultFormatError("unknown historical lookup domain")
@@ -193,9 +206,26 @@ class KeyScope:
             raise LegacyCiphertextError("ciphertext is not an AE2 envelope")
         return handle.open(location, bytes(blob))
 
-    def token(self, domain: str, value: str | bytes) -> bytes:
+    def open_versioned(self, location: Location, blob: bytes) -> bytes:
+        if self.operation not in {"panel_read", "drain", "maintenance"}:
+            return self.open(location, blob)
+        self.require(location.cat, location.ver)
+        if not isinstance(blob, (bytes, bytearray)) or not blob.startswith(AE2_MAGIC):
+            return self.open(location, blob)
+        version = envelope_version(blob)
+        selected = Location(
+            location.cat, version, location.table, location.column, location.row, location.purpose
+        )
+        return self.open(selected, blob)
+
+    def category_version(self, category: str) -> int:
+        return max((ver for cat, ver in self._handles if cat == category), default=1)
+
+    def token(self, domain: str, value: str | bytes, *, version: int | None = None) -> bytes:
         entry = resolve_token(domain)
-        handle = self._handle(entry.cat, entry.ver)
+        handle = self._handle(
+            entry.cat, self.category_version(entry.cat) if version is None else version
+        )
         if isinstance(value, str):
             raw = value.encode("utf-8")
         elif isinstance(value, (bytes, bytearray)):
@@ -204,9 +234,11 @@ class KeyScope:
             raise VaultFormatError("token needs str or bytes")
         return handle.token(entry.namespace, raw)
 
-    def dedup(self, domain: str, value: bytes) -> bytes:
+    def dedup(self, domain: str, value: bytes, *, version: int | None = None) -> bytes:
         entry = resolve_dedup(domain)
-        handle = self._handle(entry.cat, entry.ver)
+        handle = self._handle(
+            entry.cat, self.category_version(entry.cat) if version is None else version
+        )
         if not isinstance(value, (bytes, bytearray)):
             raise VaultFormatError("dedup needs bytes")
         return handle.dedup(entry.namespace, bytes(value))
@@ -244,6 +276,24 @@ class KeyScope:
             raise VaultFormatError("historical lookup needs text or bytes")
         return tuple(handle.tag(raw) for handle in self._historical.get(domain, ()))
 
+    def retained_tags(
+        self, domain: str, value: bytes, versions: Iterable[int]
+    ) -> tuple[bytes, ...]:
+        spec = next((item for item in ROTATION_LOOKUP_DOMAINS.values() if item[0] == domain), None)
+        if spec is None:
+            raise VaultFormatError("unknown retained rotation lookup")
+        _, kind, registered = spec
+        self.require(registered.cat, self.category_version(registered.cat))
+        output = []
+        for version in versions:
+            handle = self._rotation_lookups.get((registered.cat, version))
+            if handle is not None:
+                output.append(handle.tag(value))
+            else:
+                compute = self.dedup if kind == "dedup" else self.token
+                output.append(compute(domain, value, version=version))
+        return tuple(output)
+
     def require_historical(self, domain: str, required: Iterable[bytes]) -> None:
         proofs = self.historical_tags(domain, historical_challenge(self.vault_id, domain))
         if not set(required).issubset(proofs):
@@ -259,8 +309,10 @@ class KeyScope:
         self._guard = None
         handles = list(self._handles.values())
         handles.extend(handle for group in self._historical.values() for handle in group)
+        handles.extend(self._rotation_lookups.values())
         self._handles.clear()
         self._historical.clear()
+        self._rotation_lookups.clear()
         first_error: BaseException | None = None
         for handle in handles:
             try:
@@ -271,14 +323,23 @@ class KeyScope:
             raise first_error
 
     def _renew(
-        self, handles: Mapping[tuple[str, int], KeyResource], guard: Callable[[], None]
+        self,
+        handles: Mapping[tuple[str, int], KeyResource],
+        guard: Callable[[], None],
+        rotation_lookups: Mapping[tuple[str, int], HistoricalLookup] | None = None,
     ) -> None:
-        if self._closed or set(handles) != self._handles.keys():
+        lookups = dict(rotation_lookups or {})
+        if (
+            self._closed
+            or set(handles) != self._handles.keys()
+            or lookups.keys() != self._rotation_lookups.keys()
+        ):
             raise VaultClosed("the task scope cannot be renewed")
-        old = self._handles
+        old = [*self._handles.values(), *self._rotation_lookups.values()]
         self._handles = dict(handles)
+        self._rotation_lookups = lookups
         self._guard = guard
-        for handle in old.values():
+        for handle in old:
             handle.close()
 
     def __enter__(self) -> KeyScope:

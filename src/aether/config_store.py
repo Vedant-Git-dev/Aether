@@ -319,11 +319,19 @@ class ConfigManager:
     the set_config tool — land here, so there is exactly one interpretation
     of every path and value."""
 
-    def __init__(self, store: ConfigOverrides, settings: Settings, live: AppConfig) -> None:
+    def __init__(
+        self,
+        store: ConfigOverrides,
+        settings: Settings,
+        live: AppConfig,
+        *,
+        apply_live: bool = True,
+    ) -> None:
         self._store = store
         self._settings = settings
         self._live = live  # THE shared object — mutated in place, never replaced
         self._base = live.model_copy(deep=True)  # the yaml snapshot reset falls back to
+        self._apply_live = apply_live
         self._loop: Any = None
         self._surfaces: Any = None
         self._tools: Any = None
@@ -760,6 +768,8 @@ class ConfigManager:
         plain-words apply note ("" when there's nothing to say). Unwired
         refs log and continue — the row is already persisted."""
         root = resolved.root
+        if not self._apply_live:
+            return ""
         if root == "llm":
             if restart.request():
                 return " — restarting myself to load it, back in a few seconds"

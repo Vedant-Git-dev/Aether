@@ -46,6 +46,30 @@ def test_lines_without_a_token_pass_through_untouched(caplog) -> None:
     assert "GET /api/health" in caplog.text
 
 
+def test_a_sign_in_return_and_a_file_search_never_log_their_query(caplog) -> None:
+    configure_logging()
+    with caplog.at_level(logging.INFO, logger="uvicorn.access"):
+        logging.getLogger("uvicorn.access").info(
+            '%s - "%s %s HTTP/%s" %d',
+            *(
+                "127.0.0.1",
+                "GET",
+                "/api/oauth/google/callback?code=4/0AY0e&state=0123456789abcdef",
+                "1.1",
+                303,
+            ),
+        )
+        logging.getLogger("uvicorn.access").info(
+            '%s - "%s %s HTTP/%s" %d',
+            *("127.0.0.1", "POST", "/api/providers/drive/files?query=synthetic-marker", "1.1", 200),
+        )
+    assert "4/0AY0e" not in caplog.text
+    assert "0123456789abcdef" not in caplog.text
+    assert "synthetic-marker" not in caplog.text
+    assert "/api/oauth/google/callback" in caplog.text
+    assert "/api/providers/drive/files" in caplog.text
+
+
 def test_installing_twice_stacks_no_second_filter() -> None:
     configure_logging()
     before = _access_log_filters()
@@ -154,3 +178,69 @@ async def test_unprovisioned_provider_capture_fails_before_contacting_storage(mo
     with pytest.raises(main.StartupError, match="AETHER_VAULT_INGRESS_IDENTITY_KEY"):
         async with app.router.lifespan_context(app):
             pytest.fail("provider capture started without an ingress identity key")
+
+
+def test_serving_formatter_projects_only_safe_fields():
+    from aether.logging_setup import ServingLogFormatter
+
+    try:
+        raise RuntimeError("synthetic response body")
+    except RuntimeError:
+        import sys
+
+        record = logging.LogRecord(
+            "httpx",
+            logging.ERROR,
+            __file__,
+            1,
+            "GET %s",
+            ("https://user:secret@example.test/path?query=marker",),
+            sys.exc_info(),
+        )
+    record.stack_info = "synthetic stack locals"
+    record.authorization = "Bearer marker"
+    out = ServingLogFormatter().format(record)
+    assert "ERROR" in out
+    assert "httpx" in out
+    for marker in ("secret", "marker", "synthetic", "example.test"):
+        assert marker not in out
+
+
+def test_serving_formatter_only_prints_numeric_panel_timings():
+    from aether.logging_setup import PANEL_TIMING, ServingLogFormatter
+
+    def render(args):
+        record = logging.LogRecord(
+            "aether.vault.work", logging.INFO, "", 1, PANEL_TIMING, args, None
+        )
+        return ServingLogFormatter().format(record)
+
+    assert "admission_ms=10 grant_ms=20 read_ms=30 grant_received=True" in render(
+        (10, 20, 30, True)
+    )
+    assert "private-text" not in render(("private-text", 20, 30, True))
+
+
+def test_invalid_serving_config_never_prints_rejected_value(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    marker = "synthetic-private-startup-marker"
+    env = {
+        "PATH": os.environ["PATH"],
+        "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+        "PORT": marker,
+    }
+    result = subprocess.run(
+        [sys.executable, "-c", "from aether.main import main; main()"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert marker not in result.stdout + result.stderr
+    assert "Serving startup failed." in result.stderr

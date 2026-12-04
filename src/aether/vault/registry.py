@@ -72,3 +72,9 @@ def resolve_dedup(domain: str) -> Domain:
         return DEDUP_DOMAINS[domain]
     except KeyError as exc:
         raise VaultProtocolError("bad_field", f"unregistered dedup domain {domain!r}") from exc
+
+
+ROTATION_LOOKUP_DOMAINS = {
+    "memory": ("event.dedup", "dedup", DEDUP_DOMAINS["event.dedup"]),
+    "operations": ("processed.update", "token", TOKEN_DOMAINS["processed.update"]),
+}

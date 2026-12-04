@@ -180,7 +180,9 @@ def _app(
 ) -> FastAPI:
     app = FastAPI()
     app.include_router(router)
-    app.state.settings = settings or Settings.without_env_file(api_token="secret")
+    resolved = settings or Settings.without_env_file(api_token="secret")
+    app.add_middleware(_TestSessionShim, token=resolved.api_token, owner=app.state)
+    app.state.settings = resolved
     app.state.config = config or AppConfig()
     if entities is not None:
         app.state.entities = entities
@@ -223,6 +225,62 @@ def _app(
     if alerts_store is not None:
         app.state.alerts_store = alerts_store
     return app
+
+
+class _OwnerState(dict):
+    """Request state that falls back to the app state a route test populated."""
+
+    def __init__(self, owner) -> None:
+        super().__init__()
+        self._owner = owner
+
+    def __missing__(self, key):
+        return getattr(self._owner, key)
+
+
+class _TestSessionShim:
+    """Test-only stand-in for the production panel guard.
+
+    Production admits only a bearer bound to a live panel session; the real
+    guard and its refusal of every legacy credential are pinned by
+    ``tests/test_panel_guard.py``. Route tests here exercise response shapes,
+    so this shim marks the request as the owner for the historical test
+    credential and refuses everything else.
+    """
+
+    def __init__(self, app, token: str, owner) -> None:
+        self.app = app
+        self.token = token
+        self.owner = owner
+
+    async def __call__(self, scope, receive, send):
+        from urllib.parse import parse_qs
+
+        from starlette.responses import JSONResponse
+
+        path = scope.get("path", "")
+        if scope["type"] != "http" or not (path.startswith("/api/") or path.startswith("/v1/")):
+            await self.app(scope, receive, send)
+            return
+        if path.startswith("/api/workbench/") or (
+            scope["method"] == "GET" and path.startswith("/api/oauth/")
+        ):
+            await self.app(scope, receive, send)
+            return
+        headers = dict(scope.get("headers", ()))
+        candidate = headers.get(b"x-aether-token", b"").decode()
+        if not candidate:
+            candidate = (parse_qs(scope.get("query_string", b"").decode()).get("token") or [""])[0]
+        if not candidate:
+            auth = headers.get(b"authorization", b"").decode()
+            candidate = auth[7:] if auth.startswith("Bearer ") else ""
+        if candidate and candidate == self.token:
+            state = _OwnerState(self.owner)
+            state["vault_owner"] = True
+            scope["state"] = state
+            await self.app(scope, receive, send)
+            return
+        await JSONResponse({"code": "unauthorized"}, status_code=401)(scope, receive, send)
 
 
 def _client(app: FastAPI) -> httpx.AsyncClient:
@@ -2358,3 +2416,83 @@ async def test_pool_creation_releases_idle_connections(monkeypatch) -> None:
     assert captured["max_inactive_connection_lifetime"] == 60.0
     # the MeteredPool wrapper is what main.py then stores
     assert PANEL_PAGE_SIZE == 100
+
+
+async def test_upload_is_rejected_before_parsing_an_unauthorized_body(monkeypatch) -> None:
+    from starlette.formparsers import MultiPartParser
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("unauthorized request reached the multipart parser")
+
+    monkeypatch.setattr(MultiPartParser, "parse", unexpected)
+    async with _client(_app()) as client:
+        response = await client.post("/api/media", files={"file": ("fixture.bin", b"private")})
+    assert response.status_code == 401
+
+
+async def test_large_valid_upload_never_rolls_over_to_disk(monkeypatch) -> None:
+    from tempfile import SpooledTemporaryFile
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("private multipart data reached disk")
+
+    monkeypatch.setattr(SpooledTemporaryFile, "rollover", unexpected)
+    agent = FakeAgent()
+    async with _client(_app(agent=agent)) as client:
+        response = await client.post(
+            "/api/media",
+            headers={"x-aether-token": "secret"},
+            files={"file": ("fixture.bin", b"a" * (2 * 1024 * 1024))},
+        )
+    assert response.status_code == 202
+
+
+@pytest.mark.integration
+async def test_workspace_import_validates_all_names_before_any_write(db) -> None:
+    workspace = Workspace(db, cipher=Cipher.from_b64(generate_key_b64()))
+    await workspace.import_files({"USER.md": "original"}, trusted=True)
+    with pytest.raises(ValueError):
+        await workspace.import_files(
+            {"USER.md": "should not persist", "invalid.bin": "invalid"}, trusted=True
+        )
+    assert (await workspace.export_files())["USER.md"] == "original"
+
+
+@pytest.mark.parametrize("failure", ["oversized", "truncated", "disconnected"])
+async def test_failed_upload_leaves_no_spool_or_delivery(failure, monkeypatch) -> None:
+    from tempfile import SpooledTemporaryFile
+
+    from aether.api import uploads
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("private upload reached disk")
+
+    monkeypatch.setattr(SpooledTemporaryFile, "rollover", unexpected)
+    monkeypatch.setattr(uploads, "_MAX_FORM_BYTES", 1024)
+    attempted = FakeAgent()
+    data = (
+        b'--boundary\r\nContent-Disposition: form-data; name="file"; filename="private"\r\n\r\n'
+        b"private attachment marker"
+    )
+
+    async def stream():
+        yield data
+        if failure == "oversized":
+            yield b"z" * 1024
+        if failure == "disconnected":
+            from starlette.requests import ClientDisconnect
+
+            raise ClientDisconnect
+
+    async with _client(_app(agent=attempted)) as client:
+        response = await client.post(
+            "/api/media",
+            content=stream(),
+            headers={
+                "x-aether-token": "secret",
+                "content-type": "multipart/form-data; boundary=boundary",
+            },
+        )
+    assert response.status_code == (413 if failure == "oversized" else 400)
+    assert attempted.submitted == []
+    assert "private attachment marker" not in response.text

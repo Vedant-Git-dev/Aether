@@ -35,6 +35,7 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 from .counters import today
+from .vault.egress import require_unscoped
 
 if TYPE_CHECKING:
     from .config import AppConfig
@@ -259,6 +260,7 @@ async def fetch_page(url: str, *, client: httpx.AsyncClient | None = None) -> Fe
     hops are validated here, one by one. When it isn't handed in, a
     client with the house timeouts is created and closed per call.
     """
+    require_unscoped()
     owned = client is None
     if client is None:
         client = httpx.AsyncClient(
@@ -328,6 +330,7 @@ async def tavily_search(
     """One web search — titles, addresses and snippets, as data. The key is
     the caller's to resolve; an empty result is a fine answer, a refused
     key is a plain-words error."""
+    require_unscoped()
     owned = client is None
     if client is None:
         client = httpx.AsyncClient(timeout=httpx.Timeout(_TOTAL_TIMEOUT, connect=_CONNECT_TIMEOUT))

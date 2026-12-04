@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import ChatComposer from "../components/ChatComposer.jsx";
 import MediaBlock from "../components/MediaBlock.jsx";
 import PageHead from "../components/PageHead.jsx";
-import { Card, Field, Select, Toggle } from "../components/ui.jsx";
+import { Card, Field, Loading, Select, Toggle } from "../components/ui.jsx";
 import EmptyState, { NoToken } from "../components/EmptyState.jsx";
 import { useData } from "../store.jsx";
 import { hasToken } from "../lib/api.js";
@@ -12,7 +12,7 @@ import { fmtTime } from "../lib/format.js";
 import { appLabel, describeEvent } from "../lib/describe.js";
 
 export default function ActivityPage() {
-  const { events, ensurePeople } = useData();
+  const { events, eventsStatus, ensurePeople } = useData();
   const [source, setSource] = useState("");
   const [search, setSearch] = useState("");
   const [salientOnly, setSalientOnly] = useState(false);
@@ -52,7 +52,7 @@ export default function ActivityPage() {
               data-testid="filter-source"
               value={source}
               onChange={(e) => setSource(e.target.value)}
-              className="min-w-[132px]"
+              className="min-w-0 flex-1 sm:min-w-[132px] sm:flex-none"
             >
               <option value="">All apps</option>
               {sources.map((s) => <option key={s} value={s}>{appLabel(s)}</option>)}
@@ -62,10 +62,10 @@ export default function ActivityPage() {
               placeholder="Search activity"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="min-w-[180px] flex-1 sm:max-w-xs"
+              className="min-w-0 flex-1 sm:max-w-xs"
             />
             <Toggle
-              className="ml-auto"
+              className="ml-0 sm:ml-auto"
               label="Important only"
               checked={salientOnly}
               onChange={(e) => setSalientOnly(e.target.checked)}
@@ -73,7 +73,11 @@ export default function ActivityPage() {
           </div>
 
           <Card className="overflow-hidden">
-            {events.length === 0 ? (
+            {!eventsStatus.loaded ? (
+              <Loading label="Reading activity…" />
+            ) : eventsStatus.error && events.length === 0 ? (
+              <EmptyState title="Could not load activity." sub={eventsStatus.error} />
+            ) : events.length === 0 ? (
               <EmptyState
                 title="No activity yet."
                 sub="Events will appear here as Aether observes your connected apps."
@@ -103,7 +107,7 @@ export default function ActivityPage() {
                           i === 0 ? "bg-ink" : "border border-[var(--color-line-strong)] bg-card"
                         }`}
                       />
-                      <span className="w-[104px] shrink-0 whitespace-nowrap font-mono text-[10.5px] leading-5 tabular-nums text-ink-3">
+                      <span className="w-[76px] shrink-0 whitespace-nowrap font-mono text-[10.5px] leading-5 tabular-nums text-ink-3 sm:w-[104px]">
                         {fmtTime(e.at)}
                       </span>
                       <div className="min-w-0 flex-1">

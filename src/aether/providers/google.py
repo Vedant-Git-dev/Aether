@@ -39,12 +39,11 @@ _GOOGLE_SETUP_URL = "https://console.cloud.google.com/apis/credentials"
 _GOOGLE_SETUP_STEPS = (
     "Open Google Cloud Console and create or select a project.",
     "Enable the Gmail API and Google Calendar API under APIs and Services, then Library.",
-    "When you connect Drive, also enable the Google Drive API and Google Picker API.",
+    "When you connect Drive, also enable the Google Drive API.",
     "On the OAuth consent screen, choose External and add the exact Google account "
     "you will sign in with as a test user.",
     "Create credentials, choose OAuth client ID, then Web application.",
-    "Add the redirect URI shown here as an authorized redirect URI, and add this "
-    "Aether page's origin as an authorized JavaScript origin for the Drive picker.",
+    "Add the redirect URI shown here as an authorized redirect URI.",
     "Paste the client ID and client secret into Aether when asked.",
 )
 
@@ -1003,10 +1002,9 @@ _TOOL_CAL_FREEBUSY = ToolDefinition(
 _TOOL_DRIVE_LIST = ToolDefinition(
     key="list_files",
     description=(
-        "List Google Drive files Aether created or you selected in the Google "
-        "Picker. Files picked in Aether's picker are marked selected. Use a "
-        "Drive query to narrow the list. Broad Drive search is not available "
-        "with this connection."
+        "List Google Drive files Aether created or you selected. Files selected "
+        "in the panel are marked selected. Use a Drive query to narrow the list. "
+        "Broad Drive search is not available with this connection."
     ),
     effect="read",
     required_scopes=(DRIVE_FILE,),

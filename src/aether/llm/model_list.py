@@ -106,11 +106,18 @@ def is_sentinel(value: str | None) -> bool:
     return value in (None, "", MODEL_OFF, MODEL_BASE, MODEL_DEFAULT)
 
 
-async def fetch_models(provider: str, secret: str, base_url: str | None = None) -> list[str]:
+async def fetch_models(
+    provider: str, secret: str, base_url: str | None = None, *, client: Any = None
+) -> list[str]:
     """One provider's model ids with one key — the same call the dropdown
     makes, exposed so the setup wizard can verify a key before saving it."""
+    if client is not None:
+        return await _FETCHERS[provider](client)
     client = _default_client(provider, secret, base_url)
-    return await _FETCHERS[provider](client)
+    try:
+        return await _FETCHERS[provider](client)
+    finally:
+        await (client.aio.aclose() if provider == "gemini" else client.close())
 
 
 class ModelCatalog:

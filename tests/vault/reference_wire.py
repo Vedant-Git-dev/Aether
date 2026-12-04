@@ -21,7 +21,6 @@ from joserfc import jws
 from joserfc.jwk import ECKey, OKPKey
 from mnemonic import Mnemonic
 from pyhpke import AEADId, CipherSuite, KDFId, KEMId, KEMKey, KEMKeyPair
-from pyhpke.kem_primitives.x25519 import X25519 as X25519KEM
 
 from aether.vault.errors import VaultProtocolError
 from aether.vault.schema import (
@@ -371,7 +370,7 @@ def recovery_keys(entropy: bytes, vault_id: bytes) -> RecoveryKeys:
         salt=vault_id,
         info=b"aether/v1/recovery-sign",
     ).derive(entropy)
-    pair = X25519KEM().derive_key_pair(hpke_ikm, _suite().kdf)
+    pair = _suite().kem.derive_key_pair(hpke_ikm)
     signer = Ed25519PrivateKey.from_private_bytes(sign_seed)
     return RecoveryKeys(
         entropy=bytes(entropy),

@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import sys
 from typing import Any
 
 # any token riding a URL — the WebSocket handshake (browsers can't set
@@ -31,6 +32,62 @@ _FILENAME = re.compile(
 )
 _SNIPPET = re.compile(r'"[^"\n]{25,}"|\'[^\'\n]{25,}\'')
 
+# A sign-in return carries a one-use code and state; a file search carries the
+# owner's text. Neither belongs in an access line, whole or in part.
+_SENSITIVE_QUERY_PATHS = ("/api/oauth/", "/api/providers/drive/")
+
+_SERVING_LEVELS = {
+    logging.DEBUG: "DEBUG",
+    logging.INFO: "INFO",
+    logging.WARNING: "WARNING",
+    logging.ERROR: "ERROR",
+    logging.CRITICAL: "CRITICAL",
+}
+_SERVING_EVENTS = {
+    "Started server process [%d]",
+    "Waiting for application startup.",
+    "Application startup complete.",
+    "Application startup failed. Exiting.",
+    "Application shutdown complete.",
+    "Serving startup failed.",
+    "unhandled private request error",
+    "Could not send a vault wake hint.",
+    "A provider capture worker stopped unexpectedly.",
+}
+PANEL_TIMING = "Panel admission_ms=%d grant_ms=%d read_ms=%d grant_received=%s"
+
+
+class ServingLogFormatter(logging.Formatter):
+    """Project standard record metadata without formatting untrusted fields."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        root = record.name.partition(".")[0]
+        source = root if root in {"aether", "uvicorn", "httpx", "asyncpg"} else "dependency"
+        level = _SERVING_LEVELS.get(record.levelno, "OTHER")
+        header = f"{self.formatTime(record)} {level} {source}"
+        if (
+            record.name == "aether.vault.work"
+            and record.msg == PANEL_TIMING
+            and isinstance(record.args, tuple)
+            and len(record.args) == 4
+            and all(type(value) is int for value in record.args[:3])
+            and type(record.args[3]) is bool
+        ):
+            return f"{header} {record.getMessage()}"
+        if isinstance(record.msg, str) and record.msg in _SERVING_EVENTS:
+            return f"{header} {record.msg.partition(' [')[0]}"
+        return header
+
+
+def configure_serving_logging() -> None:
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(ServingLogFormatter())
+    logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)
+    for logger in logging.Logger.manager.loggerDict.values():
+        if isinstance(logger, logging.Logger):
+            logger.handlers.clear()
+            logger.propagate = True
+
 
 class _NoTokensInLogs(logging.Filter):
     """Rewrites tokens in URLs and user content on the record itself, before
@@ -41,6 +98,8 @@ class _NoTokensInLogs(logging.Filter):
     # same structure with every value rewritten
     def _scrub(self, value: Any) -> Any:
         if isinstance(value, str):
+            if "?" in value and value.startswith(_SENSITIVE_QUERY_PATHS):
+                value = value.split("?", 1)[0]
             value = _TOKEN_IN_URL.sub(r"\1***", value)
             value = _CONTACT_LINK.sub("[contact]", value)
             value = _EMAIL.sub("[address]", value)

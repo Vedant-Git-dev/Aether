@@ -85,7 +85,7 @@ def test_contacts_allowlist_shape() -> None:
 
 # ---------------------------------------------------------------------------
 # Settings: representative env names load, including the code-default switches
-# (PORT, the dev key, provider endpoints)
+# (PORT and provider endpoints)
 # ---------------------------------------------------------------------------
 
 
@@ -95,7 +95,6 @@ def test_settings_reads_representative_env_names(monkeypatch) -> None:
     for name in (
         "AETHER_ENCRYPTION_KEY",
         "AETHER_TOKEN",
-        "AETHER_DEV_EPHEMERAL_KEY",
         "DATABASE_URL",
         "PORT",
         "ANTHROPIC_API_KEY",
@@ -110,7 +109,6 @@ def test_settings_reads_representative_env_names(monkeypatch) -> None:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("AETHER_ENCRYPTION_KEY", "key")
     monkeypatch.setenv("AETHER_TOKEN", "tok")
-    monkeypatch.setenv("AETHER_DEV_EPHEMERAL_KEY", "1")
     monkeypatch.setenv("DATABASE_URL", "postgresql://x")
     monkeypatch.setenv("PORT", "9000")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "ak")
@@ -119,7 +117,6 @@ def test_settings_reads_representative_env_names(monkeypatch) -> None:
     s = Settings.without_env_file()
     assert s.encryption_key == "key"
     assert s.api_token == "tok"
-    assert s.dev_ephemeral_key is True
     assert s.database_url == "postgresql://x"
     assert s.port == 9000
     assert s.anthropic_api_key == "ak"

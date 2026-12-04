@@ -101,13 +101,28 @@ export default function ModelPicker({
   const modelHits = allModels.filter((m) => matches(m.full));
 
   return (
-    <div className="relative flex w-full flex-col items-end gap-1 sm:w-auto" ref={boxRef}>
+    <div className="relative flex w-full flex-col items-end gap-1 sm:w-auto" ref={boxRef}
+      onKeyDown={(event) => {
+        if (!open) return;
+        const choices = [...boxRef.current.querySelectorAll("[data-model-option]")];
+        if (!choices.length) return;
+        const index = choices.indexOf(document.activeElement);
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          event.preventDefault();
+          const next = event.key === "ArrowDown" ? index + 1 : index < 0 ? -1 : index - 1;
+          choices[(next + choices.length) % choices.length].focus();
+        } else if (event.key === "Enter" && event.target.tagName === "INPUT") {
+          event.preventDefault();
+          choices[0].click();
+        }
+      }}
+    >
       <button
         type="button"
         data-testid={`settings-field-${field.path}`}
         disabled={disabled}
         onClick={() => setOpen((o) => !o)}
-        className="quiet-field relative flex w-full items-center justify-center px-2.5 py-1.5 text-center text-[13px] text-ink disabled:opacity-50 sm:w-[232px]"
+        className="quiet-field relative flex w-full items-center justify-center px-2.5 py-1.5 text-center text-[13px] text-ink disabled:opacity-50 max-[900px]:min-h-11 sm:w-[232px]"
       >
         <span className="min-w-0 max-w-full truncate px-5">
           {selected.label || <span className="text-ink-3">pick a model</span>}
@@ -157,6 +172,9 @@ export default function ModelPicker({
             </div>
           ) : (
             <>
+              {models.saved_only && (
+                <div className="px-2 py-1 text-xs text-ink-3">Models saved in Aether’s settings</div>
+              )}
               {sentinelHits.map((s) => (
                 <button
                   type="button"
@@ -193,6 +211,7 @@ export default function ModelPicker({
                       <button
                         type="button"
                         key={full}
+                          data-model-option=""
                         data-testid={`settings-model-option-${full}`}
                         onClick={() => choose(full)}
                         className={`block w-full truncate rounded px-2 py-1 text-left font-mono text-sm hover:bg-subtle ${
@@ -218,7 +237,7 @@ export default function ModelPicker({
             </>
           )}
 
-          <div className="mt-2 border-t border-line pt-2">
+          {!models?.saved_only && <div className="mt-2 border-t border-line pt-2">
             <Button
               data-testid={`settings-models-refresh-${field.path}`}
               onClick={onRefresh}
@@ -226,7 +245,7 @@ export default function ModelPicker({
             >
               Refresh the list
             </Button>
-          </div>
+          </div>}
         </div>
       )}
     </div>

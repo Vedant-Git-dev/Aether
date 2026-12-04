@@ -29,25 +29,10 @@ pool. There is no queue broker, no separate worker service, and no cache tier.
 
 `src/aether/main.py` wires the process in this order:
 
-1. Validate settings. Refuse to boot without a database URL or an encryption key.
-2. Build the content cipher and the provider-token keyring.
-3. Open the Postgres pool and apply forward-only migrations.
-4. Build the secret resolver, then the model catalog.
-5. Merge stored config overrides onto `config.yaml`.
-6. Compile the policy. A bad regex stops boot.
-7. Build counters, web tools, the workbench ladder, and media helpers.
-8. Build the audit log, event store, approvals, and agent settings.
-9. Start the MCP host and populate the tool registry.
-10. Build direct provider connections and register their tools.
-11. Build the LLM provider registry and the perception seams.
-12. Build the workspace, chat hub, agent loop, and native tools.
-13. Build the background worker and its skills.
-14. Start messaging connectors.
-15. Start the agent loop, the scheduler worker, and the background worker.
-
-> [!NOTE]
-> A missing **optional** component logs why and the rest keeps starting. A missing
-> **core** component stops boot with the reason.
+1. Validate the serving bootstrap and guard against legacy deployment inputs.
+2. Open Postgres, apply migrations and check the storage schema.
+3. Start the vault runtime, public health and panel shell, and configured encrypted ingress.
+4. Open configuration, credentials and data under the current authorized task's lease.
 
 ---
 
@@ -109,7 +94,7 @@ provider tools, and MCP tools all route through it.
 `src/aether/providers/` holds the direct app integrations: Google (Gmail, Calendar,
 Drive, Docs), GitHub, and LinkedIn. Each declares its tools, their effect (`read`,
 `write`, or `destructive`), its OAuth scopes, and its poll. Tokens live in their own
-encrypted store under a separate keyring.
+encrypted provider category under a phone-authorized lease.
 
 ### Memory
 
@@ -363,16 +348,9 @@ provider names, and local-day counters.
 
 ## Encryption
 
-`src/aether/memory/crypto.py` derives a key from the base64 value in
-`AETHER_ENCRYPTION_KEY`. Each encrypted value is bound to its table, column, and row id,
-so a ciphertext moved to another row fails to decrypt rather than silently decoding.
-
-Provider OAuth tokens use a separate keyring (`providers/crypto.py`). This lets you
-rotate the token key without re-encrypting message history. The rotation tool is
-`python -m aether.providers.rotate_tokens`.
-
-See the [configuration reference](../reference/configuration.md#content-key-rotation) for the key
-variables and rotation steps.
+Each encrypted value is bound to its table, column and row. The phone grants
+category keys for a particular task and key version. Providers and media use their
+own vault categories. [Storage and rotation](sealed-storage.md#key-rotation)
 
 ## Concurrency and restart behavior
 

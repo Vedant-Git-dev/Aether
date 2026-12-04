@@ -213,18 +213,29 @@ async def test_challenge_is_single_use(db) -> None:
         vault_id=VAULT_ID,
         device_id=DEVICE_ID,
         purpose="device_session",
+        epoch=1,
         expires_at=now() + timedelta(seconds=60),
     )
     assert (
         await store.consume_challenge(
-            challenge, vault_id=VAULT_ID, device_id=DEVICE_ID, purpose="restore"
+            challenge, vault_id=VAULT_ID, device_id=DEVICE_ID, purpose="restore", epoch=1
+        )
+        is None
+    )
+    assert (
+        await store.consume_challenge(
+            challenge, vault_id=VAULT_ID, device_id=DEVICE_ID, purpose="device_session", epoch=2
         )
         is None
     )
     attempts = await asyncio.gather(
         *(
             store.consume_challenge(
-                challenge, vault_id=VAULT_ID, device_id=DEVICE_ID, purpose="device_session"
+                challenge,
+                vault_id=VAULT_ID,
+                device_id=DEVICE_ID,
+                purpose="device_session",
+                epoch=1,
             )
             for _ in range(4)
         )
@@ -237,7 +248,7 @@ async def test_challenge_is_single_use(db) -> None:
     assert row["purpose"] == "device_session"
     assert (
         await store.consume_challenge(
-            challenge, vault_id=VAULT_ID, device_id=DEVICE_ID, purpose="device_session"
+            challenge, vault_id=VAULT_ID, device_id=DEVICE_ID, purpose="device_session", epoch=1
         )
         is None
     )
@@ -397,3 +408,73 @@ async def test_single_and_chunked_queue_writers_cannot_mix(db) -> None:
     assert sum(results) == 1
     row, parts = await store.queue_group(queue_id)
     assert bool(row["ciphertext"]) != bool(parts)
+
+
+async def test_consumed_and_expired_pairing_credentials_never_issue(db) -> None:
+    store = VaultStore(db)
+    await seed(store)
+    now = datetime.now(UTC)
+    ticket = b"\x10" * 32
+    await store.create_ticket(
+        ticket_hash=ticket,
+        vault_id=VAULT_ID,
+        expires_at=now - timedelta(seconds=1),
+        origin="https://vault.example.test",
+        server_kid="kid",
+    )
+    assert not await store.pair(
+        ticket_hash=ticket,
+        vault_id=VAULT_ID,
+        device_id=DEVICE_ID,
+        digest=DIGEST2,
+        manifest=MANIFEST2,
+        pins=PINS,
+        origin="https://vault.example.test",
+        server_kid="kid",
+    )
+
+    intent = b"\x20" * 32
+    challenge = b"\x21" * 32
+    await store.create_panel_intent(
+        intent_hash=intent,
+        vault_id=VAULT_ID,
+        epoch=1,
+        challenge_hash=challenge,
+        expires_at=now - timedelta(seconds=1),
+    )
+    assert not await store.consent_panel_intent(
+        intent_hash=intent, challenge_hash=challenge, vault_id=VAULT_ID, epoch=1
+    )
+
+    ws_ticket = b"\x30" * 32
+    await store.create_ws_ticket(
+        ticket_hash=ws_ticket,
+        session_hash=b"\x31" * 32,
+        vault_id=VAULT_ID,
+        epoch=1,
+        origin="https://vault.example.test",
+        expires_at=now - timedelta(seconds=1),
+    )
+    assert await store.consume_ws_ticket(ws_ticket) is None
+
+
+async def test_ws_ticket_is_one_use_and_bound_to_its_session(db) -> None:
+    store = VaultStore(db)
+    await seed(store)
+    ticket = b"\x40" * 32
+    await store.create_ws_ticket(
+        ticket_hash=ticket,
+        session_hash=b"\x41" * 32,
+        vault_id=VAULT_ID,
+        epoch=1,
+        origin="https://vault.example.test",
+        expires_at=datetime.now(UTC) + timedelta(seconds=30),
+    )
+    claim = await store.consume_ws_ticket(ticket)
+    assert claim is not None
+    assert (claim["session_hash"], claim["epoch"], claim["origin"]) == (
+        b"\x41" * 32,
+        1,
+        "https://vault.example.test",
+    )
+    assert await store.consume_ws_ticket(ticket) is None

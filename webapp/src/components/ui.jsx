@@ -18,7 +18,7 @@ export function SectionLabel({ className = "", children }) {
 export function Field({ className = "", ...rest }) {
   return (
     <input
-      className={`aether-field px-3 py-1.5 text-[13px] text-ink placeholder:text-ink-3 ${className}`}
+      className={`aether-field px-3 py-1.5 text-[13px] text-ink placeholder:text-ink-3 max-[900px]:min-h-11 ${className}`}
       {...rest}
     />
   );
@@ -27,7 +27,7 @@ export function Field({ className = "", ...rest }) {
 export function Select({ className = "", children, ...rest }) {
   return (
     <select
-      className={`aether-field px-3 py-1.5 text-[13px] text-ink ${className}`}
+      className={`aether-field px-3 py-1.5 text-[13px] text-ink max-[900px]:min-h-11 ${className}`}
       {...rest}
     >
       {children}
@@ -39,7 +39,7 @@ export function Select({ className = "", children, ...rest }) {
 // hook; the visual switch itself is the quiet pill in index.css.
 export function Toggle({ className = "", label, ...rest }) {
   return (
-    <label className={`inline-flex items-center gap-2.5 text-sm text-ink-2 ${className}`}>
+    <label className={`inline-flex items-center gap-2.5 text-sm text-ink-2 max-[900px]:min-h-11 max-[900px]:min-w-11 ${className}`}>
       <input type="checkbox" className="aether-switch" {...rest} />
       {label && <span>{label}</span>}
     </label>
@@ -60,7 +60,7 @@ const BTN_KINDS = {
 export function Button({ kind = "neutral", className = "", children, ...rest }) {
   return (
     <button
-      className={`inline-flex items-center justify-center whitespace-nowrap rounded-lg border px-3.5 py-1.5 text-[13px] font-medium transition-colors active:opacity-80 disabled:cursor-default disabled:opacity-50 ${BTN_KINDS[kind]} ${className}`}
+      className={`inline-flex items-center justify-center whitespace-nowrap rounded-lg border px-3.5 py-1.5 text-[13px] font-medium transition-colors active:opacity-80 disabled:cursor-default disabled:opacity-50 max-[900px]:min-h-11 ${BTN_KINDS[kind]} ${className}`}
       {...rest}
     >
       {children}

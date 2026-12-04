@@ -22,7 +22,7 @@ writes sealed copies to `~/.aether-setup`; see
 ### `DATABASE_URL is not set`
 
 Aether persists everything to Postgres; there is no in-memory or SQLite mode. Create a
-database and put its URL in `.env`:
+database and set its URL through the service manager:
 
 ```dotenv
 DATABASE_URL=postgresql://user:pass@host/dbname?sslmode=require
@@ -35,37 +35,20 @@ createdb aether
 DATABASE_URL=postgresql://localhost/aether
 ```
 
-### `AETHER_ENCRYPTION_KEY is not set`
+### Startup reports legacy serving inputs
 
-Generate one:
-
-```bash
-python -c "from aether.memory.crypto import generate_key_b64; print(generate_key_b64())"
-```
-
-Put the output in `.env`. For a throwaway dev instance only, you can set
-`AETHER_DEV_EPHEMERAL_KEY=1`; the key changes every boot, so encrypted data from the
-previous boot is unreadable.
-
-### `AETHER_ENCRYPTION_KEY is invalid`
-
-The value is not valid base64 for 32 bytes. Generate a fresh one. Do not try to repair a
-damaged key if it protects data you need; a fresh key cannot read the old rows.
+Check the environment names and files reported at startup. Keep old configs and
+keys with the isolated source during migration. Start the candidate in a clean
+directory using only the bootstrap inputs. [Migration and rollback](../../DEPLOYMENT.md#upgrade-and-rollback)
 
 ### `bad authz rule`
 
 A `tool_pattern` or `param_pattern` is not a valid Python regular expression. The error
-names the rule. Fix it in `config.yaml`, or reset the override:
+names the rule. Fix it in the paired panel, or reset the override:
 
 ```text
 /config reset authz.rules
 ```
-
-### `provider token keyring`
-
-`AETHER_TOKEN_ENCRYPTION_KEY` is malformed, or the previous-key pair is inconsistent.
-Both keys must be base64 for 32 bytes. Unset the keyring to boot without direct provider
-connections.
 
 ### `address already in use`
 
@@ -98,20 +81,16 @@ files.
 
 ## The panel loads but every page is empty or 401
 
-The browser has no token, or the wrong one.
-
-1. Open **Settings > Access**.
-2. Paste the value of `AETHER_TOKEN`.
-3. Save.
-
-The token is stored in this browser's local storage. Clearing site data removes it.
+Start sign-in again and approve the displayed code on the paired phone. If
+the phone has explicitly locked the vault, enable it on the phone before
+signing in again.
 
 ## Chat replies say the model is unavailable
 
 The process booted, but no LLM provider was built. Check:
 
-- `llm.provider` in `config.yaml` matches the key you set.
-- The key is in `.env`, or pasted under **Settings > Credentials**.
+- The model provider matches the credential in the paired panel.
+- The credential is saved under **Settings > Credentials**.
 - The model id is one that provider serves.
 - For Ollama, the server is running at `OLLAMA_BASE_URL`.
 
@@ -149,9 +128,27 @@ value pointing at another provider is refused with a warning rather than guessed
 Without embeddings, recent events and keyword search still work. Only meaning-based
 recall is off.
 
+## A protected panel page takes too long to load
+
+Keep Aether open on the unlocked, connected Android phone and retry the page.
+For browser access while Aether is in the background, enable **Keep a vault
+connection open in the background when Android allows it** in **Phone vault**,
+or configure Firebase wake delivery.
+Update the server and Android app together.
+
+On Render Free, the first request after 15 idle minutes can take about a minute
+while the service starts. Once it is ready, protected pages still need a grant
+from the paired phone. [Render Free service behavior](https://render.com/docs/free)
+
+For a hosted deployment, the browser's Network panel shows **admission**,
+**grant**, and **read** under Server Timing for successful protected reads.
+Admission includes the session check, grant measures the wait for the phone,
+and read covers protected processing and database access. Render logs record
+the same durations and whether a grant arrived, including on a timeout.
+
 ## Telegram does not send anything
 
-- The bot token is set in `.env` and `messaging.telegram.enabled` is `true`.
+- The bot token and explicit owner allowlist are set in the service manager.
 - You have sent the bot at least one direct message since the process started. The
   connector learns its reply chat from the first inbound message.
 - No other process is polling the same bot token. Telegram allows one `getUpdates`
@@ -172,7 +169,7 @@ A broken MCP server must never take Aether down, so it logs and the rest boots.
 
 - For stdio, the command exists and is on `PATH`.
 - For HTTP, the URL is reachable from the server, not just your laptop.
-- Headers reference secrets as `$NAME`, and the secret exists in `.env` or the encrypted
+- Headers reference secrets as `$NAME`, and the secret exists in the encrypted
   store.
 - The server answers a tool listing. Some servers need a first-run login.
 
@@ -240,8 +237,8 @@ Reset everything changed from chat or the panel: review overrides with `/config 
 then reset them one path at a time. Aether does not have a single "factory reset" because
 that would also discard policy and allowlist decisions you made deliberately.
 
-To start over completely, use a fresh database and a fresh encryption key. The old
-database remains readable only with the old key; delete it yourself when you are sure.
+To start a new installation, use a fresh database and enroll the phone. Preserve
+the original with its backup and recovery material until its retention window ends.
 
 ## Embedding errors mention `models/none`
 

@@ -61,7 +61,7 @@ jobs:
 
   integration-tests:
     name: integration tests (Postgres)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04 # OpenSSL with native HPKE support
     timeout-minutes: 15
     services:
       postgres:
@@ -88,6 +88,19 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
       - run: pip install -e ".[dev]"
+      - name: Install and verify native vault cryptography
+        run: |
+          sodium_build="$(mktemp -d "$RUNNER_TEMP/libsodium.XXXXXXXX")"
+          cd "$sodium_build"
+          # Match the pinned production build in Dockerfile.
+          curl -fsSLo libsodium.tar.gz https://download.libsodium.org/libsodium/releases/libsodium-1.0.22.tar.gz
+          printf '%s\n' 'adbdd8f16149e81ac6078a03aca6fc03b592b89ef7b5ed83841c086191be3349  libsodium.tar.gz' | sha256sum -c -
+          tar --extract --gzip --file=libsodium.tar.gz --strip-components=1
+          ./configure --disable-static
+          make -j2
+          sudo make install
+          sudo ldconfig
+          python -c 'from aether.vault.native_grant import NativeBootKey; NativeBootKey().close()'
       - run: pytest -m integration
 
   webapp-build:
@@ -106,10 +119,43 @@ jobs:
           cache-dependency-path: webapp/package-lock.json
       - run: npm ci
       - run: npm run build # outputs to src/aether/web/ — the FastAPI-served panel
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Build and scan release artifacts
+        run: |
+          pip install build
+          mkdir "$RUNNER_TEMP/aether-release"
+          python -m build --wheel --outdir "$RUNNER_TEMP/aether-release" .. > "$RUNNER_TEMP/aether-release/build.log" 2>&1
+          printf '%s\n' AETHER-CANARY-7f3a91 'private transfer marker' 'private-upgrade-canary-7b3ff' > "$RUNNER_TEMP/aether-canaries"
+          python ../scripts/check_release_canaries.py --markers "$RUNNER_TEMP/aether-canaries" ../src/aether/web "$RUNNER_TEMP/aether-release"
+
+  deployment-launchers:
+    name: Setup and deployment launchers (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            launcher: ./scripts/setup.sh
+          - os: windows-latest
+            launcher: .\scripts\setup.bat
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Bootstrap the installer from source
+        run: ${{ matrix.launcher }} --help
+      - run: pip install -e ".[dev]"
+      - run: python -m pytest tests/test_setup_installation.py -q
+      - run: python -m pytest tests/test_canary.py -q -k "deployment_launcher or deployment_blueprint"
 
   e2e-tests:
     name: e2e tests (Chromium)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -129,7 +175,10 @@ jobs:
       - name: Build the panel (the e2e suite skips without it)
         run: npm ci && npm run build
         working-directory: webapp
-      - run: playwright install chromium --with-deps
-      - run: pytest -m e2e
+      - name: Run browser tests with system Chromium
+        run: |
+          "$AETHER_E2E_CHROMIUM" --version
+          pytest -m e2e
         env:
+          AETHER_E2E_CHROMIUM: /usr/bin/chromium
           AETHER_TEST_E2E: "1"

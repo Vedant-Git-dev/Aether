@@ -10,6 +10,28 @@ import yaml
 from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+LEGACY_SERVING_ENV = frozenset(
+    {
+        "AETHER_CONFIG",
+        "AETHER_CONFIG_B64",
+        "AETHER_DEV_EPHEMERAL_KEY",
+        "AETHER_TOKEN",
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "NVIDIA_API_KEY",
+        "GROQ_API_KEY",
+        "TAVILY_API_KEY",
+        "MODAL_TOKEN_ID",
+        "MODAL_TOKEN_SECRET",
+        "VERCEL_TOKEN",
+        "GITHUB_ACTIONS_TOKEN",
+        "GOOGLE_CLIENT_SECRET",
+        "GITHUB_CLIENT_SECRET",
+        "LINKEDIN_CLIENT_SECRET",
+    }
+)
+
 
 class BootstrapSettings(BaseSettings):
     """Only the infrastructure inputs needed before scoped work is admitted."""
@@ -22,6 +44,18 @@ class BootstrapSettings(BaseSettings):
     )
     vault_pending_wait_seconds: int = Field(
         default=15, ge=0, le=30, validation_alias="AETHER_VAULT_PENDING_WAIT_SECONDS"
+    )
+    vault_fcm_service_account: str = Field(
+        default="", validation_alias="AETHER_VAULT_FCM_SERVICE_ACCOUNT", repr=False
+    )
+    vault_wake_relay_origin: str | None = Field(
+        default=None, validation_alias="AETHER_VAULT_WAKE_RELAY_ORIGIN"
+    )
+    vault_wake_relay_url: str | None = Field(
+        default=None, validation_alias="AETHER_VAULT_WAKE_RELAY_URL"
+    )
+    vault_serve_wake_relay: bool = Field(
+        default=False, validation_alias="AETHER_VAULT_SERVE_WAKE_RELAY"
     )
     vault_ingress_quota_bytes: int = Field(
         default=64 * 1024 * 1024, gt=0, validation_alias="AETHER_VAULT_INGRESS_QUOTA_BYTES"
@@ -73,7 +107,6 @@ class Settings(BootstrapSettings):
         default="", validation_alias="AETHER_TOKEN_ENCRYPTION_KEY_PREVIOUS_ID"
     )
     api_token: str = Field(default="", validation_alias="AETHER_TOKEN")
-    dev_ephemeral_key: bool = Field(default=False, validation_alias="AETHER_DEV_EPHEMERAL_KEY")
 
     port: int = 8000
 

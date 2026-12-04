@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from hashlib import sha256
@@ -16,6 +17,7 @@ from .lease_work import LeaseWork
 from .native import NativeKeyHandle
 from .native_grant import NativeBootKey, NativeIngressKey
 from .policy import policy
+from .registry import ROTATION_LOOKUP_DOMAINS
 from .schema import (
     HISTORICAL_LOOKUP_CATEGORIES,
     ID_BYTES,
@@ -32,6 +34,7 @@ from .store import ServingBoot, VaultStore
 Ref = tuple[str, int]
 _BOUND_FIELDS = ("vault", "device", "epoch", "boot", "task", "request", "nonce")
 _READ_OLD = frozenset({"drain", "panel_read", "maintenance"})
+_WAKE_INTERVAL = 5
 
 
 @dataclass(frozen=True)
@@ -61,6 +64,7 @@ class LeaseTicket:
     accept_deadline: float
     writes: dict[Ref, int]
     ready: asyncio.Event
+    wake_notice: bool = False
     timer: asyncio.TimerHandle | None = None
     scope: KeyScope | None = None
     error: str = "expired_request"
@@ -85,6 +89,7 @@ class LeaseService:
         installation: Installation,
         signer: RequestSigner,
         *,
+        wake: Callable[[Installation, bool], Awaitable[None]] | None = None,
         wall: Callable[[], float] = time.time,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -111,6 +116,10 @@ class LeaseService:
         self._renewals: dict[bytes, LeaseTicket] = {}
         self._owners: dict[bytes, tuple[asyncio.Task, asyncio.Event]] = {}
         self._pending_changed = asyncio.Event()
+        self._wake = wake
+        self._wake_requested = False
+        self._wake_task: asyncio.Task | None = None
+        self._wake_next = 0.0
         self._receipts: dict[str, tuple[bytes, int, float]] = {}
         self._callbacks = asyncio.Lock()
         self._closed = False
@@ -127,6 +136,14 @@ class LeaseService:
     @property
     def pending_changed(self) -> asyncio.Event:
         return self._pending_changed
+
+    def panel_etag(self, dependencies: tuple[str, ...], resource: str) -> str | None:
+        self._require_live()
+        changes = self._boot.panel_changes
+        if changes is None:
+            return None
+        version = (self._boot_id, resource, *(changes.get(group, 0) for group in dependencies))
+        return f'"aether-page-cache-v1-{sha256(canonical_bytes(list(version))).hexdigest()}"'
 
     def _notify_pending(self) -> None:
         self._pending_changed.set()
@@ -171,10 +188,11 @@ class LeaseService:
         refs: Iterable[Ref],
         ttl: int,
         writes: Mapping[Ref, int] | None = None,
+        wake_notice: bool = False,
     ) -> LeaseTicket:
         refs = normalize_refs(refs)
         allowed = validate_use_case(use_case, operation)
-        if not refs or any(cat not in allowed for cat, _ in refs):
+        if operation == "maintenance" or not refs or any(cat not in allowed for cat, _ in refs):
             raise VaultProtocolError("bad_scope")
         item = self._installation
         categories = {cat for cat, _ in refs}
@@ -210,9 +228,13 @@ class LeaseService:
             ):
                 raise VaultProtocolError("conflict")
             return current
-        return self._new_ticket(task, operation, use_case, wire_refs, ttl, writes)
+        return self._new_ticket(
+            task, operation, use_case, wire_refs, ttl, writes, wake_notice=wake_notice
+        )
 
-    def _new_ticket(self, task, operation, use_case, wire_refs, ttl, writes, *, previous=None):
+    def _new_ticket(
+        self, task, operation, use_case, wire_refs, ttl, writes, *, previous=None, wake_notice=False
+    ):
         item = self._installation
         sent, iat = self._monotonic(), int(self._wall())
         window = policy().accept_window_seconds
@@ -245,6 +267,7 @@ class LeaseService:
             deadline,
             writes,
             asyncio.Event(),
+            wake_notice=wake_notice,
             previous=previous,
         )
         ticket.timer = asyncio.get_running_loop().call_later(
@@ -252,7 +275,31 @@ class LeaseService:
         )
         (self._tickets if previous is None else self._renewals)[task] = ticket
         self._notify_pending()
+        if self._wake is not None:
+            self._wake_requested = True
+            if self._wake_task is None or self._wake_task.done():
+                self._wake_task = asyncio.create_task(self._send_wake(self._wake))
         return ticket
+
+    async def _send_wake(self, wake: Callable[[Installation, bool], Awaitable[None]]) -> None:
+        clock = asyncio.get_running_loop().time
+        while self._wake_requested and not self._closed:
+            delay = self._wake_next - clock()
+            if delay > 0:
+                await asyncio.sleep(delay)
+            self._wake_requested = False
+            pending = [
+                ticket
+                for ticket in (*self._tickets.values(), *self._renewals.values())
+                if not ticket.ready.is_set() and self._active(ticket)
+            ]
+            if not pending:
+                return
+            self._wake_next = clock() + _WAKE_INTERVAL
+            try:
+                await wake(self._installation, any(ticket.wake_notice for ticket in pending))
+            except Exception:
+                logging.getLogger(__name__).warning("Could not send a vault wake hint.")
 
     @asynccontextmanager
     async def work(
@@ -263,6 +310,8 @@ class LeaseService:
         refs: Iterable[Ref],
         ttl: int,
         writes: Mapping[Ref, int] | None = None,
+        grant_wait: float | None = None,
+        wake_notice: bool = False,
     ) -> AsyncIterator[LeaseWork]:
         """Own all work and renewals under one task and one stable key scope."""
         owner = asyncio.current_task()
@@ -272,21 +321,29 @@ class LeaseService:
         self._owners[task] = (owner, done)
         try:
             requested = tuple(refs)
-            while True:
-                ticket = await self.begin(
-                    task=task,
-                    operation=operation,
-                    use_case=use_case,
-                    refs=requested,
-                    ttl=ttl,
-                    writes=writes,
-                )
-                try:
-                    scope = await ticket.wait()
-                    break
-                except VaultProtocolError as exc:
-                    if exc.code != "expired_request":
-                        raise
+            timeout = asyncio.timeout(grant_wait)
+            try:
+                async with timeout:
+                    while True:
+                        ticket = await self.begin(
+                            task=task,
+                            operation=operation,
+                            use_case=use_case,
+                            refs=requested,
+                            ttl=ttl,
+                            writes=writes,
+                            wake_notice=wake_notice,
+                        )
+                        try:
+                            scope = await ticket.wait()
+                            break
+                        except VaultProtocolError as exc:
+                            if exc.code != "expired_request":
+                                raise
+            except TimeoutError:
+                if not timeout.expired():
+                    raise
+                raise VaultProtocolError("expired_request") from None
             async with LeaseWork(self, scope, ticket).running() as work:
                 yield work
         finally:
@@ -316,15 +373,17 @@ class LeaseService:
             previous=previous,
         )
 
-    async def pending(self) -> bytes | None:
+    async def pending(self, *, skip: str | None = None) -> bytes | None:
         async with self._fence():
             pass
         self._require_live()
         for task, ticket in [*self._tickets.items(), *self._renewals.items()]:
             if ticket.scope is None:
                 if self._active(ticket):
-                    return ticket.wire
-                self._expire(task, ticket)
+                    if ticket.body["request"] != skip:
+                        return ticket.wire
+                else:
+                    self._expire(task, ticket)
         return None
 
     def _active(self, ticket: LeaseTicket) -> bool:
@@ -395,18 +454,20 @@ class LeaseService:
         self, task: bytes, ticket: LeaseTicket, body: dict[str, Any], expires: float
     ) -> None:
         vault_id = self._installation.vault_id
-        async with self._fence() as connection:
-            writes = {
-                (cat, ver): await self._store.reserve_aead(
-                    vault_id=vault_id,
-                    cat=cat,
-                    ver=ver,
-                    count=count,
-                    connection=connection,
-                )
-                for (cat, ver), count in ticket.writes.items()
-            }
-            self._check_install(task, ticket, expires)
+        writes = {}
+        if ticket.writes:
+            async with self._fence() as connection:
+                writes = {
+                    (cat, ver): await self._store.reserve_aead(
+                        vault_id=vault_id,
+                        cat=cat,
+                        ver=ver,
+                        count=count,
+                        connection=connection,
+                    )
+                    for (cat, ver), count in ticket.writes.items()
+                }
+                self._check_install(task, ticket, expires)
         async with self._boot.publication:
             async with self._fence():
                 pass
@@ -432,28 +493,48 @@ class LeaseService:
             for ref, slot in slots.items()
         }
 
-        def guard():
-            self._check_scope(task, ticket, expires)
+        lookups = {}
+        try:
+            if ticket.body["operation"] == "drain":
+                for ref, handle in tuple(handles.items()):
+                    registered = ROTATION_LOOKUP_DOMAINS.get(ref[0])
+                    if registered is None or self._installation.entries[ref] != "read_only":
+                        continue
+                    assert isinstance(handle, NativeKeyHandle)
+                    _, function, domain = registered
+                    try:
+                        lookups[ref] = handle.historical_lookup(function, domain.namespace)
+                    finally:
+                        handle.close()
+                    del handles[ref]
 
-        if ticket.previous is None:
-            ticket.scope = KeyScope(
-                vault_id=vault_id,
-                task=task,
-                operation=ticket.body["operation"],
-                handles=handles,
-                guard=guard,
-            )
-        else:
-            previous = ticket.previous
-            assert previous.scope is not None
-            previous.scope._renew(handles, guard)
-            ticket.scope = previous.scope
-            previous.scope = None
-            if previous.timer is not None:
-                previous.timer.cancel()
-            self._renewals.pop(task)
-            self._tickets[task] = ticket
-            ticket.previous = None
+            def guard():
+                self._check_scope(task, ticket, expires)
+
+            if ticket.previous is None:
+                ticket.scope = KeyScope(
+                    vault_id=vault_id,
+                    task=task,
+                    operation=ticket.body["operation"],
+                    handles=handles,
+                    guard=guard,
+                    rotation_lookups=lookups,
+                )
+            else:
+                previous = ticket.previous
+                assert previous.scope is not None
+                previous.scope._renew(handles, guard, lookups)
+                ticket.scope = previous.scope
+                previous.scope = None
+                if previous.timer is not None:
+                    previous.timer.cancel()
+                self._renewals.pop(task)
+                self._tickets[task] = ticket
+                ticket.previous = None
+        except BaseException:
+            for handle in lookups.values():
+                handle.close()
+            raise
         if ticket.timer is not None:
             ticket.timer.cancel()
         ticket.timer = asyncio.get_running_loop().call_later(
@@ -535,10 +616,14 @@ class LeaseService:
             self._finish(task, "stale_generation")
         for task in self._owners:
             self._cancel_owner(task)
+        if self._wake_task is not None:
+            self._wake_task.cancel()
         self._receipts.clear()
         self._recipient.close()
 
     async def drain(self) -> None:
         """Fence immediately, then wait for owned tasks and their resources to settle."""
         self.close()
+        if self._wake_task is not None:
+            await asyncio.gather(self._wake_task, return_exceptions=True)
         await asyncio.gather(*(done.wait() for _, done in self._owners.values()))

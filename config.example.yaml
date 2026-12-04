@@ -1,10 +1,10 @@
-# Aether configuration.
-#
-# Copy to config.yaml and edit. Secrets belong in .env, never here.
-# The same settings are editable from chat (/config) and the Settings page.
+# Reference for fields and defaults used in the paired panel.
+# Keep configuration and credentials in the vault. The serving process
+# starts from packaged defaults and reads private overrides under a lease.
 #
 # Every field is marked REQUIRED or optional with its default. Structure
 # only: agent cadence, thresholds and budgets default in code.
+# For Android wake delivery, set AETHER_VAULT_FCM_SERVICE_ACCOUNT in the server environment.
 
 llm:
   # REQUIRED one of: anthropic | openai | gemini | ollama | nvidia | groq
@@ -155,7 +155,7 @@ media:
   image_provider: pollinations
 
 providers:
-  # optional (default: true) needs AETHER_TOKEN_ENCRYPTION_KEY
+  # optional (default: true); connected credentials are sealed by the phone vault
   enabled: true
   gmail:
     # optional (default: 5) minutes between history polls

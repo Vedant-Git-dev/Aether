@@ -19,6 +19,39 @@ export function personName(platform, handle) {
   return match ? match.display_name : handle;
 }
 
+// The vault connection states, in the panel's own words. The backend catalog
+// carries the same sentences for chat and native surfaces.
+export const VAULT_STATE_TEXT = {
+  loading: {
+    title: "Checking the vault",
+    body: "Checking whether private pages are available.",
+  },
+  available: {
+    title: "The vault is ready",
+    body: "",
+  },
+  locked: {
+    title: "The vault is locked",
+    body: "Unlock it on your phone. Automatic reconnection cannot open a lock.",
+  },
+  offline: {
+    title: "The panel is offline",
+    body: "The panel will check again when it can reach the server.",
+  },
+  delayed: {
+    title: "Waiting for the phone",
+    body: "The vault has not answered yet. The panel will check again.",
+  },
+  unpaired: {
+    title: "No phone is paired yet",
+    body: "Private pages open after this server is paired with your phone.",
+  },
+  signed_out: {
+    title: "This session is not signed in",
+    body: "Open Settings and sign in with your paired phone.",
+  },
+};
+
 export const ACTOR_LABELS = {
   agent: "Aether", scheduler: "Scheduled check", system: "Aether (automatic)", user: "You",
   owner: "You", routine: "Alert", worker: "Background worker",

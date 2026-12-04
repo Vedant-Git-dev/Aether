@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#f6f6f8">
 <meta name="color-scheme" content="light dark">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -10,23 +10,8 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Aether">
 <meta name="format-detection" content="telephone=no">
-<script>
-/* apply the saved (or system) theme before first paint so nothing flashes.
-   Stays a classic inline script on purpose: module scripts are deferred and
-   would run after paint — the build passes this through verbatim. */
-(function () {
-  try {
-    var pref = localStorage.getItem("aether_theme");
-    if (pref !== "light" && pref !== "dark" && pref !== "system") pref = "system";
-    var t = pref === "system"
-      ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
-      : pref;
-    document.documentElement.dataset.theme = t;
-    var meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.content = t === "dark" ? "#121316" : "#f6f6f8";
-  } catch (e) { document.documentElement.dataset.theme = "light"; }
-})();
-</script>
+<script src="/origin.js"></script>
+<script src="/theme.js"></script>
 <title>Aether</title>
 <link rel="icon" type="image/svg+xml" href="/aether-mark.svg">
 <link rel="apple-touch-icon" href="/aether-mark.png">

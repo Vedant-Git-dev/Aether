@@ -9,15 +9,18 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TextIO
 
+import httpx
 from rich.console import Console
 from rich.markup import escape
 
-from . import brand, catalogs
+from ..vault.errors import VaultProtocolError
+from ..vault.schema import normalize_origin
+from . import brand, catalogs, installation, uptime
 from .capabilities import color_enabled, glyphs, stdout_is_tty
 from .deploy import deploy_engine, deploy_failure
 from .panel import build_panel
-from .plan import SetupPlan, load_answers
-from .prompts import UI, Cancelled
+from .plan import SetupPlan, configured_bot_channels, load_answers
+from .prompts import UI, Cancelled, GoBack, ask_text
 from .theme import build_console
 from .wizard import (
     SetupResult,
@@ -44,8 +47,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--yes",
         action="store_true",
-        help="Accept every default that has one and never prompt. Required values "
-        "still have to come from the environment or an answers file.",
+        help="Accept defaults without prompting. Supply the database and any hosting "
+        "credentials through the environment or an answers file.",
+    )
+    parser.add_argument(
+        "--origin",
+        help="The HTTPS address of a local Linux instance, such as https://aether.example.org.",
+    )
+    parser.add_argument(
+        "--prepare-only",
+        action="store_true",
+        help="Save deployment settings without starting, deploying, or enrolling Aether.",
     )
     parser.add_argument(
         "--no-animation",
@@ -55,7 +67,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--state-dir",
         default=os.path.expanduser("~/.aether-setup"),
-        help="Where answers, secrets and the generated config are written (default ~/.aether-setup).",
+        help="Where answers and deployment artifacts are written (default ~/.aether-setup).",
     )
     parser.add_argument(
         "--force",
@@ -75,11 +87,6 @@ def _print_plan(console: Console, plan: SetupPlan) -> None:
     console.rule("Your Aether")
     console.print(f"  run:         {escape(plan.setup_target)}")
     console.print(f"  database:    {escape(plan.database_mode)}")
-    console.print(f"  model:       {escape(plan.llm_provider)} / {escape(plan.llm_model)}")
-    console.print(f"  memory:      {'on' if plan.semantic_memory else 'off'}")
-    console.print(f"  services:    {escape(', '.join(plan.services) or '(none)')}")
-    console.print(f"  direct apps: {escape(', '.join(plan.apps) or '(none)')}")
-    console.print(f"  channels:    {escape(', '.join(plan.channels) or '(none)')}")
     if plan.setup_target == "render":
         console.print(f"  plan:        {escape(plan.plan)}")
         console.print(f"  service:     {escape(plan.service_name)} ({escape(plan.region)})")
@@ -91,35 +98,69 @@ def _print_plan(console: Console, plan: SetupPlan) -> None:
 
 def _print_summary(console: Console, result: SetupResult) -> None:
     console.print()
-    console.rule("Done")
+    console.rule("Deployment settings saved")
     if result.answers_path:
         console.print(f"  answers:  {escape(str(result.answers_path))}")
     if result.secrets_path:
         console.print(f"  secrets:  {escape(str(result.secrets_path))}  (owner-only)")
-    if result.config_path:
-        console.print(f"  config:   {escape(str(result.config_path))}")
     if result.render_path:
         console.print(f"  blueprint: {escape(str(result.render_path))}")
-    token = result.secrets.get("AETHER_TOKEN", "")
-    if token:
-        console.print()
-        console.print(f"  AETHER_TOKEN (panel access): {escape(token)}")
-        console.print(
-            "  Paste it under Settings > Access. Store it securely; it is not shown again."
-        )
-    if result.plan.setup_target == "local":
-        console.print()
-        console.print("  To run locally:")
-        if os.name == "nt":
-            console.print(
-                f'    for /f "usebackq tokens=1,* delims==" %a in '
-                f'("{escape(str(result.secrets_path))}") do @set "%a=%b"'
-            )
-            console.print(f"    set AETHER_CONFIG={escape(str(result.config_path))}")
-            console.print("    aether")
-        else:
-            console.print(f"    set -a; . {escape(str(result.secrets_path))}; set +a")
-            console.print(f"    AETHER_CONFIG={escape(str(result.config_path))} aether")
+
+
+def _launch(
+    console: Console,
+    result: SetupResult,
+    root: Path,
+    state_dir: Path,
+    *,
+    force: bool,
+    interactive: bool,
+) -> int:
+    process = None
+    try:
+        with httpx.Client(timeout=10, trust_env=False) as client:
+            if result.plan.setup_target == "local":
+                if error := build_panel(root):
+                    raise installation.InstallationError(error)
+                process = installation.start_local(root, state_dir, result)
+                installation.wait_local(client, process)
+                origin = result.plan.public_origin
+            else:
+                if result.env_answers_path is None:
+                    raise installation.InstallationError(
+                        "The deployment settings could not be found."
+                    )
+                state = state_dir / "deployment-state.env"
+                if force or not state.is_file():
+                    console.print("Deploying to Render...")
+                    code, error = deploy_engine(
+                        root, result.env_answers_path, state_dir, force=force
+                    )
+                    if error or code:
+                        raise installation.InstallationError(error or deploy_failure(code))
+                origin = installation.deployed_origin(state_dir)
+            installation.guide_pairing(console, client, origin, result, interactive=interactive)
+            if result.plan.setup_target == "render" and result.plan.uptime_mode == "email":
+                uptime.guide_activation(console, client, origin, result.plan.alert_email)
+            if not installation.finish_chat_setup(
+                console, result, process, interactive=interactive
+            ):
+                return 3
+            if process is not None:
+                console.print(
+                    "Leave this terminal open to keep Aether running. Press Ctrl+C to stop."
+                )
+                return process.wait()
+    except installation.InstallationError as exc:
+        console.print(f"[aether.stop]{escape(str(exc))}[/]")
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        if process is not None and process.poll() is None:
+            process.terminate()
+            process.wait()
+    return 0
 
 
 def main(argv: Sequence[str] | None = None, *, stream: TextIO | None = None) -> int:
@@ -163,17 +204,41 @@ def main(argv: Sequence[str] | None = None, *, stream: TextIO | None = None) -> 
         secrets.update(loaded_secrets)
         locked |= set(loaded_secrets)
 
-    if interactive:
-        existing_plan, existing_secrets = preload_state(args.state_dir)
-        if existing_plan is not None and not args.force:
-            console.print("Aether setup has already run on this machine.")
-            console.print(f"  state: {Path(args.state_dir).expanduser()}")
-            console.print("Nothing was changed. Re-run with --force to update the deployment.")
-            return 0
-        if existing_plan is not None:
-            plan = plan or existing_plan
-            secrets.update({k: v for k, v in existing_secrets.items() if k not in secrets})
-            locked |= set(existing_secrets)
+    state_dir = Path(args.state_dir).expanduser().resolve()
+    existing_plan, existing_secrets = preload_state(state_dir)
+    for key in ("DATABASE_URL", "AETHER_VAULT_REQUEST_SIGNING_KEY"):
+        if key in existing_secrets and key in secrets and existing_secrets[key] != secrets[key]:
+            console.print("Use a separate --state-dir for a different database or request signer.")
+            return 2
+    if existing_plan is not None:
+        retry_render = existing_plan.setup_target == "render" and args.answers is None
+        if (
+            (not args.force or retry_render)
+            and not args.dry_run
+            and not args.prepare_only
+            and root is not None
+        ):
+            if existing_plan.setup_target == "local" and sys.platform != "linux":
+                console.print("Choose Render here. Local Aether hosting requires Linux.")
+                return 2
+            if (
+                (existing_plan.setup_target == "render" or existing_plan.public_origin)
+                and existing_secrets.get("DATABASE_URL")
+                and existing_secrets.get("AETHER_VAULT_REQUEST_SIGNING_KEY")
+                and existing_secrets.get("AETHER_VAULT_INGRESS_IDENTITY_KEY")
+                and configured_bot_channels(existing_secrets)
+            ):
+                result = SetupResult(
+                    existing_plan, existing_secrets, env_answers_path=state_dir / "answers.env"
+                )
+                return _launch(
+                    console, result, root, state_dir, force=args.force, interactive=interactive
+                )
+        plan = plan or existing_plan
+        secrets = {**existing_secrets, **secrets}
+        locked |= set(existing_secrets)
+
+    installation.ensure_signer(secrets)
 
     ui = UI(console=console, glyphs=marks, color=color)
 
@@ -181,6 +246,13 @@ def main(argv: Sequence[str] | None = None, *, stream: TextIO | None = None) -> 
         ctx = collect(
             ui=ui,
             root=root,
+            existing_render_name=(
+                existing_plan.service_name
+                if existing_plan is not None
+                and existing_plan.setup_target == "render"
+                and (state_dir / "deployment-state.env").is_file()
+                else ""
+            ),
             plan=plan,
             secrets=secrets,
             interactive=interactive,
@@ -204,6 +276,17 @@ def main(argv: Sequence[str] | None = None, *, stream: TextIO | None = None) -> 
         console.print("Nothing was written.")
         return 2
 
+    if not args.prepare_only and not args.dry_run and ctx.plan.setup_target == "local":
+        try:
+            origin = args.origin or ctx.plan.public_origin
+            if not origin and interactive:
+                console.print("Point a trusted HTTPS reverse proxy at 127.0.0.1:8000.")
+                origin = ask_text(ui, "HTTPS address for your phone and browser")
+            ctx.plan.public_origin = normalize_origin(origin)
+        except (VaultProtocolError, Cancelled, GoBack, KeyboardInterrupt):
+            console.print("Enter a trusted HTTPS origin without a path, or pass --origin.")
+            return 2
+
     _print_plan(console, ctx.plan)
 
     if args.dry_run:
@@ -211,33 +294,32 @@ def main(argv: Sequence[str] | None = None, *, stream: TextIO | None = None) -> 
         console.print("Dry run: nothing was written.")
         return 0
 
+    installation.prepare_bots(ctx.secrets)
     result = persist(ctx, args.state_dir)
-    if ctx.plan.setup_target == "local" and root is not None:
-        panel_error = build_panel(root)
-        if panel_error:
-            console.print()
-            console.print(f"[aether.stop]{escape(panel_error)}[/]")
-            return 1
     _print_summary(console, result)
-    if ctx.plan.setup_target == "render":
-        if result.env_answers_path is None or root is None:
-            console.print("[aether.stop]The deploy engine could not be found.[/]")
-            return 1
-        console.print()
-        console.print("Deploying to Render...")
-        code, error = deploy_engine(
-            root,
-            result.env_answers_path,
-            Path(args.state_dir).expanduser(),
-            force=args.force,
+    if args.prepare_only:
+        return 0
+    if root is None:
+        console.print("Run the setup script from an Aether source checkout.")
+        return 1
+    bot_changed = any(
+        existing_secrets.get(key) != result.secrets.get(key)
+        for key in (
+            "AETHER_VAULT_INGRESS_IDENTITY_KEY",
+            "TELEGRAM_BOT_TOKEN",
+            "TELEGRAM_INGRESS_OWNERS",
+            "DISCORD_BOT_TOKEN",
+            "DISCORD_INGRESS_OWNERS",
         )
-        if error:
-            console.print(f"[aether.stop]{escape(error)}[/]")
-            return 1
-        if code != 0:
-            console.print(f"[aether.stop]{escape(deploy_failure(code))}[/]")
-            return code
-    return 0
+    )
+    return _launch(
+        console,
+        result,
+        root,
+        state_dir,
+        force=args.force or (existing_plan is not None and bot_changed),
+        interactive=interactive,
+    )
 
 
 def run() -> None:
