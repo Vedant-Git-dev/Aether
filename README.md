@@ -338,8 +338,7 @@ update the docs when you change a field, a command, or a channel.
 
 ## Contributing
 
-Pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first. The unit suite
-runs with no network and no database; integration and browser tests are opt-in.
+Pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first. 
 
 Participation is governed by [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Report security
 issues through [SECURITY.md](SECURITY.md), not a public issue.
