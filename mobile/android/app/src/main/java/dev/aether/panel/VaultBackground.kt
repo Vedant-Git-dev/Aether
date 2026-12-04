@@ -289,7 +289,9 @@ class VaultWakeWorker(context: Context, params: WorkerParameters) : Worker(conte
         background.register()
         return drainVaultWake(
             live = { !isStopped && call.live() },
-            poll = { background.poll(call) },
+            poll = {
+                background.poll(call).also { if (it == LeaseExchange.Poll.MORE) call.followUpPoll = true }
+            },
             pause = Thread::sleep,
         )
     }

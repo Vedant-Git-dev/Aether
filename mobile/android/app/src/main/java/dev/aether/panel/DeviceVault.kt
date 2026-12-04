@@ -9,6 +9,7 @@ import org.json.JSONObject
 /** The phone's native enrollment, controls and local key issuance boundary. */
 class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto = store.crypto) {
     private val api = VaultApi({ store.origin }, { store.token })
+    private var batchedPending = false
     private val ledger by lazy { store.leaseLedger() }
     private val exchange by lazy {
         LeaseExchange(
@@ -32,6 +33,15 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
                 val reply = call?.let { api.callback(path, bytes, it) { issuing(epoch) && live() } }
                 if (reply?.code == 204 && path.endsWith("/grant")) runCatching { store.rememberGrant() }
                 reply?.leaseCallbackSettled() == true
+            },
+            postBatch = { epoch, bodies, live ->
+                val call = checkNotNull(issuanceCall.get())
+                val reply = api.callbacks(bodies, call) { issuing(epoch) && live() }
+                val settled = reply.body?.optJSONArray("settled")
+                if (reply.code == 200 && settled?.length() == bodies.size) {
+                    if (reply.body.optBoolean("granted")) runCatching { store.rememberGrant() }
+                    List(bodies.size) { settled.getBoolean(it) }
+                } else List(bodies.size) { false }
             },
         )
     }
@@ -61,12 +71,20 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
         )
     }
 
-    private fun fetchPending(epoch: Long, skip: String?): JSONObject? {
-        val call = issuanceCall.get() ?: return null
-        val reply = api.pending(call, skip) { issuing(epoch) }
+    private fun fetchPending(epoch: Long, skip: String?): List<JSONObject> {
+        val call = issuanceCall.get() ?: return emptyList()
+        val reply = api.pending(call, skip, warm = batchedPending && call.followUpPoll) { issuing(epoch) }
         return when (reply.code) {
-            204 -> null
-            200 -> checkNotNull(reply.body)
+            204 -> emptyList()
+            200 -> {
+                val body = checkNotNull(reply.body)
+                val requests = body.optJSONArray("requests")
+                batchedPending = requests != null
+                if (requests == null) listOf(body) else {
+                    require(requests.length() in 1..6)
+                    List(requests.length()) { requests.getJSONObject(it) }
+                }
+            }
             else -> {
                 if (reply.code == 401) store.expireSession(epoch)
                 throw trouble(reply)
