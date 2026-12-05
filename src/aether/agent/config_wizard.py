@@ -514,7 +514,9 @@ class ConfigWizard:
             elif setting.flow == "rules":
                 current = self._entries_word(len(self._config.authz.rules))
             else:
-                current = _plain(self._current(setting.path))
+                # an unset value reads as the wizard's own word for absent,
+                # never as a dangling separator
+                current = _plain(self._current(setting.path)) or "none"
             lines.append(f"{i} — {setting.label} · {current} — {setting.meaning}")
         lines.append("which one?")
         return "\n".join(lines)
@@ -541,7 +543,7 @@ class ConfigWizard:
             self._stage = "list"
             return self._list_menu()
         self._stage = "value"
-        return setting.prompt.format(cur=_plain(self._current(setting.path)))
+        return setting.prompt.format(cur=_plain(self._current(setting.path)) or "none")
 
     def _reset_confirm(self, setting: _Setting) -> str:
         target = self._yaml(setting.path)

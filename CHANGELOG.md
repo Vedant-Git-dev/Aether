@@ -27,6 +27,11 @@ All notable changes to Aether are documented here.
 
 ### Changed
 
+- No model is named by default. The model comes from the keys this instance
+  holds — chosen from the live catalog under Settings > Model, which pools
+  every provider's models — instead of a pre-filled one your keys may not
+  reach. Until a model is chosen the field is empty, and the config text says
+  so rather than naming one.
 - A direct message to the bot is answered from the live settings — the model
   Aether is configured with, and that provider's key out of the sealed store —
   instead of a record written during setup, so rotating a key or changing the
@@ -35,6 +40,9 @@ All notable changes to Aether are documented here.
 
 ### Fixed
 
+- Storing or removing a provider key re-reads the model catalog from the
+  providers instead of this browser's cached copy of it, so the model picker
+  fills with everything the stored keys can reach the moment a key lands.
 - The setup wizard starts again. The configuration store no longer pulls the
   provider libraries in at import, so the launcher's own small environment —
   which has none of them — can read a saved setting without them.

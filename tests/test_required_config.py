@@ -30,6 +30,12 @@ def _settings(**values) -> Settings:
     return Settings.without_env_file(**base)
 
 
+def _config(**overrides) -> AppConfig:
+    """A complete config — the model named, since nothing names one by default."""
+    llm = {"model": "claude-opus-5", **overrides.pop("llm", {})}
+    return AppConfig(llm=llm, **overrides)
+
+
 def _ctx(plan: SetupPlan | None = None, secrets: dict[str, str] | None = None) -> SetupContext:
     return SetupContext(
         plan=plan or SetupPlan(),
@@ -100,7 +106,7 @@ def test_a_rejected_key_reports_the_reason(monkeypatch) -> None:
 
 
 def test_minimal_valid_config_has_no_problems() -> None:
-    assert startup_problems(_settings(), AppConfig()) == []
+    assert startup_problems(_settings(), _config()) == []
 
 
 def test_missing_core_values_are_listed_together() -> None:
@@ -122,7 +128,7 @@ def test_memory_search_on_requires_the_gemini_key() -> None:
 
 
 def test_memory_search_off_needs_no_gemini_key() -> None:
-    config = AppConfig(llm={"embedding_model": "off"})
+    config = _config(llm={"embedding_model": "off"})
     assert startup_problems(_settings(), config) == []
 
 
@@ -200,3 +206,9 @@ def test_a_placeholder_answer_is_refused() -> None:
         },
     )
     assert any("DATABASE_URL" in problem for problem in required_errors(ctx))
+
+
+def test_a_config_without_a_model_says_so() -> None:
+    # the honest state before a model is chosen from the live catalog
+    joined = " ".join(startup_problems(_settings(), AppConfig()))
+    assert "llm.model is empty" in joined

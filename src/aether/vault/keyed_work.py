@@ -1503,9 +1503,15 @@ class PrivateRoutes:
         scope = task.scope
         if request.url.path in {"/v1/models", "/api/settings/models"}:
             llm = config.llm
-            ids = {llm.model} | {
+            ids = {
                 model
-                for model in (llm.image_model, llm.audio_model, llm.video_model, llm.salience_model)
+                for model in (
+                    llm.model,
+                    llm.image_model,
+                    llm.audio_model,
+                    llm.video_model,
+                    llm.salience_model,
+                )
                 if model and not is_sentinel(model)
             }
             if request.url.path == "/v1/models":

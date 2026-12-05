@@ -1820,6 +1820,11 @@ async def test_model_fields_render_as_pickers_with_their_sentinels() -> None:
     # offer the honest off and the main model; the first pass both; and
     # memory search is a real on/off choice, so it offers off
     assert by_path["llm.model"]["sentinels"] == []
+    # nothing names a model for the owner: the picker opens empty and the
+    # choice comes from the catalog the keys reach
+    assert by_path["llm.model"]["value"] == ""
+    assert by_path["llm.model"]["default"] == ""
+    assert by_path["llm.model"]["required"] is True
     assert by_path["llm.image_model"]["sentinels"] == [
         {"value": "off", "label": "None (off)"},
         {"value": "default", "label": "Use default"},
