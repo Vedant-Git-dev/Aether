@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The checkbox takes the same colour the panel's switch does when it is on,
+  rather than the accent: the brass stays free for what is waiting on a person,
+  and a switch is a state.
+-->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_enabled="false" android:color="@color/aether_ink_3" />
+    <item android:state_checked="true" android:color="@color/aether_switch_on" />
+    <item android:color="@color/aether_ink_3" />
+</selector>

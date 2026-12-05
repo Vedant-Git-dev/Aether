@@ -42,7 +42,7 @@ internal class RecoveryDialog(
         style.field(this)
     }
     private val error = style.label("", 14f).apply {
-        setTextColor(0xFFB3261E.toInt())
+        setTextColor(activity.getColor(R.color.aether_danger))
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
     private val content = LinearLayout(activity).apply {
@@ -58,6 +58,7 @@ internal class RecoveryDialog(
     private val scroll = ScrollView(activity).apply { addView(content) }
     private val dialog = AlertDialog.Builder(activity)
         .setTitle(R.string.recovery_title)
+        .setIconAttribute(android.R.attr.alertDialogIcon)
         .setView(scroll)
         .setNegativeButton(android.R.string.cancel, null)
         .create().apply {

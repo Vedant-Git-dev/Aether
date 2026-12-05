@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The themed-icon layer: the dial as a flat silhouette, which the system tints
+  with the wallpaper's own colours. Only the alpha is read, so it is drawn in a
+  single opaque colour, and it deliberately carries no tile — a filled square
+  would tint the whole badge rather than the mark.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:pivotX="33.156"
+        android:pivotY="30.844"
+        android:scaleX="1.20452"
+        android:scaleY="1.20452"
+        android:translateX="20.844"
+        android:translateY="23.156">
+        <path
+            android:pathData="M53.9,22.4 A22.4,22.4 0 1 1 41.6,10.1"
+            android:strokeColor="#ffffffff"
+            android:strokeWidth="5"
+            android:strokeLineCap="round" />
+        <path
+            android:fillColor="#ffffffff"
+            android:pathData="M24.8,32 A7.2,7.2 0 1 1 39.2,32 A7.2,7.2 0 1 1 24.8,32 Z" />
+    </group>
+</vector>

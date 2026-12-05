@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The dark theme is the same theme with the framework's dark Material parent,
+  which is what makes the dialog veneer, list dividers and control defaults
+  follow the system. The item list is identical to values/themes.xml and every
+  colour it names resolves to its dark value, so the two files stay in step.
+  Only the status bar icon mode differs, because the rail is dark here.
+-->
+<resources>
+    <style name="Aether" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@drawable/aether_splash</item>
+        <item name="android:colorBackground">@color/aether_surface</item>
+        <item name="android:colorBackgroundFloating">@color/aether_card</item>
+        <item name="android:dialogCornerRadius">@dimen/aether_radius_card</item>
+        <item name="android:statusBarColor">@color/aether_rail</item>
+        <item name="android:windowLightStatusBar">false</item>
+
+        <item name="android:colorAccent">@color/aether_accent</item>
+        <item name="android:colorControlActivated">@color/aether_accent</item>
+        <item name="android:colorControlNormal">@color/aether_ink_2</item>
+        <item name="android:colorControlHighlight">@color/aether_ripple</item>
+
+        <item name="android:textColorPrimary">@color/aether_ink</item>
+        <item name="android:textColorSecondary">@color/aether_ink_2</item>
+        <item name="android:textColorHint">@color/aether_ink_3</item>
+
+        <item name="android:buttonStyle">@style/Aether.Button</item>
+        <item name="android:buttonBarButtonStyle">@style/Aether.Button.Borderless</item>
+        <item name="android:editTextStyle">@style/Aether.EditText</item>
+        <item name="android:checkboxStyle">@style/Aether.CheckBox</item>
+
+        <item name="android:alertDialogIcon">@drawable/ic_aether_mark</item>
+
+        <item name="android:windowSplashScreenBackground">@color/aether_surface</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@color/aether_splash_icon_background</item>
+    </style>
+</resources>

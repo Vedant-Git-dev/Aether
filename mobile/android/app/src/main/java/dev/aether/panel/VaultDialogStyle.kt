@@ -1,68 +1,72 @@
 package dev.aether.panel
 
 import android.content.Context
-import android.content.res.ColorStateList
-import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.RippleDrawable
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.roundToInt
 
+/**
+ * The few pieces of the dialogs' own layout that a theme cannot express: a
+ * quiet block on the surface, a heading and body label, the recovery word
+ * list, and the one action that needs the primary variant. Every value comes
+ * from the same resources the theme uses, so light and dark resolve on their
+ * own and nothing here restates a colour or a size.
+ *
+ * The plain controls do not go through this class at all: @style/Aether styles
+ * every Button, EditText and CheckBox in the app at construction, so a screen
+ * that just wants the shared look does nothing.
+ */
 internal class VaultDialogStyle(private val context: Context) {
-    private val ink = Color.rgb(22, 24, 28)
-    private val muted = Color.rgb(79, 84, 93)
-    private val subtle = Color.rgb(240, 241, 244)
-    private val brass = Color.rgb(138, 90, 0)
-
     fun dp(value: Int): Int = (value * context.resources.displayMetrics.density).roundToInt()
 
-    fun surface(radius: Int = 16, fill: Int = subtle) = GradientDrawable().apply {
-        setColor(fill)
-        cornerRadius = dp(radius).toFloat()
+    private fun color(id: Int): Int = context.getColor(id)
+
+    /** A quiet block on the surface, at the card radius or the inset one. */
+    fun surface(
+        radius: Int = R.dimen.aether_radius_card,
+        fill: Int = R.color.aether_subtle,
+    ) = GradientDrawable().apply {
+        setColor(color(fill))
+        cornerRadius = context.resources.getDimension(radius)
     }
 
     fun label(copy: CharSequence, size: Float = 14f, heading: Boolean = false) = TextView(context).apply {
         text = copy
         textSize = size
-        setTextColor(if (heading) ink else muted)
+        setTextColor(color(if (heading) R.color.aether_ink else R.color.aether_ink_2))
         if (heading) typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    }
+
+    /** The web UI's primary variant: the ink ramp turned solid. */
+    fun affirmative(button: Button): Button {
+        button.background = context.getDrawable(R.drawable.aether_button_primary)
+        button.setTextColor(context.getColorStateList(R.color.aether_button_text_primary))
+        return button
     }
 
     fun action(label: Int, primary: Boolean = false, click: (Button) -> Unit) = Button(context).apply {
         setText(label)
-        isAllCaps = false
-        textSize = 14f
-        setTextColor(if (primary) Color.WHITE else ink)
-        minHeight = dp(48)
-        setPadding(dp(16), dp(8), dp(16), dp(8))
-        background = RippleDrawable(
-            ColorStateList.valueOf(if (primary) 0x33FFFFFF else 0x2216181C),
-            surface(radius = 8, fill = if (primary) ink else subtle),
-            null,
-        )
         filterTouchesWhenObscured = true
+        if (primary) affirmative(this)
         setOnClickListener { click(this) }
     }
 
     fun field(input: EditText) = with(input) {
-        setTextColor(ink)
-        setHintTextColor(muted)
-        setPadding(dp(12), dp(12), dp(12), dp(12))
-        background = surface(radius = 8, fill = Color.WHITE).apply {
-            setStroke(dp(1), 0x3816181C)
-        }
-        setOnFocusChangeListener { _, focused ->
-            (background as GradientDrawable).setStroke(dp(1), if (focused) brass else 0x3816181C)
-        }
+        val origin = this@VaultDialogStyle.context
+        setTextColor(origin.getColor(R.color.aether_ink))
+        setHintTextColor(origin.getColor(R.color.aether_ink_3))
+        val pad = origin.resources.getDimensionPixelSize(R.dimen.aether_field_padding)
+        setPadding(pad, pad, pad, pad)
+        background = origin.getDrawable(R.drawable.aether_field_background)
     }
 
     fun recoveryWords(words: List<String>) = LinearLayout(context).apply {
         setPadding(dp(12), dp(8), dp(12), dp(8))
-        background = surface()
+        background = surface(radius = R.dimen.aether_radius_control)
         importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         val rows = VaultRecovery.WORD_COUNT / 2
         for ((column, entries) in words.chunked(rows).withIndex()) {

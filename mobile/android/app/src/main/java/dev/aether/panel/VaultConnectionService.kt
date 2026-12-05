@@ -31,7 +31,8 @@ class VaultConnectionService : Service() {
             NotificationChannel(CHANNEL, getString(R.string.vault_connection_channel), NotificationManager.IMPORTANCE_LOW)
         )
         val notice = Notification.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setSmallIcon(R.drawable.ic_vault_notice)
+            .setColor(getColor(R.color.aether_notification_accent))
             .setContentTitle(getString(R.string.vault_connection_title))
             .setContentIntent(PendingIntent.getActivity(
                 this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,

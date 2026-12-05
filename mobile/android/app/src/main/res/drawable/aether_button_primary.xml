@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The web UI's primary button: the ink ramp turned solid, so the one accent
+  stays free for meaning.
+
+  Its focus ring is the surface token rather than the accent the neutral button
+  uses. The ring sits on the button's own fill, not outside it, and brass only
+  reaches 2.6:1 against ink — under the 3:1 a focus indicator needs. Surface
+  against ink clears 15:1, and both tokens flip with the theme.
+-->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_enabled="false">
+        <shape android:shape="rectangle">
+            <solid android:color="@color/aether_ink_3" />
+            <corners android:radius="@dimen/aether_radius_control" />
+        </shape>
+    </item>
+    <item android:state_focused="true">
+        <ripple android:color="@color/aether_ripple_inverse">
+            <item>
+                <layer-list>
+                    <item>
+                        <shape android:shape="rectangle">
+                            <solid android:color="@color/aether_ink" />
+                            <corners android:radius="@dimen/aether_radius_control" />
+                        </shape>
+                    </item>
+                    <item>
+                        <shape android:shape="rectangle">
+                            <solid android:color="@android:color/transparent" />
+                            <stroke
+                                android:width="2dp"
+                                android:color="@color/aether_surface" />
+                            <corners android:radius="@dimen/aether_radius_control" />
+                        </shape>
+                    </item>
+                </layer-list>
+            </item>
+        </ripple>
+    </item>
+    <item>
+        <ripple android:color="@color/aether_ripple_inverse">
+            <item>
+                <shape android:shape="rectangle">
+                    <solid android:color="@color/aether_ink" />
+                    <corners android:radius="@dimen/aether_radius_control" />
+                </shape>
+            </item>
+        </ripple>
+    </item>
+</selector>

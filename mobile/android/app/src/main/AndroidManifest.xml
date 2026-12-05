@@ -15,9 +15,11 @@
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:directBootAware="false"
         android:fullBackupContent="false"
+        android:icon="@mipmap/ic_launcher"
         android:label="Aether"
         android:networkSecurityConfig="@xml/network_security_config"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:theme="@style/Aether"
         android:usesCleartextTraffic="false">
 
         <meta-data android:name="firebase_messaging_auto_init_enabled" android:value="false" />

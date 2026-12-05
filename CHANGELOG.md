@@ -61,6 +61,11 @@ All notable changes to Aether are documented here.
 
 ### Changed
 
+- The Android app carries Aether's mark and the panel's control styling. A
+  launcher icon and a theme-aware splash use the mark, the vault and recovery
+  dialogs show it beside their titles, notifications use it as their small
+  icon with the brass accent, and buttons, fields and checkboxes are drawn
+  from the panel's own design tokens in light and dark.
 - Android release builds can bundle the maintainer's Firebase configuration
   from `google-services.json`. Independent servers can use a maintainer-operated
   relay for Firebase wake hints after ordinary phone pairing.
