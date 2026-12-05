@@ -148,7 +148,7 @@ envelope.
 | `vault_state` | `vault_id`, `device_id`, `epoch`, `revision`, `digest`, `manifest`, `pins`, `state`, `generation`, `updated_at` | — | One installation. `manifest` and `pins` hold signed public metadata and wraps only. |
 | `vault_manifest` | `vault_id`, `revision`, `digest`, `previous_digest`, `manifest`, `created_at` | — | Append-only signed manifest history; primary key `(vault_id, revision)`, unique digest. |
 | `vault_aead_budget` | `vault_id`, `category`, `version`, `reserved` | — | Cumulative AE2 write reservations per category key. A reservation commits before key use and is never refunded. |
-| `vault_ticket` | `ticket_hash`, `vault_id`, `expires_at`, `consumed_at`, `created_at` | — | Pair tickets stored only as SHA-256 verifiers; one use. |
+| `vault_ticket` | `ticket_hash`, `vault_id`, `origin`, `server_kid`, `consumed_at`, `created_at` | — | Pair tickets stored only as SHA-256 verifiers; one use, and valid until used. |
 | `vault_challenge` | `challenge_hash`, `vault_id`, `device_id`, `purpose`, `expires_at`, `consumed_at`, `created_at` | — | One-use challenges bound to purpose and device. |
 | `vault_session` | `session_hash`, `vault_id`, `device_id`, `kind`, `epoch`, `expires_at`, `revoked_at`, `created_at` | — | Device and panel sessions stored only as hashes. |
 | `vault_ingress_queue` | `queue_id`, `vault_id`, `ingress_ver`, `complete`, `created_at`, `updated_at` | `ciphertext_enc` | Queue id reserved before sealing; the column holds an HPKE envelope. |

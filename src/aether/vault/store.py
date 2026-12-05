@@ -303,20 +303,18 @@ class VaultStore:
         *,
         ticket_hash: bytes,
         vault_id: bytes,
-        expires_at: Any,
         origin: str | None = None,
         server_kid: str | None = None,
         connection: asyncpg.Connection | None = None,
     ) -> None:
         executor = self._pool if connection is None else connection
         await executor.execute(
-            "INSERT INTO vault_ticket (ticket_hash, vault_id, origin, server_kid, expires_at)"
-            " VALUES ($1, $2, $3, $4, $5)",
+            "INSERT INTO vault_ticket (ticket_hash, vault_id, origin, server_kid)"
+            " VALUES ($1, $2, $3, $4)",
             _digest(ticket_hash, "ticket_hash"),
             _id(vault_id, "vault_id"),
             origin,
             server_kid,
-            expires_at,
         )
 
     async def issue_pair_ticket(
@@ -324,7 +322,6 @@ class VaultStore:
         *,
         ticket_hash: bytes,
         vault_id: bytes,
-        expires_at: Any,
         origin: str,
         server_kid: str,
     ) -> bytes | None:
@@ -350,7 +347,6 @@ class VaultStore:
             await self.create_ticket(
                 ticket_hash=ticket_hash,
                 vault_id=vault_id,
-                expires_at=expires_at,
                 origin=origin,
                 server_kid=server_kid,
                 connection=conn,
@@ -381,7 +377,7 @@ class VaultStore:
             await conn.execute("SELECT pg_advisory_xact_lock($1, $2)", *_PAIR_LOCK)
             ticket = await conn.fetchrow(
                 "SELECT vault_id FROM vault_ticket"
-                " WHERE ticket_hash = $1 AND consumed_at IS NULL AND expires_at > now()"
+                " WHERE ticket_hash = $1 AND consumed_at IS NULL"
                 " AND vault_id = $2 AND origin = $3 AND server_kid = $4"
                 " FOR UPDATE",
                 _digest(ticket_hash, "ticket_hash"),
@@ -533,7 +529,7 @@ class VaultStore:
     async def consume_ticket(self, ticket_hash: bytes) -> bytes | None:
         row = await self._pool.fetchrow(
             "UPDATE vault_ticket SET consumed_at = now()"
-            " WHERE ticket_hash = $1 AND consumed_at IS NULL AND expires_at > now()"
+            " WHERE ticket_hash = $1 AND consumed_at IS NULL"
             " RETURNING vault_id",
             _digest(ticket_hash, "ticket_hash"),
         )

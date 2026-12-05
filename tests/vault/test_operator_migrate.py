@@ -376,7 +376,7 @@ async def test_full_empty_migration_accepts_initialized_shadow_vault(db, shadow)
         pins=b"synthetic pins",
     )
     expires = datetime.now(UTC) + timedelta(minutes=5)
-    await store.create_ticket(ticket_hash=bytes(32), vault_id=VAULT_ID, expires_at=expires)
+    await store.create_ticket(ticket_hash=bytes(32), vault_id=VAULT_ID)
     await store.create_session(
         session_hash=bytes(32),
         vault_id=VAULT_ID,
@@ -1056,7 +1056,6 @@ async def test_bootstrap_only_install_reboots_with_migrated_attachment(
     await store.create_ticket(
         ticket_hash=sha256(ticket).digest(),
         vault_id=vault.vault_id,
-        expires_at=datetime.now(UTC) + timedelta(minutes=5),
         origin=vault.origin,
         server_kid=vault.server_kid,
     )

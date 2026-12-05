@@ -57,10 +57,10 @@ for a database that already contains Aether data.
 
 1. In the Android app, open **Settings > Access > Open phone vault**. Enter the
    four values shown in your private setup terminal. Confirm the HTTPS address
-   and the request signer fingerprint on your phone. If the ticket expires,
-   restart local setup or rerun hosted setup in a private terminal. Enter the
-   new value in the phone's replacement ticket field and keep the existing
-   recovery kit.
+   and the request signer fingerprint on your phone. The ticket does not
+   expire: it stays valid until it is used. If it was lost, rerun setup in a
+   private terminal, enter the new value in the phone's replacement ticket
+   field and keep the existing recovery kit.
 2. Save the 24 recovery words in order. You can take a screenshot directly on
    the first words screen. Store it separately from the encrypted kit and check
    whether your photos sync to the cloud. Continue to verification and use your

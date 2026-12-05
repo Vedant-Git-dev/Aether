@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import os
 import time
-from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from secrets import token_bytes
 
@@ -141,7 +140,6 @@ async def pairing(db):
     await store.create_ticket(
         ticket_hash=sha256(ticket).digest(),
         vault_id=vault.vault_id,
-        expires_at=datetime.now(UTC) + timedelta(minutes=5),
         origin=ORIGIN,
         server_kid=signer().kid,
     )
@@ -198,8 +196,8 @@ async def test_pair_installs_once_and_burns_the_ticket(pairing) -> None:
 
 async def test_reissued_ticket_uses_the_vault_from_the_saved_recovery_kit(db):
     database_url = os.environ["AETHER_TEST_DATABASE_URL"]
-    first = await issue(database_url, ORIGIN, SERVER_SEED, 0)
-    refreshed = await issue(database_url, ORIGIN, SERVER_SEED, 5)
+    first = await issue(database_url, ORIGIN, SERVER_SEED)
+    refreshed = await issue(database_url, ORIGIN, SERVER_SEED)
     assert refreshed["vault"] == first["vault"]
     assert refreshed["ticket"] != first["ticket"]
     assert await db.fetchval("SELECT count(*) FROM vault_ticket WHERE consumed_at IS NULL") == 1

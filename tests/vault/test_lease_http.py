@@ -387,8 +387,7 @@ async def test_lock_fences_stalled_children_before_acknowledgement(paired, cance
                 async def child():
                     async with work.transaction() as connection:
                         await connection.execute(
-                            "INSERT INTO vault_ticket (ticket_hash, vault_id, expires_at)"
-                            " VALUES ($1, $2, now() + interval '1 minute')",
+                            "INSERT INTO vault_ticket (ticket_hash, vault_id) VALUES ($1, $2)",
                             ticket_hash,
                             phone.vault_id,
                         )

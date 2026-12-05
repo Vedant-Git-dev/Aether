@@ -15,7 +15,7 @@ Use a clean release and a dedicated Postgres database. The serving environment h
    ```
 
    Optional bootstrap credentials are listed in `.env.example`. Give FCM a send-only role and use dedicated bot credentials with explicit owner allowlists. The ingress identity key authenticates stable receipt identities. It cannot open stored messages. Keep infrastructure credentials out of build artifacts, build output and app logs. Keep the Render and uptime-monitor API credentials on the operator workstation.
-3. Run `aether` behind the intended HTTPS origin. Check `/healthz` and that the panel loads. A new installation starts unpaired. From a private terminal on the operator workstation, with access to the target database and the same request signer, issue the short-lived enrollment ticket.
+3. Run `aether` behind the intended HTTPS origin. Check `/healthz` and that the panel loads. A new installation starts unpaired. From a private terminal on the operator workstation, with access to the target database and the same request signer, issue the one-use enrollment ticket.
 
    ```bash
    python -m aether.vault.operator_pair --origin https://aether.example

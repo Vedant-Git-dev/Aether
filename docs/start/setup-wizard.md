@@ -29,7 +29,7 @@ saved deployment. If the email does not arrive, use the quick-start link
 printed by setup.
 
 On a fresh installation, interactive setup checks the HTTPS address and the
-request signer before it issues a short-lived enrollment ticket. Keep the ticket
+request signer before it issues a one-use enrollment ticket. Keep the ticket
 in the private terminal and enter it in the Android app. Scripted runs keep
 tickets out of their output.
 
