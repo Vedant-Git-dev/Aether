@@ -20,7 +20,7 @@ from .runtime import STORAGE_ERRORS
 from .scope import VaultError
 
 if TYPE_CHECKING:
-    from .chat_setup import BotReply
+    from .chat_reply import BotReply
 
 log = logging.getLogger("aether.vault.discord")
 _POLL_SECONDS = 10
@@ -83,7 +83,7 @@ async def _capture(channel, ingress, message, secret, reply):
     except (discord.HTTPException, TimeoutError):
         log.warning("Discord lock notice delivery could not be confirmed.")
 
-    if reply is not None and fresh and message.created_at:
+    if reply is not None and fresh:
 
         async def send_reply(text: str) -> None:
             for part in split_message(text, MESSAGE_CAP_CHARS):
@@ -94,7 +94,7 @@ async def _capture(channel, ingress, message, secret, reply):
                     enforce_nonce=True,
                 )
 
-        await reply("discord", message.content, message.created_at, send_reply)
+        await reply(message.content, send_reply)
 
 
 async def capture_history(

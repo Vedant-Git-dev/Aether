@@ -1297,38 +1297,37 @@ async def test_panel_upload_retries_one_sealed_receipt(db, paired):
 
 
 @pytest.mark.integration
-async def test_chat_setup_requires_a_bot_channel_and_a_successful_dm_reply(db, paired, monkeypatch):
-    from aether.secret_store import CHAT_SETUP_RECORD
-    from aether.vault import chat_setup
+async def test_bot_reply_reads_the_live_model_and_the_stored_key(db, paired, monkeypatch):
+    """One owner DM: the reply takes its own lease and reads both halves of
+    the answer there — the configured model through the scoped config, and
+    the provider key out of the sealed store. Nothing was saved for a setup
+    first, and answering leaves no record behind."""
+    from types import SimpleNamespace
 
-    store, _, phone = paired
-    outgoing = []
+    from aether.llm.base import ProviderError
+    from aether.vault import chat_reply
+
+    _, _, phone = paired
     delivered = []
+    asked = []
 
     async def send(text):
         delivered.append(text)
 
-    async def model_list(provider, key):
-        assert (provider, key) == ("openai", "fixture-model-key")
-        return ["fixture-chat", "fixture-embeddings"]
+    def provider_for(settings, llm):
+        asked.append((llm.model, settings.gemini_api_key))
+        if not settings.gemini_api_key:
+            raise ProviderError("GEMINI_API_KEY is not set")
 
-    async def reply(settings, messages):
-        assert settings["key"] == "fixture-model-key"
-        outgoing.append([message.text for message in messages])
-        return "A real model reply" if messages[-1].text != "Fail" else ""
+        class _Adapter:
+            async def complete(self, system, messages, tools):
+                text = "" if messages[-1].text == "Fail" else "A real model reply"
+                return SimpleNamespace(text=text)
 
-    monkeypatch.setattr(chat_setup, "_models", model_list)
-    monkeypatch.setattr(chat_setup, "_reply", reply)
-    app = main.create_app(
-        settings=Settings.without_env_file(
-            database_url=os.environ["AETHER_TEST_DATABASE_URL"],
-            vault_request_signing_key=schema.b64u_encode(SERVER_PRIVATE_RAW),
-            vault_pending_wait_seconds=0,
-        )
-    )
-    transport = httpx.ASGITransport(app=app)
-    credentials = {"provider": "openai", "key": "fixture-model-key"}
-    values = {"channel": "telegram", **credentials, "model": "fixture-chat"}
+        return _Adapter()
+
+    monkeypatch.setattr(chat_reply, "provider_for", provider_for)
+    app, transport = _credential_app()
     async with (
         app.router.lifespan_context(app),
         httpx.AsyncClient(
@@ -1339,61 +1338,55 @@ async def test_chat_setup_requires_a_bot_channel_and_a_successful_dm_reply(db, p
         ) as device,
     ):
         service = await until(app.state.vault_runtime.serving)
-        app.state.bot_chat_channels = ("telegram", "discord")
 
-        async def request(path, body, use_case):
-            call = asyncio.create_task(panel.post(path, json=body))
+        async def settle(call, use_case, *, operation="credential_write", refs, consent=False):
+            """Answer the pending lease the way a phone would."""
             proof = await pending(device)
+            assert proof["body"]["operation"] == operation
             assert proof["body"]["use_case"] == use_case
-            if use_case == "chat.setup":
+            assert [ref["cat"] for ref in proof["body"]["refs"]] == refs
+            if consent:
                 phone.consent(proof)
             issued = phone.issue(proof, now=int(time.time())).envelope
             assert (await device.post(GRANT, json=issued)).status_code == 204
             return await asyncio.wait_for(call, timeout=3)
 
-        assert (await panel.get("/api/setup/chat")).json() == {
-            "ready": False,
-            "channels": ["telegram", "discord"],
-        }
-        assert (await panel.post("/api/setup/models", json=credentials)).json() == {
-            "models": ["fixture-chat", "fixture-embeddings"]
-        }
-        for invalid in (dict(values, channel="web"), dict(values, model="invented-model")):
-            assert (await panel.post("/api/setup/chat", json=invalid)).status_code == 400
-
-        completed = await request("/api/setup/chat", values, "chat.setup")
-        assert completed.json() == {"saved": True}
-        assert not (await panel.get("/api/setup/chat")).json()["ready"]
-        sealed = await db.fetchval(
-            "SELECT value_enc FROM app_secrets WHERE name = $1", CHAT_SETUP_RECORD
-        )
-        assert b"fixture-model-key" not in sealed
-
-        async def dm(channel, text, sent_at=None):
-            reply = asyncio.create_task(
-                chat_setup.reply_to_bot_dm(
-                    lambda: service, channel, text, sent_at or datetime.now(UTC), send
-                )
+        async def dm(text):
+            return await settle(
+                asyncio.create_task(chat_reply.reply_to_bot_dm(lambda: service, None, text, send)),
+                "chat.reply",
+                operation="approved_dispatch",
+                refs=["credentials", "operations"],
             )
-            proof = await pending(device)
-            assert proof["body"]["use_case"] == "chat.reply"
-            issued = phone.issue(proof, now=int(time.time())).envelope
-            assert (await device.post(GRANT, json=issued)).status_code == 204
-            await asyncio.wait_for(reply, timeout=3)
 
-        await dm("discord", "Wrong channel")
-        await dm("telegram", "Old message", datetime.now(UTC) - timedelta(days=1))
-        await dm("telegram", "Fail")
-        assert not delivered
-        assert not (await panel.get("/api/setup/chat")).json()["ready"]
-        await dm("telegram", "Hello")
+        # nothing is stored yet: the reply has no model to answer with, and
+        # says nothing rather than guessing
+        assert await dm("Hello") is None
+        assert delivered == []
+
+        stored = await settle(
+            asyncio.create_task(
+                panel.put("/api/settings/credentials/GEMINI_API_KEY", json={"value": "fixture-key"})
+            ),
+            "panel.credential_set",
+            refs=["credentials", "operations"],
+            consent=True,
+        )
+        assert stored.status_code == 200, stored.text
+        assert "fixture-key" not in stored.text
+
+        # the same DM now answers, from the configured model and that key
+        assert await dm("Fail") is None
+        assert await dm("Hello") is None
         assert delivered == ["A real model reply"]
-        assert outgoing == [["Fail"], ["Hello"]]
-        assert (await panel.get("/api/setup/chat")).json()["ready"]
-        assert (await panel.post("/api/chat/reply", json={"messages": ["Hi"]})).status_code == 423
-
-        await store.revoke_session(sha256(b"p" * 32).digest())
-        assert (await panel.get("/api/setup/chat")).status_code == 401
+        assert asked == [
+            ("claude-opus-5", ""),
+            ("claude-opus-5", "fixture-key"),
+            ("claude-opus-5", "fixture-key"),
+        ]
+        # the pasted key is the only secret anywhere: setup left no record
+        rows = await db.fetch("SELECT name FROM app_secrets")
+        assert {row["name"] for row in rows} == {"GEMINI_API_KEY"}
 
 
 def _credential_app():

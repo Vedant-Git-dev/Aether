@@ -13,9 +13,25 @@ All notable changes to Aether are documented here.
   changed, and never shows a value back. A stored bot token brings its chat
   surface up on the next pass without a restart. Update both the server and the
   Android app together.
-- Setup requires a Telegram or Discord bot and a successful direct-message
-  reply from a model chosen from the provider's live searchable catalog.
-  Update the Android app and server together.
+
+### Removed
+
+- The separate finish-setup page, its `/api/setup` routes and the one-time
+  chat-setup record. Setup is the Settings page itself: the provider key under
+  Credentials, then the model under Model. The credentials section says what a
+  save costs the owner and the window it has — approve it on the phone, then
+  store within one minute — and that window is the only clock left in setup.
+  A save can no longer leave a partly written setup: the model choice is a
+  single validated setting. Update the Android app with the server, so it
+  authorizes the reply's own scope.
+
+### Changed
+
+- A direct message to the bot is answered from the live settings — the model
+  Aether is configured with, and that provider's key out of the sealed store —
+  instead of a record written during setup, so rotating a key or changing the
+  model changes the reply. The installer reports completion once the model
+  choice is saved rather than after a first bot reply.
 
 ### Fixed
 

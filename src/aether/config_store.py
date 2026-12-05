@@ -299,6 +299,15 @@ class ConfigOverrides:
         )
 
 
+async def override_saved(conn, path: str) -> bool:
+    """Whether a setting has been saved at all. The row's own presence is the
+    whole answer, so a caller that holds no scope (the installer reporting
+    completion) can ask without opening anything."""
+    return bool(
+        await conn.fetchval("SELECT EXISTS (SELECT FROM config_overrides WHERE path = $1)", path)
+    )
+
+
 @dataclass
 class _Resolved:
     """One settable path, pinned against both config objects at once: the

@@ -54,12 +54,6 @@
     ]
   },
   "use_cases": {
-    "chat.setup": {
-      "operation": "credential_write",
-      "categories": [
-        "credentials"
-      ]
-    },
     "ingress.telegram": {
       "operation": "approved_dispatch",
       "categories": ["credentials", "operations"]
@@ -70,9 +64,7 @@
     },
     "chat.reply": {
       "operation": "approved_dispatch",
-      "categories": [
-        "credentials"
-      ]
+      "categories": ["credentials", "operations"]
     },
     "vault.migration": {
       "operation": "maintenance",

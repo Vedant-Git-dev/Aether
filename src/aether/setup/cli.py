@@ -142,7 +142,7 @@ def _launch(
             installation.guide_pairing(console, client, origin, result, interactive=interactive)
             if result.plan.setup_target == "render" and result.plan.uptime_mode == "email":
                 uptime.guide_activation(console, client, origin, result.plan.alert_email)
-            if not installation.finish_chat_setup(
+            if not installation.finish_model_setup(
                 console, result, process, interactive=interactive
             ):
                 return 3

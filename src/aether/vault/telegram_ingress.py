@@ -20,7 +20,7 @@ from .runtime import STORAGE_ERRORS
 from .scope import VaultError
 
 if TYPE_CHECKING:
-    from .chat_setup import BotReply
+    from .chat_reply import BotReply
 
 log = logging.getLogger("aether.vault.telegram")
 
@@ -146,13 +146,13 @@ async def capture_page(
                 secret, f"telegram:{bot.id}:chat:{message.chat.id}".encode(), "sha256"
             )
             await send_lock_notice(bot, ingress, receipt, conversation, message.chat.id)
-            if reply is not None and fresh and message.date:
+            if reply is not None and fresh:
 
                 async def send(text: str) -> None:
                     for part in split_message(text, MESSAGE_CAP_CHARS):
                         await bot.send_message(chat_id=message.chat.id, text=part)
 
-                await reply("telegram", message.text, message.date, send)
+                await reply(message.text, send)
 
         await accept_message(message, sender, f"{bot.id}:{update.update_id}", attachments)
 

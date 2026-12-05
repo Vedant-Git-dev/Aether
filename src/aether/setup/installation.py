@@ -15,8 +15,8 @@ import httpx
 from cryptography.hazmat.primitives.asymmetric import ec
 from rich.console import Console
 
+from ..config_store import override_saved
 from ..config_validation import normalize_database_url
-from ..secret_store import SecretStore
 from ..vault.errors import VaultProtocolError
 from ..vault.operator_pair import issue
 from ..vault.policy import policy
@@ -148,15 +148,17 @@ def guide_pairing(
         links.open_link(panel_url)
 
 
-async def _chat_ready(database_url: str) -> bool:
+async def _model_saved(database_url: str) -> bool:
+    """Whether the panel has saved a model choice yet — the row's presence is
+    the whole answer, and its value is never read here."""
     conn = await asyncpg.connect(normalize_database_url(database_url), timeout=5)
     try:
-        return await SecretStore.chat_configured(conn)
+        return await override_saved(conn, "llm.model")
     finally:
         await conn.close()
 
 
-def finish_chat_setup(
+def finish_model_setup(
     console: Console,
     result: SetupResult,
     process: subprocess.Popen | None,
@@ -165,18 +167,19 @@ def finish_chat_setup(
 ) -> bool:
     try:
         database_url = result.secrets["DATABASE_URL"]
-        if asyncio.run(_chat_ready(database_url)):
+        if asyncio.run(_model_saved(database_url)):
             return True
         console.print(
-            "Setup is pending. Open Finish setup in the panel, choose a model, then message your bot."
+            "Setup is pending. In the panel, paste your provider key under Credentials "
+            "and store it from your phone, then choose the model under Model and save it."
         )
         if not interactive and process is None:
             return False
         while process is None or process.poll() is None:
             sleep(2)
-            if asyncio.run(_chat_ready(database_url)):
-                console.print("Chat setup complete.")
+            if asyncio.run(_model_saved(database_url)):
+                console.print("Model setup complete.")
                 return True
     except (OSError, ValueError, asyncpg.PostgresError, TimeoutError):
-        raise InstallationError("Could not check chat setup. Rerun setup to resume.") from None
-    raise InstallationError("Aether stopped before chat setup finished.")
+        raise InstallationError("Could not check model setup. Rerun setup to resume.") from None
+    raise InstallationError("Aether stopped before model setup finished.")

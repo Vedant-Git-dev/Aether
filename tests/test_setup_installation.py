@@ -153,7 +153,7 @@ def test_uptime_email_request_on_saved_render_deployment(tmp_path, monkeypatch):
         lambda **kwargs: original_client(transport=httpx.MockTransport(endpoint), **kwargs),
     )
     monkeypatch.setattr(cli.installation, "guide_pairing", lambda *args, **kwargs: None)
-    monkeypatch.setattr(cli.installation, "finish_chat_setup", lambda *args, **kwargs: True)
+    monkeypatch.setattr(cli.installation, "finish_model_setup", lambda *args, **kwargs: True)
     monkeypatch.setattr(cli, "deploy_engine", lambda *args, **kwargs: pytest.fail("redeployed"))
 
     buffer = io.StringIO()

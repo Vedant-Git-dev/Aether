@@ -580,7 +580,7 @@ export default function SettingsPage() {
           title="Credentials"
           note={
             unlocked
-              ? "Paste-only, and never shown back. Each save is approved on your phone: open Phone vault, tap Approve a credential save, then paste here within a minute."
+              ? feed?.credentials_note || ""
               : "Unlock the vault on your phone to change credentials."
           }
           badge={credentials.length ? `${stored} stored` : null}
@@ -775,9 +775,6 @@ export default function SettingsPage() {
           }
         >
           <SettingsContent>
-            {!q && authed && unlocked && (
-              <a href="#/setup" className="my-4 inline-block text-accent underline">Finish setup</a>
-            )}
             {!q && !unlocked ? (
               <div className="pt-4">
                 <SettingsNotice title={VAULT_STATE_TEXT[vault.state].title}>

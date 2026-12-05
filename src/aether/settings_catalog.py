@@ -30,6 +30,7 @@ from pydantic import BaseModel
 
 from .config import MODEL_DEFAULT, MODEL_OFF, AppConfig
 from .config_store import apply_note
+from .message_catalog import render
 
 
 @dataclass(frozen=True)
@@ -695,7 +696,9 @@ def settings_feed(
     """The whole editable surface: one entry per group with its fields
     (kinds and choices derived, values effective, plain-words notes), plus
     the credential paste fields with their set flags and last-changed times
-    — names and timestamps only, never a value."""
+    — names and timestamps only, never a value. The credential section's
+    own note rides along, so what a save costs the owner (a phone approval,
+    inside its own short window) is the backend's sentence too."""
     groups = []
     for group in SETTINGS_GROUPS:
         fields = [_field_feed(config, f, changed) for f in group.fields]
@@ -722,7 +725,11 @@ def settings_feed(
         }
         for c in CREDENTIALS
     ]
-    return {"groups": groups, "credentials": credentials}
+    return {
+        "groups": groups,
+        "credentials": credentials,
+        "credentials_note": render("settings.credential.approval"),
+    }
 
 
 def _stamp(when: datetime | None) -> str | None:

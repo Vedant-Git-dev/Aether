@@ -71,50 +71,46 @@ def test_chat_discards_pending_plaintext_when_the_session_ends(page, live_server
     assert len(submissions) == 1
 
 
-def test_finish_setup_uses_a_bot_and_verifies_the_dm_reply(page, live_server):
-    ready = False
-    submissions = []
-
-    def setup(route):
-        if route.request.method == "GET":
-            route.fulfill(json={"ready": ready, "channels": ["telegram", "discord"]})
-        else:
-            submissions.append(route.request.post_data_json)
-            route.fulfill(json={"saved": True})
-
-    page.route("**/api/setup/chat", setup)
-    page.route(
-        "**/api/setup/models",
-        lambda route: route.fulfill(json={"models": ["vendor/fast-chat", "vendor/long-chat"]}),
-    )
+def test_model_setup_runs_through_the_credential_and_the_model_picker(page, live_server):
+    """The whole first-run path in one place: the provider key is pasted and
+    stored under the phone's approval, the model is picked from what that key
+    reaches, and saving it is the end of setup — no separate setup surface
+    exists, and nothing keeps the pasted value."""
     sign_in(page, live_server)
-    page.get_by_role("link", name="Finish setup").click()
-    channel = page.get_by_label("Chat channel")
-    channel.wait_for()
-    assert channel.locator("option").all_text_contents() == [
-        "Choose a chat channel",
-        "Telegram",
-        "Discord",
-    ]
-    channel.select_option("discord")
-    page.get_by_label("Model provider").select_option("groq")
-    page.get_by_label("API key").fill("fixture-credential")
-    page.get_by_role("button", name="Load available models").click()
-    page.get_by_role("button", name="pick a model").click()
-    search = page.get_by_placeholder("filter models")
-    search.fill("long chat")
-    assert page.get_by_role("button", name="groq/vendor/fast-chat").count() == 0
-    search.press("ArrowDown")
-    page.keyboard.press("Enter")
-    page.get_by_role("button", name="Save model").click()
-    page.get_by_text("Send a new direct message to your Discord bot.", exact=False).wait_for()
-    assert submissions == [
-        {
-            "channel": "discord",
-            "provider": "groq",
-            "key": "fixture-credential",
-            "model": "vendor/long-chat",
-        }
-    ]
-    ready = True
-    page.get_by_text("Your bot replied. Setup is complete.").wait_for()
+
+    # the credential section says what a save costs the owner, and how long
+    # the window is, before the field that needs it
+    note = page.locator("#settings-credentials").inner_text()
+    assert "Approve a credential save" in note
+    assert "within one minute" in note
+
+    # a provider key is pasted and stored; the value never rides back
+    key = "fixture-gemini-key-7"
+    badge = page.locator('[data-testid="settings-cred-set-GEMINI_API_KEY"]')
+    assert badge.inner_text() == "Not stored"
+    page.fill('[data-testid="settings-cred-GEMINI_API_KEY"]', key)
+    page.click('[data-testid="settings-cred-save-GEMINI_API_KEY"]')
+    # ":has-text" matches case-insensitively, so the stored badge is named by
+    # the stamp it carries rather than by the word "Stored" in "Not stored"
+    page.wait_for_selector(
+        '[data-testid="settings-cred-set-GEMINI_API_KEY"]:has-text("last updated")'
+    )
+    assert badge.inner_text().startswith("Stored —")
+    assert page.locator('[data-testid="settings-cred-GEMINI_API_KEY"]').input_value() == ""
+    assert key not in page.locator("body").inner_text()
+    assert key not in page.evaluate("JSON.stringify(localStorage)")
+    assert key not in page.evaluate("JSON.stringify(sessionStorage)")
+
+    # the model picker offers what that key reaches, and the choice saves as
+    # the provider-prefixed value the wire routes on
+    page.click('[data-testid="settings-field-llm.model"]')
+    page.click('[data-testid="settings-model-option-gemini/gemini-2.5-flash"]')
+    page.click('[data-testid="settings-save-llm.model"]')
+    page.wait_for_selector('[data-testid="settings-save-llm.model"]', state="detached")
+    assert (
+        "gemini/gemini-2.5-flash"
+        in page.locator('[data-testid="settings-field-llm.model"]').inner_text()
+    )
+
+    # setup is finished by having saved it, and no finish-setup entry is left
+    assert page.get_by_role("link", name="Finish setup").count() == 0

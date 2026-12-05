@@ -22,9 +22,6 @@ from .memory.crypto import Cipher
 from .memory.rows import CipherRows, Rows, ScopedRows
 from .vault.scope import KeyScope
 
-CHAT_SETUP_RECORD = "AETHER_BOT_CHAT_SETUP"
-_CHAT_READY_RECORD = "AETHER_BOT_CHAT_READY"
-
 
 class SecretStore:
     """App keys in Postgres, encrypted at rest — the OAuthTokenStore shape
@@ -41,29 +38,6 @@ class SecretStore:
     def scoped(cls, pool: Any, scope: KeyScope, *, ver: int = 1) -> SecretStore:
         """Explicit scoped construction. The caller owns the task and scope."""
         return cls(pool, None, rows=ScopedRows(scope, cat="credentials", ver=ver))
-
-    @staticmethod
-    async def _chat_record_exists(conn, name: str) -> bool:
-        return await conn.fetchval("SELECT EXISTS (SELECT FROM app_secrets WHERE name = $1)", name)
-
-    @classmethod
-    async def chat_configured(cls, conn) -> bool:
-        return await cls._chat_record_exists(conn, _CHAT_READY_RECORD)
-
-    @classmethod
-    async def chat_saved(cls, conn) -> bool:
-        return await cls._chat_record_exists(conn, CHAT_SETUP_RECORD)
-
-    async def lock_chat_settings(self) -> None:
-        self._rows.preflight()
-        await self._pool.execute("SELECT pg_advisory_xact_lock(201112159, 23)")
-
-    async def clear_chat_ready(self) -> None:
-        self._rows.preflight()
-        await self._pool.execute("DELETE FROM app_secrets WHERE name = $1", _CHAT_READY_RECORD)
-
-    async def mark_chat_ready(self) -> None:
-        await self.set(_CHAT_READY_RECORD, "verified")
 
     async def set(self, name: str, value: str) -> None:
         self._rows.preflight()
