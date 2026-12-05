@@ -55,7 +55,8 @@ gradle :vectors:test              # cross-language wire vectors
    python -m aether.vault.operator_pair --origin https://aether.example
    ```
 
-   Copy the four printed values; they are shown once and expire in minutes.
+   Copy the four printed values; they are shown once and the ticket stays valid
+   until it is used or replaced.
 
 2. In the app, open the panel, go to Settings, Access, and press "Open phone
    vault". Enter the four values and pair. The vault starts locked.

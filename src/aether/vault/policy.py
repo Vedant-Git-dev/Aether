@@ -25,7 +25,6 @@ _EXPECTED_KEYS = frozenset(
         "grant_ttl_max_seconds",
         "challenge_seconds",
         "device_session_seconds",
-        "pair_ticket_seconds",
         "panel_intent_seconds",
         "ws_ticket_seconds",
         "rate_per_minute",
@@ -52,7 +51,6 @@ class VaultPolicy:
     grant_ttl_max_seconds: int
     challenge_seconds: int
     device_session_seconds: int
-    pair_ticket_seconds: int
     panel_intent_seconds: int
     ws_ticket_seconds: int
     rate_per_minute: int
@@ -97,7 +95,6 @@ def _load(path: Path) -> VaultPolicy:
         grant_ttl_max_seconds=_integer(data, "grant_ttl_max_seconds"),
         challenge_seconds=_integer(data, "challenge_seconds"),
         device_session_seconds=_integer(data, "device_session_seconds"),
-        pair_ticket_seconds=_integer(data, "pair_ticket_seconds"),
         panel_intent_seconds=_integer(data, "panel_intent_seconds"),
         ws_ticket_seconds=_integer(data, "ws_ticket_seconds"),
         rate_per_minute=_integer(data, "rate_per_minute"),

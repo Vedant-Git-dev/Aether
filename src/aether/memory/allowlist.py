@@ -286,7 +286,6 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
             "vault_id",
             "origin",
             "server_kid",
-            "expires_at",
             "consumed_at",
             "created_at",
         }

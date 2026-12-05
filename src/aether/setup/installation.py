@@ -19,7 +19,6 @@ from ..config_store import override_saved
 from ..config_validation import normalize_database_url
 from ..vault.errors import VaultProtocolError
 from ..vault.operator_pair import issue
-from ..vault.policy import policy
 from ..vault.schema import KEY_BYTES, b64u_encode, normalize_origin
 from ..vault.signing import RequestSigner
 from . import links
@@ -124,20 +123,13 @@ def guide_pairing(
             console.print("Run setup in a private terminal to get a first-phone enrollment ticket.")
         else:
             try:
-                values = asyncio.run(
-                    issue(
-                        result.secrets["DATABASE_URL"],
-                        origin,
-                        signer,
-                        policy().pair_ticket_seconds // 60,
-                    )
-                )
+                values = asyncio.run(issue(result.secrets["DATABASE_URL"], origin, signer))
             except (Exception, SystemExit):
                 raise InstallationError(
                     "Could not issue a first-phone enrollment ticket."
                 ) from None
             console.print("On Android, open Settings > Access > Open phone vault.")
-            console.print("Enter these short-lived values in the app from this private terminal.")
+            console.print("Enter these one-use values in the app from this private terminal.")
             for key, value in values.items():
                 console.print(f"  {key}  {value}", markup=False, highlight=False)
             console.print("Confirm the recovery phrase and encrypted kit, then enable the vault.")

@@ -373,7 +373,6 @@ def test_policy_defaults_are_the_protocol_values() -> None:
     assert conf.grant_ttl_max_seconds == 300
     assert conf.challenge_seconds == 60
     assert conf.device_session_seconds == 900
-    assert conf.pair_ticket_seconds == 300
     assert conf.panel_intent_seconds == 120
     assert conf.ws_ticket_seconds == 30
     assert conf.rate_per_minute == 30

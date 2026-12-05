@@ -74,10 +74,9 @@ async def test_serving_session_loss_rolls_back_uncommitted_effects(db) -> None:
                 vault_id=VAULT_ID, generation=3, epoch=2, manifest_digest=DIGEST1
             ) as conn:
                 await conn.execute(
-                    "INSERT INTO vault_ticket (ticket_hash, vault_id, expires_at) VALUES ($1,$2,$3)",
+                    "INSERT INTO vault_ticket (ticket_hash, vault_id) VALUES ($1,$2)",
                     ticket_hash,
                     VAULT_ID,
-                    now() + timedelta(minutes=1),
                 )
                 pid = boot._connection.get_server_pid()
                 assert await conn.fetchval("SELECT pg_terminate_backend($1)", pid)
@@ -178,9 +177,7 @@ async def test_set_state_advances_the_epoch_and_generation(db) -> None:
 async def test_ticket_is_single_use(db) -> None:
     store = VaultStore(db)
     ticket = b"\x03" * 32
-    await store.create_ticket(
-        ticket_hash=ticket, vault_id=VAULT_ID, expires_at=now() + timedelta(minutes=5)
-    )
+    await store.create_ticket(ticket_hash=ticket, vault_id=VAULT_ID)
     assert await store.consume_ticket(ticket) == VAULT_ID
     assert await store.consume_ticket(ticket) is None
 
@@ -188,21 +185,18 @@ async def test_ticket_is_single_use(db) -> None:
 async def test_concurrent_ticket_consumption_has_one_winner(db) -> None:
     store = VaultStore(db)
     ticket = b"\x04" * 32
-    await store.create_ticket(
-        ticket_hash=ticket, vault_id=VAULT_ID, expires_at=now() + timedelta(minutes=5)
-    )
+    await store.create_ticket(ticket_hash=ticket, vault_id=VAULT_ID)
     results = await asyncio.gather(*[store.consume_ticket(ticket) for _ in range(4)])
     assert sum(result is not None for result in results) == 1
     assert VAULT_ID in results
 
 
-async def test_expired_ticket_is_not_consumed(db) -> None:
+async def test_a_ticket_is_never_aged_out(db) -> None:
     store = VaultStore(db)
     ticket = b"\x05" * 32
-    await store.create_ticket(
-        ticket_hash=ticket, vault_id=VAULT_ID, expires_at=now() - timedelta(minutes=1)
-    )
-    assert await store.consume_ticket(ticket) is None
+    await store.create_ticket(ticket_hash=ticket, vault_id=VAULT_ID)
+    await db.execute("UPDATE vault_ticket SET created_at = now() - interval '1 year'")
+    assert await store.consume_ticket(ticket) == VAULT_ID
 
 
 async def test_challenge_is_single_use(db) -> None:
@@ -410,18 +404,16 @@ async def test_single_and_chunked_queue_writers_cannot_mix(db) -> None:
     assert bool(row["ciphertext"]) != bool(parts)
 
 
-async def test_consumed_and_expired_pairing_credentials_never_issue(db) -> None:
+async def test_a_consumed_ticket_never_installs_a_pairing(db) -> None:
     store = VaultStore(db)
-    await seed(store)
-    now = datetime.now(UTC)
     ticket = b"\x10" * 32
     await store.create_ticket(
         ticket_hash=ticket,
         vault_id=VAULT_ID,
-        expires_at=now - timedelta(seconds=1),
         origin="https://vault.example.test",
         server_kid="kid",
     )
+    assert await store.consume_ticket(ticket) == VAULT_ID
     assert not await store.pair(
         ticket_hash=ticket,
         vault_id=VAULT_ID,
@@ -433,6 +425,11 @@ async def test_consumed_and_expired_pairing_credentials_never_issue(db) -> None:
         server_kid="kid",
     )
 
+
+async def test_expired_panel_and_socket_credentials_never_issue(db) -> None:
+    store = VaultStore(db)
+    await seed(store)
+    now = datetime.now(UTC)
     intent = b"\x20" * 32
     challenge = b"\x21" * 32
     await store.create_panel_intent(

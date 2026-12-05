@@ -7,7 +7,6 @@
   "grant_ttl_max_seconds": 300,
   "challenge_seconds": 60,
   "device_session_seconds": 900,
-  "pair_ticket_seconds": 300,
   "panel_intent_seconds": 120,
   "ws_ticket_seconds": 30,
   "rate_per_minute": 30,
