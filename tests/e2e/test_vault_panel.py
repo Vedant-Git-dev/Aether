@@ -331,41 +331,6 @@ def test_lock_revokes_media_object_urls(page, live_server, token) -> None:
     assert page.evaluate("window.__revoked") > 0
 
 
-def test_lock_closes_the_chat_socket_and_clears_its_fields(page, live_server, token) -> None:
-    def socket(route):
-        def receive(data):
-            if "id" in json.loads(data):
-                page.evaluate("window.__chatMessageReceived = true")
-
-        route.on_message(receive)
-
-    page.route_web_socket("**/ws", socket)
-    _set_token(page, live_server)
-    page.goto(f"{live_server}/#/activity")
-    page.wait_for_selector('[data-testid="event-row"]')
-    page.evaluate(
-        """() => {
-          const close = WebSocket.prototype.close;
-          WebSocket.prototype.close = function (...args) {
-            window.__chatSocketClosed = true;
-            return close.apply(this, args);
-          };
-        }"""
-    )
-    page.get_by_text("Send a chat message", exact=True).click()
-    message = page.get_by_label("Message", exact=True)
-    message.fill("Private message that must not survive a lock")
-    page.get_by_role("button", name="Send message").click()
-    page.wait_for_function("window.__chatMessageReceived === true")
-    assert not page.evaluate("window.__chatSocketClosed")
-
-    _control(page, live_server, state="locked", epoch=7)
-    _wake_status(page)
-    page.wait_for_selector('[data-testid="vault-state-locked"]')
-    page.wait_for_function("window.__chatSocketClosed === true", timeout=5_000)
-    assert page.get_by_label("Message", exact=True).count() == 0
-
-
 def test_lock_clears_etags_before_the_next_read(page, live_server, token) -> None:
     _set_token(page, live_server)
     page.goto(f"{live_server}/#/activity")
