@@ -1403,6 +1403,108 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(db, paired, mon
         assert {row["name"] for row in rows} == {"GEMINI_API_KEY"}
 
 
+@pytest.mark.integration
+async def test_the_model_catalog_lists_what_the_stored_keys_reach(db, paired, monkeypatch):
+    """The picker's feed, through the real guard: each stored key is asked
+    for its own list inside the read's credential-scoped lease, so a key
+    pasted a moment ago fills the dropdown, and a provider that doesn't
+    answer is left out with its note rather than as a dead group."""
+    from aether.llm import model_list
+
+    _, _, phone = paired
+    fetched = []
+
+    async def gemini(client):
+        fetched.append("gemini")
+        return ["gemini-2.5-flash", "gemini-3.1-flash-lite"]
+
+    async def groq(client):
+        raise OSError("unavailable")
+
+    monkeypatch.setitem(model_list._FETCHERS, "gemini", gemini)
+    monkeypatch.setitem(model_list._FETCHERS, "groq", groq)
+    app, transport = _credential_app()
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"p" * 32)
+        ) as panel,
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"d" * 32)
+        ) as device,
+    ):
+        await until(app.state.vault_runtime.serving)
+
+        async def settle(call, use_case, *, operation="credential_write", refs, consent=False):
+            proof = await pending(device)
+            assert proof["body"]["operation"] == operation
+            assert proof["body"]["use_case"] == use_case
+            assert [ref["cat"] for ref in proof["body"]["refs"]] == refs
+            if consent:
+                phone.consent(proof)
+            issued = phone.issue(proof, now=int(time.time())).envelope
+            assert (await device.post(GRANT, json=issued)).status_code == 204
+            return await asyncio.wait_for(call, timeout=3)
+
+        async def feed():
+            return await settle(
+                asyncio.create_task(panel.get("/api/settings/models")),
+                "panel.credentials",
+                operation="panel_read",
+                refs=["credentials", "operations"],
+            )
+
+        # no key is stored: the page points at the credential rows instead of
+        # showing an empty dropdown
+        assert (await feed()).json() == {"configured": False, "providers": []}
+        assert fetched == []
+
+        for name, value in (("GEMINI_API_KEY", "g-key"), ("GROQ_API_KEY", "q-key")):
+            stored = await settle(
+                asyncio.create_task(
+                    panel.put(f"/api/settings/credentials/{name}", json={"value": value})
+                ),
+                "panel.credential_set",
+                refs=["credentials", "operations"],
+                consent=True,
+            )
+            assert stored.status_code == 200, stored.text
+
+        listed = await feed()
+        assert listed.json() == {
+            "configured": True,
+            "providers": [
+                {
+                    "provider": "gemini",
+                    "models": ["gemini-2.5-flash", "gemini-3.1-flash-lite"],
+                    "error": "",
+                },
+                {
+                    "provider": "groq",
+                    "models": [],
+                    "error": "couldn't be reached — its models are left out this time",
+                },
+            ],
+        }
+        assert fetched == ["gemini"]
+
+        # the compat route lists the same reachable models, each with the
+        # provider that answered for it
+        compat = await settle(
+            asyncio.create_task(panel.get("/v1/models")),
+            "panel.credentials",
+            operation="panel_read",
+            refs=["credentials", "operations"],
+        )
+        assert compat.json() == {
+            "object": "list",
+            "data": [
+                {"id": "gemini-2.5-flash", "object": "model", "owned_by": "gemini"},
+                {"id": "gemini-3.1-flash-lite", "object": "model", "owned_by": "gemini"},
+            ],
+        }
+
+
 def _credential_app():
     """A served vault app whose phone is the software harness. The credential
     routes need the panel guard, the pending queue and the grant callback, so
