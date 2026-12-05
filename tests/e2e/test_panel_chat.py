@@ -89,7 +89,10 @@ def test_model_setup_runs_through_the_credential_and_the_model_picker(page, live
     badge = page.locator('[data-testid="settings-cred-set-GEMINI_API_KEY"]')
     assert badge.inner_text() == "Not stored"
     page.fill('[data-testid="settings-cred-GEMINI_API_KEY"]', key)
-    page.click('[data-testid="settings-cred-save-GEMINI_API_KEY"]')
+    # storing a key re-reads the model catalog from the providers, not from
+    # this browser's cached copy — the key's provider can now answer
+    with page.expect_request("**/api/settings/models?refresh=1"):
+        page.click('[data-testid="settings-cred-save-GEMINI_API_KEY"]')
     # ":has-text" matches case-insensitively, so the stored badge is named by
     # the stamp it carries rather than by the word "Stored" in "Not stored"
     page.wait_for_selector(

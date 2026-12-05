@@ -1359,10 +1359,11 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(db, paired, mon
                 refs=["credentials", "operations"],
             )
 
-        # nothing is stored yet: the reply has no model to answer with, and
-        # says nothing rather than guessing
+        # nothing is stored yet: no model was chosen either, so the reply has
+        # nothing to answer with — it never even builds a provider
         assert await dm("Hello") is None
         assert delivered == []
+        assert asked == []
 
         stored = await settle(
             asyncio.create_task(
@@ -1375,14 +1376,27 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(db, paired, mon
         assert stored.status_code == 200, stored.text
         assert "fixture-key" not in stored.text
 
-        # the same DM now answers, from the configured model and that key
+        # a model chosen from the catalog, saved the way the panel saves it
+        saved = await settle(
+            asyncio.create_task(
+                panel.put(
+                    "/api/settings/fields/llm.model", json={"value": "gemini/gemini-2.5-flash"}
+                )
+            ),
+            "panel.setting_set",
+            operation="panel_write",
+            refs=["operations"],
+        )
+        assert saved.status_code == 200, saved.text
+
+        # the same DM now answers, from the saved model and that key — the
+        # choice is read live, so changing it changes the reply
         assert await dm("Fail") is None
         assert await dm("Hello") is None
         assert delivered == ["A real model reply"]
         assert asked == [
-            ("claude-opus-5", ""),
-            ("claude-opus-5", "fixture-key"),
-            ("claude-opus-5", "fixture-key"),
+            ("gemini/gemini-2.5-flash", "fixture-key"),
+            ("gemini/gemini-2.5-flash", "fixture-key"),
         ]
         # the pasted key is the only secret anywhere: setup left no record
         rows = await db.fetch("SELECT name FROM app_secrets")

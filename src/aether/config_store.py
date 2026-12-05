@@ -161,7 +161,8 @@ def _llm_knob_text(field: str, value: Any, main_model: str) -> str:
     something is (or vice versa)."""
     if value in (MODEL_BASE, MODEL_DEFAULT):
         if field in _KNOB_BASE_TEXT:
-            return f"{value} — {_KNOB_BASE_TEXT[field]} (model {main_model})"
+            main = f"model {main_model}" if main_model else "no model chosen yet"
+            return f"{value} — {_KNOB_BASE_TEXT[field]} ({main})"
         return f"{value} — {_KNOB_EMPTY_TEXT[field]}"
     if not value or value == MODEL_OFF:
         word = "empty" if not value else "off"
@@ -1148,7 +1149,7 @@ class ConfigManager:
         live = self._live
         if name == "llm":
             llm = live.llm
-            text = f"llm: {llm.provider} · {llm.model}"
+            text = f"llm: {llm.provider} · {llm.model or 'no model chosen'}"
             for label, knob in (
                 ("images", llm.image_model),
                 ("audio", llm.audio_model),

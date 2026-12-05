@@ -68,6 +68,10 @@ async def reply_to_bot_dm(
             tx = TransactionPool(conn)
             store = SecretStore.scoped(tx, work.scope, ver=ver)
             config = await scoped_config(tx, work.scope, refs["operations"], config_path)
+            if not config.llm.model:
+                # no model is chosen yet — the same nothing-to-answer-with as
+                # a provider whose key is not stored
+                return
             try:
                 # the keys the reply needs, resolved exactly as boot resolves
                 # them — a key pasted in the panel counts, and no key at all

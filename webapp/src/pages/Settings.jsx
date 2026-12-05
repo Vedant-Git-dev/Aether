@@ -192,9 +192,11 @@ export default function SettingsPage() {
         body: JSON.stringify({ value }),
       });
       setFeed(d);
-      // a pasted provider key changes what the model pickers can list —
-      // the server's key-keyed cache decides whether to refetch
-      loadModels();
+      // a pasted provider key changes what the model pickers can list, so the
+      // catalog is re-read from the providers rather than from this browser's
+      // cached copy of it — the key's own provider can now answer, and every
+      // other key's models stay in the same list
+      loadModels(true);
       toast(d.reply || `${credentialTitle(cred)} stored encrypted — it is never shown back.`);
       return true;
     } catch (err) {
@@ -207,7 +209,7 @@ export default function SettingsPage() {
     try {
       const d = await api(`/api/settings/credentials/${cred.name}`, { method: "DELETE" });
       setFeed(d);
-      loadModels();
+      loadModels(true);
       toast(d.reply || `${credentialTitle(cred)} forgotten.`);
       return true;
     } catch (err) {

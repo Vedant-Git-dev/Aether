@@ -561,8 +561,11 @@ def test_model_fields_are_pickers_over_the_live_catalog(page, live_server, token
     page.fill('[data-testid="settings-model-search-llm.model"]', "")
 
     # the refresh button refetches the catalog — the fake's held-back model
-    # appears, proving the round trip rides all the way to the provider
-    page.click('[data-testid="settings-models-refresh-llm.model"]')
+    # appears, proving the round trip rides all the way to the provider. The
+    # forced read is what the button must issue: earlier credential saves
+    # refresh the catalog too, so the held-back model may already be listed
+    with page.expect_request("**/api/settings/models?refresh=1"):
+        page.click('[data-testid="settings-models-refresh-llm.model"]')
     page.wait_for_selector(
         '[data-testid="settings-model-list-llm.model"] '
         '[data-testid="settings-model-option-anthropic/claude-opus-4-1"]'

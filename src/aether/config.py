@@ -176,7 +176,12 @@ class DatabaseConfig(BaseModel):
 
 class LLMConfig(BaseModel):
     provider: Literal["anthropic", "openai", "gemini", "ollama", "nvidia", "groq"] = "anthropic"
-    model: str = "claude-opus-5"
+    # no model is named here: a model comes from the keys this instance holds,
+    # chosen from the live catalog in Settings, written as "provider/id" or
+    # through the fallback above for a bare id. Until one is chosen the field
+    # is empty, and every reader treats that as "nothing to think with yet"
+    # rather than inventing a model no key of yours may reach.
+    model: str = ""
     # each medium's perception, tri-state: None (default) = that medium is
     # off, "default"/"base" = the main model takes it, or a specific model
     # id. The knob is the routing truth — whether the chosen model truly

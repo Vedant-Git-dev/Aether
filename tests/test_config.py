@@ -9,7 +9,8 @@ def test_defaults_without_file(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)  # no config.yaml here
     cfg = load_config()
     assert cfg.llm.provider == "anthropic"
-    assert cfg.llm.model == "claude-opus-5"
+    # no model is named by default: it comes from the keys this instance holds
+    assert cfg.llm.model == ""
     assert cfg.agent.tick_seconds == 30.0
     assert cfg.salience.threshold == 6.0
     assert cfg.mcp_servers == []

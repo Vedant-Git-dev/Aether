@@ -81,7 +81,7 @@ authz:
 | Key | Default | Notes |
 | --- | --- | --- |
 | `provider` | `anthropic` | `anthropic`, `openai`, `gemini`, `ollama`, `nvidia`, or `groq` |
-| `model` | `claude-opus-5` | A bare id, or `provider/model` to override the provider |
+| `model` | empty | A bare id, or `provider/model` to override the provider. Nothing is named for you: choose one under Settings > Model from the models your keys reach. |
 | `image_model` | empty | Empty = off, `default` = main model, or a named model |
 | `audio_model` | empty | Same as `image_model` |
 | `video_model` | empty | Same as `image_model` |

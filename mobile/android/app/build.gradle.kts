@@ -11,10 +11,12 @@ repositories {
 }
 
 // The panel is a Vite build artifact; copy the built bundle into the APK's
-// assets so the shell serves only signed local files.
+// assets so the shell serves only signed local files. Sync, not Copy: the
+// bundle's file names change every build, and a Copy would leave every
+// earlier release's bundle inside the APK.
 val panelSource = rootProject.projectDir.parentFile.parentFile.resolve("src/aether/web")
 val syncPanel =
-    tasks.register<Copy>("syncPanel") {
+    tasks.register<Sync>("syncPanel") {
         from(panelSource)
         into(layout.buildDirectory.dir("generated/panel"))
     }
@@ -22,7 +24,7 @@ val syncPanel =
 val vaultSource = rootProject.projectDir.parentFile.parentFile.resolve("src/aether/vault")
 
 val syncVaultPolicy =
-    tasks.register<Copy>("syncVaultPolicy") {
+    tasks.register<Sync>("syncVaultPolicy") {
         from(vaultSource) { include("policy.v1.json", "use_cases.v1.json") }
         into(layout.buildDirectory.dir("generated/vault-policy"))
     }
@@ -35,7 +37,7 @@ android {
         applicationId = "dev.aether.panel"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
+        versionCode = 13
         versionName = "0.1.0"
         val firebaseResources = mapOf(
             "google_app_id" to "aetherFirebaseAppId",

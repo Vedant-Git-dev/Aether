@@ -885,7 +885,7 @@ async def test_the_perception_knobs_render_as_meaning_not_raw_words() -> None:
     # "base" and empty are the two words the model kept misreading as
     # "no vision model is set" — the show paths say what each means, so
     # a copy of the config can never say nothing is set when something is
-    live = AppConfig()
+    live = AppConfig(llm={"model": "claude-opus-5"})
     live.llm.image_model = "base"
     live.llm.audio_model = None
     live.llm.video_model = "custom-vision"
@@ -909,7 +909,7 @@ async def test_the_new_model_words_render_as_meaning_too() -> None:
     # the dropdown's own words — "off" beside the legacy empty, "default"
     # beside the legacy "base" — render the same way: as what they mean,
     # never as a raw knob word that reads as "nothing is set"
-    live = AppConfig()
+    live = AppConfig(llm={"model": "claude-opus-5"})
     live.llm.image_model = "off"
     live.llm.audio_model = "default"
     live.llm.salience_model = "default"
@@ -978,7 +978,8 @@ async def test_capability_fields_are_the_only_vision_configuration() -> None:
 
 
 async def test_a_required_setting_cannot_be_cleared() -> None:
-    manager, store, config = _manager()
+    live = AppConfig(llm={"model": "claude-opus-5"})
+    manager, store, config = _manager(live=live)
     ok, note = await manager.set_verdict(op="set", path="llm.model", value="", source="panel")
     assert ok is False
     assert "can't be cleared" in note
