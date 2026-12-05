@@ -40,7 +40,7 @@ from ..counters import DailyCounters
 from ..credential_probe import probe_credential
 from ..llm.base import ProviderError as ModelProviderError
 from ..llm.embeddings import GeminiEmbedder
-from ..llm.model_list import is_sentinel
+from ..llm.model_list import ModelCatalog, is_sentinel
 from ..logging_setup import PANEL_TIMING
 from ..media.store import MediaStore
 from ..memory.commitments import Commitments
@@ -119,13 +119,15 @@ _ROUTES = {
     "/api/policy": Read("panel.policy", ("operations",)),
     "/api/contacts": Read("panel.contacts", ("operations",)),
     "/api/settings/fields": Read("panel.credentials", ("credentials", "operations")),
-    "/api/settings/models": Read("panel.models", ("operations",)),
+    # the models a key reaches are read through the credential scope, so
+    # these carry it — the granted use case is the one that permits it
+    "/api/settings/models": Read("panel.credentials", ("credentials", "operations")),
     "/api/settings/personality": Read("panel.personality", ("operations",)),
     "/api/memory": Read("panel.people", ("memory",)),
     "/api/memory/items": Read("panel.memory_items", ("memory", "operations")),
     "/api/memory/overview": Read("panel.memory_overview", ("memory", "operations")),
     "/api/memory/claims": Read("panel.memory_claims", ("memory",)),
-    "/v1/models": Read("panel.models", ("operations",)),
+    "/v1/models": Read("panel.credentials", ("credentials", "operations")),
 }
 _MEDIA = Read("panel.media", ("operations", "media"))
 _MEMORY_SEARCH = Read("panel.memory_search", ("memory", "operations"))
@@ -1502,33 +1504,30 @@ class PrivateRoutes:
         pool = request.app.state.pool
         scope = task.scope
         if request.url.path in {"/v1/models", "/api/settings/models"}:
-            llm = config.llm
-            ids = {
-                model
-                for model in (
-                    llm.model,
-                    llm.image_model,
-                    llm.audio_model,
-                    llm.video_model,
-                    llm.salience_model,
-                )
-                if model and not is_sentinel(model)
-            }
-            if request.url.path == "/v1/models":
-                payload = {
-                    "object": "list",
-                    "data": [
-                        {"id": model, "object": "model", "owned_by": llm.provider}
-                        for model in sorted(ids)
-                    ],
-                }
-            else:
-                payload = {
-                    "configured": True,
-                    "saved_only": True,
-                    "providers": [{"provider": llm.provider, "models": sorted(ids), "error": ""}],
-                }
-            return lambda receive, send: JSONResponse(payload)(request.scope, receive, send)
+            # the models this instance can actually reach: each stored key is
+            # asked for its own list, exactly as the credential rows read them,
+            # so a key pasted a moment ago fills the pickers. A provider that
+            # doesn't answer is left out with its own plain note, never as a
+            # dead group. This is why the read carries the credential scope.
+            catalog = ModelCatalog(request.state.resolver)
+            refresh = "refresh" in request.query_params
+
+            async def models(receive: Receive, send: Send) -> None:
+                feed = await catalog.feed(refresh=refresh)
+                if request.url.path == "/v1/models":
+                    payload: dict = {
+                        "object": "list",
+                        "data": [
+                            {"id": model, "object": "model", "owned_by": group["provider"]}
+                            for group in feed["providers"]
+                            for model in group["models"]
+                        ],
+                    }
+                else:
+                    payload = feed
+                await JSONResponse(payload)(request.scope, receive, send)
+
+            return models
         if request.url.path == "/api/memory/search":
 
             async def search(receive: Receive, send: Send) -> None:

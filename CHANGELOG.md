@@ -40,6 +40,12 @@ All notable changes to Aether are documented here.
 
 ### Fixed
 
+- The model pickers list what the stored keys actually reach. Behind the
+  phone vault the read answered from the saved model alone, so storing a key
+  could never fill the dropdown; it now asks each provider for its own list
+  inside the read's credential-scoped lease, and a provider that hasn't
+  answered in ten seconds is left out with its own note, like one that
+  refused.
 - Storing or removing a provider key re-reads the model catalog from the
   providers instead of this browser's cached copy of it, so the model picker
   fills with everything the stored keys can reach the moment a key lands.

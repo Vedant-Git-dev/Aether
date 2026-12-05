@@ -51,6 +51,9 @@ _DEFAULT_GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 # the group in the feed, so the note itself stays generic
 _FETCH_ERROR = "couldn't be reached — its models are left out this time"
 
+# one provider's list, and nothing else: long enough for a cold TLS handshake
+_FETCH_TIMEOUT = 10
+
 
 def _default_client(provider: str, secret: str, base_url: str | None = None) -> Any:
     """The same SDK client the provider's own adapter builds — one list
@@ -161,8 +164,16 @@ class ModelCatalog:
                     models = cached[1]
                 else:
                     try:
-                        client = self._client_for(provider, secret, self._base_urls.get(provider))
-                        models = await _FETCHERS[provider](client)
+                        # a provider that hasn't answered in ten seconds is
+                        # left out this time, like one that refused: the
+                        # panel's own read timeout and the vault lease that
+                        # may be held while this runs are both shorter than
+                        # any SDK's default patience
+                        async with asyncio.timeout(_FETCH_TIMEOUT):
+                            client = self._client_for(
+                                provider, secret, self._base_urls.get(provider)
+                            )
+                            models = await _FETCHERS[provider](client)
                     except Exception as exc:
                         # a provider that isn't running is ordinary (an
                         # Ollama address with no server is the usual one) —
