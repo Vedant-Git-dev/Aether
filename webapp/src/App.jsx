@@ -3,7 +3,6 @@
 // connection state instead of the last page's data.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useData } from "./store.jsx";
-import ChatComposer from "./components/ChatComposer.jsx";
 import BottomNav from "./components/BottomNav.jsx";
 import Sidebar from "./components/Sidebar.jsx";
 import Topbar from "./components/Topbar.jsx";
@@ -164,12 +163,7 @@ export default function App() {
           {showPage ? (
             <Page key={`${generation}:${pageRevision}`} />
           ) : (
-            <>
-              <VaultState state={vault.state} onRetry={retryVault} />
-              {route === "activity" && vault.state === "signed_out" && !hasToken() && (
-                <div className="mx-auto mt-4 max-w-xl"><ChatComposer /></div>
-              )}
-            </>
+            <VaultState state={vault.state} onRetry={retryVault} />
           )}
         </main>
       </div>

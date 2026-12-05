@@ -266,12 +266,6 @@ export async function api(path, opts) {
   return request(path, opts);
 }
 
-// A one-use ticket for one chat socket: the server binds it to this panel
-// session, origin and epoch and refuses it on any other connection.
-export async function wsTicket() {
-  return request("/api/v1/vault/ws-ticket", { method: "POST" });
-}
-
 // Stored media bytes — same auth and lifetime rule as api(). The caller turns
 // the blob into a tracked object URL; what the blob's type says is the
 // sniffed truth from the server, never the declared type the event carried.

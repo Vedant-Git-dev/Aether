@@ -16,6 +16,9 @@ All notable changes to Aether are documented here.
 
 ### Removed
 
+- The "Send a chat message" box on the Live Activity page, in the web panel and
+  in the phone app's panel. The server still accepts panel chat over `/ws`; no
+  shipped page opens that socket any more.
 - The separate finish-setup page, its `/api/setup` routes and the one-time
   chat-setup record. Setup is the Settings page itself: the provider key under
   Credentials, then the model under Model. The credentials section says what a
@@ -27,6 +30,13 @@ All notable changes to Aether are documented here.
 
 ### Changed
 
+- The first-phone enrollment ticket no longer expires. It was good for five
+  minutes; it is now good until it is used or replaced, so setup can be
+  finished on your own time. Every other guarantee is unchanged: only its
+  SHA-256 verifier is stored, it is burned on the first successful pairing, a
+  new ticket replaces an open one, and a database that already has a vault
+  still refuses. `python -m aether.vault.operator_pair` no longer takes
+  `--minutes`, and the pair ticket's lifetime is gone from the vault policy.
 - No model is named by default. The model comes from the keys this instance
   holds — chosen from the live catalog under Settings > Model, which pools
   every provider's models — instead of a pre-filled one your keys may not
