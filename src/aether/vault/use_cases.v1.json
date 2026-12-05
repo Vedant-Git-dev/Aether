@@ -9,7 +9,8 @@
       "workspace"
     ],
     "credential_write": [
-      "credentials"
+      "credentials",
+      "operations"
     ],
     "drain": [
       "ingress",
@@ -29,6 +30,7 @@
       "workspace"
     ],
     "panel_read": [
+      "credentials",
       "media",
       "memory",
       "operations",
@@ -57,6 +59,14 @@
       "categories": [
         "credentials"
       ]
+    },
+    "ingress.telegram": {
+      "operation": "approved_dispatch",
+      "categories": ["credentials", "operations"]
+    },
+    "ingress.discord": {
+      "operation": "approved_dispatch",
+      "categories": ["credentials", "operations"]
     },
     "chat.reply": {
       "operation": "approved_dispatch",
@@ -170,9 +180,9 @@
       "operation": "panel_read",
       "categories": ["operations"]
     },
-    "panel.settings": {
+    "panel.credentials": {
       "operation": "panel_read",
-      "categories": ["operations"]
+      "categories": ["credentials", "operations"]
     },
     "panel.personality": {
       "operation": "panel_read",
@@ -233,6 +243,14 @@
     "panel.memory_forget": {
       "operation": "panel_write",
       "categories": ["memory", "operations"]
+    },
+    "panel.credential_set": {
+      "operation": "credential_write",
+      "categories": ["credentials", "operations"]
+    },
+    "panel.credential_remove": {
+      "operation": "credential_write",
+      "categories": ["credentials", "operations"]
     },
     "panel.workspace": {
       "operation": "panel_read",

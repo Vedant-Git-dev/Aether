@@ -100,3 +100,17 @@ class SecretStore:
         self._rows.preflight()
         rows = await self._pool.fetch("SELECT name FROM app_secrets")
         return {row["name"] for row in rows}
+
+    async def stamps(self) -> dict[str, Any]:
+        """When each name last changed, keyed by name — the same plaintext
+        columns the ledger already classifies, so the panel can say how old
+        a stored value is without opening it."""
+        self._rows.preflight()
+        rows = await self._pool.fetch("SELECT name, updated_at FROM app_secrets")
+        return {row["name"]: row["updated_at"] for row in rows}
+
+    async def remove(self, name: str) -> None:
+        """Forget one stored name. The row is the only copy: with it gone the
+        resolver no longer sees the value anywhere."""
+        self._rows.preflight()
+        await self._pool.execute("DELETE FROM app_secrets WHERE name = $1", name)

@@ -28,6 +28,8 @@ import { VAULT_STATE_TEXT } from "../lib/describe.js";
 import { useData } from "../store.jsx";
 import { useTheme } from "../hooks/useTheme.js";
 import { api, hasToken, signOut } from "../lib/api.js";
+import { useBusyAction } from "../lib/busy.js";
+import { fmtTime } from "../lib/format.js";
 import {
   CHOICE_LABELS,
   GROUP_ORDER,
@@ -70,6 +72,7 @@ export default function SettingsPage() {
   const [active, setActive] = useState("general");
   const [jumpTo, setJumpTo] = useState("");
   const [showHints, setShowHints] = useState(readHints);
+  const [busy, busyRun] = useBusyAction();
 
   // The model catalog behind every picker — cached server-side by key, so
   // this is one light read per page load. A failed read degrades to a note
@@ -192,9 +195,24 @@ export default function SettingsPage() {
       // a pasted provider key changes what the model pickers can list —
       // the server's key-keyed cache decides whether to refetch
       loadModels();
-      toast(d.reply || `${cred.label} stored encrypted — it is never shown back.`);
+      toast(d.reply || `${credentialTitle(cred)} stored encrypted — it is never shown back.`);
+      return true;
     } catch (err) {
-      toast(err.message, "err");
+      toast(`${credentialTitle(cred)} was not saved. ${err.message}`, "err");
+      return false;
+    }
+  };
+
+  const removeCredential = async (cred) => {
+    try {
+      const d = await api(`/api/settings/credentials/${cred.name}`, { method: "DELETE" });
+      setFeed(d);
+      loadModels();
+      toast(d.reply || `${credentialTitle(cred)} forgotten.`);
+      return true;
+    } catch (err) {
+      toast(`${credentialTitle(cred)} was not removed. ${err.message}`, "err");
+      return false;
     }
   };
 
@@ -560,9 +578,11 @@ export default function SettingsPage() {
           key="credentials"
           id="credentials"
           title="Credentials"
-          note={feed?.credential_entry_available === false
-            ? "Credential setup from this panel requires a phone approval flow that is still unavailable."
-            : "Paste-only. The value is stored encrypted and never shown back; this page only knows whether one is stored."}
+          note={
+            unlocked
+              ? "Paste-only, and never shown back. Each save is approved on your phone: open Phone vault, tap Approve a credential save, then paste here within a minute."
+              : "Unlock the vault on your phone to change credentials."
+          }
           badge={credentials.length ? `${stored} stored` : null}
         >
           {visibleCredentials.map((cred) => (
@@ -570,6 +590,11 @@ export default function SettingsPage() {
               key={cred.name}
               label={credentialTitle(cred)}
               hint={cred.hint}
+              note={
+                cred.checked
+                  ? "Checked with the service before it is stored."
+                  : "No live check exists for this one, so it is stored exactly as pasted."
+              }
               hideHint={!showHints}
             >
               <div className="flex flex-col items-end gap-1.5">
@@ -577,9 +602,23 @@ export default function SettingsPage() {
                   data-testid={`settings-cred-set-${cred.name}`}
                   className={`text-[11.5px] font-medium ${cred.set ? "text-success" : "text-ink-3"}`}
                 >
-                  {cred.set ? "stored" : "not stored"}
+                  {cred.set
+                    ? cred.updated_at
+                      ? `Stored — last updated ${fmtTime(cred.updated_at)}`
+                      : "Stored"
+                    : "Not stored"}
                 </span>
-                <CredentialInput cred={cred} onSave={saveCredential} />
+                <CredentialInput
+                  cred={cred}
+                  onSave={(item, value) => busyRun(`cred-${item.name}`, "saving", () =>
+                    saveCredential(item, value)
+                  )}
+                  onRemove={(item) =>
+                    busyRun(`cred-${item.name}`, "removing", () => removeCredential(item))
+                  }
+                  busy={Boolean(busy[`cred-${cred.name}`])}
+                  canChange={unlocked}
+                />
               </div>
             </SettingsRow>
           ))}

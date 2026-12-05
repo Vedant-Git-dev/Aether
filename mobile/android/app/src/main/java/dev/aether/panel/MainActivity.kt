@@ -788,11 +788,15 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = style.dp(8) })
             if (!store.locked && store.rotation() == null) {
-                box.addView(recoveryButton(R.string.vault_chat_approve) {
+                box.addView(recoveryButton(R.string.vault_credential_approve) {
                     val epoch = store.issuanceEpoch()
-                    requireOwner(getString(R.string.vault_chat_confirm)) {
-                        val approved = vault.approveChatSetup(epoch)
-                        val message = if (approved) R.string.vault_chat_approved else R.string.vault_enable_needed
+                    requireOwner(getString(R.string.vault_credential_confirm)) {
+                        val approved = vault.approveCredentialSave(epoch)
+                        val message = if (approved) {
+                            R.string.vault_credential_approved
+                        } else {
+                            R.string.vault_enable_needed
+                        }
                         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
                     }
                 })

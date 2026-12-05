@@ -52,6 +52,8 @@ locales:
     alerts.fallback_reminder: "Reminder"
     alerts.fallback_detail: "new activity"
     alerts.anything: "anything"
+    settings.credential.restart: "stored — restarting myself to put it to work, back in a few seconds"
+    settings.credential.restart_removed: "removed — restarting myself to let it go, back in a few seconds"
     vault.status.available: "The vault is ready."
     vault.status.locked: "The vault is locked."
     vault.status.offline: "The phone is offline; this will resume when it reconnects."

@@ -29,6 +29,10 @@ const FAILURE_TEXT = {
   transient: "The vault is not reachable right now.",
   expired_request: "Your phone took too long to respond. Open Phone vault and try again.",
   rate_limited: "Too many requests. Try again in a moment.",
+  // the phone is the one that decides a credential save, so its refusal has
+  // to say what to do next rather than reading as a flat "not allowed"
+  denied: "The phone declined it. Approve the save on your phone, then try again.",
+  bad_field: "That value was not accepted — check it and try again.",
 };
 
 export class StaleResponse extends Error {

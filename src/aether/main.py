@@ -43,6 +43,7 @@ from .vault.ingress import Ingress, sealed_destination, watch_ingress
 from .vault.keyed_work import (
     PrivateRoutes,
     ShellCors,
+    surface_setting,
     watch_provider_refresh,
     watch_schedules,
 )
@@ -112,10 +113,13 @@ def create_app(
         except ValueError:
             raise StartupError("AETHER_VAULT_REQUEST_SIGNING_KEY is invalid.") from None
 
-        telegram_enabled = bootstrap.telegram_bot_token and bootstrap.telegram_ingress_owners
-        discord_enabled = bootstrap.discord_bot_token and bootstrap.discord_ingress_owners
+        # A surface listens when its owners are configured, whether the token
+        # arrives from the environment or is pasted into the panel later: the
+        # worker asks the vault for the live toggle and token on every pass.
+        telegram_owners = bool(bootstrap.telegram_ingress_owners)
+        discord_owners = bool(bootstrap.discord_ingress_owners)
         identity_key = None
-        if telegram_enabled or discord_enabled:
+        if telegram_owners or discord_owners:
             try:
                 identity_key = b64u_decode(
                     bootstrap.vault_ingress_identity_key, field="ingress identity", length=KEY_BYTES
@@ -137,26 +141,39 @@ def create_app(
             )
             provider_workers = []
             channels = []
-            reply = partial(reply_to_bot_dm, lambda: runtime.serving())
-            if telegram_enabled:
+            serving = lambda: runtime.serving()  # noqa: E731 — bound, not called
+            reply = partial(reply_to_bot_dm, serving)
+            if telegram_owners:
                 channels.append("telegram")
                 provider_workers.append(
                     partial(
                         watch_telegram,
                         ingress,
-                        bootstrap.telegram_bot_token,
                         bootstrap.telegram_ingress_owners,
+                        surface_setting(
+                            serving,
+                            pool,
+                            "telegram",
+                            config_path,
+                            fallback=bootstrap.telegram_bot_token,
+                        ),
                         reply=reply,
                     )
                 )
-            if discord_enabled:
+            if discord_owners:
                 channels.append("discord")
                 provider_workers.append(
                     partial(
                         watch_discord,
                         ingress,
-                        bootstrap.discord_bot_token,
                         bootstrap.discord_ingress_owners,
+                        surface_setting(
+                            serving,
+                            pool,
+                            "discord",
+                            config_path,
+                            fallback=bootstrap.discord_bot_token,
+                        ),
                         reply=reply,
                     )
                 )

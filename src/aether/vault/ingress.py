@@ -65,6 +65,10 @@ Apply = Callable[
 DrainResult = Literal["absent", "waiting", "drained", "quarantined"]
 _INGRESS_SOURCES = frozenset({"telegram", "discord", "web"})
 
+# How a listener asks for its surface's live toggle and token: the answer is
+# (enabled, token), and a token is never held without asking again.
+SurfaceSetting = Callable[[], Awaitable[tuple[bool, str]]]
+
 
 class _Poison(Exception):
     """An invalid stored group whose original ciphertext should be retained."""

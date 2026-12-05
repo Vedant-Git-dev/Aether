@@ -1297,14 +1297,21 @@ def _plain(value: object) -> str:
 
 
 class FakeSecretStore:
-    """The encrypted store's write surface: values in, names out — a pasted
-    credential never travels anywhere the page could read it back."""
+    """The encrypted store's write surface: values in, names and times out,
+    and a removal that forgets — a pasted credential never travels anywhere
+    the page could read it back."""
 
     def __init__(self) -> None:
         self.stored: dict[str, str] = {}
+        self.stamps: dict[str, datetime] = {}
 
     async def set(self, name: str, value: str) -> None:
         self.stored[name] = value
+        self.stamps[name] = datetime.now(UTC)
+
+    async def remove(self, name: str) -> None:
+        self.stored.pop(name, None)
+        self.stamps.pop(name, None)
 
     async def get(self, name: str) -> str | None:
         return self.stored.get(name)
@@ -1334,6 +1341,9 @@ class FakeResolver:
 
     async def known_names(self) -> set[str]:
         return {"TELEGRAM_BOT_TOKEN"} | await self._store.names()
+
+    async def stamps(self) -> dict[str, datetime]:
+        return dict(self._store.stamps)
 
 
 class FakeModelCatalog:

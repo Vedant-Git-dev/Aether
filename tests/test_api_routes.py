@@ -1657,26 +1657,42 @@ async def test_workspace_search_feed_finds_entries(db) -> None:
 
 
 class _Resolver:
-    """Name-only secret resolver double — never a value."""
+    """Name-only secret resolver double — never a value, and never a time
+    it did not record itself."""
 
-    def __init__(self, known: set[str] | None = None) -> None:
+    def __init__(
+        self, known: set[str] | None = None, stamps: dict[str, datetime] | None = None
+    ) -> None:
         self.known = known or {"TELEGRAM_BOT_TOKEN"}
+        self.recorded = stamps or {}
 
     async def known_names(self) -> set[str]:
         return self.known
 
+    async def stamps(self) -> dict[str, datetime]:
+        return self.recorded
+
 
 class _SecretStore:
-    """SecretStore double: records what landed; the value never leaves."""
+    """SecretStore double: records what landed and what was forgotten; the
+    value never leaves."""
 
     def __init__(self) -> None:
         self.stored: dict[str, str] = {}
+        self.removed: list[str] = []
 
     async def set(self, name: str, value: str) -> None:
         self.stored[name] = value
 
+    async def remove(self, name: str) -> None:
+        self.stored.pop(name, None)
+        self.removed.append(name)
+
     async def names(self) -> set[str]:
         return set(self.stored)
+
+    async def stamps(self) -> dict[str, datetime]:
+        return {name: datetime(2026, 12, 5, 9, 30) for name in self.stored}
 
 
 async def test_settings_fields_are_token_guarded() -> None:
@@ -1716,7 +1732,7 @@ async def test_settings_feed_carries_groups_kinds_and_apply_notes() -> None:
         }
     )
     app = _app(None, config=AppConfig(), config_manager=manager)
-    app.state.resolver = _Resolver()
+    app.state.resolver = _Resolver(stamps={"TELEGRAM_BOT_TOKEN": datetime(2026, 12, 5, 9, 30)})
     async with _client(app) as client:
         response = await client.get("/api/settings/fields", params={"token": "secret"})
     data = response.json()
@@ -1766,7 +1782,17 @@ async def test_settings_feed_carries_groups_kinds_and_apply_notes() -> None:
     }
     assert creds["TELEGRAM_BOT_TOKEN"]["set"] is True
     assert creds["DISCORD_BOT_TOKEN"]["set"] is False
-    assert all(set(c) == {"name", "label", "hint", "set"} for c in data["credentials"])
+    assert all(
+        set(c) == {"name", "label", "hint", "set", "checked", "updated_at"}
+        for c in data["credentials"]
+    )
+    # a stored value carries when it last changed; an unstored one carries none
+    assert creds["TELEGRAM_BOT_TOKEN"]["updated_at"] == datetime(2026, 12, 5, 9, 30).isoformat()
+    assert creds["DISCORD_BOT_TOKEN"]["updated_at"] is None
+    # which names get a live check before saving is data, and it says so
+    assert creds["TELEGRAM_BOT_TOKEN"]["checked"] is True
+    assert creds["DISCORD_BOT_TOKEN"]["checked"] is True
+    assert creds["MODAL_TOKEN_ID"]["checked"] is False
 
 
 async def test_model_fields_render_as_pickers_with_their_sentinels() -> None:
@@ -1913,6 +1939,30 @@ async def test_setting_paths_must_come_from_the_catalog() -> None:
     ]
 
 
+async def test_the_surfaces_own_switches_are_settings_the_page_offers() -> None:
+    # a chat surface's switch is synthesized from the live config rather than
+    # declared, so the catalog has to know the same path — otherwise a surface
+    # could never be switched on from the page
+    manager = FakeConfigManager()
+    app = _app(None, config=AppConfig(), config_manager=manager)
+    async with _client(app) as client:
+        known = await client.put(
+            "/api/settings/fields/messaging.telegram.enabled",
+            params={"token": "secret"},
+            json={"value": True},
+        )
+        stranger = await client.put(
+            "/api/settings/fields/messaging.irc.enabled",
+            params={"token": "secret"},
+            json={"value": True},
+        )
+    assert known.status_code == 200
+    assert manager.set_calls == [
+        {"op": "set", "path": "messaging.telegram.enabled", "value": True, "source": "panel"}
+    ]
+    assert stranger.status_code == 404
+
+
 async def test_credential_paste_is_write_only_and_audits_the_name() -> None:
     manager = FakeConfigManager()
     audit = FakeAudit()
@@ -2051,6 +2101,67 @@ async def test_credential_paste_refuses_the_unknown_and_the_empty() -> None:
     assert stranger.status_code == 404
     assert empty.status_code == 400
     assert store.stored == {}
+
+
+async def test_credential_remove_forgets_the_value_and_audits_the_action() -> None:
+    manager = FakeConfigManager()
+    audit = FakeAudit()
+    store = _SecretStore()
+    store.stored["DISCORD_BOT_TOKEN"] = "discord-token-1"
+    app = _app(None, config_manager=manager, audit=audit)
+    app.state.secrets = store
+    app.state.resolver = _Resolver(known=set())
+    async with _client(app) as client:
+        response = await client.delete(
+            "/api/settings/credentials/DISCORD_BOT_TOKEN", params={"token": "secret"}
+        )
+    assert response.status_code == 200
+    # the row was the only copy: forgetting it is what stops the value being
+    # used, and the record says which credential and which action
+    assert store.removed == ["DISCORD_BOT_TOKEN"]
+    assert store.stored == {}
+    assert audit.entries[0]["tool_name"] == "remove_app_secret"
+    assert audit.entries[0]["params"] == {"name": "DISCORD_BOT_TOKEN"}
+    assert audit.entries[0]["outcome"] == "removed — the value was never recorded"
+    assert "discord-token-1" not in response.text
+    row = {c["name"]: c for c in response.json()["credentials"]}["DISCORD_BOT_TOKEN"]
+    assert row["set"] is False and row["updated_at"] is None
+
+
+async def test_credential_remove_refuses_a_stranger_and_needs_a_session() -> None:
+    manager = FakeConfigManager()
+    store = _SecretStore()
+    app = _app(None, config_manager=manager)
+    app.state.secrets = store
+    async with _client(app) as client:
+        guarded = await client.delete("/api/settings/credentials/DISCORD_BOT_TOKEN")
+        stranger = await client.delete(
+            "/api/settings/credentials/EVIL_NAME", params={"token": "secret"}
+        )
+    assert guarded.status_code == 401
+    assert stranger.status_code == 404
+    assert store.removed == []
+
+
+async def test_credential_remove_of_a_provider_key_arms_the_llm_restart(monkeypatch) -> None:
+    # the running process holds the old key: a removal has to bite on a fresh
+    # boot just as a paste does
+    armed: list[bool] = []
+    monkeypatch.setattr(restart, "request", lambda: armed.append(True) or True)
+    manager = FakeConfigManager()
+    store = _SecretStore()
+    store.stored["NVIDIA_API_KEY"] = "nvapi-pasted"
+    app = _app(None, config=AppConfig(), config_manager=manager)
+    app.state.secrets = store
+    app.state.resolver = _Resolver(known=set())
+    async with _client(app) as client:
+        response = await client.delete(
+            "/api/settings/credentials/NVIDIA_API_KEY", params={"token": "secret"}
+        )
+    assert response.status_code == 200
+    assert armed == [True]
+    assert "restarting" in response.json()["reply"]
+    assert "nvapi-pasted" not in response.text
 
 
 # -- one-time workbench transfers ------------------------------------------------

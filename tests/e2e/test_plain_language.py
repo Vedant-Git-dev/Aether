@@ -294,20 +294,39 @@ def test_plain_renderings_against_the_fixture(page, live_server, token) -> None:
     error_text = page.locator('[data-testid="settings-error-agent.quiet_hours"]').inner_text()
     assert "the quiet window reads like 23:00-08:00" in error_text
 
-    # a pasted credential flips its badge; the value never reaches the page
+    # a pasted credential flips its badge and says when it changed; the value
+    # never reaches the page, and the field is cleared because Store consumed it
     assert (
         page.locator('[data-testid="settings-cred-set-DISCORD_BOT_TOKEN"]').inner_text()
-        == "not stored"
+        == "Not stored"
     )
     page.fill('[data-testid="settings-cred-DISCORD_BOT_TOKEN"]', "discord-token-9")
     page.click('[data-testid="settings-cred-save-DISCORD_BOT_TOKEN"]')
     page.wait_for_timeout(500)
-    assert (
-        page.locator('[data-testid="settings-cred-set-DISCORD_BOT_TOKEN"]').inner_text() == "stored"
-    )
-    # write-only: cleared from the field, absent from body text
+    badge = page.locator('[data-testid="settings-cred-set-DISCORD_BOT_TOKEN"]').inner_text()
+    assert badge.startswith("Stored — last updated ")
     assert page.locator('[data-testid="settings-cred-DISCORD_BOT_TOKEN"]').input_value() == ""
     assert "discord-token-9" not in page.locator("body").inner_text()
+
+    # replace writes again without ever showing the old value back
+    page.fill('[data-testid="settings-cred-DISCORD_BOT_TOKEN"]', "discord-token-10")
+    assert (
+        page.locator('[data-testid="settings-cred-save-DISCORD_BOT_TOKEN"]').inner_text()
+        == "Replace"
+    )
+    page.click('[data-testid="settings-cred-save-DISCORD_BOT_TOKEN"]')
+    page.wait_for_timeout(500)
+    assert "discord-token-10" not in page.locator("body").inner_text()
+    assert page.locator('[data-testid="settings-cred-DISCORD_BOT_TOKEN"]').input_value() == ""
+
+    # remove forgets it, and the row goes back to offering a paste
+    page.click('[data-testid="settings-cred-remove-DISCORD_BOT_TOKEN"]')
+    page.wait_for_timeout(500)
+    assert (
+        page.locator('[data-testid="settings-cred-set-DISCORD_BOT_TOKEN"]').inner_text()
+        == "Not stored"
+    )
+    assert page.locator('[data-testid="settings-cred-remove-DISCORD_BOT_TOKEN"]').count() == 0
 
     # the profile card: confirmed entries attributed plainly, pending ones
     # waiting for one yes — the same flip the chat confirmation makes

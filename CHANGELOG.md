@@ -6,9 +6,25 @@ All notable changes to Aether are documented here.
 
 ### Added
 
+- Credentials can be stored, replaced and removed from the panel. Each save is
+  checked against the service that issued the value before anything is written,
+  then sealed under the vault's credential key with a fresh approval from the
+  paired phone; the page shows which values are held and when each last
+  changed, and never shows a value back. A stored bot token brings its chat
+  surface up on the next pass without a restart. Update both the server and the
+  Android app together.
 - Setup requires a Telegram or Discord bot and a successful direct-message
   reply from a model chosen from the provider's live searchable catalog.
   Update the Android app and server together.
+
+### Fixed
+
+- A chat surface's own switch is a setting the page offers again: the catalog
+  now knows the per-surface toggles it synthesizes from the live configuration,
+  so turning Telegram or Discord on from the panel writes instead of refusing.
+- The Settings page reports a stored credential's state from the credential
+  store rather than the environment, so "stored" means stored here and survives
+  a change or a removal.
 
 ### Fixed
 

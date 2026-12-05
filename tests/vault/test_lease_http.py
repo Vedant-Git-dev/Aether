@@ -670,9 +670,13 @@ async def test_provider_pollers_follow_leadership_while_locked(
     settled = asyncio.Event()
     promoted = asyncio.Event()
 
-    async def transport(ingress, token, owners, identity_key, *, reply=None):
+    async def transport(ingress, owners, setting, identity_key, *, reply=None):
         assert not active
         assert owners == frozenset({42})
+        # the worker asks for the surface's live setting; with the vault
+        # locked the environment token is what answers
+        enabled, token = await setting()
+        assert enabled
         identity_keys.append(identity_key)
         active.add(token)
         calls.append(("start", token))

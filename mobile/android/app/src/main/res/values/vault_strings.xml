@@ -43,9 +43,9 @@
     <string name="recovery_choose_receipt">Choose the latest receipt from its separate location</string>
     <string name="recovery_restore_words">Enter all 24 words in order to replace the phone for %1$s. Separate them with spaces or new lines.</string>
     <string name="vault_approve_sign_in">Approve a sign-in</string>
-    <string name="vault_chat_approve">Approve chat setup</string>
-    <string name="vault_chat_confirm">approving a one-time model credential save</string>
-    <string name="vault_chat_approved">Save the model in the panel within one minute.</string>
+    <string name="vault_credential_approve">Approve a credential save</string>
+    <string name="vault_credential_confirm">approving one credential save</string>
+    <string name="vault_credential_approved">Save it in the panel within one minute.</string>
     <string name="vault_sign_in_help">Enter the code shown in the browser you want to sign in.</string>
     <string name="vault_sign_in_code">Panel sign-in code</string>
     <string name="vault_sign_in_invalid">Enter the complete code from that browser.</string>

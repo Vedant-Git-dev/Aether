@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from time import monotonic
+from typing import Any
 from uuid import UUID
 
 import httpx
@@ -33,8 +34,10 @@ from ..authz.audit import AuditLog, audit_page_versions
 from ..authz.policy import Policy
 from ..config import AppConfig, Settings, load_config
 from ..config_store import ConfigManager, ConfigOverrides
+from ..config_validation import is_missing
 from ..connectors.registry import ToolRegistry
 from ..counters import DailyCounters
+from ..credential_probe import probe_credential
 from ..llm.base import ProviderError as ModelProviderError
 from ..llm.embeddings import GeminiEmbedder
 from ..llm.model_list import is_sentinel
@@ -64,12 +67,15 @@ from ..providers.store import ProviderStore
 from ..providers.types import ProviderError
 from ..scheduler.jobs import ScheduledAction, Scheduler
 from ..secret_store import SecretStore
+from ..settings_catalog import credential_for
 from ..workspace.store import Workspace
 from ..workspace.transfer import export_bundle, import_bundle, run_bundle
 from .chat_setup import CHAT_ROUTES, serve_chat_setup
 from .errors import VaultProtocolError
 from .http import bearer_hash, wait_for_disconnect
 from .lease_work import LeaseWork
+from .limits import Buckets
+from .policy import policy
 from .runtime import STORAGE_ERRORS, VaultRuntime
 from .schema import PANEL_ORIGINS, SHELL_ORIGIN, loads_strict
 from .scope import KeyScope, VaultError
@@ -113,7 +119,7 @@ _ROUTES = {
     "/api/traces": Read("panel.traces", ("operations",)),
     "/api/policy": Read("panel.policy", ("operations",)),
     "/api/contacts": Read("panel.contacts", ("operations",)),
-    "/api/settings/fields": Read("panel.settings", ("operations",)),
+    "/api/settings/fields": Read("panel.credentials", ("credentials", "operations")),
     "/api/settings/models": Read("panel.models", ("operations",)),
     "/api/settings/personality": Read("panel.personality", ("operations",)),
     "/api/memory": Read("panel.people", ("memory",)),
@@ -127,8 +133,12 @@ _MEMORY_SEARCH = Read("panel.memory_search", ("memory", "operations"))
 _PAGE_CACHE_PROBE = '"aether-page-cache-v1"'
 _PAGE_REVISIONS = {
     "/api/settings/apps": ("config",),
-    "/api/settings/fields": ("config",),
-    "/api/settings/models": ("config",),
+    # the credential rows are names and timestamps out of app_secrets, which
+    # announces itself under the provider group — so a stored, replaced or
+    # removed value invalidates this page's validator instead of serving a
+    # stale badge from the panel's own page cache
+    "/api/settings/fields": ("config", "providers"),
+    "/api/settings/models": ("config", "providers"),
     "/api/settings/personality": ("personality",),
     "/api/workspace": ("config", "workspace"),
     "/api/profile": ("config", "workspace"),
@@ -151,6 +161,10 @@ _WORKSPACE_TRANSFERS = {
     "/api/workspace/import": ("panel_write", "panel.workspace_import"),
 }
 _MAX_TRANSFER_BODY = 32 * 1024 * 1024
+# one pasted credential, or one forgotten — the value is read here so a bad
+# one is refused before the phone is asked anything
+_CREDENTIAL_PATH = re.compile(r"/api/settings/credentials/([^/]+)")
+_CREDENTIAL_BODY = 8 * 1024
 _PANEL_MUTATIONS = (
     ("PUT", r"/api/settings/personality", "personality_set"),
     ("PUT", r"/api/settings/fields/[^/]+", "setting_set"),
@@ -362,8 +376,83 @@ async def watch_schedules(runtime: VaultRuntime, pool, config_path: str | None) 
 
 
 class _StoredSecrets:
+    """The paste store as a resolver, and as the panel's view of it.
+
+    Values are read by name; the names and their last-changed times are what
+    the credential rows show, so "stored" means stored here. The environment
+    and any .env file are deliberately not consulted: a key that lives there
+    is not one this page can replace or remove."""
+
     def __init__(self, store: SecretStore) -> None:
+        self._store = store
         self.resolve = store.get
+
+    async def known_names(self) -> set[str]:
+        return await self._store.names()
+
+    async def stamps(self) -> dict[str, Any]:
+        return await self._store.stamps()
+
+
+_SURFACE_TOKENS = {"telegram": "TELEGRAM_BOT_TOKEN", "discord": "DISCORD_BOT_TOKEN"}
+
+
+def surface_setting(
+    serving: Callable[[], LeaseService],
+    pool,
+    platform: str,
+    config_path: str | None,
+    *,
+    fallback: str = "",
+):
+    """A callable an ingress worker asks for one surface's live setting.
+
+    Both halves of that setting live where only a granted lease can read
+    them — the toggle under operations, the token under credentials — so the
+    worker asks through the same door every other reader uses, and gets a
+    fresh answer on every resolve: a token pasted, replaced or removed in the
+    panel is picked up without anyone restarting anything.
+
+    A stored token answers to the surface's toggle, because nothing else
+    switches a pasted one. An environment token is the operator's own switch
+    and keeps the surface listening when the store has nothing (and when the
+    vault cannot answer at all), which is exactly how it behaved before any of
+    this could be stored."""
+
+    async def stored() -> tuple[bool, str]:
+        service = serving()
+        refs = active_refs(service, ("credentials", "operations"))
+        async with service.work(
+            operation="approved_dispatch",
+            use_case=f"ingress.{platform}",
+            refs=refs.items(),
+            ttl=_TTL,
+            grant_wait=_PANEL_GRANT_WAIT,
+        ) as task:
+            config = await task.step(
+                lambda: scoped_config(pool, task.scope, refs["operations"], config_path)
+            )
+            if not getattr(config.messaging, platform).enabled:
+                return False, ""
+            secrets = SecretStore.scoped(pool, task.scope, ver=refs["credentials"])
+            token = await task.step(lambda: secrets.get(_SURFACE_TOKENS[platform]))
+            return True, token or ""
+
+    async def setting() -> tuple[bool, str]:
+        try:
+            enabled, token = await stored()
+        except (VaultError, VaultProtocolError, *STORAGE_ERRORS):
+            if not fallback:
+                raise
+            log.info(
+                "%s is waiting for the phone vault; its environment token stands in.", platform
+            )
+            return True, fallback
+        if token:
+            return enabled, token
+        return (True, fallback) if fallback else (enabled, "")
+
+    return setting
 
 
 async def refresh_provider(service: LeaseService, pool, provider_key: str) -> None:
@@ -601,6 +690,8 @@ class PrivateRoutes:
     def __init__(self, app: ASGIApp, *, config_path: str | None) -> None:
         self.app = app
         self.config_path = config_path
+        rules = policy()
+        self._credential_attempts = Buckets(rules.rate_per_minute, rules.rate_burst, monotonic)
 
     def _page_etag(self, request: Request, service: LeaseService) -> str | None:
         dependencies = _PAGE_REVISIONS.get(request.url.path)
@@ -743,6 +834,13 @@ class PrivateRoutes:
                     await _run_private(work, cancel_on_disconnect=request)
                 else:
                     await work
+                return
+
+            credential = _CREDENTIAL_PATH.fullmatch(request.url.path)
+            if credential is not None and request.method in {"PUT", "DELETE"}:
+                await _run_private(
+                    self._credential(request, service, credential.group(1), token, receive, track)
+                )
                 return
 
             for method, pattern, mutation in _PANEL_MUTATIONS:
@@ -936,14 +1034,21 @@ class PrivateRoutes:
             ) as task:
                 read_started = monotonic()
                 request.state.vault_owner = True
-                if read.use_case == "panel.settings":
+                if read.use_case == "panel.credentials":
                     config, manager = await task.step(
                         lambda: _config_manager(
                             pool, task.scope, refs["operations"], self.config_path
                         )
                     )
                     request.state.config_manager = manager
-                    request.state.vault_credential_entry = False
+                    if "credentials" in refs:
+                        # the page's credential rows are names and timestamps
+                        # out of the credential store — they ride the same
+                        # granted lease as everything else, so the section
+                        # is available exactly when the phone granted it
+                        secrets = SecretStore.scoped(pool, task.scope, ver=refs["credentials"])
+                        request.state.secrets = secrets
+                        request.state.resolver = _StoredSecrets(secrets)
                 elif "operations" in refs and read.use_case not in {
                     "panel.audit",
                     "panel.tasks",
@@ -1015,6 +1120,105 @@ class PrivateRoutes:
             )
             request.scope.pop("state", None)
 
+    async def _credential(
+        self,
+        request: Request,
+        service: LeaseService,
+        name: str,
+        token: bytes,
+        receive: Receive,
+        send: Send,
+    ) -> None:
+        """One credential pasted or removed, approved on the phone.
+
+        The order is the point: the name, the value's shape, the rate limit
+        and the live check all come before any lease, so a typo costs a
+        plain refusal and nothing else — the phone is only asked once the
+        value is worth keeping. Then the write itself runs under a granted
+        ``credential_write`` lease, which is the owner's fresh approval and
+        the only key that can open the store at all."""
+        from ..api.routes import apply_credential
+
+        spec = credential_for(name)
+        if spec is None:
+            raise VaultProtocolError("bad_field")
+        remove = request.method == "DELETE"
+        value = "" if remove else await self._credential_value(request)
+        if not remove and is_missing(value):
+            raise VaultProtocolError("bad_field")
+        if not self._credential_attempts.take(token):
+            raise VaultProtocolError("rate_limited")
+        if not remove:
+            problem = await probe_credential(spec, value)
+            if problem:
+                # the check's own sentence explains it to the log; the caller
+                # gets the closed code and nothing else. A sentence that
+                # echoed the value is replaced, so the rule holds even if a
+                # provider ever quotes back what it was sent.
+                log.info(
+                    "%s was not accepted: %s",
+                    spec.name,
+                    "the value was not accepted" if value in problem else problem,
+                )
+                raise VaultProtocolError("bad_field")
+        refs = active_refs(service, ("credentials", "operations"))
+        writes = {("operations", refs["operations"]): 1 if remove else 2}
+        if not remove:
+            writes[("credentials", refs["credentials"])] = 1
+        try:
+            async with service.work(
+                operation="credential_write",
+                use_case="panel.credential_remove" if remove else "panel.credential_set",
+                refs=refs.items(),
+                ttl=_TTL,
+                writes=writes,
+                grant_wait=_PANEL_GRANT_WAIT,
+            ) as task:
+                async with task.transaction() as conn:
+                    await _require_delivery_session(conn, token, service)
+                    tx = TransactionPool(conn)
+                    state = request.state
+                    state.vault_owner = True
+                    state.audit = AuditLog.scoped(tx, task.scope, ver=refs["operations"])
+                    state.secrets = SecretStore.scoped(tx, task.scope, ver=refs["credentials"])
+                    state.resolver = _StoredSecrets(state.secrets)
+                    state.config, state.config_manager = await _config_manager(
+                        tx, task.scope, refs["operations"], self.config_path
+                    )
+                    feed = await apply_credential(request, spec, value, remove=remove)
+                    await _require_delivery_session(conn, token, service)
+                response = JSONResponse(feed, headers={"Cache-Control": "no-store"})
+                async with task.transaction() as conn:
+                    await _require_delivery_session(conn, token, service)
+                    await response(request.scope, receive, send)
+        except* (VaultError, VaultProtocolError, *STORAGE_ERRORS) as exc:
+            for error in exc.exceptions:
+                if isinstance(error, VaultProtocolError):
+                    raise error from None
+            raise VaultProtocolError("category_unavailable") from None
+        finally:
+            request.scope.pop("state", None)
+
+    async def _credential_value(self, request: Request) -> str:
+        """The pasted value, or a closed refusal for anything else — the
+        chat setup path's own reading of a hand-written body."""
+        content_type = request.headers.get("content-type", "").partition(";")[0].lower()
+        if content_type != "application/json":
+            raise VaultProtocolError("bad_field")
+        try:
+            body = loads_strict(
+                b"".join([chunk async for chunk in bounded_body(request, _CREDENTIAL_BODY)])
+            )
+        except (HTTPException, VaultProtocolError):
+            raise VaultProtocolError("bad_field") from None
+        if (
+            not isinstance(body, dict)
+            or set(body) != {"value"}
+            or not isinstance(body["value"], str)
+        ):
+            raise VaultProtocolError("bad_field")
+        return body["value"].strip()
+
     async def _panel_write(
         self,
         request: Request,
@@ -1056,7 +1260,6 @@ class PrivateRoutes:
                         state.config, state.config_manager = await _config_manager(
                             tx, task.scope, ver, self.config_path
                         )
-                        state.vault_credential_entry = False
                     elif mutation == "personality_set":
                         state.agent_settings = AgentSettings.scoped(tx, task.scope, ver=ver)
                     elif mutation.startswith("alert_"):
