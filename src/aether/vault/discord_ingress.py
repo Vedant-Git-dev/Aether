@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import logging
+from contextlib import suppress
 from secrets import token_hex
 from typing import TYPE_CHECKING
 
@@ -14,14 +15,19 @@ from ..connectors.base import split_message
 from ..connectors.discord import MESSAGE_CAP_CHARS
 from ..message_catalog import render
 from .errors import VaultProtocolError
-from .ingress import Ingress, TransportDelivery
+from .ingress import Ingress, SurfaceSetting, TransportDelivery
 from .runtime import STORAGE_ERRORS
+from .scope import VaultError
 
 if TYPE_CHECKING:
-    from .chat_setup import BotReply
+    from .chat_reply import BotReply
 
 log = logging.getLogger("aether.vault.discord")
 _POLL_SECONDS = 10
+# The setting is asked for again on every pass; the session is rebuilt only
+# when the token it was opened with is no longer the one the vault holds.
+_RESOLVE_SECONDS = 60
+_IDLE_SECONDS = 30
 
 
 def _source_id(channel, message) -> str:
@@ -77,7 +83,7 @@ async def _capture(channel, ingress, message, secret, reply):
     except (discord.HTTPException, TimeoutError):
         log.warning("Discord lock notice delivery could not be confirmed.")
 
-    if reply is not None and fresh and message.created_at:
+    if reply is not None and fresh:
 
         async def send_reply(text: str) -> None:
             for part in split_message(text, MESSAGE_CAP_CHARS):
@@ -88,7 +94,7 @@ async def _capture(channel, ingress, message, secret, reply):
                     enforce_nonce=True,
                 )
 
-        await reply("discord", message.content, message.created_at, send_reply)
+        await reply(message.content, send_reply)
 
 
 async def capture_history(
@@ -145,23 +151,52 @@ async def _watch_owner(
 
 async def watch_discord(
     ingress: Ingress,
-    token: str,
     owners: frozenset[int],
+    setting: SurfaceSetting,
     secret: bytes,
     *,
     reply: BotReply | None = None,
 ) -> None:
-    if not token or not owners:
+    """Capture Discord DMs for as long as the surface has a token.
+
+    The setting is asked for on every pass, so a token pasted, replaced or
+    removed in the panel takes effect without a restart — but the session is
+    only rebuilt when the token actually changes: Discord counts every login,
+    and one per pass would spend the day's allowance on nothing."""
+    if not owners:
         return
     log.warning("Discord restarted. Coverage of messages during the outage is unconfirmed.")
+    session: asyncio.Task[None] | None = None
+    token = ""
     while True:
         try:
-            async with discord.Client(intents=discord.Intents.none()) as client:
-                await client.login(token)
-                bot_secret = _token(secret, f"discord:bot:{client.user.id}")
-                async with asyncio.TaskGroup() as workers:
-                    for owner in sorted(owners):
-                        workers.create_task(_watch_owner(client, ingress, owner, bot_secret, reply))
-        except (discord.DiscordException, *STORAGE_ERRORS):
-            log.warning("Discord is unavailable. Waiting to reconnect.")
-            await asyncio.sleep(_POLL_SECONDS)
+            enabled, fresh = await setting()
+        except (VaultProtocolError, VaultError, *STORAGE_ERRORS):
+            log.info("Discord is waiting for the phone vault to hand over its token.")
+            enabled, fresh = False, ""
+        if not enabled:
+            fresh = ""
+        if session is not None and (fresh != token or session.done()):
+            session.cancel()
+            with suppress(asyncio.CancelledError):
+                await session
+            session = None
+        if session is None and fresh:
+            token = fresh
+            session = asyncio.create_task(_session(ingress, owners, token, secret, reply))
+        await asyncio.sleep(_RESOLVE_SECONDS if fresh else _IDLE_SECONDS)
+
+
+async def _session(
+    ingress: Ingress, owners: frozenset[int], token: str, secret: bytes, reply: BotReply | None
+) -> None:
+    """One Discord session: every owner's DMs, until it is cancelled."""
+    try:
+        async with discord.Client(intents=discord.Intents.none()) as client:
+            await client.login(token)
+            bot_secret = _token(secret, f"discord:bot:{client.user.id}")
+            async with asyncio.TaskGroup() as workers:
+                for owner in sorted(owners):
+                    workers.create_task(_watch_owner(client, ingress, owner, bot_secret, reply))
+    except (discord.DiscordException, *STORAGE_ERRORS):
+        log.warning("Discord is unavailable. Waiting to reconnect.")

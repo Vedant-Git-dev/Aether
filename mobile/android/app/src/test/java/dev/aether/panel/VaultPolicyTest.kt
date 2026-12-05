@@ -23,11 +23,22 @@ class VaultPolicyTest {
     }
 
     @Test
-    fun credentialWriteRegistryEntryCannotAuthorizeRoutineIssuance() {
+    fun onlyTheRegistrysOwnEntriesAndOperationsAreAdmitted() {
         val registry = VaultUseCases(
-            """{"v":1,"operations":{"credential_write":["credentials"]},"use_cases":{"provider.setup":{"operation":"credential_write","categories":["credentials"]}}}""",
+            """{"v":1,"operations":{"credential_write":["credentials","operations"],"panel_write":["operations"]},"use_cases":{"panel.credential_set":{"operation":"credential_write","categories":["credentials","operations"]}}}""",
         )
-        assertEquals(false, registry.permits("credential_write", "provider.setup", listOf(VaultKeyRef("credentials", 1))))
+        val credential = listOf(VaultKeyRef("credentials", 1), VaultKeyRef("operations", 1))
+        // the entry's declared operation is what it authorizes
+        assertEquals(true, registry.permits("credential_write", "panel.credential_set", credential))
+        // routine panel work cannot ride a credential entry
+        assertEquals(false, registry.permits("panel_write", "panel.credential_set", credential))
+        // an entry this registry does not carry is refused outright
+        assertEquals(false, registry.permits("credential_write", "provider.setup", credential))
+        // and no entry authorizes a key outside its own categories
+        assertEquals(
+            false,
+            registry.permits("credential_write", "panel.credential_set", listOf(VaultKeyRef("memory", 1))),
+        )
     }
 
     @Test

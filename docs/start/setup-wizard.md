@@ -38,11 +38,12 @@ installs use `TELEGRAM_BOT_TOKEN` and `TELEGRAM_INGRESS_OWNERS`, or
 `DISCORD_BOT_TOKEN` and `DISCORD_INGRESS_OWNERS`. Supply a numeric ID or a JSON
 array of IDs.
 
-After pairing, sign in and open **Settings > Finish setup**. Search the
-provider's live model catalog and approve the credential save on your phone.
-The installer reports completion after the bot delivers its first reply in a
-direct message. A scripted Render deployment exits with status 3 while setup
-is pending. Local setup keeps the service running while it waits.
+After pairing, sign in and finish the model setup in **Settings**. Paste the
+provider's API key under **Credentials** (approved on your phone, inside its
+one-minute window), then pick the model that key reaches under **Model** and
+save it. The installer reports completion once that model choice is saved. A
+scripted Render deployment exits with status 3 while setup is pending. Local
+setup keeps the service running while it waits.
 
 ## Saved setup and retries
 

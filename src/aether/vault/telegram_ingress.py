@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import logging
+from time import monotonic
 from typing import TYPE_CHECKING
 
 from telegram import Bot
@@ -14,13 +15,17 @@ from ..connectors.base import split_message
 from ..connectors.telegram import MESSAGE_CAP_CHARS
 from ..message_catalog import render
 from .errors import VaultProtocolError
-from .ingress import Ingress, TransportDelivery
+from .ingress import Ingress, SurfaceSetting, TransportDelivery
 from .runtime import STORAGE_ERRORS
+from .scope import VaultError
 
 if TYPE_CHECKING:
-    from .chat_setup import BotReply
+    from .chat_reply import BotReply
 
 log = logging.getLogger("aether.vault.telegram")
+
+_IDLE_SECONDS = 30
+_RESOLVE_SECONDS = 60
 
 
 async def send_lock_notice(
@@ -141,13 +146,13 @@ async def capture_page(
                 secret, f"telegram:{bot.id}:chat:{message.chat.id}".encode(), "sha256"
             )
             await send_lock_notice(bot, ingress, receipt, conversation, message.chat.id)
-            if reply is not None and fresh and message.date:
+            if reply is not None and fresh:
 
                 async def send(text: str) -> None:
                     for part in split_message(text, MESSAGE_CAP_CHARS):
                         await bot.send_message(chat_id=message.chat.id, text=part)
 
-                await reply("telegram", message.text, message.date, send)
+                await reply(message.text, send)
 
         await accept_message(message, sender, f"{bot.id}:{update.update_id}", attachments)
 
@@ -156,22 +161,39 @@ async def capture_page(
 
 async def watch_telegram(
     ingress: Ingress,
-    token: str,
     owners: frozenset[int],
+    setting: SurfaceSetting,
     secret: bytes,
     *,
     reply: BotReply | None = None,
 ) -> None:
-    if not token or not owners:
+    """Poll Telegram for as long as the surface has a token.
+
+    The token may come from the serving environment or from the store the
+    owner pasted it into, so it is asked for rather than handed over: each
+    resolve returns the surface's live toggle and token, and the bot is
+    rebuilt whenever they change. A surface with nothing to listen with waits
+    quietly instead of failing."""
+    if not owners:
         return
     # Start without an offset to replay any unconfirmed page. The provider's
     # confirmation is safe only because every earlier receipt already committed.
     log.warning("Telegram restarted. Coverage of messages during the outage is unconfirmed.")
     while True:
         try:
+            enabled, token = await setting()
+        except (VaultProtocolError, VaultError, *STORAGE_ERRORS):
+            log.info("Telegram is waiting for the phone vault to hand over its token.")
+            await asyncio.sleep(_IDLE_SECONDS)
+            continue
+        if not enabled or not token:
+            await asyncio.sleep(_IDLE_SECONDS)
+            continue
+        try:
             async with Bot(token) as bot:
                 offset = None
-                while True:
+                until = monotonic() + _RESOLVE_SECONDS
+                while monotonic() < until:
                     offset = await capture_page(bot, ingress, owners, secret, offset, reply=reply)
         except (TelegramError, OSError, VaultProtocolError, *STORAGE_ERRORS):
             log.warning("Telegram capture incomplete. Waiting to retry from the safe checkpoint.")

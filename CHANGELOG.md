@@ -6,9 +6,44 @@ All notable changes to Aether are documented here.
 
 ### Added
 
-- Setup requires a Telegram or Discord bot and a successful direct-message
-  reply from a model chosen from the provider's live searchable catalog.
-  Update the Android app and server together.
+- Credentials can be stored, replaced and removed from the panel. Each save is
+  checked against the service that issued the value before anything is written,
+  then sealed under the vault's credential key with a fresh approval from the
+  paired phone; the page shows which values are held and when each last
+  changed, and never shows a value back. A stored bot token brings its chat
+  surface up on the next pass without a restart. Update both the server and the
+  Android app together.
+
+### Removed
+
+- The separate finish-setup page, its `/api/setup` routes and the one-time
+  chat-setup record. Setup is the Settings page itself: the provider key under
+  Credentials, then the model under Model. The credentials section says what a
+  save costs the owner and the window it has — approve it on the phone, then
+  store within one minute — and that window is the only clock left in setup.
+  A save can no longer leave a partly written setup: the model choice is a
+  single validated setting. Update the Android app with the server, so it
+  authorizes the reply's own scope.
+
+### Changed
+
+- A direct message to the bot is answered from the live settings — the model
+  Aether is configured with, and that provider's key out of the sealed store —
+  instead of a record written during setup, so rotating a key or changing the
+  model changes the reply. The installer reports completion once the model
+  choice is saved rather than after a first bot reply.
+
+### Fixed
+
+- The setup wizard starts again. The configuration store no longer pulls the
+  provider libraries in at import, so the launcher's own small environment —
+  which has none of them — can read a saved setting without them.
+- A chat surface's own switch is a setting the page offers again: the catalog
+  now knows the per-surface toggles it synthesizes from the live configuration,
+  so turning Telegram or Discord on from the panel writes instead of refusing.
+- The Settings page reports a stored credential's state from the credential
+  store rather than the environment, so "stored" means stored here and survives
+  a change or a removal.
 
 ### Fixed
 
@@ -61,6 +96,11 @@ All notable changes to Aether are documented here.
 
 ### Changed
 
+- The Android app carries Aether's mark and the panel's control styling. A
+  launcher icon and a theme-aware splash use the mark, the vault and recovery
+  dialogs show it beside their titles, notifications use it as their small
+  icon with the brass accent, and buttons, fields and checkboxes are drawn
+  from the panel's own design tokens in light and dark.
 - Android release builds can bundle the maintainer's Firebase configuration
   from `google-services.json`. Independent servers can use a maintainer-operated
   relay for Firebase wake hints after ordinary phone pairing.

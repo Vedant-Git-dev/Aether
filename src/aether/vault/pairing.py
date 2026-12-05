@@ -17,6 +17,7 @@ from secrets import token_bytes
 from typing import Any
 
 from .errors import VaultProtocolError
+from .limits import Buckets
 from .policy import policy
 from .schema import (
     DIGEST_BYTES,
@@ -40,36 +41,7 @@ from .schema import (
 from .signing import verify_es256, verify_recovery
 from .store import VaultStore
 
-_MAX_BUCKETS = 4096
 _CONTROL_STATES = {"enable": "available", "lock": "locked", "retire": "revoked"}
-
-
-class _Buckets:
-    """A bounded token bucket: ``rate`` per minute with a ``burst`` ceiling."""
-
-    def __init__(self, rate: int, burst: int, clock: Callable[[], float]) -> None:
-        self._rate = rate / 60.0
-        self._burst = float(burst)
-        self._clock = clock
-        self._state: dict[bytes, tuple[float, float]] = {}
-
-    def take(self, key: bytes) -> bool:
-        now = self._clock()
-        tokens, stamp = self._state.get(key, (self._burst, now))
-        tokens = min(self._burst, tokens + (now - stamp) * self._rate)
-        if len(self._state) >= _MAX_BUCKETS and key not in self._state:
-            self._state = {
-                item: (value + (now - age) * self._rate, now)
-                for item, (value, age) in self._state.items()
-                if value + (now - age) * self._rate < self._burst
-            }
-            if len(self._state) >= _MAX_BUCKETS:
-                self._state.clear()
-        if tokens < 1:
-            self._state[key] = (tokens, now)
-            return False
-        self._state[key] = (tokens - 1, now)
-        return True
 
 
 def pins_of(row: Any) -> dict[str, Any]:
@@ -142,10 +114,10 @@ class PairingService:
         self._signer_kid = signer_kid
         self._wall = wall
         rules = policy()
-        self._challenges = _Buckets(rules.rate_per_minute, rules.rate_burst, monotonic)
-        self._intents = _Buckets(rules.rate_per_minute, rules.rate_burst, monotonic)
-        self._restores = _Buckets(rules.rate_per_minute, rules.rate_burst, monotonic)
-        self._pairings = _Buckets(rules.rate_per_minute, rules.rate_burst, monotonic)
+        self._challenges = Buckets(rules.rate_per_minute, rules.rate_burst, monotonic)
+        self._intents = Buckets(rules.rate_per_minute, rules.rate_burst, monotonic)
+        self._restores = Buckets(rules.rate_per_minute, rules.rate_burst, monotonic)
+        self._pairings = Buckets(rules.rate_per_minute, rules.rate_burst, monotonic)
 
     # -- helpers -----------------------------------------------------------
 

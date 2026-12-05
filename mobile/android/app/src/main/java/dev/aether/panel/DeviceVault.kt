@@ -134,7 +134,7 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
         val pin = store.whileIssuing(request.epoch, store::manifestPin) ?: return null
         if (pin.digest != request.manifest) throw LeaseExchange.Denied("manifest")
         if (request.operation == "credential_write") {
-            val consent = chatSetupConsent.getAndSet(null)
+            val consent = credentialConsent.getAndSet(null)
             if (consent == null || consent.first != request.epoch ||
                 SystemClock.elapsedRealtime() >= consent.second
             ) throw LeaseExchange.Denied("user_required")
@@ -159,9 +159,16 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
         }
     }
 
-    internal fun approveChatSetup(epoch: Long): Boolean =
+    /**
+     * Arm one credential save. Every credential write — a bot token, a
+     * provider key, the first model — is a raw secret being stored, so each
+     * one is opened by the owner here and not by the server asking twice.
+     * The window is short by design: the save has to follow the tap.
+     */
+    internal fun approveCredentialSave(epoch: Long): Boolean =
         store.whileIssuing(epoch) {
-            chatSetupConsent.set(epoch to SystemClock.elapsedRealtime() + 60_000)
+            credentialConsent.set(epoch to SystemClock.elapsedRealtime() + 60_000)
+            audit("credential save", "approved")
             true
         } == true
 
@@ -970,7 +977,7 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
         private val issuanceCall = AtomicReference<VaultApi.Call?>()
         private val enableCall = AtomicReference<VaultApi.Call?>()
         private val consentCall = AtomicReference<VaultApi.Call?>()
-        private val chatSetupConsent = AtomicReference<Pair<Long, Long>?>()
+        private val credentialConsent = AtomicReference<Pair<Long, Long>?>()
 
         fun transitionLock(base: Long, possibleEnable: Boolean, transition: (Long) -> Boolean): Boolean =
             transition(base) || possibleEnable && transition(base + 1)

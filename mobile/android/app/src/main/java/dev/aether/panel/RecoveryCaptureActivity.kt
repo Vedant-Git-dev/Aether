@@ -2,11 +2,11 @@ package dev.aether.panel
 
 import android.app.Activity
 import android.content.Intent
-import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.view.WindowManager.LayoutParams.FLAG_SECURE
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 
@@ -52,7 +52,11 @@ internal class RecoveryCaptureActivity : Activity() {
                     topMargin = style.dp(gap)
                 })
             }
-            add(style.label(getString(R.string.recovery_title), 24f, heading = true), 0)
+            add(ImageView(this@RecoveryCaptureActivity).apply {
+                setImageResource(R.drawable.ic_aether_mark)
+                contentDescription = null
+            }, 0)
+            add(style.label(getString(R.string.recovery_title), 24f, heading = true), 8)
             add(style.label(getString(R.string.recovery_write_words, incoming.origin)), 8)
             add(style.recoveryWords(incoming.words), 16)
             add(style.label(getString(R.string.recovery_capture_notice)), 12)
@@ -64,7 +68,9 @@ internal class RecoveryCaptureActivity : Activity() {
         }
         content = body
         setContentView(ScrollView(this).apply {
-            setBackgroundColor(Color.WHITE)
+            // Opaque and from the theme: this screen sits over the window
+            // background, and a fixed white left it white in dark mode.
+            setBackgroundColor(getColor(R.color.aether_surface))
             fitsSystemWindows = true
             addView(body)
         })

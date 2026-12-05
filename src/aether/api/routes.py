@@ -25,11 +25,17 @@ from ..authz.audit import AuditPayloadUnreadable
 from ..config import is_legacy_composio_server
 from ..connectors.base import Attachment, InboundMessage, classify_attachment
 from ..memory.crypto import CryptoError
+from ..message_catalog import render
 from ..origin import panel_action
 from ..proactive import DONE
 from ..providers.oauth import app_return
 from ..providers.types import ProviderError
-from ..settings_catalog import ALL_FIELD_PATHS, credential_for, settings_feed
+from ..settings_catalog import (
+    CredentialSpec,
+    credential_for,
+    known_field_path,
+    settings_feed,
+)
 from ..workspace import SecretRejected, WorkspaceEntry, WorkspaceWriteError, parse_entries
 from ..workspace.transfer import export_bundle, import_bundle
 from .uploads import read_upload
@@ -621,7 +627,8 @@ async def remove_app_contact(key: str, body: ContactBody, request: Request) -> d
 async def _settings_state(request: Request) -> dict:
     """The editable feed: the catalog's groups over the live config, every
     field with its effective value, plus the credential paste fields with
-    their set flags — names only, values never ride back out."""
+    their set flags and last-changed times — names and times only, values
+    never ride back out."""
     manager = _service(request, "config_manager")
     if manager is None:
         raise HTTPException(status_code=503, detail="config management is not wired")
@@ -629,19 +636,17 @@ async def _settings_state(request: Request) -> dict:
     changed = {row["path"] for row in effective.get("overrides", [])}
     resolver = _service(request, "resolver")
     known = await resolver.known_names() if resolver is not None else set()
-    feed = settings_feed(_service(request, "config"), changed, known)
-    if not getattr(request.state, "vault_credential_entry", True):
-        feed["credentials"] = []
-        feed["credential_entry_available"] = False
-    return feed
+    stamps = await resolver.stamps() if resolver is not None else {}
+    return settings_feed(_service(request, "config"), changed, known, stamps)
 
 
-def _known_setting(path: str) -> None:
+def _known_setting(request: Request, path: str) -> None:
     """The path must name a field the catalog knows — a stranger in the URL
     can't mint a ConfigManager path the page never offered. Checked against
-    the static catalog, not a freshly rebuilt feed — the live feed only
-    needs building once, after the write, for the response."""
-    if path not in ALL_FIELD_PATHS:
+    the catalog and the live config's own items, not a freshly rebuilt feed —
+    the live feed only needs building once, after the write, for the
+    response."""
+    if not known_field_path(path, _service(request, "config")):
         raise HTTPException(status_code=404, detail="that isn't a setting the page knows")
 
 
@@ -661,7 +666,7 @@ async def set_setting(path: str, body: SettingsValueBody, request: Request) -> d
     note otherwise) rides back as the page's toast."""
     if not _authorized(request):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    _known_setting(path)
+    _known_setting(request, path)
     reply, feed = await _panel_config_write(
         request, op="set", path=path, value=body.value, refresh=_settings_state
     )
@@ -674,7 +679,7 @@ async def reset_setting(path: str, request: Request) -> dict:
     '/config reset' makes."""
     if not _authorized(request):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    _known_setting(path)
+    _known_setting(request, path)
     reply, feed = await _panel_config_write(
         request, op="reset", path=path, value=None, refresh=_settings_state
     )
@@ -698,44 +703,49 @@ async def settings_models(request: Request, refresh: bool = False) -> dict:
     return await catalog.feed(refresh=refresh)
 
 
-@router.put("/api/settings/credentials/{name}")
-async def set_credential(name: str, body: CredentialBody, request: Request) -> dict:
-    """One pasted credential into the encrypted store — write-only: the
-    value is consumed here, never echoed, never audited, never logged. When
-    it belongs to an enabled chat surface, the same-value toggle write that
-    follows is what makes the surface reconnect with the fresh token now
-    (the manager's connector diff reads tokens on every write). A provider
-    key is read when the LLM layer is built, so a paste arms the same
-    graceful restart a model change does — the fresh boot asks the resolver
-    and the key is live."""
-    if not _authorized(request):
-        raise HTTPException(status_code=401, detail="bad or missing token")
-    spec = credential_for(name)
-    if spec is None:
-        raise HTTPException(status_code=404, detail="no credential is named that")
-    secrets = getattr(request.app.state, "secrets", None)
+async def apply_credential(
+    request: Request, spec: CredentialSpec, value: str = "", *, remove: bool = False
+) -> dict:
+    """Store one pasted credential, or forget one — write-only either way:
+    the value is consumed here, never echoed, never audited, never logged,
+    and the record carries the name and the action alone. The panel guard
+    calls this under a granted credential lease; the plain route calls it
+    with whatever store the app has wired, so both paths seal identically.
+
+    A stored value for an enabled chat surface is followed by the same-value
+    toggle write, which is what makes the surface reconnect with the fresh
+    token now (the manager's connector diff reads tokens on every write). A
+    provider key is read when the LLM layer is built, so either direction
+    arms the same graceful restart a model change does — the fresh boot asks
+    the resolver and the change is live."""
+    secrets = _service(request, "secrets")
     if secrets is None:
         raise HTTPException(status_code=503, detail="the secret store is not wired")
-    value = body.value.strip()
-    if not value:
-        raise HTTPException(status_code=400, detail="paste a value first")
-    await secrets.set(name, value)
-    audit = getattr(request.app.state, "audit", None)
+    if remove:
+        await secrets.remove(spec.name)
+    else:
+        await secrets.set(spec.name, value)
+    audit = _service(request, "audit")
     if audit is not None:
         # the chat paste's exact discipline: the name only, never the value
         await audit.append(
             actor="owner",
-            tool_name="store_app_secret",
+            tool_name="remove_app_secret" if remove else "store_app_secret",
             decision="allow",
             rules_matched="builtin:internal",
-            params={"name": name},
-            outcome="stored encrypted — value never recorded",
+            params={"name": spec.name},
+            outcome=(
+                "removed — the value was never recorded"
+                if remove
+                else "stored encrypted — value never recorded"
+            ),
         )
-    if spec.platform:
-        toggle = getattr(request.app.state.config.messaging, spec.platform, None)
+    config = _service(request, "config")
+    if not remove and spec.platform:
+        toggle = getattr(config.messaging, spec.platform, None)
         if toggle is not None and toggle.enabled:
             # no audit row for this one — the paste above is the record
-            manager = getattr(request.app.state, "config_manager", None)
+            manager = _service(request, "config_manager")
             if manager is not None:
                 await manager.set_verdict(
                     op="set",
@@ -747,9 +757,37 @@ async def set_credential(name: str, body: CredentialBody, request: Request) -> d
     if spec.llm_key and restart.request():
         # the response is still the fresh feed; the extra note is what the
         # page's toast says instead of the bare "stored" — the window
-        # where the saved key has not loaded yet is visible, not mysterious
-        feed["reply"] = "stored — restarting myself to put it to work, back in a few seconds"
+        # where the change has not loaded yet is visible, not mysterious
+        feed["reply"] = render(
+            "settings.credential.restart_removed" if remove else "settings.credential.restart"
+        )
     return feed
+
+
+@router.put("/api/settings/credentials/{name}")
+async def set_credential(name: str, body: CredentialBody, request: Request) -> dict:
+    """One pasted credential into the encrypted store."""
+    if not _authorized(request):
+        raise HTTPException(status_code=401, detail="bad or missing token")
+    spec = credential_for(name)
+    if spec is None:
+        raise HTTPException(status_code=404, detail="no credential is named that")
+    value = body.value.strip()
+    if not value:
+        raise HTTPException(status_code=400, detail="paste a value first")
+    return await apply_credential(request, spec, value)
+
+
+@router.delete("/api/settings/credentials/{name}")
+async def remove_credential(name: str, request: Request) -> dict:
+    """Forget one stored credential — the row is the only copy, so removing
+    it is what stops the value being used, and the record says so."""
+    if not _authorized(request):
+        raise HTTPException(status_code=401, detail="bad or missing token")
+    spec = credential_for(name)
+    if spec is None:
+        raise HTTPException(status_code=404, detail="no credential is named that")
+    return await apply_credential(request, spec, remove=True)
 
 
 @router.get("/api/settings/personality")

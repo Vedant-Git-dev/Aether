@@ -230,7 +230,8 @@ internal class VaultBackground(context: Context) {
             NotificationChannel(WAKE_CHANNEL, app.getString(R.string.vault_wake_channel), NotificationManager.IMPORTANCE_LOW)
         )
         val notice = Notification.Builder(app, WAKE_CHANNEL)
-            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setSmallIcon(R.drawable.ic_vault_notice)
+            .setColor(app.getColor(R.color.aether_notification_accent))
             .setContentTitle(app.getString(R.string.vault_wake_notice))
             .setContentIntent(PendingIntent.getActivity(
                 app, 0, Intent(app, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,

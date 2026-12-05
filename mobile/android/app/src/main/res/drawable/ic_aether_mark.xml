@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Aether's mark, traced from the brand asset the panel already ships
+  (webapp/public/aether-mark.svg): a rounded tile, an open ring and one lit
+  centre. The path data is copied verbatim so the dial is the same shape the
+  browser draws, and the two colours are the asset's own, fixed palette — this
+  is a logo, not a themed control.
+
+  On a dark surface the tile is nearly the surface colour, so
+  drawable-night/ keeps the dial and drops the tile.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="64dp"
+    android:height="64dp"
+    android:viewportWidth="64"
+    android:viewportHeight="64">
+    <path
+        android:fillColor="@color/aether_mark_tile"
+        android:pathData="M14,0 L50,0 A14,14 0 0 1 64,14 L64,50 A14,14 0 0 1 50,64 L14,64 A14,14 0 0 1 0,50 L0,14 A14,14 0 0 1 14,0 Z" />
+    <path
+        android:pathData="M53.9,22.4 A22.4,22.4 0 1 1 41.6,10.1"
+        android:strokeColor="@color/aether_mark_dial"
+        android:strokeWidth="5"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="@color/aether_mark_dial"
+        android:pathData="M24.8,32 A7.2,7.2 0 1 1 39.2,32 A7.2,7.2 0 1 1 24.8,32 Z" />
+</vector>

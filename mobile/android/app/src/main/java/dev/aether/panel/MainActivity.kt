@@ -84,6 +84,10 @@ class MainActivity : Activity() {
                 .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
                 .build()
         webView = WebView(this)
+        // The panel paints its own background, but not until its first frame.
+        // Without this the window's surface shows through as a flash of the
+        // wrong theme while the bundle loads.
+        webView.setBackgroundColor(getColor(R.color.aether_surface))
         setContentView(webView)
         configure()
         installBridge()
@@ -477,6 +481,7 @@ class MainActivity : Activity() {
         val task = field(box, getString(R.string.migration_job), "")
         AlertDialog.Builder(this)
             .setTitle(R.string.migration_approve)
+            .setIconAttribute(android.R.attr.alertDialogIcon)
             .setMessage(R.string.migration_explanation)
             .setView(box)
             .setNegativeButton(android.R.string.cancel, null)
@@ -505,6 +510,7 @@ class MainActivity : Activity() {
                     R.string.vault_key_memory, R.string.vault_key_operations, R.string.vault_key_workspace,
                     R.string.vault_key_ingress).map(::getString).toTypedArray()
                 AlertDialog.Builder(this).setTitle(R.string.vault_rotate)
+                    .setIconAttribute(android.R.attr.alertDialogIcon)
                     .setItems(labels) { _, index ->
                         requireOwner(getString(R.string.vault_rotate)) {
                             recoveryWork(R.string.vault_rotation_failed,
@@ -782,11 +788,15 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = style.dp(8) })
             if (!store.locked && store.rotation() == null) {
-                box.addView(recoveryButton(R.string.vault_chat_approve) {
+                box.addView(recoveryButton(R.string.vault_credential_approve) {
                     val epoch = store.issuanceEpoch()
-                    requireOwner(getString(R.string.vault_chat_confirm)) {
-                        val approved = vault.approveChatSetup(epoch)
-                        val message = if (approved) R.string.vault_chat_approved else R.string.vault_enable_needed
+                    requireOwner(getString(R.string.vault_credential_confirm)) {
+                        val approved = vault.approveCredentialSave(epoch)
+                        val message = if (approved) {
+                            R.string.vault_credential_approved
+                        } else {
+                            R.string.vault_enable_needed
+                        }
                         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
                     }
                 })
@@ -797,7 +807,7 @@ class MainActivity : Activity() {
             }
             addRotationControls(box)
             box.addView(recoveryButton(R.string.migration_approve) { showMigrationConsent() })
-            val enable = Button(this).apply { text = "Enable the vault" }
+            val enable = style.affirmative(Button(this).apply { text = "Enable the vault" })
             val lock = Button(this).apply { text = "Lock the vault" }
             box.addView(connection)
             box.addView(enable)
@@ -820,6 +830,7 @@ class MainActivity : Activity() {
 
         vaultDialog = AlertDialog.Builder(this)
             .setTitle("Phone vault")
+            .setIconAttribute(android.R.attr.alertDialogIcon)
             .setView(ScrollView(this).apply { addView(box) })
             .setNegativeButton("Close") { dialog, _ -> dialog.dismiss() }
             .create().apply {

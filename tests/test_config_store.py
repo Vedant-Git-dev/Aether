@@ -16,6 +16,7 @@ import pytest
 from fakes import FakeApprovals, FakeConfigStore, FakeSurfaceConnector
 
 import aether.config_store
+import aether.connectors
 from aether.agent.loop import SurfaceFanout
 from aether.authz.policy import Policy
 from aether.config import AppConfig, AuthzRule, ContactRule, MCPServerConfig, Settings
@@ -696,7 +697,7 @@ async def test_messaging_change_diffs_the_connectors_live(monkeypatch) -> None:
         )
         return [discord]
 
-    monkeypatch.setattr(aether.config_store, "build_messaging_connectors", fake_factory)
+    monkeypatch.setattr(aether.connectors, "build_messaging_connectors", fake_factory)
 
     reply = await manager.set(op="set", path="messaging.discord.enabled", value=True)
     assert reply == (
@@ -854,7 +855,7 @@ async def test_a_same_value_messaging_write_still_reconciles(tmp_path, monkeypat
         builds.append(settings)
         return []
 
-    monkeypatch.setattr(aether.config_store, "build_messaging_connectors", fake_factory)
+    monkeypatch.setattr(aether.connectors, "build_messaging_connectors", fake_factory)
 
     await manager.set(op="set", path="messaging.telegram.enabled", value=True)
     assert builds[-1].telegram_bot_token == "fresh-token"  # fresh, not boot-time

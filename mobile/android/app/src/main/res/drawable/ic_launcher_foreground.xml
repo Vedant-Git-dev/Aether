@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The launcher icon's foreground layer, and the splash screen's animated icon.
+
+  An adaptive icon is 108dp square and any launcher mask may cut to the inner
+  66dp circle, and the splash icon is drawn at 288dp with only the inner 192dp
+  surviving — the same ratio both times. The mark's dial is therefore scaled to
+  60dp and centred, which clears the safe circle with room to spare on either
+  platform.
+
+  The dial's colour is the brand asset's own: it sits on the mark_tile
+  background below, so it must not follow the interface theme. The group maps
+  the 64dp drawing the dial was authored in onto the 108dp layer, pivoting on
+  the dial's measured centre so the ring stays optically centred.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:pivotX="33.156"
+        android:pivotY="30.844"
+        android:scaleX="1.20452"
+        android:scaleY="1.20452"
+        android:translateX="20.844"
+        android:translateY="23.156">
+        <path
+            android:pathData="M53.9,22.4 A22.4,22.4 0 1 1 41.6,10.1"
+            android:strokeColor="@color/aether_mark_dial"
+            android:strokeWidth="5"
+            android:strokeLineCap="round" />
+        <path
+            android:fillColor="@color/aether_mark_dial"
+            android:pathData="M24.8,32 A7.2,7.2 0 1 1 39.2,32 A7.2,7.2 0 1 1 24.8,32 Z" />
+    </group>
+</vector>

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The notification small icon: the dial as white on transparent, which is what
+  the system expects. It is read as an alpha mask and tinted by the shade, so
+  the colour here only has to be opaque. Scaled to 20dp inside the 24dp frame,
+  matching the inset the platform gives its own status bar icons.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <group
+        android:pivotX="33.156"
+        android:pivotY="30.844"
+        android:scaleX="0.40151"
+        android:scaleY="0.40151"
+        android:translateX="-21.156"
+        android:translateY="-18.844">
+        <path
+            android:pathData="M53.9,22.4 A22.4,22.4 0 1 1 41.6,10.1"
+            android:strokeColor="#ffffffff"
+            android:strokeWidth="5"
+            android:strokeLineCap="round" />
+        <path
+            android:fillColor="#ffffffff"
+            android:pathData="M24.8,32 A7.2,7.2 0 1 1 39.2,32 A7.2,7.2 0 1 1 24.8,32 Z" />
+    </group>
+</vector>

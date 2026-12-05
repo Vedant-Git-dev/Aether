@@ -434,6 +434,7 @@ validated owner session; `credential_write` is a separate explicit operation.
 | `DELETE` | `/api/settings/fields/{path}` | panel_write |
 | `GET` | `/api/settings/models` | panel_read |
 | `PUT` | `/api/settings/credentials/{name}` | credential_write |
+| `DELETE` | `/api/settings/credentials/{name}` | credential_write |
 | `GET` | `/api/settings/personality` | panel_read |
 | `PUT` | `/api/settings/personality` | panel_write |
 | `GET` | `/api/settings/apps` | panel_read |

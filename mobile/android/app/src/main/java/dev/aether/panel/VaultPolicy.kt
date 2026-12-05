@@ -65,8 +65,12 @@ internal class VaultUseCases(text: String) {
 
     fun permits(operation: String, useCase: String, refs: List<VaultKeyRef>): Boolean {
         val entry = useCases[useCase] ?: return false
+        // The registry is the whole rule: a request is admitted when its
+        // operation is the one the entry declares, when the entry's own
+        // categories cover every key it asks for, and never for maintenance.
+        // Which use cases may write a credential is data in this file, so it
+        // changes with the registry rather than with a literal here.
         return operation == entry.operation && operation != "maintenance" &&
-            (operation != "credential_write" || useCase == "chat.setup") &&
             refs.all { it.category in entry.categories }
     }
 

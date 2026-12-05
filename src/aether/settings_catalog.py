@@ -21,13 +21,16 @@ disagree with the chat path about when a change bites.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Literal, get_args, get_origin
 
 from pydantic import BaseModel
 
 from .config import MODEL_DEFAULT, MODEL_OFF, AppConfig
 from .config_store import apply_note
+from .message_catalog import render
 
 
 @dataclass(frozen=True)
@@ -447,6 +450,30 @@ ALL_FIELD_PATHS: frozenset[str] = frozenset(
 )
 
 
+def known_field_path(path: str, config: AppConfig) -> bool:
+    """Whether the page could have offered this path at all: a declared
+    field, or one of the catalog's own per-item toggles for an item the live
+    config actually carries. A stranger in the URL still can't mint a path —
+    "messaging.telegram.enabled" is only a setting when telegram is a surface
+    this server has."""
+    if path in ALL_FIELD_PATHS:
+        return True
+    for group in SETTINGS_GROUPS:
+        prefix = f"{group.toggles}." if group.toggles else ""
+        if not prefix or not path.startswith(prefix) or not path.endswith(".enabled"):
+            continue
+        key = path.removeprefix(prefix).removesuffix(".enabled")
+        if not key or "." in key:
+            continue
+        section = getattr(config, group.toggles)
+        if isinstance(section, list):
+            if any(item.name == key for item in section):
+                return True
+        elif key in type(section).model_fields:
+            return True
+    return False
+
+
 @dataclass(frozen=True)
 class CredentialSpec:
     name: str  # the env name the paste stores under — shown, never the value
@@ -454,6 +481,8 @@ class CredentialSpec:
     hint: str
     platform: str = ""  # a messaging surface: paste + its toggle reconnects it
     llm_key: bool = False  # a provider key the LLM layer reads at boot
+    probe: str = ""  # the live check that must accept this value first: a
+    # provider name, "telegram", "discord", or empty when no check exists
 
 
 CREDENTIALS: tuple[CredentialSpec, ...] = (
@@ -462,42 +491,49 @@ CREDENTIALS: tuple[CredentialSpec, ...] = (
         label="Provider API key",
         hint="Needed when the provider is set to the matching one.",
         llm_key=True,
+        probe="anthropic",
     ),
     CredentialSpec(
         name="OPENAI_API_KEY",
         label="Provider API key",
         hint="Needed when the provider is set to the matching one.",
         llm_key=True,
+        probe="openai",
     ),
     CredentialSpec(
         name="GEMINI_API_KEY",
         label="Provider API key",
         hint="Needed when the provider is set to the matching one.",
         llm_key=True,
+        probe="gemini",
     ),
     CredentialSpec(
         name="GROQ_API_KEY",
         label="Provider and voice key",
         hint="Powers Groq as a model provider, and reads the voice notes you send.",
         llm_key=True,
+        probe="groq",
     ),
     CredentialSpec(
         name="NVIDIA_API_KEY",
         label="Provider API key",
         hint="Needed when the provider is set to the matching one.",
         llm_key=True,
+        probe="nvidia",
     ),
     CredentialSpec(
         name="TELEGRAM_BOT_TOKEN",
         label="Telegram bot token",
         hint="From the bot you made for Aether. Paste it here, then turn Telegram on above.",
         platform="telegram",
+        probe="telegram",
     ),
     CredentialSpec(
         name="DISCORD_BOT_TOKEN",
         label="Discord bot token",
         hint="From the bot you added for Aether. Paste it here, then turn Discord on above.",
         platform="discord",
+        probe="discord",
     ),
     CredentialSpec(
         name="TAVILY_API_KEY",
@@ -651,10 +687,18 @@ def _toggle_feed(config: AppConfig, group: GroupSpec, changed: set[str]) -> list
     ]
 
 
-def settings_feed(config: AppConfig, changed: set[str], known: set[str]) -> dict:
+def settings_feed(
+    config: AppConfig,
+    changed: set[str],
+    known: set[str],
+    stamps: Mapping[str, datetime] | None = None,
+) -> dict:
     """The whole editable surface: one entry per group with its fields
     (kinds and choices derived, values effective, plain-words notes), plus
-    the credential paste fields with their set flags — names only."""
+    the credential paste fields with their set flags and last-changed times
+    — names and timestamps only, never a value. The credential section's
+    own note rides along, so what a save costs the owner (a phone approval,
+    inside its own short window) is the backend's sentence too."""
     groups = []
     for group in SETTINGS_GROUPS:
         fields = [_field_feed(config, f, changed) for f in group.fields]
@@ -669,8 +713,25 @@ def settings_feed(config: AppConfig, changed: set[str], known: set[str]) -> dict
                 "fields": fields,
             }
         )
+    stamps = stamps or {}
     credentials = [
-        {"name": c.name, "label": c.label, "hint": c.hint, "set": c.name in known}
+        {
+            "name": c.name,
+            "label": c.label,
+            "hint": c.hint,
+            "set": c.name in known,
+            "checked": bool(c.probe),
+            "updated_at": _stamp(stamps.get(c.name)) if c.name in known else None,
+        }
         for c in CREDENTIALS
     ]
-    return {"groups": groups, "credentials": credentials}
+    return {
+        "groups": groups,
+        "credentials": credentials,
+        "credentials_note": render("settings.credential.approval"),
+    }
+
+
+def _stamp(when: datetime | None) -> str | None:
+    """The stored value's own timestamp, as the panel's time helper wants it."""
+    return when.isoformat() if when is not None else None

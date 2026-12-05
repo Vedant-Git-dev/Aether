@@ -10,7 +10,7 @@ from hashlib import sha256
 
 import httpx
 import pytest
-from test_lease_http import GRANT, headers, http, pending, until
+from test_lease_http import DENY, GRANT, headers, http, pending, until
 from test_lease_http import paired as paired_fixture
 from test_software_vault import SERVER_PRIVATE_RAW
 
@@ -191,7 +191,9 @@ async def test_panel_contact_writes_preserve_both_concurrent_additions(db, paire
         ("/api/traces", "traces", {"operations"}, "traces"),
         ("/api/policy", "policy", {"operations"}, "rules"),
         ("/api/contacts", "contacts", {"operations"}, "allowlist"),
-        ("/api/settings/fields", "settings", {"operations"}, "groups"),
+        # the feed's credential rows are names and timestamps out of the
+        # credential store, so this page rides the credential key too
+        ("/api/settings/fields", "credentials", {"credentials", "operations"}, "groups"),
         ("/api/settings/personality", "personality", {"operations"}, "text"),
         ("/api/memory", "people", {"memory"}, "people"),
         ("/api/memory/items", "memory_items", {"memory", "operations"}, "items"),
@@ -1295,38 +1297,37 @@ async def test_panel_upload_retries_one_sealed_receipt(db, paired):
 
 
 @pytest.mark.integration
-async def test_chat_setup_requires_a_bot_channel_and_a_successful_dm_reply(db, paired, monkeypatch):
-    from aether.secret_store import CHAT_SETUP_RECORD
-    from aether.vault import chat_setup
+async def test_bot_reply_reads_the_live_model_and_the_stored_key(db, paired, monkeypatch):
+    """One owner DM: the reply takes its own lease and reads both halves of
+    the answer there — the configured model through the scoped config, and
+    the provider key out of the sealed store. Nothing was saved for a setup
+    first, and answering leaves no record behind."""
+    from types import SimpleNamespace
 
-    store, _, phone = paired
-    outgoing = []
+    from aether.llm.base import ProviderError
+    from aether.vault import chat_reply
+
+    _, _, phone = paired
     delivered = []
+    asked = []
 
     async def send(text):
         delivered.append(text)
 
-    async def model_list(provider, key):
-        assert (provider, key) == ("openai", "fixture-model-key")
-        return ["fixture-chat", "fixture-embeddings"]
+    def provider_for(settings, llm):
+        asked.append((llm.model, settings.gemini_api_key))
+        if not settings.gemini_api_key:
+            raise ProviderError("GEMINI_API_KEY is not set")
 
-    async def reply(settings, messages):
-        assert settings["key"] == "fixture-model-key"
-        outgoing.append([message.text for message in messages])
-        return "A real model reply" if messages[-1].text != "Fail" else ""
+        class _Adapter:
+            async def complete(self, system, messages, tools):
+                text = "" if messages[-1].text == "Fail" else "A real model reply"
+                return SimpleNamespace(text=text)
 
-    monkeypatch.setattr(chat_setup, "_models", model_list)
-    monkeypatch.setattr(chat_setup, "_reply", reply)
-    app = main.create_app(
-        settings=Settings.without_env_file(
-            database_url=os.environ["AETHER_TEST_DATABASE_URL"],
-            vault_request_signing_key=schema.b64u_encode(SERVER_PRIVATE_RAW),
-            vault_pending_wait_seconds=0,
-        )
-    )
-    transport = httpx.ASGITransport(app=app)
-    credentials = {"provider": "openai", "key": "fixture-model-key"}
-    values = {"channel": "telegram", **credentials, "model": "fixture-chat"}
+        return _Adapter()
+
+    monkeypatch.setattr(chat_reply, "provider_for", provider_for)
+    app, transport = _credential_app()
     async with (
         app.router.lifespan_context(app),
         httpx.AsyncClient(
@@ -1337,58 +1338,411 @@ async def test_chat_setup_requires_a_bot_channel_and_a_successful_dm_reply(db, p
         ) as device,
     ):
         service = await until(app.state.vault_runtime.serving)
-        app.state.bot_chat_channels = ("telegram", "discord")
 
-        async def request(path, body, use_case):
-            call = asyncio.create_task(panel.post(path, json=body))
+        async def settle(call, use_case, *, operation="credential_write", refs, consent=False):
+            """Answer the pending lease the way a phone would."""
             proof = await pending(device)
+            assert proof["body"]["operation"] == operation
             assert proof["body"]["use_case"] == use_case
-            if use_case == "chat.setup":
+            assert [ref["cat"] for ref in proof["body"]["refs"]] == refs
+            if consent:
                 phone.consent(proof)
             issued = phone.issue(proof, now=int(time.time())).envelope
             assert (await device.post(GRANT, json=issued)).status_code == 204
             return await asyncio.wait_for(call, timeout=3)
 
-        assert (await panel.get("/api/setup/chat")).json() == {
-            "ready": False,
-            "channels": ["telegram", "discord"],
-        }
-        assert (await panel.post("/api/setup/models", json=credentials)).json() == {
-            "models": ["fixture-chat", "fixture-embeddings"]
-        }
-        for invalid in (dict(values, channel="web"), dict(values, model="invented-model")):
-            assert (await panel.post("/api/setup/chat", json=invalid)).status_code == 400
-
-        completed = await request("/api/setup/chat", values, "chat.setup")
-        assert completed.json() == {"saved": True}
-        assert not (await panel.get("/api/setup/chat")).json()["ready"]
-        sealed = await db.fetchval(
-            "SELECT value_enc FROM app_secrets WHERE name = $1", CHAT_SETUP_RECORD
-        )
-        assert b"fixture-model-key" not in sealed
-
-        async def dm(channel, text, sent_at=None):
-            reply = asyncio.create_task(
-                chat_setup.reply_to_bot_dm(
-                    lambda: service, channel, text, sent_at or datetime.now(UTC), send
-                )
+        async def dm(text):
+            return await settle(
+                asyncio.create_task(chat_reply.reply_to_bot_dm(lambda: service, None, text, send)),
+                "chat.reply",
+                operation="approved_dispatch",
+                refs=["credentials", "operations"],
             )
+
+        # nothing is stored yet: the reply has no model to answer with, and
+        # says nothing rather than guessing
+        assert await dm("Hello") is None
+        assert delivered == []
+
+        stored = await settle(
+            asyncio.create_task(
+                panel.put("/api/settings/credentials/GEMINI_API_KEY", json={"value": "fixture-key"})
+            ),
+            "panel.credential_set",
+            refs=["credentials", "operations"],
+            consent=True,
+        )
+        assert stored.status_code == 200, stored.text
+        assert "fixture-key" not in stored.text
+
+        # the same DM now answers, from the configured model and that key
+        assert await dm("Fail") is None
+        assert await dm("Hello") is None
+        assert delivered == ["A real model reply"]
+        assert asked == [
+            ("claude-opus-5", ""),
+            ("claude-opus-5", "fixture-key"),
+            ("claude-opus-5", "fixture-key"),
+        ]
+        # the pasted key is the only secret anywhere: setup left no record
+        rows = await db.fetch("SELECT name FROM app_secrets")
+        assert {row["name"] for row in rows} == {"GEMINI_API_KEY"}
+
+
+def _credential_app():
+    """A served vault app whose phone is the software harness. The credential
+    routes need the panel guard, the pending queue and the grant callback, so
+    every case below drives the real stack."""
+    app = main.create_app(
+        settings=Settings.without_env_file(
+            database_url=os.environ["AETHER_TEST_DATABASE_URL"],
+            vault_request_signing_key=schema.b64u_encode(SERVER_PRIVATE_RAW),
+            vault_pending_wait_seconds=0,
+        )
+    )
+    return app, httpx.ASGITransport(app=app)
+
+
+@pytest.mark.integration
+async def test_credential_paste_is_phone_approved_sealed_and_removable(db, paired, caplog):
+    """One paste: the server asks for a consented credential write, the value
+    lands sealed and never rides back, the page can say when it changed, and
+    removing it forgets it. The whole trail names the credential, not its
+    value."""
+    store, _, phone = paired
+    secret = "123456:AA-credential-canary-9f2c"
+    caplog.at_level("DEBUG")
+    app, transport = _credential_app()
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"p" * 32)
+        ) as panel,
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"d" * 32)
+        ) as device,
+    ):
+        await until(app.state.vault_runtime.serving)
+
+        async def settle(call, use_case, *, operation="credential_write", refs, consent=None):
+            """Answer the pending lease the way a phone would."""
             proof = await pending(device)
-            assert proof["body"]["use_case"] == "chat.reply"
+            assert proof["body"]["operation"] == operation
+            assert proof["body"]["use_case"] == use_case
+            assert [ref["cat"] for ref in proof["body"]["refs"]] == refs
+            if consent is not None:
+                phone.consent(proof)
             issued = phone.issue(proof, now=int(time.time())).envelope
             assert (await device.post(GRANT, json=issued)).status_code == 204
-            await asyncio.wait_for(reply, timeout=3)
+            return await asyncio.wait_for(call, timeout=3)
 
-        await dm("discord", "Wrong channel")
-        await dm("telegram", "Old message", datetime.now(UTC) - timedelta(days=1))
-        await dm("telegram", "Fail")
-        assert not delivered
-        assert not (await panel.get("/api/setup/chat")).json()["ready"]
-        await dm("telegram", "Hello")
-        assert delivered == ["A real model reply"]
-        assert outgoing == [["Fail"], ["Hello"]]
-        assert (await panel.get("/api/setup/chat")).json()["ready"]
-        assert (await panel.post("/api/chat/reply", json={"messages": ["Hi"]})).status_code == 423
+        stored = await settle(
+            asyncio.create_task(
+                panel.put("/api/settings/credentials/TELEGRAM_BOT_TOKEN", json={"value": secret})
+            ),
+            "panel.credential_set",
+            refs=["credentials", "operations"],
+            consent=True,
+        )
+        assert stored.status_code == 200, stored.text
+        assert secret not in stored.text
+        row = {c["name"]: c for c in stored.json()["credentials"]}["TELEGRAM_BOT_TOKEN"]
+        assert row["set"] is True
+        assert row["updated_at"]
+        sealed = await db.fetchval(
+            "SELECT value_enc FROM app_secrets WHERE name = 'TELEGRAM_BOT_TOKEN'"
+        )
+        assert sealed and secret.encode() not in bytes(sealed)
 
-        await store.revoke_session(sha256(b"p" * 32).digest())
-        assert (await panel.get("/api/setup/chat")).status_code == 401
+        # the page reads the flags and timestamps under their own lease, so
+        # the section is honest about what is held
+        feed = await settle(
+            asyncio.create_task(panel.get("/api/settings/fields")),
+            "panel.credentials",
+            operation="panel_read",
+            refs=["credentials", "operations"],
+        )
+        assert feed.status_code == 200, feed.text
+        assert secret not in feed.text
+        page = {c["name"]: c for c in feed.json()["credentials"]}["TELEGRAM_BOT_TOKEN"]
+        assert page["set"] is True and page["updated_at"]
+
+        # the audit trail names the action, and the feed shows the action too
+        history = await settle(
+            asyncio.create_task(panel.get("/api/audit")),
+            "panel.audit",
+            operation="panel_read",
+            refs=["operations"],
+        )
+        assert history.status_code == 200, history.text
+        assert secret not in history.text
+        assert [e["tool"] for e in history.json()["entries"]] == ["store_app_secret"]
+
+        removed = await settle(
+            asyncio.create_task(panel.delete("/api/settings/credentials/TELEGRAM_BOT_TOKEN")),
+            "panel.credential_remove",
+            refs=["credentials", "operations"],
+            consent=True,
+        )
+        assert removed.status_code == 200, removed.text
+        assert {c["name"]: c for c in removed.json()["credentials"]}["TELEGRAM_BOT_TOKEN"][
+            "set"
+        ] is False
+        assert (
+            await db.fetchval("SELECT count(*) FROM app_secrets WHERE name = 'TELEGRAM_BOT_TOKEN'")
+            == 0
+        )
+        # the check echoed the value, and the log still does not carry it
+        assert "not-a-token" not in caplog.text
+        history = await settle(
+            asyncio.create_task(panel.get("/api/audit")),
+            "panel.audit",
+            operation="panel_read",
+            refs=["operations"],
+        )
+        assert [e["tool"] for e in history.json()["entries"]] == [
+            "remove_app_secret",
+            "store_app_secret",
+        ]
+        # and nothing along the way wrote the value anywhere it could be read
+        assert secret not in caplog.text
+
+
+@pytest.mark.integration
+async def test_a_stored_credential_survives_a_restart(db, paired):
+    """The row is the only copy and it is in the store, so a fresh app serves
+    the same value: the page still says stored, with the same stamp, and the
+    surface still has its token."""
+    from aether.vault.keyed_work import surface_setting
+
+    store, _, phone = paired
+    app, transport = _credential_app()
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"p" * 32)
+        ) as panel,
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"d" * 32)
+        ) as device,
+    ):
+        service = await until(app.state.vault_runtime.serving)
+
+        async def answer_all():
+            while True:
+                try:
+                    proof = await asyncio.wait_for(pending(device), timeout=0.2)
+                except TimeoutError:
+                    continue
+                if proof["body"]["operation"] == "credential_write":
+                    phone.consent(proof)
+                issued = phone.issue(proof, now=int(time.time())).envelope
+                assert (await device.post(GRANT, json=issued)).status_code == 204
+
+        answerer = asyncio.create_task(answer_all())
+        try:
+            enabled = await panel.put(
+                "/api/settings/fields/messaging.telegram.enabled", json={"value": True}
+            )
+            assert enabled.status_code == 200, enabled.text
+            stored = await panel.put(
+                "/api/settings/credentials/TELEGRAM_BOT_TOKEN", json={"value": "111:kept"}
+            )
+            assert stored.status_code == 200, stored.text
+            stamp = {c["name"]: c for c in stored.json()["credentials"]}["TELEGRAM_BOT_TOKEN"][
+                "updated_at"
+            ]
+            assert stamp
+        finally:
+            answerer.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await answerer
+
+    # a fresh app over the same database: nothing was held in the process
+    restarted, transport = _credential_app()
+    async with (
+        restarted.router.lifespan_context(restarted),
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"p" * 32)
+        ) as panel,
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"d" * 32)
+        ) as device,
+    ):
+        service = await until(restarted.state.vault_runtime.serving)
+
+        async def answer_once():
+            proof = await asyncio.wait_for(pending(device), timeout=5)
+            issued = phone.issue(proof, now=int(time.time())).envelope
+            assert (await device.post(GRANT, json=issued)).status_code == 204
+
+        reader = asyncio.create_task(panel.get("/api/settings/fields", headers=headers(b"p" * 32)))
+        await answer_once()
+        feed = await asyncio.wait_for(reader, timeout=5)
+        assert feed.status_code == 200, feed.text
+        row = {c["name"]: c for c in feed.json()["credentials"]}["TELEGRAM_BOT_TOKEN"]
+        assert row["set"] is True and row["updated_at"] == stamp
+
+        resolver = asyncio.create_task(
+            surface_setting(lambda: service, restarted.state.pool, "telegram", None)()
+        )
+        await answer_once()
+        assert await asyncio.wait_for(resolver, timeout=5) == (True, "111:kept")
+
+
+@pytest.mark.integration
+async def test_a_pasted_token_and_its_toggle_are_what_the_surface_reads(db, paired, monkeypatch):
+    """The live setting a listener asks for: the surface's toggle and token
+    exactly as the panel left them, each read under a granted lease. So a
+    pasted, replaced or removed credential is picked up without a restart,
+    and a surface with nothing to listen with says so."""
+    from dataclasses import replace
+
+    import software_vault
+
+    from aether.vault.keyed_work import surface_setting
+    from aether.vault.policy import policy as vault_policy
+
+    # this phone is deliberately generous: the test drives a dozen leases in
+    # a few seconds to walk one setting through its states, and what is under
+    # test is what the server reads, not the phone's own rate limiting
+    generous = replace(vault_policy(), rate_per_minute=600, rate_burst=60)
+    monkeypatch.setattr(software_vault, "policy", lambda: generous)
+    store, _, phone = paired
+    app, transport = _credential_app()
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"p" * 32)
+        ) as panel,
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"d" * 32)
+        ) as device,
+    ):
+        service = await until(app.state.vault_runtime.serving)
+
+        async def answer_all():
+            """The owner's phone: grants every lease, and confirms each
+            credential save the way the approve button does."""
+            while True:
+                try:
+                    proof = await asyncio.wait_for(pending(device), timeout=0.2)
+                except TimeoutError:
+                    continue
+                if proof["body"]["operation"] == "credential_write":
+                    phone.consent(proof)
+                issued = phone.issue(proof, now=int(time.time())).envelope
+                assert (await device.post(GRANT, json=issued)).status_code == 204
+
+        setting = surface_setting(lambda: service, app.state.pool, "telegram", None)
+        answerer = asyncio.create_task(answer_all())
+        try:
+            # nothing stored, the toggle off: nothing to listen with
+            assert await setting() == (False, "")
+
+            enabled = await panel.put(
+                "/api/settings/fields/messaging.telegram.enabled", json={"value": True}
+            )
+            assert enabled.status_code == 200, enabled.text
+            first = await panel.put(
+                "/api/settings/credentials/TELEGRAM_BOT_TOKEN", json={"value": "111:first"}
+            )
+            assert first.status_code == 200, first.text
+            assert await setting() == (True, "111:first")
+
+            # a replacement is what the next resolve sees
+            second = await panel.put(
+                "/api/settings/credentials/TELEGRAM_BOT_TOKEN", json={"value": "111:second"}
+            )
+            assert second.status_code == 200, second.text
+            assert await setting() == (True, "111:second")
+
+            # removing it leaves the surface with nothing to listen with
+            removed = await panel.delete("/api/settings/credentials/TELEGRAM_BOT_TOKEN")
+            assert removed.status_code == 200, removed.text
+            assert await setting() == (True, "")
+
+            # and the toggle still governs
+            off = await panel.put(
+                "/api/settings/fields/messaging.telegram.enabled", json={"value": False}
+            )
+            assert off.status_code == 200, off.text
+            assert await setting() == (False, "")
+        finally:
+            answerer.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await answerer
+
+
+@pytest.mark.integration
+async def test_credential_paste_is_refused_when_the_phone_declines(db, paired):
+    """A decline at the phone is the whole answer: nothing is written, and
+    the caller is told only that the action was not allowed."""
+    store, _, phone = paired
+    app, transport = _credential_app()
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"p" * 32)
+        ) as panel,
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"d" * 32)
+        ) as device,
+    ):
+        await until(app.state.vault_runtime.serving)
+        call = asyncio.create_task(
+            panel.put("/api/settings/credentials/DISCORD_BOT_TOKEN", json={"value": "discord-1"})
+        )
+        proof = await pending(device)
+        denial = phone.deny(proof["body"], "user_required", now=int(time.time()))
+        assert (await device.post(DENY, json=denial)).status_code == 204
+        response = await asyncio.wait_for(call, timeout=3)
+        assert (response.status_code, response.json()) == (403, {"code": "denied"})
+        assert (
+            await db.fetchval("SELECT count(*) FROM app_secrets WHERE name = 'DISCORD_BOT_TOKEN'")
+            == 0
+        )
+
+
+@pytest.mark.integration
+async def test_credential_paste_checks_the_value_before_it_asks_the_phone(
+    db, paired, monkeypatch, caplog
+):
+    """A value the service rejects never reaches the phone, and a run of them
+    is throttled rather than turned into lease requests."""
+    from aether import credential_probe
+
+    store, _, phone = paired
+    caplog.at_level("DEBUG")
+    monkeypatch.setattr(
+        credential_probe, "_probe", lambda kind, value: f"{kind} would not accept {value}"
+    )
+    app, transport = _credential_app()
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"p" * 32)
+        ) as panel,
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"d" * 32)
+        ) as device,
+    ):
+        await until(app.state.vault_runtime.serving)
+        pending_path = schema.vault_path("pending")
+        codes = []
+        for _ in range(7):
+            response = await panel.put(
+                "/api/settings/credentials/TELEGRAM_BOT_TOKEN", json={"value": "not-a-token"}
+            )
+            codes.append(response.status_code)
+            assert "not-a-token" not in response.text
+        # the check refused every one of them, and the burst ceiling then
+        # answered for the caller instead of asking the phone again
+        assert codes == [400, 400, 400, 400, 400, 400, 429]
+        assert (await device.get(pending_path)).status_code == 204
+        assert (
+            await db.fetchval("SELECT count(*) FROM app_secrets WHERE name = 'TELEGRAM_BOT_TOKEN'")
+            == 0
+        )
+        # the check echoed the value, and the log still does not carry it
+        assert "not-a-token" not in caplog.text

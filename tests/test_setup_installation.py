@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import io
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import httpx
 import pytest
@@ -153,7 +157,7 @@ def test_uptime_email_request_on_saved_render_deployment(tmp_path, monkeypatch):
         lambda **kwargs: original_client(transport=httpx.MockTransport(endpoint), **kwargs),
     )
     monkeypatch.setattr(cli.installation, "guide_pairing", lambda *args, **kwargs: None)
-    monkeypatch.setattr(cli.installation, "finish_chat_setup", lambda *args, **kwargs: True)
+    monkeypatch.setattr(cli.installation, "finish_model_setup", lambda *args, **kwargs: True)
     monkeypatch.setattr(cli, "deploy_engine", lambda *args, **kwargs: pytest.fail("redeployed"))
 
     buffer = io.StringIO()
@@ -182,3 +186,37 @@ def test_failed_uptime_request_prints_a_prefilled_browser_link():
     assert "Could not request the UptimeRobot activation email." in output
     assert "https://uptimerobot.com/quick-start?" in output
     assert "email=owner%40example.org" in output
+
+
+def test_the_wizard_imports_without_the_provider_sdks(tmp_path):
+    """The launchers run `python -m aether.setup` in a venv holding only the
+    setup packages, so nothing the wizard reaches may import a provider SDK.
+    A blocked root stands in for that venv here, where they are installed."""
+    script = tmp_path / "wizard_imports.py"
+    script.write_text(
+        "import sys\n"
+        "BLOCKED = {'anthropic', 'openai', 'google', 'discord', 'telegram'}\n"
+        "\n"
+        "class Blocked:\n"
+        "    def find_spec(self, name, path=None, target=None):\n"
+        "        if name.split('.')[0] in BLOCKED:\n"
+        "            raise ImportError(f'{name} is not installed in the setup venv')\n"
+        "        return None\n"
+        "\n"
+        "sys.meta_path.insert(0, Blocked())\n"
+        "for module in ('anthropic', 'openai', 'google.genai'):\n"
+        "    sys.modules.pop(module, None)\n"
+        "import aether.setup.artifacts, aether.setup.catalogs, aether.setup.cli\n"
+        "import aether.setup.deploy, aether.setup.installation, aether.setup.panel\n"
+        "import aether.setup.plan, aether.setup.requirements, aether.setup.theme\n"
+        "import aether.setup.validation, aether.setup.wizard\n",
+        encoding="utf-8",
+    )
+    root = Path(__file__).resolve().parents[1]
+    completed = subprocess.run(
+        [sys.executable, str(script)],
+        env={**os.environ, "PYTHONPATH": str(root / "src")},
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stderr

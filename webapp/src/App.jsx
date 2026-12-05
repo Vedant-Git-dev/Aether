@@ -20,7 +20,6 @@ import MemoryPage from "./pages/Memory.jsx";
 import PolicyPage from "./pages/Policy.jsx";
 import AppsPage from "./pages/Apps.jsx";
 import ContactsPage from "./pages/Contacts.jsx";
-import FinishSetup from "./pages/FinishSetup.jsx";
 
 const COLLAPSE_KEY = "aether_sidebar_collapsed";
 
@@ -35,7 +34,6 @@ const PAGES = {
   apps: { title: "Apps & Permissions", el: AppsPage },
   contacts: { title: "Contacts", el: ContactsPage },
   settings: { title: "Settings", el: SettingsPage },
-  setup: { title: "Finish setup", el: FinishSetup },
 };
 
 export default function App() {

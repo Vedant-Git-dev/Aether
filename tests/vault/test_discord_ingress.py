@@ -10,6 +10,15 @@ from aether.vault.ingress import Ingress
 paired = paired_fixture
 
 
+def _fixed_setting(token: str):
+    """One surface setting, as the worker asks for it: on, with this token."""
+
+    async def setting():
+        return True, token
+
+    return setting
+
+
 async def test_discord_restart_recovers_ordered_history_and_refreshes_attachment():
     state = {}
     downloads = []
@@ -116,14 +125,20 @@ async def test_empty_history_after_a_provider_outage_reports_uncertainty(
         monkeypatch.setattr(telegram_ingress, "Bot", telegram_client)
         with pytest.raises(asyncio.CancelledError):
             await telegram_ingress.watch_telegram(
-                SimpleNamespace(), "fixture", frozenset({42}), b"stable-key"
+                SimpleNamespace(),
+                frozenset({42}),
+                _fixed_setting("fixture"),
+                b"stable-key",
             )
         assert polls == [None, None]
     else:
         monkeypatch.setattr(discord_ingress.discord, "Client", client)
         worker = asyncio.create_task(
             discord_ingress.watch_discord(
-                SimpleNamespace(), "fixture", frozenset({42}), b"stable-key"
+                SimpleNamespace(),
+                frozenset({42}),
+                _fixed_setting("fixture"),
+                b"stable-key",
             )
         )
         try:
@@ -201,8 +216,8 @@ async def test_discord_owner_discovery_retries_independently(monkeypatch):
     worker = asyncio.create_task(
         discord_ingress.watch_discord(
             SimpleNamespace(),
-            "fixture-credential",
             frozenset({42, 43}),
+            _fixed_setting("fixture-credential"),
             b"stable-key",
         )
     )
@@ -274,8 +289,8 @@ async def test_bot_token_rotation_keeps_discord_checkpoint_and_unconfirmed_notic
         worker = asyncio.create_task(
             discord_ingress.watch_discord(
                 Ingress(db, quota_bytes=8192),
-                token,
                 frozenset({42}),
+                _fixed_setting(token),
                 b"stable-installation-key",
             )
         )

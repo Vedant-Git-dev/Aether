@@ -62,6 +62,13 @@ async def test_scoped_credentials_round_trip(db) -> None:
         await secrets_store.set("TELEGRAM_BOT_TOKEN", "123:abc")
         assert await secrets_store.get("TELEGRAM_BOT_TOKEN") == "123:abc"
         assert await secrets_store.names() == {"TELEGRAM_BOT_TOKEN"}
+        # the panel's own view: the name and when it last changed, and the
+        # removal that makes the value unreachable again
+        assert list(await secrets_store.stamps()) == ["TELEGRAM_BOT_TOKEN"]
+        await secrets_store.remove("TELEGRAM_BOT_TOKEN")
+        assert await secrets_store.names() == set()
+        assert await secrets_store.stamps() == {}
+        await secrets_store.set("TELEGRAM_BOT_TOKEN", "123:abc")
 
         providers = ProviderStore.scoped(db, scope)
         connection = ProviderConnection(

@@ -49,7 +49,6 @@ from .config import (
     is_legacy_composio_server,
 )
 from .config_validation import REQUIRED_SETTINGS_PATHS, is_missing
-from .connectors import build_messaging_connectors
 from .memory.crypto import Cipher, CryptoError
 from .memory.rows import CipherRows, Rows, ScopedRows
 from .vault.scope import KeyScope
@@ -297,6 +296,15 @@ class ConfigOverrides:
             "DELETE FROM config_overrides WHERE starts_with(path, $1::text || '.')",
             prefix,
         )
+
+
+async def override_saved(conn, path: str) -> bool:
+    """Whether a setting has been saved at all. The row's own presence is the
+    whole answer, so a caller that holds no scope (the installer reporting
+    completion) can ask without opening anything."""
+    return bool(
+        await conn.fetchval("SELECT EXISTS (SELECT FROM config_overrides WHERE path = $1)", path)
+    )
 
 
 @dataclass
@@ -806,6 +814,11 @@ class ConfigManager:
         if self._surfaces is None or self._loop is None:
             log.info("messaging changed but the fanout isn't wired — applies on the next boot")
             return ""
+        # imported here, not at module scope: the connectors build pulls the
+        # provider SDKs in, and this module is read by light callers too (the
+        # setup wizard checks a saved setting through it)
+        from .connectors import build_messaging_connectors
+
         fresh = build_messaging_connectors(
             await self._messaging_settings(),
             self._live,

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The panel's design tokens, carried into native resources. These are the light
+  values from webapp/src/index.css; values-night holds the dark ones. No screen
+  or drawable hard-codes a colour a token already owns.
+
+  The two mark_ colours are the logo's own palette, not theme tokens: they are
+  fixed by the brand asset (webapp/public/aether-mark.svg), so they live here
+  and deliberately have no night variant.
+-->
+<resources>
+    <color name="aether_surface">#f6f6f8</color>
+    <color name="aether_card">#ffffff</color>
+    <color name="aether_subtle">#f0f1f4</color>
+    <color name="aether_rail">#fbfbfc</color>
+
+    <color name="aether_line">#1a16181c</color>
+    <color name="aether_line_strong">#3816181c</color>
+
+    <color name="aether_ink">#16181c</color>
+    <color name="aether_ink_2">#4f545d</color>
+    <color name="aether_ink_3">#71767f</color>
+
+    <color name="aether_accent">#8a5a00</color>
+    <color name="aether_danger">#b3261e</color>
+    <color name="aether_switch_on">#2f343c</color>
+
+    <color name="aether_ripple">#1f16181c</color>
+    <color name="aether_ripple_inverse">#33ffffff</color>
+    <color name="aether_notification_accent">#8a5a00</color>
+
+    <color name="aether_mark_tile">#14151a</color>
+    <color name="aether_mark_dial">#e8e9ec</color>
+    <color name="aether_splash_icon_background">@color/aether_mark_tile</color>
+</resources>

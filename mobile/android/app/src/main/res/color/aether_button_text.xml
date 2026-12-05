@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The neutral button's label: ink on a card surface, muted to ink_3 when the
+  control is disabled. That muted pair is the web UI's disabled:opacity-50 once
+  it is composited over the card, expressed as a token instead of an alpha.
+-->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_enabled="false" android:color="@color/aether_ink_3" />
+    <item android:color="@color/aether_ink" />
+</selector>

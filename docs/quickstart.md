@@ -80,14 +80,22 @@ and start a private chat with it. For Discord, create a bot in the
 [Developer Portal](https://discord.com/developers/applications) and make sure
 you can open a direct message with it.
 
-In the signed-in panel, open **Settings > Finish setup**. Select your chat
-channel and model provider, load the available models, and search for a model.
-Ollama uses the instance on the Aether server at `127.0.0.1:11434`.
+In the signed-in panel, open **Settings**. Under **Credentials**, paste the API
+key for the provider you want to think with — the row is named for the service
+it belongs to. Values are never shown back, and never kept in the browser.
 
-On Android, open **Phone Vault > Approve chat setup** and confirm your device
-credential. Save the model in the panel within one minute, then send a new
-direct message to your bot. Setup finishes when the bot delivers the model's
-reply. The selected provider receives the text sent to the bot.
+On your phone, open **Phone Vault > Approve a credential save** and confirm your
+device credential, then press **Store** in the panel within one minute — that
+window belongs to the approval and to nothing else. The key is checked with its
+provider before anything is stored, and the rest of setup never expires.
+
+Then, under **Model**, open the model field. It lists the models that key
+reaches, grouped by provider; search for one and save it. Aether restarts to
+load it. Ollama uses the instance on the Aether server at `127.0.0.1:11434`.
+
+Setup is finished when the model is saved. A direct message to your bot is then
+answered with that model, and the text you send to the bot goes to the selected
+provider.
 
 ## Try the panel with sample data
 

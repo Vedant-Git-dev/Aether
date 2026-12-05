@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The web UI's neutral button: a card surface, one hairline and an 8dp radius.
+  Four states, in the order the selector picks them.
+
+  Pressed is a ripple, which is Android's own pressed feedback and stands in
+  for the web's active:opacity-80. Focused draws the accent ring the web puts
+  on :focus-visible — 2dp rather than the web's 2px plus offset, because a
+  native shape stroke is clipped to the view's bounds and would meet the card
+  if it were pushed outwards.
+
+  Disabled keeps the surface and steps the hairline and label down to the muted
+  tokens, which is the web's disabled:opacity-50 read as colours instead of an
+  alpha.
+-->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_enabled="false">
+        <shape android:shape="rectangle">
+            <solid android:color="@color/aether_card" />
+            <stroke
+                android:width="1dp"
+                android:color="@color/aether_line" />
+            <corners android:radius="@dimen/aether_radius_control" />
+        </shape>
+    </item>
+    <item android:state_focused="true">
+        <ripple android:color="@color/aether_ripple">
+            <item>
+                <layer-list>
+                    <item>
+                        <shape android:shape="rectangle">
+                            <solid android:color="@color/aether_card" />
+                            <stroke
+                                android:width="1dp"
+                                android:color="@color/aether_line_strong" />
+                            <corners android:radius="@dimen/aether_radius_control" />
+                        </shape>
+                    </item>
+                    <item>
+                        <shape android:shape="rectangle">
+                            <solid android:color="@android:color/transparent" />
+                            <stroke
+                                android:width="2dp"
+                                android:color="@color/aether_accent" />
+                            <corners android:radius="@dimen/aether_radius_control" />
+                        </shape>
+                    </item>
+                </layer-list>
+            </item>
+        </ripple>
+    </item>
+    <item>
+        <ripple android:color="@color/aether_ripple">
+            <item>
+                <shape android:shape="rectangle">
+                    <solid android:color="@color/aether_card" />
+                    <stroke
+                        android:width="1dp"
+                        android:color="@color/aether_line_strong" />
+                    <corners android:radius="@dimen/aether_radius_control" />
+                </shape>
+            </item>
+        </ripple>
+    </item>
+</selector>

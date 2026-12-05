@@ -1,13 +1,84 @@
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
 from test_lease_http import paired as paired_fixture
+from test_lease_http import until
 
 from aether.vault import telegram_ingress
+from aether.vault.errors import VaultProtocolError
 
 paired = paired_fixture
+
+
+async def test_the_watcher_follows_the_setting_it_is_given(monkeypatch):
+    """A surface with no token waits, a stored token starts it, and a replaced
+    one is picked up on the next resolve — nothing restarts anywhere."""
+    tokens = []
+    resolves = []
+
+    class _Bot:
+        def __init__(self, token):
+            self.token = token
+            self.id = 7
+            tokens.append(token)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def get_updates(self, **kwargs):
+            # the real call long-polls; yielding here keeps the polling loop
+            # from starving the event loop the test runs on
+            await asyncio.sleep(0.001)
+            return []
+
+    async def setting():
+        resolves.append(True)
+        if len(resolves) == 1:
+            return False, ""  # the toggle is off: nothing to listen with
+        return True, "first" if len(resolves) == 2 else "replacement"
+
+    monkeypatch.setattr(telegram_ingress, "Bot", _Bot)
+    monkeypatch.setattr(telegram_ingress, "_IDLE_SECONDS", 0.01)
+    monkeypatch.setattr(telegram_ingress, "_RESOLVE_SECONDS", 0.03)
+    worker = asyncio.create_task(
+        telegram_ingress.watch_telegram(SimpleNamespace(), frozenset({42}), setting, b"k" * 32)
+    )
+    try:
+        await until(lambda: tokens and tokens[-1] == "replacement")
+    finally:
+        worker.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await worker
+    # the off setting built no client at all, and only the two tokens in the
+    # setting were ever used
+    assert tokens[0] == "first"
+    assert set(tokens) == {"first", "replacement"}
+
+
+async def test_a_watcher_whose_setting_fails_waits_instead_of_dying(monkeypatch):
+    calls = []
+
+    async def setting():
+        calls.append(True)
+        raise VaultProtocolError("unavailable")
+
+    monkeypatch.setattr(telegram_ingress, "_IDLE_SECONDS", 0.01)
+    worker = asyncio.create_task(
+        telegram_ingress.watch_telegram(SimpleNamespace(), frozenset({42}), setting, b"k" * 32)
+    )
+    try:
+        await until(lambda: len(calls) >= 3)
+        assert not worker.done()
+    finally:
+        worker.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await worker
 
 
 async def test_page_retry_captures_exact_attachment_and_skips_unknown_sender():
@@ -248,11 +319,15 @@ async def test_bot_token_rotation_keeps_telegram_receipts_and_unconfirmed_notice
 
     monkeypatch.setattr(telegram_ingress, "Bot", bot)
     for token in ("first-credential", "replacement-credential"):
+
+        async def setting(token=token):
+            return True, token
+
         with pytest.raises(asyncio.CancelledError):
             await telegram_ingress.watch_telegram(
                 Ingress(db, quota_bytes=8192),
-                token,
                 frozenset({42}),
+                setting,
                 b"stable-installation-key",
             )
 

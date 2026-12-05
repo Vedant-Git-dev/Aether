@@ -28,7 +28,7 @@ from .db_resilience import CircuitBreaker
 from .logging_setup import configure_logging, configure_serving_logging
 from .memory.db import create_pool, run_migrations
 from .memory.storage import StorageGuardError, enforce_schema
-from .vault.chat_setup import reply_to_bot_dm
+from .vault.chat_reply import reply_to_bot_dm
 from .vault.discord_ingress import watch_discord
 from .vault.errors import VaultProtocolError
 from .vault.fcm import (
@@ -43,6 +43,7 @@ from .vault.ingress import Ingress, sealed_destination, watch_ingress
 from .vault.keyed_work import (
     PrivateRoutes,
     ShellCors,
+    surface_setting,
     watch_provider_refresh,
     watch_schedules,
 )
@@ -112,10 +113,13 @@ def create_app(
         except ValueError:
             raise StartupError("AETHER_VAULT_REQUEST_SIGNING_KEY is invalid.") from None
 
-        telegram_enabled = bootstrap.telegram_bot_token and bootstrap.telegram_ingress_owners
-        discord_enabled = bootstrap.discord_bot_token and bootstrap.discord_ingress_owners
+        # A surface listens when its owners are configured, whether the token
+        # arrives from the environment or is pasted into the panel later: the
+        # worker asks the vault for the live toggle and token on every pass.
+        telegram_owners = bool(bootstrap.telegram_ingress_owners)
+        discord_owners = bool(bootstrap.discord_ingress_owners)
         identity_key = None
-        if telegram_enabled or discord_enabled:
+        if telegram_owners or discord_owners:
             try:
                 identity_key = b64u_decode(
                     bootstrap.vault_ingress_identity_key, field="ingress identity", length=KEY_BYTES
@@ -136,27 +140,37 @@ def create_app(
                 apply=sealed_destination(config_path),
             )
             provider_workers = []
-            channels = []
-            reply = partial(reply_to_bot_dm, lambda: runtime.serving())
-            if telegram_enabled:
-                channels.append("telegram")
+            serving = lambda: runtime.serving()  # noqa: E731 — bound, not called
+            reply = partial(reply_to_bot_dm, serving, config_path)
+            if telegram_owners:
                 provider_workers.append(
                     partial(
                         watch_telegram,
                         ingress,
-                        bootstrap.telegram_bot_token,
                         bootstrap.telegram_ingress_owners,
+                        surface_setting(
+                            serving,
+                            pool,
+                            "telegram",
+                            config_path,
+                            fallback=bootstrap.telegram_bot_token,
+                        ),
                         reply=reply,
                     )
                 )
-            if discord_enabled:
-                channels.append("discord")
+            if discord_owners:
                 provider_workers.append(
                     partial(
                         watch_discord,
                         ingress,
-                        bootstrap.discord_bot_token,
                         bootstrap.discord_ingress_owners,
+                        surface_setting(
+                            serving,
+                            pool,
+                            "discord",
+                            config_path,
+                            fallback=bootstrap.discord_bot_token,
+                        ),
                         reply=reply,
                     )
                 )
@@ -201,7 +215,6 @@ def create_app(
                     app.state.pool = pool
                     app.state.vault_runtime = runtime
                     app.state.ingress = ingress
-                    app.state.bot_chat_channels = tuple(channels)
                     schedules = asyncio.create_task(watch_schedules(runtime, pool, config_path))
                     refreshes = asyncio.create_task(watch_provider_refresh(runtime, pool))
                     drain = asyncio.create_task(watch_ingress(runtime, ingress))
