@@ -49,7 +49,6 @@ from .config import (
     is_legacy_composio_server,
 )
 from .config_validation import REQUIRED_SETTINGS_PATHS, is_missing
-from .connectors import build_messaging_connectors
 from .memory.crypto import Cipher, CryptoError
 from .memory.rows import CipherRows, Rows, ScopedRows
 from .vault.scope import KeyScope
@@ -815,6 +814,11 @@ class ConfigManager:
         if self._surfaces is None or self._loop is None:
             log.info("messaging changed but the fanout isn't wired — applies on the next boot")
             return ""
+        # imported here, not at module scope: the connectors build pulls the
+        # provider SDKs in, and this module is read by light callers too (the
+        # setup wizard checks a saved setting through it)
+        from .connectors import build_messaging_connectors
+
         fresh = build_messaging_connectors(
             await self._messaging_settings(),
             self._live,

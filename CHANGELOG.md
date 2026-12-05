@@ -35,6 +35,9 @@ All notable changes to Aether are documented here.
 
 ### Fixed
 
+- The setup wizard starts again. The configuration store no longer pulls the
+  provider libraries in at import, so the launcher's own small environment —
+  which has none of them — can read a saved setting without them.
 - A chat surface's own switch is a setting the page offers again: the catalog
   now knows the per-surface toggles it synthesizes from the live configuration,
   so turning Telegram or Discord on from the panel writes instead of refusing.
