@@ -37,8 +37,8 @@ android {
         applicationId = "dev.aether.panel"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13
-        versionName = "0.1.0"
+        versionCode = 14
+        versionName = "0.2.0"
         val firebaseResources = mapOf(
             "google_app_id" to "aetherFirebaseAppId",
             "google_api_key" to "aetherFirebaseApiKey",
