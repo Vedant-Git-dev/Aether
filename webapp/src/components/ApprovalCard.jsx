@@ -17,6 +17,7 @@ import {
   ID_REFERRAL,
   isDiff,
   isIdKey,
+  isOpaqueTelegramId,
   isPath,
   isUrl,
   readableDate,
@@ -178,7 +179,7 @@ function Value({ value }) {
           <div key={k} className="contents">
             <dt className="whitespace-nowrap text-ink-3">{fieldLabel(k)}</dt>
             <dd className="min-w-0">
-              {isIdKey(k) && hasContent(v) ? (
+              {isIdKey(k, v) && hasContent(v) ? (
                 <span data-testid="approval-reference" className="text-ink-3">
                   {ID_REFERRAL}
                 </span>
@@ -193,6 +194,8 @@ function Value({ value }) {
   }
   if (typeof value === "boolean")
     return <span className="text-ink-2">{value ? "yes" : "no"}</span>;
+  if (typeof value === "string" && isOpaqueTelegramId(value))
+    return <span className="text-ink-3">{ID_REFERRAL}</span>;
   return <TextValue text={String(value)} />;
 }
 
@@ -220,7 +223,7 @@ export default function ApprovalCard({ a, ui, onDecide }) {
                 <div key={k} className="contents">
                   <dt className="whitespace-nowrap text-ink-3">{fieldLabel(k)}</dt>
                   <dd className="min-w-0">
-                    {isIdKey(k) && hasContent(v) ? (
+                    {isIdKey(k, v) && hasContent(v) ? (
                       <span data-testid="approval-reference" className="text-ink-3">
                         {ID_REFERRAL}
                       </span>

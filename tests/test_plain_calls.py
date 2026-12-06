@@ -398,3 +398,52 @@ class TestDescribeFull:
         # no token, nothing kept — a blank id reads like any other blank
         text = describe_full("composio__GMAIL_REPLY_TO_THREAD", {"thread_id": None})
         assert "Thread id: (empty)" in text
+
+    def test_numeric_telegram_chat_ref_is_never_exposed(self) -> None:
+        from types import SimpleNamespace
+
+        from aether.agent.tools import format_trace
+
+        assert describe_call("telegram__send_message", {"chat_ref": "8977329495"}) == (
+            "Sending a message"
+        )
+        assert describe_call("telegram__send_message", {"chat_ref": "id:8977329495"}) == (
+            "Sending a message"
+        )
+        ask = describe_ask("telegram__send_message", {"chat_ref": "8977329495", "text": "hello"})
+        assert "8977329495" not in ask
+        assert "Chat ref: (kept in the decision record)" in ask
+
+        trace = SimpleNamespace(
+            id=1,
+            kind="turn",
+            label="hi",
+            payload={
+                "trigger": {
+                    "messages": [{"surface": "telegram", "handle": "id:8977329495", "text": "hi"}],
+                    "observations": [
+                        {
+                            "source": "telegram",
+                            "kind": "message",
+                            "line": '2026-12-06 10:00 telegram/message (salience 5): {"chat_ref": "8977329495", "sender": {"platform": "telegram", "handle": "id:8977329495", "provider_id": "8977329495"}}',
+                        }
+                    ],
+                    "recalled": [
+                        {
+                            "source": "telegram",
+                            "kind": "chat_message",
+                            "line": "[related memory — @id:8977329495 on telegram, 2026-12-05] hi",
+                        }
+                    ],
+                },
+                "calls": [
+                    {
+                        "name": "telegram__send_message",
+                        "params": {"chat_ref": "8977329495", "text": "ok"},
+                        "decision": "allow",
+                    }
+                ],
+            },
+        )
+        rendered = format_trace(trace)
+        assert "8977329495" not in rendered

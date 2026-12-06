@@ -2616,3 +2616,115 @@ async def test_failed_upload_leaves_no_spool_or_delivery(failure, monkeypatch) -
     assert response.status_code == (413 if failure == "oversized" else 400)
     assert attempted.submitted == []
     assert "private attachment marker" not in response.text
+
+
+async def test_api_feeds_never_expose_telegram_ids() -> None:
+    now = datetime(2026, 12, 6, 10, 0, tzinfo=UTC)
+    approvals = FakeApprovals()
+    await approvals.create(
+        tool_name="telegram__send_message",
+        params={"chat_ref": "8977329495", "provider_id": "8977329495", "text": "hi"},
+    )
+    events = FakeEventStore(
+        {
+            1: Event(
+                id=1,
+                source="telegram",
+                kind="message",
+                occurred_at=now,
+                payload={
+                    "source": "telegram",
+                    "source_id": "777000:11",
+                    "kind": "message",
+                    "chat_ref": "8977329495",
+                    "sender": {
+                        "platform": "telegram",
+                        "handle": "id:8977329495",
+                        "provider_id": "8977329495",
+                    },
+                    "_sender": {"platform": "telegram", "handle": "id:8977329495"},
+                    "text": "hello",
+                },
+                salience_score=5.0,
+                memorable=True,
+                meta={},
+            ),
+            2: Event(
+                id=2,
+                source="agent",
+                kind="action_done",
+                occurred_at=now,
+                payload={
+                    "tool": "telegram__send_message",
+                    "params": {"chat_ref": "8977329495"},
+                    "plain": "Sent the message (to 8977329495)",
+                    "detail": "ok",
+                },
+                salience_score=5.0,
+                memorable=True,
+                meta={},
+            ),
+        }
+    )
+    traces = FakeTraces()
+    trace = traces.add(
+        kind="turn",
+        label="hello",
+        payload={
+            "chat_refs": {"telegram": "8977329495"},
+            "trigger": {
+                "messages": [{"surface": "telegram", "handle": "id:8977329495", "text": "hello"}],
+                "observations": [
+                    {
+                        "id": 1,
+                        "source": "telegram",
+                        "kind": "message",
+                        "line": '2026-12-06 10:00 telegram/message (salience 5): {"chat_ref": "8977329495", "sender": {"platform": "telegram", "handle": "id:8977329495", "provider_id": "8977329495"}, "text": "hello"}',
+                    }
+                ],
+                "recalled": [
+                    {
+                        "id": 9,
+                        "source": "telegram",
+                        "kind": "chat_message",
+                        "line": "[related memory — @id:8977329495 on telegram, 2026-12-05] prev",
+                    }
+                ],
+            },
+            "calls": [
+                {
+                    "name": "telegram__send_message",
+                    "params": {"chat_ref": "8977329495", "text": "hi"},
+                    "decision": "allow",
+                }
+            ],
+        },
+    )
+    entities = FakeEntitiesStore(
+        people=[
+            Entity(
+                id=1,
+                display_name="id:8977329495",
+                confidence=1.0,
+                handles=[("telegram", "id:8977329495"), ("gmail", "sam@example.com")],
+            )
+        ]
+    )
+    async with _client(
+        _app(approvals=approvals, events=events, traces=traces, entities=entities)
+    ) as client:
+        ev_res = await client.get("/api/events", params={"token": "secret"})
+        tr_res = await client.get(f"/api/traces/{trace.id}", params={"token": "secret"})
+        ap_res = await client.get("/api/approvals", params={"token": "secret"})
+        mem_res = await client.get("/api/memory", params={"token": "secret"})
+
+    for res in (ev_res, tr_res, ap_res, mem_res):
+        assert res.status_code == 200
+        assert "8977329495" not in res.text
+        assert "777000:11" not in res.text
+
+    assert ev_res.json()["events"][0]["payload"]["plain"] == "Sent the message"
+    assert mem_res.json()["people"][0]["display_name"] == "Telegram user"
+    assert mem_res.json()["people"][0]["handles"] == [
+        {"platform": "gmail", "handle": "sam@example.com"}
+    ]

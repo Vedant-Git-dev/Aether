@@ -19,7 +19,13 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
 from .. import restart
-from ..agent.tools import with_plain_calls, with_plain_event
+from ..agent.tools import (
+    sanitize_event_payload,
+    sanitize_params,
+    sanitize_person_payload,
+    sanitize_trace_payload,
+    with_plain_calls,
+)
 from ..apps_catalog import CATALOG, recipe_for
 from ..authz.audit import AuditPayloadUnreadable
 from ..config import is_legacy_composio_server
@@ -258,7 +264,7 @@ async def list_approvals(
             {
                 "id": a.id,
                 "tool_name": a.tool_name,
-                "params": a.params,
+                "params": sanitize_params(a.params),
                 # why the gate parked it — the card's plain-language reason
                 "rules_matched": a.rules_matched,
                 "note": a.note,
@@ -314,11 +320,7 @@ async def events_feed(
                 "at": e.occurred_at.isoformat(),
                 "salience": e.salience_score,
                 "memorable": e.memorable,
-                # agent-outcome rows written before `plain` existed get the
-                # backend's sentence at read time — old rows read like new
-                "payload": (
-                    with_plain_event(e.payload, kind=e.kind) if e.source == "agent" else e.payload
-                ),
+                "payload": sanitize_event_payload(e.payload, source=e.source, kind=e.kind),
             }
             for e in events  # recent() is newest first — the feed's order
         ]
@@ -981,9 +983,7 @@ async def trace_detail(trace_id: int, request: Request) -> dict:
         "kind": trace.kind,
         "label": trace.label,
         "at": trace.created_at.isoformat(),
-        # calls recorded before `plain` existed get the backend's sentence
-        # at read time — old traces read exactly like new ones
-        "payload": with_plain_calls(trace.payload),
+        "payload": sanitize_trace_payload(with_plain_calls(trace.payload)),
     }
 
 
@@ -1001,19 +1001,7 @@ async def memory_feed(request: Request, limit: int = 50, offset: int = 0) -> dic
     out = []
     for person in people:
         notes = await entities.notes_for(person.id, limit=1)
-        out.append(
-            {
-                "id": person.id,
-                "display_name": person.display_name,
-                "confidence": person.confidence,
-                "handles": [{"platform": p, "handle": h} for p, h in person.handles],
-                "latest_note": (
-                    {"at": notes[0].created_at.isoformat(), "payload": notes[0].payload}
-                    if notes
-                    else None
-                ),
-            }
-        )
+        out.append(sanitize_person_payload(person, notes[0] if notes else None))
     return {"people": out}
 
 

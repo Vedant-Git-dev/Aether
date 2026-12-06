@@ -88,7 +88,7 @@ def test_activity_source_filter_actually_filters(page, live_server, token) -> No
     _set_token(page, live_server)
     page.goto(f"{live_server}/#/activity")
     page.wait_for_selector('[data-testid="event-row"]')
-    assert page.locator('[data-testid="event-row"]').count() == 8
+    assert page.locator('[data-testid="event-row"]').count() == 9
 
     page.select_option('[data-testid="filter-source"]', "mail")
     rows = page.locator('[data-testid="event-row"]')
@@ -96,7 +96,7 @@ def test_activity_source_filter_actually_filters(page, live_server, token) -> No
     assert "EMAIL" in rows.first.inner_text().upper()  # the mail source is labelled "Email"
 
     page.select_option('[data-testid="filter-source"]', "")
-    assert page.locator('[data-testid="event-row"]').count() == 8
+    assert page.locator('[data-testid="event-row"]').count() == 9
 
 
 def test_personality_text_survives_a_full_reload(page, live_server, token) -> None:

@@ -156,8 +156,7 @@ class TelegramConnector(MessagingConnector):
         # the loop can quote it only when a quote is warranted
         message_id = getattr(message, "message_id", None)
         log.info(
-            "telegram inbound: chat=%s message=%s attachments=%d",
-            chat_ref,
+            "telegram inbound: message=%s attachments=%d",
             message_id,
             len(attachments),
         )
@@ -385,7 +384,7 @@ class TelegramConnector(MessagingConnector):
                 "losing the race; stop the other process and it recovers"
             )
             return
-        log.error("telegram update failed: %s", error or "unknown error")
+        log.error("telegram update failed: %s", type(error).__name__ if error else "unknown error")
 
     # -- outbound --------------------------------------------------------------------
 

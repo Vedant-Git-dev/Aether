@@ -494,7 +494,11 @@ def _salient_context(params: Any) -> str:
             text = " ".join(text.split())
             if len(text) > 80:
                 text = text[:_BODY_PREVIEW_CHARS] + "..."
-        if not text or len(text) > 80:
+        if not text or len(text) > 80 or text == _REFERENCE_NOTE:
+            continue
+        if key in ("chat_ref", "to", "recipient", "recipients", "channel", "username") and (
+            is_opaque_chat_id(text, key="chat_ref")
+        ):
             continue
         shown = f"'{text}'" if " " in text else text
         bits.append(f"{label} {shown}")
@@ -662,13 +666,12 @@ _REFERENCE_NOTE = "(kept in the decision record)"
 
 def _is_reference(key: str, value: Any) -> bool:
     """True when a field's key names an internal reference — "thread_id",
-    "media_id", a plain "id" — and it carries something. The token is
-    meaningless to a human decision, so the full text points at the
-    decision record's exact copy instead of printing it; an empty one is a
-    blank like any other and still reads "(empty)"."""
-    if key != "id" and not key.endswith("_id"):
+    "media_id", a plain "id", or an opaque chat_ref — and it carries something."""
+    if value in (None, "", [], {}):
         return False
-    return value not in (None, "", [], {})
+    if key == "id" or key.endswith("_id"):
+        return True
+    return key == "chat_ref" and is_opaque_chat_id(value, key="chat_ref")
 
 
 def _full_field(key: str, value: Any, indent: str, *, complete: bool = True) -> list[str]:
@@ -743,6 +746,213 @@ def plain_outcome(name: str, params: Any, kind: str) -> str:
     return text[:-1] if text.endswith(".") else text
 
 
+_TELEGRAM_ID_RE = re.compile(r"^id:-?\d+$", re.IGNORECASE)
+_NUMERIC_ID_RE = re.compile(r"^-?\d+$")
+_OPAQUE_ID_KEYS = frozenset({"provider_id", "chat_id", "user_id", "source_id", "telegram_id"})
+_LEGACY_PLAIN_TO_ID_RE = re.compile(r"\s*\(to\s+(?:id:)?-?\d+\)", re.IGNORECASE)
+_INLINE_RECALL_ID_RE = re.compile(r"@?id:-?\d+\s+on\s+", re.IGNORECASE)
+_INLINE_ID_HANDLE_RE = re.compile(r"@?id:-?\d+\b", re.IGNORECASE)
+_OBSERVATION_JSON_RE = re.compile(r"(\):\s*)(\{.*\})\s*$", re.DOTALL)
+
+
+def is_opaque_chat_id(value: Any, *, key: str = "", platform: str = "") -> bool:
+    """True when a value is a numeric platform ID or an `id:<digits>` handle."""
+    if isinstance(value, bool) or value is None:
+        return False
+    text = str(value).strip()
+    if not text:
+        return False
+    return bool(
+        _TELEGRAM_ID_RE.match(text)
+        or (
+            _NUMERIC_ID_RE.match(text)
+            and (key in {"chat_ref", *_OPAQUE_ID_KEYS} or platform.lower() == "telegram")
+        )
+    )
+
+
+def sanitize_plain_text(text: str) -> str:
+    """Strip opaque Telegram numeric/id: handles from rendered sentences."""
+    cleaned = _LEGACY_PLAIN_TO_ID_RE.sub("", text)
+    cleaned = _INLINE_RECALL_ID_RE.sub("", cleaned)
+    return _INLINE_ID_HANDLE_RE.sub("someone", cleaned)
+
+
+def sanitize_params(params: Any, *, platform: str = "") -> Any:
+    """Return a copy of tool params with opaque Telegram IDs redacted."""
+    if isinstance(params, list):
+        return [sanitize_params(item, platform=platform) for item in params]
+    if not isinstance(params, dict):
+        if isinstance(params, str) and _TELEGRAM_ID_RE.match(params.strip()):
+            return _REFERENCE_NOTE
+        return params
+    plat = str(params.get("platform") or platform)
+    out: dict[str, Any] = {}
+    for k, v in params.items():
+        if (k in _OPAQUE_ID_KEYS and v not in (None, "", [], {})) or (
+            k == "chat_ref" and is_opaque_chat_id(v, key="chat_ref")
+        ):
+            out[k] = _REFERENCE_NOTE
+        elif k == "handle" and is_opaque_chat_id(v, platform=plat):
+            out[k] = ""
+        elif isinstance(v, (dict, list)):
+            out[k] = sanitize_params(v, platform=plat)
+        elif isinstance(v, str) and _TELEGRAM_ID_RE.match(v.strip()):
+            out[k] = _REFERENCE_NOTE
+        else:
+            out[k] = v
+    return out
+
+
+def _sanitize_sender(sender: Any, *, source: str = "") -> Any:
+    if not isinstance(sender, dict):
+        return sender
+    out = {k: v for k, v in sender.items() if k != "provider_id"}
+    plat = str(out.get("platform") or source)
+    if "handle" in out and is_opaque_chat_id(out["handle"], platform=plat):
+        out["handle"] = ""
+    return out
+
+
+def sanitize_event_payload(payload: Any, *, source: str = "", kind: str = "") -> Any:
+    """Return a copy of an event payload safe for panel API responses."""
+    if not isinstance(payload, dict):
+        return payload
+    out = dict(payload)
+    out.pop("source_id", None)
+    out.pop("chat_refs", None)
+    if "chat_ref" in out and is_opaque_chat_id(out["chat_ref"], key="chat_ref"):
+        out.pop("chat_ref", None)
+    for key in ("sender", "_sender"):
+        if key in out:
+            out[key] = _sanitize_sender(out[key], source=source)
+    if "handle" in out and is_opaque_chat_id(out["handle"], platform=source):
+        out["handle"] = ""
+    if source == "agent":
+        out = with_plain_event(out, kind=kind)
+    if isinstance(out.get("params"), dict):
+        out["params"] = sanitize_params(out["params"])
+    if isinstance(out.get("plain"), str):
+        out["plain"] = sanitize_plain_text(out["plain"])
+    if isinstance(out.get("detail"), str):
+        out["detail"] = sanitize_plain_text(out["detail"])
+    return out
+
+
+def _sanitize_event_line(line: str, *, source: str = "", kind: str = "") -> str:
+    match = _OBSERVATION_JSON_RE.search(line)
+    if match:
+        try:
+            parsed = json.loads(match.group(2))
+        except (ValueError, TypeError):
+            parsed = None
+        if isinstance(parsed, dict):
+            sanitized = sanitize_event_payload(parsed, source=source, kind=kind)
+            prefix = line[: match.start()] + match.group(1)
+            return prefix + json.dumps(sanitized, ensure_ascii=False, default=str)
+    return sanitize_plain_text(line)
+
+
+def sanitize_trace_payload(payload: Any) -> Any:
+    """Return a copy of a trace payload without Telegram chat/user IDs."""
+    if not isinstance(payload, dict):
+        return payload
+    out = dict(payload)
+    out.pop("chat_refs", None)
+    if isinstance(out.get("params"), dict):
+        out["params"] = sanitize_params(out["params"])
+    if isinstance(out.get("calls"), list):
+        calls = []
+        for call in out["calls"]:
+            if not isinstance(call, dict):
+                calls.append(call)
+                continue
+            item = dict(call)
+            if isinstance(item.get("params"), dict):
+                item["params"] = sanitize_params(item["params"])
+            if isinstance(item.get("plain"), str):
+                item["plain"] = sanitize_plain_text(item["plain"])
+            calls.append(item)
+        out["calls"] = calls
+    trigger = out.get("trigger")
+    if isinstance(trigger, dict):
+        t_out = dict(trigger)
+        if isinstance(t_out.get("messages"), list):
+            msgs = []
+            for msg in t_out["messages"]:
+                if not isinstance(msg, dict):
+                    msgs.append(msg)
+                    continue
+                m = dict(msg)
+                m.pop("chat_ref", None)
+                if is_opaque_chat_id(m.get("handle"), platform=str(m.get("surface", ""))):
+                    m["handle"] = ""
+                msgs.append(m)
+            t_out["messages"] = msgs
+        if isinstance(t_out.get("observations"), list):
+            t_out["observations"] = [
+                {
+                    **obs,
+                    "line": _sanitize_event_line(
+                        str(obs.get("line", "")),
+                        source=str(obs.get("source", "")),
+                        kind=str(obs.get("kind", "")),
+                    ),
+                }
+                if isinstance(obs, dict)
+                else obs
+                for obs in t_out["observations"]
+            ]
+        if isinstance(t_out.get("recalled"), list):
+            t_out["recalled"] = [
+                {**rec, "line": sanitize_plain_text(str(rec.get("line", "")))}
+                if isinstance(rec, dict)
+                else rec
+                for rec in t_out["recalled"]
+            ]
+        out["trigger"] = t_out
+    if isinstance(out.get("event"), dict):
+        ev = dict(out["event"])
+        ev["line"] = _sanitize_event_line(
+            str(ev.get("line", "")),
+            source=str(ev.get("source", "")),
+            kind=str(ev.get("kind", "")),
+        )
+        out["event"] = ev
+    return out
+
+
+def sanitize_person_payload(person: Any, latest_note: Any) -> dict[str, Any]:
+    """Build a `/api/memory` person entry without leaking raw Telegram IDs."""
+    handles = [
+        {"platform": p, "handle": h}
+        for p, h in person.handles
+        if not is_opaque_chat_id(h, platform=p)
+    ]
+    display_name = person.display_name
+    if is_opaque_chat_id(display_name, platform="telegram"):
+        display_name = "Telegram user"
+    note_out = None
+    if latest_note is not None:
+        payload = latest_note.payload
+        if isinstance(payload, dict):
+            payload = dict(payload)
+            plat = str(payload.get("platform", ""))
+            if is_opaque_chat_id(payload.get("handle"), platform=plat):
+                payload["handle"] = ""
+            for key in ("note", "text"):
+                if isinstance(payload.get(key), str):
+                    payload[key] = sanitize_plain_text(payload[key])
+        note_out = {"at": latest_note.created_at.isoformat(), "payload": payload}
+    return {
+        "id": person.id,
+        "display_name": display_name,
+        "confidence": person.confidence,
+        "handles": handles,
+        "latest_note": note_out,
+    }
+
+
 def with_plain_calls(payload: Any) -> Any:
     """A trace payload with `plain` on every recorded call that lacks it —
     rows written before the field existed get the backend's sentence at read
@@ -772,7 +982,7 @@ def with_plain_event(payload: Any, *, kind: str = "") -> Any:
 def format_trace(t: Any) -> str:
     """Render one recorded trace for the model to answer from: the
     trigger, every gated call with its ruling, and what came back."""
-    p = t.payload or {}
+    p = sanitize_trace_payload(t.payload or {})
     lines = [f"Trace #{t.id} ({t.kind}) — {t.label or '(no label)'}"]
     trigger = p.get("trigger") or {}
     for m in trigger.get("messages") or []:

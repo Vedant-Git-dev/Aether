@@ -19,6 +19,10 @@ from typing import Any
 # headers there), a curl pasted by hand — matches this; the value never
 # reaches a handler
 _TOKEN_IN_URL = re.compile(r"(?i)(token=)[^&\s\"']+")
+_TELEGRAM_BOT_URL = re.compile(r"(?i)(https?://api\.telegram\.org/bot)[^/\s\"']+")
+_TELEGRAM_ID_HANDLE = re.compile(r"(?<![A-Za-z0-9_])id:-?\d+\b", re.IGNORECASE)
+_CHAT_ID_LOG = re.compile(r"(?i)\b((?:chat(?:_id|_ref)?|(?:user|provider)_id)\s*[=:]\s*)-?\d+\b")
+_CHAT_WORD_ID = re.compile(r"(?i)\bchat\s+-?\d{5,}\b")
 
 # user content that must never appear in a log line. These are deliberately
 # broad: a false positive costs a redacted word, a false negative leaks the
@@ -96,11 +100,18 @@ class _NoTokensInLogs(logging.Filter):
 
     # walks whatever shape a logger put in msg/args — the scrub returns the
     # same structure with every value rewritten
+    def _scrub_telegram(self, text: str) -> str:
+        text = _TELEGRAM_BOT_URL.sub(r"\1***", text)
+        text = _TELEGRAM_ID_HANDLE.sub("[telegram-id]", text)
+        text = _CHAT_ID_LOG.sub(r"\1[redacted]", text)
+        return _CHAT_WORD_ID.sub("chat [redacted]", text)
+
     def _scrub(self, value: Any) -> Any:
         if isinstance(value, str):
             if "?" in value and value.startswith(_SENSITIVE_QUERY_PATHS):
                 value = value.split("?", 1)[0]
             value = _TOKEN_IN_URL.sub(r"\1***", value)
+            value = self._scrub_telegram(value)
             value = _CONTACT_LINK.sub("[contact]", value)
             value = _EMAIL.sub("[address]", value)
             value = _HOME_PATH.sub("[home]", value)
@@ -116,6 +127,16 @@ class _NoTokensInLogs(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         record.msg = self._scrub(record.msg)
         record.args = self._scrub(record.args)
+        if record.args and isinstance(record.msg, str):
+            try:
+                formatted = record.msg % record.args
+            except (TypeError, ValueError):
+                pass
+            else:
+                scrubbed = self._scrub_telegram(formatted)
+                if scrubbed != formatted:
+                    record.msg = scrubbed
+                    record.args = None
         return True
 
 
