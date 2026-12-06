@@ -335,3 +335,176 @@ async def test_bot_token_rotation_keeps_telegram_receipts_and_unconfirmed_notice
     assert len(send_attempts) == 1
     assert await db.fetchval("SELECT count(*) FROM vault_ingress_receipt") == 2
     assert await db.fetchval("SELECT state FROM vault_ingress_notice") == "unconfirmed"
+
+
+async def test_capture_page_replies_once_to_text_and_captioned_messages():
+    seen_tokens = set()
+    replies = []
+    sent = []
+
+    async def download_as_bytearray():
+        return bytearray(b"data")
+
+    async def get_file():
+        return SimpleNamespace(download_as_bytearray=download_as_bytearray)
+
+    photo = (SimpleNamespace(file_size=4, get_file=get_file),)
+    updates_list = [
+        SimpleNamespace(
+            update_id=10,
+            effective_user=SimpleNamespace(id=42, is_bot=False, username="owner"),
+            message=SimpleNamespace(
+                chat=SimpleNamespace(id=42, type="private"),
+                message_id=1,
+                text="hello",
+                caption=None,
+                effective_attachment=None,
+                api_kwargs={},
+                date=None,
+            ),
+        ),
+        SimpleNamespace(
+            update_id=11,
+            effective_user=SimpleNamespace(id=42, is_bot=False, username="owner"),
+            message=SimpleNamespace(
+                chat=SimpleNamespace(id=42, type="private"),
+                message_id=2,
+                text=None,
+                caption="what is this?",
+                photo=photo,
+                effective_attachment=photo,
+                api_kwargs={},
+                date=None,
+            ),
+        ),
+    ]
+
+    async def fetch_updates(*, offset, **kwargs):
+        return updates_list
+
+    async def received(token):
+        return token in seen_tokens
+
+    async def accept(stream, authenticate):
+        delivery = await authenticate()
+        async for _ in stream:
+            pass
+        seen_tokens.add(delivery.receipt_token)
+        return b"receipt"
+
+    async def notice(*args):
+        pass
+
+    async def send_message(**kwargs):
+        sent.append(kwargs["text"])
+
+    async def reply(text, send):
+        replies.append(text)
+        await send(f"re: {text}")
+
+    bot = SimpleNamespace(id=7, get_updates=fetch_updates, send_message=send_message)
+    ingress = SimpleNamespace(received=received, accept=accept, notice=notice)
+
+    assert (
+        await telegram_ingress.capture_page(
+            bot, ingress, frozenset({42}), b"secret", None, reply=reply
+        )
+        == 12
+    )
+    assert (
+        await telegram_ingress.capture_page(
+            bot, ingress, frozenset({42}), b"secret", None, reply=reply
+        )
+        == 12
+    )
+    assert replies == ["hello", "what is this?"]
+    assert sent == ["re: hello", "re: what is this?"]
+
+
+async def test_bot_reply_uses_priority_wake_and_logs_model_errors_without_holding_tx(
+    monkeypatch, caplog
+):
+    from contextlib import asynccontextmanager
+
+    from aether.config import AppConfig, LLMConfig
+    from aether.llm.base import ProviderError
+    from aether.vault import chat_reply, keyed_work
+
+    calls = []
+    tx_active = False
+
+    class _FakeWork:
+        def __init__(self):
+            self.scope = SimpleNamespace(require=lambda cat, ver: None)
+
+        @asynccontextmanager
+        async def transaction(self):
+            nonlocal tx_active
+            tx_active = True
+            try:
+                yield SimpleNamespace()
+            finally:
+                tx_active = False
+
+        async def step(self, fn):
+            assert not tx_active
+            return await fn()
+
+        async def dispatch(self, fn):
+            return await fn()
+
+    class _FakeService:
+        def __init__(self):
+            self.installation = SimpleNamespace(
+                entries={("credentials", 1): "active", ("operations", 1): "active"}
+            )
+
+        @asynccontextmanager
+        async def work(self, **kwargs):
+            calls.append(kwargs)
+            yield _FakeWork()
+
+    async def fake_scoped_config(tx, scope, ver, config_path):
+        return AppConfig(llm=LLMConfig(model="gemini/gemini-2.5-flash"))
+
+    async def fake_resolve(settings, resolver):
+        return settings
+
+    monkeypatch.setattr(keyed_work, "scoped_config", fake_scoped_config)
+    monkeypatch.setattr(chat_reply, "settings_with_resolved_keys", fake_resolve)
+
+    async def send(text):
+        raise AssertionError("should not send on error")
+
+    def failing_provider(settings, llm):
+        class _Adapter:
+            async def complete(self, system, messages, tools):
+                raise ProviderError("bad key")
+
+        return _Adapter()
+
+    monkeypatch.setattr(chat_reply, "provider_for", failing_provider)
+    with caplog.at_level("INFO", logger="aether.vault.chat"):
+        await chat_reply.reply_to_bot_dm(lambda: _FakeService(), None, "hi", send)
+
+    assert len(calls) == 1
+    assert calls[0]["wake_notice"] is True
+    assert calls[0]["grant_wait"] >= 45
+    assert "writes" not in calls[0]
+    assert "Bot reply model call failed (ProviderError)." in caplog.text
+
+    caplog.clear()
+
+    def timing_out_provider(settings, llm):
+        class _Adapter:
+            async def complete(self, system, messages, tools):
+                raise TimeoutError()
+
+        return _Adapter()
+
+    monkeypatch.setattr(chat_reply, "provider_for", timing_out_provider)
+    with caplog.at_level("INFO", logger="aether.vault.chat"):
+        await chat_reply.reply_to_bot_dm(lambda: _FakeService(), None, "hi", send)
+
+    assert "Bot reply timed out waiting for the model." in caplog.text
+    assert "Bot reply is waiting for the phone vault." not in caplog.text

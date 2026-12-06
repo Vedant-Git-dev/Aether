@@ -27,8 +27,10 @@ from .runtime import STORAGE_ERRORS
 from .scope import VaultError
 
 _SYSTEM = "You are Aether, a helpful personal assistant. Reply in plain language."
-_TIMEOUT = 20
+_TIMEOUT = 45
 _SEND_TIMEOUT = 10
+_GRANT_WAIT = 45
+_LEASE_TTL = 120
 
 log = logging.getLogger("aether.vault.chat")
 
@@ -54,38 +56,41 @@ async def reply_to_bot_dm(
         service = serving()
         refs = active_refs(service, ("credentials", "operations"))
         ver = refs["credentials"]
-        async with (
-            service.work(
-                operation="approved_dispatch",
-                use_case="chat.reply",
-                refs=refs.items(),
-                writes={("credentials", ver): 1},
-                ttl=45,
-                grant_wait=12,
-            ) as work,
-            work.transaction() as conn,
-        ):
-            tx = TransactionPool(conn)
-            store = SecretStore.scoped(tx, work.scope, ver=ver)
-            config = await scoped_config(tx, work.scope, refs["operations"], config_path)
-            if not config.llm.model:
-                # no model is chosen yet — the same nothing-to-answer-with as
-                # a provider whose key is not stored
-                return
-            try:
-                # the keys the reply needs, resolved exactly as boot resolves
-                # them — a key pasted in the panel counts, and no key at all
-                # is the honest "nothing to answer with"
+        async with service.work(
+            operation="approved_dispatch",
+            use_case="chat.reply",
+            refs=refs.items(),
+            ttl=_LEASE_TTL,
+            grant_wait=_GRANT_WAIT,
+            wake_notice=True,
+        ) as work:
+            async with work.transaction() as conn:
+                tx = TransactionPool(conn)
+                store = SecretStore.scoped(tx, work.scope, ver=ver)
+                config = await scoped_config(tx, work.scope, refs["operations"], config_path)
+                if not config.llm.model:
+                    log.info("Bot reply skipped: no model is configured.")
+                    return
                 settings = await settings_with_resolved_keys(
                     Settings.without_env_file(), _StoredSecrets(store)
                 )
-                answer = await _reply(settings, config.llm, [Message.user(text)])
-            except ProviderError:
+            try:
+                answer = await work.step(lambda: _reply(settings, config.llm, [Message.user(text)]))
+            except ProviderError as exc:
+                log.warning("Bot reply model call failed (%s).", type(exc).__name__)
+                return
+            except TimeoutError:
+                log.warning("Bot reply timed out waiting for the model.")
                 return
             if not answer:
+                log.info("Bot reply skipped: model returned an empty reply.")
                 return
             work.scope.require("credentials", ver)
-            async with asyncio.timeout(_SEND_TIMEOUT):
-                await send(answer)
+            try:
+                async with asyncio.timeout(_SEND_TIMEOUT):
+                    await work.dispatch(lambda: send(answer))
+            except TimeoutError:
+                log.warning("Bot reply timed out sending the response.")
+                return
     except* (VaultProtocolError, VaultError, *STORAGE_ERRORS):
         log.info("Bot reply is waiting for the phone vault.")

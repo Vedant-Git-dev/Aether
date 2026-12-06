@@ -140,7 +140,8 @@ async def capture_page(
                     sum(item["length"] for item in metadata),
                 )
 
-            fresh = reply is not None and message.text and not await ingress.received(token)
+            text = message.text or message.caption or ""
+            fresh = reply is not None and bool(text) and not await ingress.received(token)
             receipt = await ingress.accept(body(), authenticate)
             conversation = hmac.digest(
                 secret, f"telegram:{bot.id}:chat:{message.chat.id}".encode(), "sha256"
@@ -148,11 +149,11 @@ async def capture_page(
             await send_lock_notice(bot, ingress, receipt, conversation, message.chat.id)
             if reply is not None and fresh:
 
-                async def send(text: str) -> None:
-                    for part in split_message(text, MESSAGE_CAP_CHARS):
+                async def send(reply_text: str) -> None:
+                    for part in split_message(reply_text, MESSAGE_CAP_CHARS):
                         await bot.send_message(chat_id=message.chat.id, text=part)
 
-                await reply(message.text, send)
+                await reply(text, send)
 
         await accept_message(message, sender, f"{bot.id}:{update.update_id}", attachments)
 
