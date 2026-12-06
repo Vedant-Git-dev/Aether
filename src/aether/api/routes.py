@@ -829,7 +829,7 @@ async def apps_feed(request: Request) -> dict:
         config = request.app.state.config
 
     # which key names exist right now — names only, never values
-    resolver = getattr(request.app.state, "resolver", None)
+    resolver = _service(request, "resolver")
     known = await resolver.known_names() if resolver is not None else set()
 
     def _has_token(platform: str) -> bool:

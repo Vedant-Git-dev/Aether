@@ -19,7 +19,7 @@ from ..llm.types import WireSpec, with_plain_param
 from ..message_catalog import render as render_message
 from ..secret_env import EnvResolver
 from ..secret_store import SecretStore
-from .oauth import OAuthEngine
+from .oauth import OAuthEngine, fetch_provider_identity
 from .scopes import describe_many
 from .store import ProviderStore
 from .types import (
@@ -515,23 +515,19 @@ class ProviderRuntime:
         token: str,
         *,
         expires_at: datetime | None = None,
+        verified: tuple[str, str] | None = None,
     ) -> ProviderConnection:
         provider, app = self._app(app_key)
         if self._store is None or self._oauth is None or not self._config.providers.enabled:
             raise ProviderNotConfigured("provider connections are disabled")
-        if "token" not in provider.auth_modes:
-            raise ProviderAuthError(f"{provider.name} only supports browser sign-in")
         token = token.strip()
-        if not token:
-            raise ProviderAuthError("paste a token first")
-        setup = provider.static_token
-        if setup and setup.token_prefix and not token.startswith(setup.token_prefix):
-            raise ProviderAuthError(
-                f"that isn't a {setup.token_label} — it should start with {setup.token_prefix}"
+        if verified is None:
+            account_id, label = await verify_static_token(
+                provider, token, self._http, identity_fn=self._oauth.identity
             )
-        account_id, label = await self._oauth.identity(provider, token)
-        if provider.validate_token is not None:
-            await provider.validate_token(self._http, token)
+        else:
+            account_id, label = verified
+        setup = provider.static_token
         existing = await self._connection_or_none(provider.key)
         if existing is not None:
             if existing.auth_mode == "oauth":
@@ -972,6 +968,34 @@ class ProviderRuntime:
 
     async def close(self) -> None:
         return None
+
+
+async def verify_static_token(
+    provider: ProviderDefinition,
+    token: str,
+    http: httpx.AsyncClient,
+    *,
+    identity_fn: Any = None,
+) -> tuple[str, str]:
+    """Validate a pasted provider token before any credential lease is asked."""
+    if "token" not in provider.auth_modes:
+        raise ProviderAuthError(f"{provider.name} only supports browser sign-in")
+    token = token.strip()
+    if not token:
+        raise ProviderAuthError("paste a token first")
+    setup = provider.static_token
+    if setup and setup.token_prefix and not token.startswith(setup.token_prefix):
+        raise ProviderAuthError(
+            f"that isn't a {setup.token_label} — it should start with {setup.token_prefix}"
+        )
+    identity = (
+        await identity_fn(provider, token)
+        if identity_fn is not None
+        else await fetch_provider_identity(http, provider, token)
+    )
+    if provider.validate_token is not None:
+        await provider.validate_token(http, token)
+    return identity
 
 
 def _copy_connection(source: ProviderConnection, target: ProviderConnection) -> None:
