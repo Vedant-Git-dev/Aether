@@ -57,6 +57,7 @@ RAW_PATTERNS = [
     (re.compile(r"\bfinding[-_ ]?\d+\b", re.I), "raw finding id"),
     (re.compile(r"\[E\d+", re.I), "raw source tag"),
     (re.compile(r"\bsource_ids?\b", re.I), "raw source field"),
+    (re.compile(r"\bid:-?\d+\b", re.I), "raw platform id"),
 ]
 
 
@@ -157,6 +158,10 @@ def test_plain_renderings_against_the_fixture(page, live_server, token) -> None:
     assert "sam@example.com" in text
     assert "log_id" not in text
     assert "successful" not in text
+    assert "8977329495" not in text
+    assert "777000:42" not in text
+    assert "Chat with someone on Telegram" in text
+    assert "checking in on telegram" in text
     # a legacy agent event without `plain` is backfilled by the real route
     assert "Aether · Sent the message (to @sam)" in text
     # shared media reads plainly and renders by its sniffed type — an

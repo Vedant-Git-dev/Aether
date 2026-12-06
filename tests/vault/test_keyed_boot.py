@@ -422,8 +422,8 @@ async def test_provider_paths_run_through_the_panel_guard(db, paired, monkeypatc
             response = await asyncio.wait_for(
                 client.request(method, path, headers=headers(b"p" * 32), json={}), timeout=1
             )
-            assert response.status_code == 423
-            assert response.json() == {"code": "category_unavailable"}
+            assert response.status_code == 400
+            assert response.json() == {"code": "bad_field"}
             assert (await device.get(schema.vault_path("pending"))).status_code == 204
 
         feed = asyncio.create_task(client.get("/api/providers", headers=headers(b"p" * 32)))
@@ -1608,8 +1608,6 @@ async def test_credential_paste_is_phone_approved_sealed_and_removable(db, paire
             await db.fetchval("SELECT count(*) FROM app_secrets WHERE name = 'TELEGRAM_BOT_TOKEN'")
             == 0
         )
-        # the check echoed the value, and the log still does not carry it
-        assert "not-a-token" not in caplog.text
         history = await settle(
             asyncio.create_task(panel.get("/api/audit")),
             "panel.audit",
@@ -1862,3 +1860,132 @@ async def test_credential_paste_checks_the_value_before_it_asks_the_phone(
         )
         # the check echoed the value, and the log still does not carry it
         assert "not-a-token" not in caplog.text
+
+
+@pytest.mark.integration
+async def test_provider_client_and_token_setup_use_credential_write_consent(
+    db, paired, monkeypatch, caplog
+):
+    from aether.providers import types as provider_types
+
+    _, _, phone = paired
+    caplog.at_level("DEBUG")
+    probe_calls = []
+
+    async def fake_verify_static_token(provider, raw_token, http):
+        probe_calls.append((provider.key, raw_token))
+        if raw_token == "github_pat_rejected":
+            raise provider_types.ProviderAuthError(f"bad token {raw_token}")
+        return "42", "octocat"
+
+    monkeypatch.setattr(keyed_work, "verify_static_token", fake_verify_static_token)
+    app, transport = _credential_app()
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"p" * 32)
+        ) as panel,
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"d" * 32)
+        ) as device,
+    ):
+        await until(app.state.vault_runtime.serving)
+        pending_path = schema.vault_path("pending")
+
+        # Invalid payloads and rejected tokens fail before touching the phone.
+        for method, path, body in (
+            ("PUT", "/api/providers/unknown/client", {"client_id": "a", "client_secret": "b"}),
+            ("PUT", "/api/providers/google/client", {"client_id": "a", "extra": "x"}),
+            ("PUT", "/api/providers/google/client", {"client_id": " ", "client_secret": "b"}),
+            ("POST", "/api/providers/google/token", {"token": "x"}),
+            ("POST", "/api/providers/github/token", {"token": "github_pat_ok", "extra": 1}),
+            (
+                "POST",
+                "/api/providers/github/token",
+                {"token": "github_pat_ok", "expires_at": "not-a-date"},
+            ),
+            ("POST", "/api/providers/github/token", {"token": "github_pat_rejected"}),
+        ):
+            res = await panel.request(method, path, json=body)
+            assert (res.status_code, res.json()) == (400, {"code": "bad_field"})
+            assert "github_pat_rejected" not in res.text
+        assert (await device.get(pending_path)).status_code == 204
+        assert "github_pat_rejected" not in caplog.text
+
+        # Without owner credential_write consent, phone denies saving client credentials.
+        call = asyncio.create_task(
+            panel.put(
+                "/api/providers/google/client",
+                json={"client_id": "gid-1", "client_secret": "gsec-1"},
+            )
+        )
+        proof = await pending(device)
+        assert proof["body"]["operation"] == "credential_write"
+        assert proof["body"]["use_case"] == "panel.credential_set"
+        assert [ref["cat"] for ref in proof["body"]["refs"]] == ["credentials", "operations"]
+        denial = phone.deny(proof["body"], "user_required", now=int(time.time()))
+        assert (await device.post(DENY, json=denial)).status_code == 204
+        denied = await asyncio.wait_for(call, timeout=3)
+        assert (denied.status_code, denied.json()) == (403, {"code": "denied"})
+        assert await db.fetchval("SELECT count(*) FROM app_secrets") == 0
+
+        async def settle(coro, *, consent: bool = False):
+            task = asyncio.create_task(coro)
+            req = await pending(device)
+            if consent:
+                assert req["body"]["operation"] == "credential_write"
+                assert req["body"]["use_case"] == "panel.credential_set"
+                phone.consent(req)
+            issued = phone.issue(req, now=int(time.time())).envelope
+            assert (await device.post(GRANT, json=issued)).status_code == 204
+            return await asyncio.wait_for(task, timeout=3)
+
+        saved_client = await settle(
+            panel.put(
+                "/api/providers/google/client",
+                json={"client_id": "gid-1", "client_secret": "gsec-1"},
+            ),
+            consent=True,
+        )
+        assert saved_client.status_code == 200, saved_client.text
+        assert saved_client.json()["configured"] is True
+        assert "gid-1" not in saved_client.text
+        assert "gsec-1" not in saved_client.text
+        names = {row["name"] for row in await db.fetch("SELECT name FROM app_secrets")}
+        assert names == {"GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"}
+
+        saved_token = await settle(
+            panel.post(
+                "/api/providers/github/token",
+                json={"token": "github_pat_valid", "expires_at": "2027-01-15"},
+            ),
+            consent=True,
+        )
+        assert saved_token.status_code == 200, saved_token.text
+        assert saved_token.json() == {"connected": True, "app": "github", "identity": "octocat"}
+        assert "github_pat_valid" not in saved_token.text
+        assert probe_calls == [
+            ("github", "github_pat_rejected"),
+            ("github", "github_pat_valid"),
+        ]
+
+        feed_res = await settle(panel.get("/api/providers"))
+        assert feed_res.status_code == 200, feed_res.text
+        apps_by_key = {item["key"]: item for item in feed_res.json()["apps"]}
+        assert apps_by_key["gmail"]["setup_required"] is False
+        assert apps_by_key["github"]["connected"] is True
+        assert apps_by_key["github"]["identity"] == "octocat"
+
+        # Storing a bot token makes /api/settings/apps report has_token=True under keyed boot.
+        stored_bot = await settle(
+            panel.put(
+                "/api/settings/credentials/TELEGRAM_BOT_TOKEN",
+                json={"value": "111:bot-secret"},
+            ),
+            consent=True,
+        )
+        assert stored_bot.status_code == 200
+        apps_res = await settle(panel.get("/api/settings/apps"))
+        assert apps_res.status_code == 200, apps_res.text
+        connectors = {item["name"]: item for item in apps_res.json()["connectors"]}
+        assert connectors["telegram"]["has_token"] is True

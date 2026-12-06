@@ -129,6 +129,7 @@ from .tools import (
     describe_call,
     describe_dismissed,
     describe_outcome,
+    is_opaque_chat_id,
     plain_outcome,
     plain_replay,
 )
@@ -1500,9 +1501,8 @@ class AgentLoop:
         records: list[Any] = []
         for message in drained:
             log.info(
-                "drained inbound: surface=%s chat=%s message=%s text_chars=%d attachments=%d",
+                "drained inbound: surface=%s message=%s text_chars=%d attachments=%d",
                 message.surface,
-                message.chat_ref,
                 message.message_id or "?",
                 len(message.text),
                 len(message.attachments),
@@ -3485,8 +3485,9 @@ class AgentLoop:
                         handle = sender.get("handle")
             except Exception:
                 pass
-            if handle:
-                return f"@{handle} on {hit.source}, {when}"
+            if handle and not is_opaque_chat_id(handle, platform=hit.source):
+                shown = handle if handle.startswith("@") else f"@{handle}"
+                return f"{shown} on {hit.source}, {when}"
         return f"{hit.source}, {when}"
 
     @staticmethod

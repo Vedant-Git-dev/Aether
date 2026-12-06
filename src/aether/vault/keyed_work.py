@@ -9,6 +9,7 @@ import re
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
+from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 from time import monotonic
@@ -62,7 +63,7 @@ from ..proactive.store import ProactiveStore
 from ..proactive.worker import ProactiveWorker
 from ..providers.catalog import PROVIDERS
 from ..providers.oauth import OAuthEngine, app_return
-from ..providers.runtime import ProviderRuntime
+from ..providers.runtime import ProviderRuntime, verify_static_token
 from ..providers.store import ProviderStore
 from ..providers.types import ProviderError
 from ..scheduler.jobs import ScheduledAction, Scheduler
@@ -133,11 +134,7 @@ _MEDIA = Read("panel.media", ("operations", "media"))
 _MEMORY_SEARCH = Read("panel.memory_search", ("memory", "operations"))
 _PAGE_CACHE_PROBE = '"aether-page-cache-v1"'
 _PAGE_REVISIONS = {
-    "/api/settings/apps": ("config",),
-    # the credential rows are names and timestamps out of app_secrets, which
-    # announces itself under the provider group — so a stored, replaced or
-    # removed value invalidates this page's validator instead of serving a
-    # stale badge from the panel's own page cache
+    "/api/settings/apps": ("config", "providers"),
     "/api/settings/fields": ("config", "providers"),
     "/api/settings/models": ("config", "providers"),
     "/api/settings/personality": ("personality",),
@@ -165,6 +162,8 @@ _MAX_TRANSFER_BODY = 32 * 1024 * 1024
 # one pasted credential, or one forgotten — the value is read here so a bad
 # one is refused before the phone is asked anything
 _CREDENTIAL_PATH = re.compile(r"/api/settings/credentials/([^/]+)")
+_PROVIDER_CLIENT_PATH = re.compile(r"/api/providers/([^/]+)/client")
+_PROVIDER_TOKEN_PATH = re.compile(r"/api/providers/([^/]+)/token")
 _CREDENTIAL_BODY = 8 * 1024
 _PANEL_MUTATIONS = (
     ("PUT", r"/api/settings/personality", "personality_set"),
@@ -814,6 +813,32 @@ class PrivateRoutes:
                 )
                 return
 
+            provider_client = (
+                _PROVIDER_CLIENT_PATH.fullmatch(request.url.path)
+                if request.method == "PUT"
+                else None
+            )
+            if provider_client is not None:
+                await _run_private(
+                    self._provider_client(
+                        request, service, provider_client.group(1), token, receive, track
+                    )
+                )
+                return
+
+            provider_token = (
+                _PROVIDER_TOKEN_PATH.fullmatch(request.url.path)
+                if request.method == "POST"
+                else None
+            )
+            if provider_token is not None:
+                await _run_private(
+                    self._provider_token(
+                        request, service, provider_token.group(1), token, receive, track
+                    )
+                )
+                return
+
             if request.url.path == "/api/settings/apps" or request.url.path.startswith(
                 "/api/providers"
             ):
@@ -1112,6 +1137,48 @@ class PrivateRoutes:
             )
             request.scope.pop("state", None)
 
+    async def _run_credential_write(
+        self,
+        request: Request,
+        service: LeaseService,
+        token: bytes,
+        *,
+        use_case: str,
+        cred_writes: int,
+        op_writes: int,
+        work: Callable[[Any, LeaseWork, dict[str, int]], Awaitable[dict[str, Any]]],
+        receive: Receive,
+        send: Send,
+    ) -> None:
+        refs = active_refs(service, ("credentials", "operations"))
+        writes: dict[tuple[str, int], int] = {("operations", refs["operations"]): op_writes}
+        if cred_writes > 0:
+            writes[("credentials", refs["credentials"])] = cred_writes
+        try:
+            async with service.work(
+                operation="credential_write",
+                use_case=use_case,
+                refs=refs.items(),
+                ttl=_TTL,
+                writes=writes,
+                grant_wait=_PANEL_GRANT_WAIT,
+            ) as task:
+                async with task.transaction() as conn:
+                    await _require_delivery_session(conn, token, service)
+                    payload = await work(conn, task, refs)
+                    await _require_delivery_session(conn, token, service)
+                response = JSONResponse(payload, headers={"Cache-Control": "no-store"})
+                async with task.transaction() as conn:
+                    await _require_delivery_session(conn, token, service)
+                    await response(request.scope, receive, send)
+        except* (VaultError, VaultProtocolError, *STORAGE_ERRORS) as exc:
+            for error in exc.exceptions:
+                if isinstance(error, VaultProtocolError):
+                    raise error from None
+            raise VaultProtocolError("category_unavailable") from None
+        finally:
+            request.scope.pop("state", None)
+
     async def _credential(
         self,
         request: Request,
@@ -1153,47 +1220,33 @@ class PrivateRoutes:
                     "the value was not accepted" if value in problem else problem,
                 )
                 raise VaultProtocolError("bad_field")
-        refs = active_refs(service, ("credentials", "operations"))
-        writes = {("operations", refs["operations"]): 1 if remove else 2}
-        if not remove:
-            writes[("credentials", refs["credentials"])] = 1
-        try:
-            async with service.work(
-                operation="credential_write",
-                use_case="panel.credential_remove" if remove else "panel.credential_set",
-                refs=refs.items(),
-                ttl=_TTL,
-                writes=writes,
-                grant_wait=_PANEL_GRANT_WAIT,
-            ) as task:
-                async with task.transaction() as conn:
-                    await _require_delivery_session(conn, token, service)
-                    tx = TransactionPool(conn)
-                    state = request.state
-                    state.vault_owner = True
-                    state.audit = AuditLog.scoped(tx, task.scope, ver=refs["operations"])
-                    state.secrets = SecretStore.scoped(tx, task.scope, ver=refs["credentials"])
-                    state.resolver = _StoredSecrets(state.secrets)
-                    state.config, state.config_manager = await _config_manager(
-                        tx, task.scope, refs["operations"], self.config_path
-                    )
-                    feed = await apply_credential(request, spec, value, remove=remove)
-                    await _require_delivery_session(conn, token, service)
-                response = JSONResponse(feed, headers={"Cache-Control": "no-store"})
-                async with task.transaction() as conn:
-                    await _require_delivery_session(conn, token, service)
-                    await response(request.scope, receive, send)
-        except* (VaultError, VaultProtocolError, *STORAGE_ERRORS) as exc:
-            for error in exc.exceptions:
-                if isinstance(error, VaultProtocolError):
-                    raise error from None
-            raise VaultProtocolError("category_unavailable") from None
-        finally:
-            request.scope.pop("state", None)
 
-    async def _credential_value(self, request: Request) -> str:
-        """The pasted value, or a closed refusal for anything else — the
-        credential route's own reading of a hand-written body."""
+        async def apply_write(conn, task: LeaseWork, refs: dict[str, int]) -> dict[str, Any]:
+            tx = TransactionPool(conn)
+            state = request.state
+            state.vault_owner = True
+            state.audit = AuditLog.scoped(tx, task.scope, ver=refs["operations"])
+            state.secrets = SecretStore.scoped(tx, task.scope, ver=refs["credentials"])
+            state.resolver = _StoredSecrets(state.secrets)
+            state.config, state.config_manager = await _config_manager(
+                tx, task.scope, refs["operations"], self.config_path
+            )
+            return await apply_credential(request, spec, value, remove=remove)
+
+        await self._run_credential_write(
+            request,
+            service,
+            token,
+            use_case="panel.credential_remove" if remove else "panel.credential_set",
+            cred_writes=0 if remove else 1,
+            op_writes=1 if remove else 2,
+            work=apply_write,
+            receive=receive,
+            send=send,
+        )
+
+    async def _strict_json_body(self, request: Request) -> dict[str, Any]:
+        """Strict JSON object parser for write-only credential endpoints."""
         content_type = request.headers.get("content-type", "").partition(";")[0].lower()
         if content_type != "application/json":
             raise VaultProtocolError("bad_field")
@@ -1203,13 +1256,142 @@ class PrivateRoutes:
             )
         except (HTTPException, VaultProtocolError):
             raise VaultProtocolError("bad_field") from None
-        if (
-            not isinstance(body, dict)
-            or set(body) != {"value"}
-            or not isinstance(body["value"], str)
-        ):
+        if not isinstance(body, dict):
+            raise VaultProtocolError("bad_field")
+        return body
+
+    async def _credential_value(self, request: Request) -> str:
+        """The pasted value, or a closed refusal for anything else — the
+        credential route's own reading of a hand-written body."""
+        body = await self._strict_json_body(request)
+        if set(body) != {"value"} or not isinstance(body["value"], str):
             raise VaultProtocolError("bad_field")
         return body["value"].strip()
+
+    async def _provider_client(
+        self,
+        request: Request,
+        service: LeaseService,
+        provider_key: str,
+        token: bytes,
+        receive: Receive,
+        send: Send,
+    ) -> None:
+        """OAuth client ID and secret saved under owner credential_write consent."""
+        provider = next((item for item in PROVIDERS if item.key == provider_key), None)
+        if provider is None or not provider.client_id_name or not provider.client_secret_name:
+            raise VaultProtocolError("bad_field")
+        body = await self._strict_json_body(request)
+        if (
+            set(body) != {"client_id", "client_secret"}
+            or not isinstance(body["client_id"], str)
+            or not isinstance(body["client_secret"], str)
+        ):
+            raise VaultProtocolError("bad_field")
+        client_id = body["client_id"].strip()
+        client_secret = body["client_secret"].strip()
+        if not client_id or not client_secret or is_missing(client_id) or is_missing(client_secret):
+            raise VaultProtocolError("bad_field")
+        if not self._credential_attempts.take(token):
+            raise VaultProtocolError("rate_limited")
+
+        async def save(conn, task: LeaseWork, refs: dict[str, int]) -> dict[str, Any]:
+            runtime, http = await self._provider_runtime(request, conn, task, service, refs)
+            try:
+                return await runtime.save_client(provider_key, client_id, client_secret)
+            except ProviderError:
+                raise VaultProtocolError("category_unavailable") from None
+            finally:
+                await http.aclose()
+
+        await self._run_credential_write(
+            request,
+            service,
+            token,
+            use_case="panel.credential_set",
+            cred_writes=2,
+            op_writes=1,
+            work=save,
+            receive=receive,
+            send=send,
+        )
+
+    async def _provider_token(
+        self,
+        request: Request,
+        service: LeaseService,
+        app_key: str,
+        token: bytes,
+        receive: Receive,
+        send: Send,
+    ) -> None:
+        """Static provider token checked up front, then saved under credential_write."""
+        provider = next(
+            (item for item in PROVIDERS if any(app.key == app_key for app in item.apps)),
+            None,
+        )
+        if provider is None or "token" not in provider.auth_modes:
+            raise VaultProtocolError("bad_field")
+        body = await self._strict_json_body(request)
+        if (
+            not set(body) <= {"token", "expires_at"}
+            or "token" not in body
+            or not isinstance(body["token"], str)
+        ):
+            raise VaultProtocolError("bad_field")
+        raw_token = body["token"].strip()
+        if not raw_token or is_missing(raw_token):
+            raise VaultProtocolError("bad_field")
+        expires_raw = body.get("expires_at")
+        if expires_raw is not None and not isinstance(expires_raw, str):
+            raise VaultProtocolError("bad_field")
+        expires_at = None
+        if expires_raw:
+            try:
+                expires_at = datetime.fromisoformat(expires_raw)
+            except ValueError:
+                raise VaultProtocolError("bad_field") from None
+        if not self._credential_attempts.take(token):
+            raise VaultProtocolError("rate_limited")
+        async with httpx.AsyncClient(follow_redirects=False, trust_env=False) as probe_http:
+            try:
+                verified = await verify_static_token(provider, raw_token, probe_http)
+            except ProviderError as exc:
+                problem = str(exc)
+                log.info(
+                    "%s token was not accepted: %s",
+                    app_key,
+                    "the value was not accepted" if raw_token in problem else problem,
+                )
+                raise VaultProtocolError("bad_field") from None
+
+        async def connect(conn, task: LeaseWork, refs: dict[str, int]) -> dict[str, Any]:
+            runtime, http = await self._provider_runtime(request, conn, task, service, refs)
+            try:
+                connection = await runtime.connect_token(
+                    app_key, raw_token, expires_at=expires_at, verified=verified
+                )
+            except ProviderError:
+                raise VaultProtocolError("category_unavailable") from None
+            finally:
+                await http.aclose()
+            return {
+                "connected": True,
+                "app": app_key,
+                "identity": connection.account_label,
+            }
+
+        await self._run_credential_write(
+            request,
+            service,
+            token,
+            use_case="panel.credential_set",
+            cred_writes=5,
+            op_writes=1,
+            work=connect,
+            receive=receive,
+            send=send,
+        )
 
     async def _panel_write(
         self,
@@ -1320,6 +1502,7 @@ class PrivateRoutes:
         resolver = _StoredSecrets(secrets)
         audit = AuditLog.scoped(tx, task.scope, ver=refs["operations"])
         request.state.provider_config = config
+        request.state.resolver = resolver
         runtime = ProviderRuntime(
             definitions=list(PROVIDERS),
             store=store,
@@ -1350,13 +1533,6 @@ class PrivateRoutes:
         *,
         write: bool,
     ) -> None:
-        path = request.url.path.rstrip("/").split("/")
-        if (
-            len(path) == 5
-            and path[1:3] == ["api", "providers"]
-            and (request.method, path[4]) in {("PUT", "client"), ("POST", "token")}
-        ):
-            raise VaultProtocolError("category_unavailable")
         refs = active_refs(service, ("credentials", "operations"))
         use_case = "provider.panel_write" if write else "provider.panel_read"
         may_update_credentials = write or request.url.path == "/api/providers/drive/files"

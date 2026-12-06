@@ -420,6 +420,28 @@ class FakeMediaStore:
 class FakeEventStore:
     def __init__(self, now: datetime) -> None:
         self.rows = [
+            Event(
+                id=9,
+                source="telegram",
+                kind="message",
+                occurred_at=now - timedelta(seconds=10),
+                payload={
+                    "source": "telegram",
+                    "source_id": "777000:42",
+                    "kind": "message",
+                    "chat_ref": "8977329495",
+                    "sender": {
+                        "platform": "telegram",
+                        "handle": "id:8977329495",
+                        "provider_id": "8977329495",
+                    },
+                    "_sender": {"platform": "telegram", "handle": "id:8977329495"},
+                    "text": "checking in on telegram",
+                },
+                salience_score=6.0,
+                memorable=True,
+                meta={},
+            ),
             # stored media, as the real ingest writes it: the sniffed
             # media_id beside the filename, sender under _sender
             Event(

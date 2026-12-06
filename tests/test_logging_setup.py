@@ -113,6 +113,53 @@ def test_ids_and_counts_pass_through_the_scrubber() -> None:
     assert out == "event 42 scored 7.5 for gmail"
 
 
+def test_telegram_ids_and_bot_urls_never_reach_a_log() -> None:
+    out = _scrubbed(
+        "telegram chat=%s handle=%s chat_id=%s ref %s",
+        (
+            "8977329495",
+            "id:8977329495",
+            "-1001234567890",
+            "https://api.telegram.org/bot123:SEC/getMe",
+        ),
+    )
+    for sensitive in ("8977329495", "id:8977329495", "-1001234567890", "123:SEC"):
+        assert sensitive not in out
+    assert "api.telegram.org/bot***" in out
+
+
+async def test_telegram_connector_inbound_never_logs_chat_id(caplog) -> None:
+    from types import SimpleNamespace
+
+    from aether.connectors.telegram import TelegramConnector
+
+    sent_msgs = []
+
+    async def on_inbound(msg):
+        sent_msgs.append(msg)
+
+    connector = TelegramConnector(token="123:secret", enabled=True, on_inbound=on_inbound)
+    user = SimpleNamespace(id=8977329495, username=None)
+    message = SimpleNamespace(
+        chat_id=8977329495,
+        message_id=55,
+        text="hello",
+        caption=None,
+        reply_to_message=None,
+        photo=None,
+        document=None,
+        voice=None,
+        video_note=None,
+        video=None,
+        audio=None,
+    )
+    update = SimpleNamespace(update_id=1, effective_message=message, effective_user=user)
+    with caplog.at_level(logging.INFO, logger="aether.connectors.telegram"):
+        await connector._on_message(update, None)
+    assert len(sent_msgs) == 1
+    assert "8977329495" not in caplog.text
+
+
 async def test_provider_sdk_logs_cannot_emit_capture_secrets_at_debug(caplog, monkeypatch):
     import json
     from unittest.mock import AsyncMock

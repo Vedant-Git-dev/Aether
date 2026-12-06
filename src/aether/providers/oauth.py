@@ -49,6 +49,43 @@ def app_return(*, connected: bool) -> HTMLResponse:
     )
 
 
+async def fetch_provider_identity(
+    http: httpx.AsyncClient, provider: ProviderDefinition, access_token: str
+) -> tuple[str, str]:
+    if not provider.userinfo_endpoint:
+        return "", provider.name
+    try:
+        response = await http.get(
+            provider.userinfo_endpoint,
+            headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json"},
+            timeout=_TIMEOUT,
+        )
+    except httpx.HTTPError as exc:
+        raise ProviderHTTPError(502, f"{provider.name} isn't responding right now") from exc
+    if response.status_code >= 400:
+        raise ProviderHTTPError(
+            response.status_code,
+            f"{provider.name} didn't accept the sign-in",
+        )
+    try:
+        data = response.json()
+    except ValueError as exc:
+        raise ProviderAuthError(f"{provider.name} returned an unreadable account") from exc
+    if not isinstance(data, dict):
+        return "", provider.name
+    account_id = str(
+        data.get("sub") or data.get("id") or data.get("login") or data.get("email") or ""
+    )
+    label = str(
+        data.get("email")
+        or data.get("login")
+        or data.get("preferred_username")
+        or data.get("name")
+        or provider.name
+    )
+    return account_id, label
+
+
 class OAuthEngine:
     def __init__(
         self,
@@ -288,38 +325,7 @@ class OAuthEngine:
             return
 
     async def identity(self, provider: ProviderDefinition, access_token: str) -> tuple[str, str]:
-        if not provider.userinfo_endpoint:
-            return "", provider.name
-        try:
-            response = await self._http.get(
-                provider.userinfo_endpoint,
-                headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json"},
-                timeout=_TIMEOUT,
-            )
-        except httpx.HTTPError as exc:
-            raise ProviderHTTPError(502, f"{provider.name} isn't responding right now") from exc
-        if response.status_code >= 400:
-            raise ProviderHTTPError(
-                response.status_code,
-                f"{provider.name} didn't accept the sign-in",
-            )
-        try:
-            data = response.json()
-        except ValueError as exc:
-            raise ProviderAuthError(f"{provider.name} returned an unreadable account") from exc
-        if not isinstance(data, dict):
-            return "", provider.name
-        account_id = str(
-            data.get("sub") or data.get("id") or data.get("login") or data.get("email") or ""
-        )
-        label = str(
-            data.get("email")
-            or data.get("login")
-            or data.get("preferred_username")
-            or data.get("name")
-            or provider.name
-        )
-        return account_id, label
+        return await fetch_provider_identity(self._http, provider, access_token)
 
     async def _token_post(self, url: str, form: dict[str, str]) -> dict[str, Any]:
         try:
