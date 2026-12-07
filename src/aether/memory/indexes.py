@@ -99,15 +99,24 @@ def decode_event_row(rows: EventRows, row: asyncpg.Record) -> IndexedEvent:
     can skip and count it. Takes the internal row interface, never a Cipher."""
     event_id = int(row["id"])
     payload = rows.open(row["payload_enc"], column="payload_enc", row_id=event_id)
+    meta = open_event_metadata(rows, row)
+    return indexed_event(row, meta, payload)
+
+
+def open_event_metadata(rows: EventRows, row: asyncpg.Record) -> dict:
+    event_id = int(row["id"])
     if not row.get("meta_enc"):
         raise CryptoError(f"event {event_id} has no sealed metadata")
-    meta = rows.open(row["meta_enc"], column="meta_enc", row_id=event_id)
+    return rows.open(row["meta_enc"], column="meta_enc", row_id=event_id)
+
+
+def indexed_event(row: asyncpg.Record, meta: dict, payload: dict) -> IndexedEvent:
     extra = dict(meta.get("extra") or {})
     return IndexedEvent(
-        id=event_id,
+        id=int(row["id"]),
         source=str(meta.get("source", "")),
         kind=str(meta.get("kind", "")),
-        occurred_at=_parse_time(meta.get("occurred_at"), row.get("created_at")),
+        occurred_at=event_time(meta.get("occurred_at"), row.get("created_at")),
         salience_score=float(meta.get("salience", 0.0)),
         memorable=bool(meta.get("memorable", False)),
         payload=payload,
@@ -127,7 +136,7 @@ def _optional_time(value: Any) -> datetime | None:
     return None
 
 
-def _parse_time(value: Any, fallback: datetime) -> datetime:
+def event_time(value: Any, fallback: datetime) -> datetime:
     if isinstance(value, datetime):
         return value
     if isinstance(value, str) and value:

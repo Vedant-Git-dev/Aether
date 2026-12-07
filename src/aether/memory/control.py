@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from heapq import nlargest
 from typing import Any
 
 import asyncpg
@@ -26,9 +27,10 @@ import asyncpg
 from ..authz.audit import AuditLog
 from .commitments import CANCELLED
 from .crypto import Cipher
+from .event_rows import EventRows
 from .events import Event, EventStore
 from .facts import Facts
-from .indexes import MemoryIndex
+from .indexes import MemoryIndex, event_time, indexed_event, open_event_metadata
 from .lexical import LexicalIndex
 from .mail import MAIL_KIND, parse_addresses
 from .summaries import DAILY, WEEKLY, Summaries
@@ -127,6 +129,7 @@ class MemoryControl:
         alerts: Any = None,
         memory: Any = None,
         embedding_model: str = "",
+        panel_rows: EventRows | None = None,
     ) -> None:
         self._pool = pool
         self._cipher = cipher
@@ -141,6 +144,7 @@ class MemoryControl:
         self._alerts = alerts
         self._memory = memory
         self._embedding_model = embedding_model
+        self._panel_rows = panel_rows
 
     # -- inspection ---------------------------------------------------------
 
@@ -166,9 +170,45 @@ class MemoryControl:
                     continue
                 seen.add(event.id)
                 found.append(event)
-        else:
+        elif self._panel_rows is None:
             found = self._index.recent(limit)
+        else:
+            return await self._panel_items(limit)
         return [self._item(event) for event in found]
+
+    async def _panel_items(self, limit: int) -> list[dict[str, Any]]:
+        rows = self._panel_rows
+        rows.preflight()
+        async with (
+            self._pool.acquire() as conn,
+            conn.transaction(isolation="repeatable_read", readonly=True),
+        ):
+            window = await conn.fetch(
+                "SELECT id, meta_enc, created_at FROM events ORDER BY id DESC LIMIT $1",
+                self._memory.hot_events,
+            )
+            candidates = ((row, open_event_metadata(rows, row)) for row in window)
+            selected = nlargest(
+                limit,
+                candidates,
+                key=lambda item: (
+                    event_time(item[1].get("occurred_at"), item[0]["created_at"]),
+                    item[0]["id"],
+                ),
+            )
+            payloads = await conn.fetch(
+                "SELECT id, payload_enc FROM events WHERE id = ANY($1::bigint[])",
+                [row["id"] for row, _ in selected],
+            )
+        sealed = {row["id"]: row["payload_enc"] for row in payloads}
+        return [
+            self._item(
+                indexed_event(
+                    row, meta, rows.open(sealed[row["id"]], column="payload_enc", row_id=row["id"])
+                )
+            )
+            for row, meta in selected
+        ]
 
     async def claims(self, *, limit: int = 50) -> list[dict[str, Any]]:
         """The active claims and open promises, each with its own Forget."""
@@ -205,6 +245,13 @@ class MemoryControl:
 
     async def overview(self) -> dict[str, Any]:
         """The status line: how much is resident, what is on, how search works."""
+        resident = len(self._index)
+        if self._panel_rows is not None:
+            self._panel_rows.preflight()
+            resident = await self._pool.fetchval(
+                "SELECT count(*) FROM (SELECT id FROM events ORDER BY id DESC LIMIT $1) AS hot",
+                self._memory.hot_events,
+            )
         chunks = await self._pool.fetchval("SELECT count(*) FROM memory_chunks")
         facts = 0
         if self._facts is not None:
@@ -226,7 +273,7 @@ class MemoryControl:
                 alerts = 0
         semantic = bool(getattr(self._vectors, "enabled", False))
         return {
-            "resident_events": len(self._index),
+            "resident_events": resident,
             "indexed_chunks": int(chunks or 0),
             "active_facts": facts,
             "open_commitments": commitments,

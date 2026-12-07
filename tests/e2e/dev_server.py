@@ -666,6 +666,14 @@ class FakeEntities:
     async def list_people(self, limit: int = 50, offset: int = 0) -> list[Entity]:
         return self.people[offset : offset + limit]
 
+    async def latest_notes(self, identity_ids: list[int]) -> dict[int, EntityNote]:
+        out = {}
+        for identity_id in identity_ids:
+            notes = await self.notes_for(identity_id, limit=1)
+            if notes:
+                out[identity_id] = notes[0]
+        return out
+
     async def notes_for(self, identity_id: int, limit: int = 10) -> list[EntityNote]:
         return self.notes.get(identity_id, [])[:limit]
 

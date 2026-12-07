@@ -83,6 +83,7 @@ from .service import LeaseService
 from .store import VaultStore
 
 _TTL = 30
+_PANEL_RESUME_PATHS = frozenset({"/api/tasks", "/api/events", "/api/traces", "/api/memory/items"})
 _PANEL_GRANT_WAIT = 12
 _PROVIDER_WRITES = 16
 _SCHEDULE_INTERVAL = 20
@@ -231,11 +232,9 @@ async def _panel_memory(request: Request, pool, task: LeaseWork, config: AppConf
     task.finalizers.callback(index.clear)
     task.finalizers.callback(lexical.clear)
     path = request.url.path
-    if path in {"/api/memory/items", "/api/memory/overview"}:
-        await index.rebuild(
-            pool, ScopedEventRows(scope, ver=ver), hot_limit=config.memory.hot_events
-        )
+    rows = ScopedEventRows(scope, ver=ver)
     if path == "/api/memory/items" and request.query_params.get("q", "").strip():
+        await index.rebuild(pool, rows, hot_limit=config.memory.hot_events)
         await lexical.rebuild(pool, ScopedRows(scope, cat="memory", ver=ver))
     operations = refs.get("operations")
     audit = AuditLog.scoped(pool, scope, ver=operations) if operations is not None else None
@@ -251,6 +250,7 @@ async def _panel_memory(request: Request, pool, task: LeaseWork, config: AppConf
         summaries=Summaries.scoped(pool, scope, ver=ver),
         alerts=AlertStore.scoped(pool, scope, audit, ver=operations) if audit else None,
         memory=config.memory,
+        panel_rows=rows,
     )
 
 
@@ -722,7 +722,13 @@ class PrivateRoutes:
                 config_stamp = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns)
             except OSError:
                 return None
-        resource = repr((request.url.path, request.url.query, config_stamp, live_inputs))
+        query = request.url.query
+        if (
+            request.url.path in _PANEL_RESUME_PATHS
+            and request.query_params.get("_panel_resume") == "1"
+        ):
+            query = "&".join(part for part in query.split("&") if part != "_panel_resume=1")
+        resource = repr((request.url.path, query, config_stamp, live_inputs))
         return service.panel_etag(dependencies, resource)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -765,6 +771,14 @@ class PrivateRoutes:
             nonlocal sent
             if message["type"] == "http.response.start":
                 sent = True
+                if (
+                    message["status"] == 200
+                    and request.url.path in _PANEL_RESUME_PATHS
+                    and request.query_params.get("_panel_resume") == "1"
+                ):
+                    message["headers"].append(
+                        (b"x-aether-vault-epoch", str(service.installation.epoch).encode("ascii"))
+                    )
                 if etag and message["status"] == 200:
                     message["headers"] = [
                         (key, value)
@@ -1821,7 +1835,10 @@ class ShellCors:
                     if key not in {b"access-control-allow-origin", b"vary"}
                 ] + [
                     (b"access-control-allow-origin", SHELL_ORIGIN.encode("ascii")),
-                    (b"access-control-expose-headers", b"etag"),
+                    (
+                        b"access-control-expose-headers",
+                        b"etag, x-aether-vault-epoch, x-aether-page-resume, server-timing",
+                    ),
                     (b"vary", b"Origin"),
                 ]
             await send(message)

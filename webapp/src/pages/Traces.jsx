@@ -10,9 +10,9 @@ import { useData } from "../store.jsx";
 import { hasToken } from "../lib/api.js";
 
 export default function TracesPage() {
-  const { traces, tracesError, tracesOpen, traceDetails, toggleTrace, ensurePeople } = useData();
+  const { traces, tracesError, tracesStatus, tracesOpen, traceDetails, toggleTrace, ensurePeople } = useData();
 
-  useEffect(() => { ensurePeople(); }, [ensurePeople]);
+  useEffect(() => { if (tracesStatus) ensurePeople(); }, [ensurePeople, tracesStatus]);
 
   return (
     <div>

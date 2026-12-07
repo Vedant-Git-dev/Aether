@@ -613,3 +613,71 @@ def test_stalled_foreground_status_clears_private_rows(page, live_server, token)
     _wake_status(page)
     page.get_by_test_id("vault-state-delayed").wait_for(timeout=8_000)
     assert page.get_by_test_id("event-row").count() == 0
+
+
+def test_tasks_revisit_paints_cached_rows_then_background_clears_them(page, live_server):
+    sign_in(page, live_server)
+    page.goto(f"{live_server}/#/tasks")
+    row = page.get_by_text("follow up with sam re: thursday", exact=True).first
+    row.wait_for()
+    page.get_by_test_id("page-title").wait_for()
+
+    page.goto(f"{live_server}/#/settings")
+    held = []
+    page.route("**/api/tasks", lambda route: held.append(route))
+    with page.expect_request("**/api/tasks"):
+        page.goto(f"{live_server}/#/tasks")
+    row.wait_for()
+    page.evaluate(
+        """() => {
+            Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+            document.dispatchEvent(new Event('visibilitychange'));
+        }"""
+    )
+    page.get_by_test_id("vault-state-loading").wait_for()
+    with contextlib.suppress(Exception):
+        held[0].fulfill(json={"tasks": []})
+    assert row.count() == 0
+
+
+@pytest.mark.parametrize("epoch_header", [True, False])
+def test_tasks_resume_read_supports_new_and_old_servers(page, live_server, epoch_header):
+    def status(route):
+        response = route.fetch()
+        route.fulfill(response=response, headers={**response.headers, "x-aether-page-resume": "1"})
+
+    page.route("**/api/v1/vault/status", status)
+    sign_in(page, live_server)
+    page.goto(f"{live_server}/#/tasks")
+    row = page.get_by_text("follow up with sam re: thursday", exact=True).first
+    row.wait_for()
+
+    def first_read(route):
+        response = route.fetch()
+        headers = (
+            {**response.headers, "x-aether-vault-epoch": "1"} if epoch_header else response.headers
+        )
+        route.fulfill(response=response, headers=headers)
+
+    page.route("**/api/tasks?_panel_resume=1", first_read)
+    page.evaluate(
+        """() => {
+            window.benchmarkHidden = true;
+            Object.defineProperty(document, 'hidden', { configurable: true, get: () => window.benchmarkHidden });
+            document.dispatchEvent(new Event('visibilitychange'));
+        }"""
+    )
+    page.get_by_test_id("vault-state-loading").wait_for()
+    assert row.count() == 0
+    requests = []
+    page.on("request", lambda request: requests.append(request.url.removeprefix(live_server)))
+    page.evaluate(
+        """() => {
+            window.benchmarkHidden = false;
+            document.dispatchEvent(new Event('visibilitychange'));
+        }"""
+    )
+    row.wait_for()
+    assert requests[0] == "/api/tasks?_panel_resume=1"
+    assert ("/api/v1/vault/status" in requests) is not epoch_header
+    assert ("/api/tasks" in requests) is not epoch_header

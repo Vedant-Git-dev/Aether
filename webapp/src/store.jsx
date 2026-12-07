@@ -11,12 +11,20 @@ import {
   isReady,
   onInvalidate,
   markVerified,
+  publishResumePage,
   restoreSessionToken,
 } from "./lib/api.js";
 import { probeVault, STATUS_INTERVAL_MS } from "./lib/vault.js";
+import { inShell } from "./lib/panel-session.js";
 import { setPeople as bridgePeople } from "./lib/describe.js";
 
 const DataContext = createContext(null);
+const FIRST_PAGE = {
+  "#/activity": "/api/events?limit=100",
+  "#/tasks": "/api/tasks",
+  "#/memory": "/api/memory/items",
+  "#/traces": "/api/traces?limit=50",
+};
 
 export function useData() {
   return useContext(DataContext);
@@ -29,8 +37,9 @@ export function DataProvider({ children }) {
   const [audit, setAudit] = useState({ entries: [], chain: null });
   const [auditStatus, setAuditStatus] = useState({ loaded: false, error: "" });
   const [traces, setTraces] = useState([]);
+  const [tracesStatus, setTracesStatus] = useState(false);
   const [tracesError, setTracesError] = useState("");
-  const [people, setPeople] = useState([]);
+  const [peopleLabels, setPeopleLabels] = useState([]);
   const [approvalUi, setApprovalUi] = useState({});
   const [tracesOpen, setTracesOpen] = useState(() => new Set());
   const [traceDetails, setTraceDetails] = useState({});
@@ -45,6 +54,8 @@ export function DataProvider({ children }) {
   const vaultRef = useRef(vault);
   const probeAbort = useRef(null);
   const pageActive = useRef(true);
+  const nativeActive = useRef(true);
+  const supportsResumeRead = useRef(inShell);
 
   const resetPrivate = useCallback(() => {
     setApprovals([]);
@@ -53,8 +64,9 @@ export function DataProvider({ children }) {
     setAudit({ entries: [], chain: null });
     setAuditStatus({ loaded: false, error: "" });
     setTraces([]);
+    setTracesStatus(false);
     setTracesError("");
-    setPeople([]);
+    setPeopleLabels([]);
     bridgePeople([]);
     setApprovalUi({});
     setTracesOpen(new Set());
@@ -96,6 +108,7 @@ export function DataProvider({ children }) {
 
   const refreshAudit = useCallback(async () => {
     if (!hasToken() || !isReady()) return;
+    setAudit((previous) => ({ ...previous, chain: null }));
     try {
       const data = await api("/api/audit?limit=100");
       if (data) setAudit(data);
@@ -110,6 +123,7 @@ export function DataProvider({ children }) {
     try {
       const data = await api("/api/traces?limit=50");
       if (data) setTraces(data.traces);
+      setTracesStatus(true);
       setTracesError("");
     } catch (err) {
       if (err.message) setTracesError(err.message);
@@ -124,15 +138,18 @@ export function DataProvider({ children }) {
   }, [refreshEvents, refreshAudit, refreshTraces]);
 
   const checkVault = useCallback(async () => {
-    if (!pageActive.current || document.hidden) return;
+    if (!pageActive.current || !nativeActive.current || document.hidden) return;
     cancelProbe();
     const controller = new AbortController();
     const generation = currentGeneration();
     probeAbort.current = controller;
-    const { token, ...next } = await probeVault(controller.signal);
+    const route = location.hash;
+    const firstPage = supportsResumeRead.current && vaultRef.current.state === "loading"
+      ? FIRST_PAGE[route] : null;
+    const { token, page, pageResume, ...next } = await probeVault(controller.signal, firstPage);
     if (
       controller.signal.aborted || generation !== currentGeneration() ||
-      !pageActive.current || document.hidden
+      !pageActive.current || !nativeActive.current || document.hidden
     ) return;
     probeAbort.current = null;
 
@@ -142,7 +159,9 @@ export function DataProvider({ children }) {
       if (previous.state !== "available" || previous.epoch !== next.epoch) {
         invalidate("epoch");
       }
+      supportsResumeRead.current = pageResume;
       markVerified();
+      if (page && route === location.hash) publishResumePage(page);
       updateVault(next);
     } else if (next.state !== "available") {
       const initialSignedOut = previous.state === "loading" && next.state === "signed_out" && !hasToken();
@@ -180,8 +199,17 @@ export function DataProvider({ children }) {
       pageActive.current = true;
       checkVault();
     };
+    const onNativePause = () => {
+      nativeActive.current = false;
+      invalidate("background");
+    };
+    const onNativeResume = () => {
+      if (nativeActive.current) return;
+      nativeActive.current = true;
+      checkVault();
+    };
     const poll = setInterval(() => {
-      if (!pageActive.current || document.hidden) return;
+      if (!pageActive.current || !nativeActive.current || document.hidden) return;
       const state = vaultRef.current.state;
       if (!hasToken() && !["loading", "offline", "delayed", "locked"].includes(state)) return;
       if (state === "available" && !isReady()) invalidate("expired");
@@ -194,6 +222,8 @@ export function DataProvider({ children }) {
     window.addEventListener("offline", onOffline);
     window.addEventListener("pagehide", onPageHide);
     window.addEventListener("pageshow", onPageShow);
+    window.addEventListener("aether-panel-pause", onNativePause);
+    window.addEventListener("aether-panel-resume", onNativeResume);
     return () => {
       stop();
       cancelProbe();
@@ -203,6 +233,8 @@ export function DataProvider({ children }) {
       window.removeEventListener("offline", onOffline);
       window.removeEventListener("pagehide", onPageHide);
       window.removeEventListener("pageshow", onPageShow);
+      window.removeEventListener("aether-panel-pause", onNativePause);
+      window.removeEventListener("aether-panel-resume", onNativeResume);
     };
   }, [cancelProbe, checkVault, resetPrivate, updateVault]);
 
@@ -212,16 +244,16 @@ export function DataProvider({ children }) {
   }, []);
 
   const updatePeople = useCallback((list) => {
-    setPeople(list || []);
-    bridgePeople(list || []);
+    setPeopleLabels(list);
+    bridgePeople(list);
+    peopleLoaded.current = true;
   }, []);
 
   const ensurePeople = useCallback(async () => {
     if (peopleLoaded.current || !hasToken() || !isReady()) return;
     try {
-      const data = await api("/api/memory");
+      const data = await api("/api/memory?labels=true");
       updatePeople(data.people);
-      peopleLoaded.current = true;
     } catch { /* names fall back to handles */ }
   }, [updatePeople]);
 
@@ -283,7 +315,7 @@ export function DataProvider({ children }) {
   }, []);
 
   const value = {
-    approvals, events, eventsStatus, audit, auditStatus, traces, tracesError, people,
+    approvals, events, eventsStatus, audit, auditStatus, traces, tracesError, tracesStatus, peopleLabels,
     approvalUi, tracesOpen, traceDetails, vault,
     refreshApprovals, refreshPage, updatePeople, ensurePeople, decide, toggleTrace,
     retryVault: checkVault,

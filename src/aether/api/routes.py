@@ -988,7 +988,9 @@ async def trace_detail(trace_id: int, request: Request) -> dict:
 
 
 @router.get("/api/memory")
-async def memory_feed(request: Request, limit: int = 50, offset: int = 0) -> dict:
+async def memory_feed(
+    request: Request, limit: int = 50, offset: int = 0, labels: bool = False
+) -> dict:
     """Everyone Aether has resolved a cross-platform identity for, with
     their linked handles and most recent relationship note."""
     if not _authorized(request):
@@ -998,11 +1000,15 @@ async def memory_feed(request: Request, limit: int = 50, offset: int = 0) -> dic
         raise HTTPException(status_code=503, detail="entity store is not wired")
     page = _page_limit(limit)
     people = await entities.list_people(limit=page, offset=offset)
-    out = []
-    for person in people:
-        notes = await entities.notes_for(person.id, limit=1)
-        out.append(sanitize_person_payload(person, notes[0] if notes else None))
-    return {"people": out}
+    if labels:
+        return {
+            "people": [
+                {key: entry[key] for key in ("display_name", "handles")}
+                for entry in (sanitize_person_payload(person, None) for person in people)
+            ]
+        }
+    notes = await entities.latest_notes([person.id for person in people])
+    return {"people": [sanitize_person_payload(person, notes.get(person.id)) for person in people]}
 
 
 def _memory_control(request: Request):

@@ -102,6 +102,7 @@ def test_activity_source_filter_actually_filters(page, live_server, token) -> No
 def test_personality_text_survives_a_full_reload(page, live_server, token) -> None:
     _set_token(page, live_server)
     page.goto(f"{live_server}/#/settings")
+    page.get_by_test_id("settings-nav-personality").click()
     page.wait_for_selector('[data-testid="personality-input"]')
 
     text = "Be extremely terse. Never use emoji."
@@ -110,6 +111,7 @@ def test_personality_text_survives_a_full_reload(page, live_server, token) -> No
     page.wait_for_selector('[data-testid="personality-status"]:has-text("Saved")')
 
     page.reload()
+    page.get_by_test_id("settings-nav-personality").click()
     page.wait_for_selector('[data-testid="personality-input"]')
     assert page.input_value('[data-testid="personality-input"]') == text
 

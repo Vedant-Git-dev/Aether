@@ -182,6 +182,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        webView.evaluateJavascript("window.dispatchEvent(new Event('aether-panel-resume'))", null)
         prepareWakeNotifications()
         background.schedule()
         background.startConnection()
@@ -205,6 +206,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        webView.evaluateJavascript("window.dispatchEvent(new Event('aether-panel-pause'))", null)
         pollLoop.stop()
         cancelRecoveryWork()
         super.onPause()
