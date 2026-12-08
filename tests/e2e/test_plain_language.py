@@ -137,6 +137,22 @@ def test_plain_renderings_against_the_fixture(page, live_server, token) -> None:
     assert "finding-7" not in text
     assert "[E99]" not in text
 
+    trace = page.get_by_test_id("trace-row").filter(has_text="Chat reply")
+    trace.get_by_text("Turn 1 · Reasoning summary").click()
+    trace.get_by_text("Context supplied to the model").click()
+    timeline = trace.inner_text()
+    assert timeline.index("Find my planning note") < timeline.index(
+        "The workspace may have the note."
+    )
+    assert timeline.index("The workspace may have the note.") < timeline.index(
+        "Searching your workspace notes"
+    )
+    assert timeline.index("Searching your workspace notes") < timeline.index(
+        "Turn 2 · Thinking unavailable"
+    )
+    assert timeline.index("Turn 2 · Thinking unavailable") < timeline.index("Chat output")
+    assert "I found the planning note." in timeline
+
     page.goto(f"{live_server}/#/activity")
     page.wait_for_selector('[data-testid="event-row"]')
     page.wait_for_timeout(700)
@@ -335,6 +351,7 @@ def test_plain_renderings_against_the_fixture(page, live_server, token) -> None:
 
     # the profile card: confirmed entries attributed plainly, pending ones
     # waiting for one yes — the same flip the chat confirmation makes
+    page.get_by_test_id("settings-nav-profile").click()
     page.wait_for_selector('[data-testid="profile-card"]')
     profile_text = page.locator("body").inner_text()
     assert "What Aether knows about you" in profile_text
@@ -484,6 +501,7 @@ def test_model_fields_are_pickers_over_the_live_catalog(page, live_server, token
     # is kept as saved and said so plainly, never reset to a listed one;
     # the embedding default, a legacy bare id the catalog still serves,
     # reads as itself with no such note
+    page.get_by_test_id("settings-field-llm.model").focus()
     page.wait_for_selector('[data-testid="settings-model-unknown-llm.model"]')
     assert (
         page.locator('[data-testid="settings-field-llm.model"]').inner_text().strip()

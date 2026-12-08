@@ -435,7 +435,9 @@ async def test_bot_reply_uses_priority_wake_and_logs_model_errors_without_holdin
 
     class _FakeWork:
         def __init__(self):
-            self.scope = SimpleNamespace(require=lambda cat, ver: None)
+            self.scope = SimpleNamespace(
+                refs=(("credentials", 1), ("operations", 1)), require=lambda cat, ver: None
+            )
 
         @asynccontextmanager
         async def transaction(self):
@@ -490,7 +492,7 @@ async def test_bot_reply_uses_priority_wake_and_logs_model_errors_without_holdin
     assert len(calls) == 1
     assert calls[0]["wake_notice"] is True
     assert calls[0]["grant_wait"] >= 45
-    assert "writes" not in calls[0]
+    assert calls[0]["writes"] == {("operations", 1): 32}
     assert "Bot reply model call failed (ProviderError)." in caplog.text
 
     caplog.clear()

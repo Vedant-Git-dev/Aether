@@ -9,6 +9,8 @@ import { forgetSession, sessionCredentials } from "./panel-session.js";
 
 const PAGE_CACHE = new Map();
 const PAGE_READS = new Set();
+const SHARED_READS = new Map();
+const DISPLAY_CACHE_PATHS = new Set(["/api/tasks", "/api/memory", "/api/memory/items", "/api/memory/overview", "/api/memory/claims"]);
 const MAX_CACHED_READS = 32;
 const PAGE_CACHE_PROBE = '"aether-page-cache-v1"';
 const ABORTERS = new Set();
@@ -19,6 +21,8 @@ const PAGE_READ_TIMEOUT_MS = 20_000;
 
 let sessionToken = "";
 let generation = 0;
+let cacheRevision = 0;
+let resumePage;
 let verifiedUntil = 0;
 let expiryTimer;
 
@@ -145,6 +149,8 @@ export function invalidate(reason = "invalidated", explicitSignOut = false) {
   clearTimeout(expiryTimer);
   verifiedUntil = 0;
   PAGE_CACHE.clear();
+  resumePage = null;
+  SHARED_READS.clear();
   for (const controller of ABORTERS) controller.abort();
   ABORTERS.clear();
   releaseObjectUrls();
@@ -154,6 +160,7 @@ export function invalidate(reason = "invalidated", explicitSignOut = false) {
 export function abortPageReads() {
   for (const controller of PAGE_READS) controller.abort();
   PAGE_READS.clear();
+  SHARED_READS.clear();
 }
 
 export function trackObjectUrl(url) {
@@ -195,13 +202,31 @@ async function failure(res, startedAt, pageRead) {
   throw new Error(detail || `request failed (${res.status})`);
 }
 
+export function cachedPage(path) {
+  if (!isReady() || !hasToken() || document.hidden || !DISPLAY_CACHE_PATHS.has(path.split("?")[0])) {
+    return null;
+  }
+  const entry = PAGE_CACHE.get(path);
+  return entry ? structuredClone(entry.body) : null;
+}
+
+function rememberPage(path, etag, body) {
+  PAGE_CACHE.delete(path);
+  if (body === null) return;
+  PAGE_CACHE.set(path, { etag, body: structuredClone(body) });
+  if (PAGE_CACHE.size > MAX_CACHED_READS) PAGE_CACHE.delete(PAGE_CACHE.keys().next().value);
+}
+
 async function request(path, opts, { blob = false } = {}) {
-  const { headers, ...rest } = opts || {};
+  const { headers, signal: consumer, ...rest } = opts || {};
   const method = String(rest.method || "GET").toUpperCase();
   const pageRead = method === "GET" && !blob;
   if (!isReady() || !hasToken()) throw new StaleResponse();
   const startedAt = generation;
   const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (consumer?.aborted) throw new StaleResponse();
+  consumer?.addEventListener("abort", abort, { once: true });
   ABORTERS.add(controller);
   if (pageRead) PAGE_READS.add(controller);
   try {
@@ -210,6 +235,7 @@ async function request(path, opts, { blob = false } = {}) {
       const deadline = pageRead ? AbortSignal.timeout(PAGE_READ_TIMEOUT_MS) : null;
       const signal = deadline ? AbortSignal.any([controller.signal, deadline]) : controller.signal;
       try {
+        const revision = cacheRevision;
         const known = pageRead ? PAGE_CACHE.get(path) : null;
         const res = await fetch(apiUrl(path), {
           ...rest,
@@ -228,6 +254,7 @@ async function request(path, opts, { blob = false } = {}) {
         }
         if (res.status === 304) {
           if (!isReady()) throw new StaleResponse();
+          if (revision !== cacheRevision) continue;
           return known ? structuredClone(known.body) : null;
         }
         if (!res.ok) await failure(res, startedAt, pageRead);
@@ -236,11 +263,13 @@ async function request(path, opts, { blob = false } = {}) {
         if (controller.signal.aborted || startedAt !== generation || !isReady()) throw new StaleResponse();
         const etag = res.headers.get("ETag");
         if (pageRead) {
-          PAGE_CACHE.delete(path);
-          if (etag && body !== null) {
-            PAGE_CACHE.set(path, { etag, body: structuredClone(body) });
-            if (PAGE_CACHE.size > MAX_CACHED_READS) PAGE_CACHE.delete(PAGE_CACHE.keys().next().value);
-          }
+          if (revision !== cacheRevision) continue;
+          if (etag || DISPLAY_CACHE_PATHS.has(path.split("?")[0])) rememberPage(path, etag, body);
+          else PAGE_CACHE.delete(path);
+        } else if (method !== "GET") {
+          cacheRevision += 1;
+          PAGE_CACHE.clear();
+          resumePage = null;
         }
         return body;
       } catch (err) {
@@ -257,13 +286,75 @@ async function request(path, opts, { blob = false } = {}) {
     }
     throw new StaleResponse();
   } finally {
+    consumer?.removeEventListener("abort", abort);
     ABORTERS.delete(controller);
     PAGE_READS.delete(controller);
   }
 }
 
+export function publishResumePage(page) {
+  rememberPage(page.path, page.etag, page.body);
+  resumePage = page;
+}
+
+export async function readResumePage(path, signal, token) {
+  try {
+    const res = await fetch(apiUrl(`${path}${path.includes("?") ? "&" : "?"}_panel_resume=1`), {
+      cache: "no-store",
+      credentials: "omit",
+      headers: token
+        ? { authorization: `Bearer ${token}`, "if-none-match": PAGE_CACHE_PROBE }
+        : authHeaders({ "if-none-match": PAGE_CACHE_PROBE }),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(16_000)]),
+    });
+    const epoch = res.headers.get("x-aether-vault-epoch");
+    if (!res.ok || !epoch || !/^\d+$/.test(epoch)) return null;
+    const body = await res.json();
+    return { state: "available", epoch: Number(epoch), pageResume: true, token,
+      page: { path, etag: res.headers.get("etag"), body } };
+  } catch {
+    return null;
+  }
+}
+
 export async function api(path, opts) {
-  return request(path, opts);
+  if (opts && Object.keys(opts).some((key) => key !== "signal")) return request(path, opts);
+  const signal = opts?.signal;
+  if (signal?.aborted || !isReady() || document.hidden) throw new StaleResponse();
+  if (resumePage?.path === path) {
+    const { body } = resumePage;
+    resumePage = null;
+    return structuredClone(body);
+  }
+  let read = SHARED_READS.get(path);
+  if (!read) {
+    const controller = new AbortController();
+    read = { controller, consumers: 0, generation };
+    SHARED_READS.set(path, read);
+    read.result = request(path, { signal: controller.signal }).finally(() => {
+      if (SHARED_READS.get(path) === read) SHARED_READS.delete(path);
+    });
+  }
+  read.consumers += 1;
+  let abort;
+  try {
+    const result = signal ? await Promise.race([
+      read.result,
+      new Promise((_, reject) => {
+        abort = () => reject(new StaleResponse());
+        signal.addEventListener("abort", abort, { once: true });
+      }),
+    ]) : await read.result;
+    if (read.generation !== generation || read.controller.signal.aborted || !isReady() || signal?.aborted) throw new StaleResponse();
+    return structuredClone(result);
+  } finally {
+    if (abort) signal.removeEventListener("abort", abort);
+    read.consumers -= 1;
+    if (!read.consumers && SHARED_READS.get(path) === read) {
+      SHARED_READS.delete(path);
+      read.controller.abort();
+    }
+  }
 }
 
 // Stored media bytes — same auth and lifetime rule as api(). The caller turns

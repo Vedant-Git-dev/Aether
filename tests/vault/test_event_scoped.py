@@ -406,3 +406,37 @@ async def test_scoped_forget_end_to_end(db) -> None:
         # the real forget tombstoned the scoped tag, so the replay stays forgotten
         replay = await events.ingest(source="gmail", kind="message", payload={"text": "forget me"})
         assert not replay.stored and replay.reason == "forgotten"
+
+
+async def test_panel_items_preserve_the_hot_window_and_sealed_time_order(db) -> None:
+    from aether.config import MemoryConfig
+
+    vault = FakeVault(vault_id=VAULT_ID)
+    index = MemoryIndex()
+    async with vault.acquire(TASK, "turn", [("memory", 1)]) as scope:
+        store = EventStore.scoped(db, scope, None, ContactsConfig())
+        rows = ScopedEventRows(scope, ver=1)
+        ids = []
+        for i, hour in enumerate((23, 3, 16, 16, 2)):
+            event = await store.ingest(
+                source="web",
+                kind="chat_message",
+                payload={"text": f"synthetic {i}"},
+                occurred_at=_at(hour),
+            )
+            ids.append(event.event_id)
+        await index.rebuild(db, rows, hot_limit=4)
+        shared = {
+            "pool": db,
+            "cipher": None,
+            "audit": None,
+            "events": store,
+            "lexical": LexicalIndex(),
+        }
+        old = MemoryControl(**shared, index=index)
+        panel = MemoryControl(
+            **shared, index=MemoryIndex(), memory=MemoryConfig(hot_events=4), panel_rows=rows
+        )
+        assert await panel.items(limit=3) == await old.items(limit=3)
+        assert [item["id"] for item in await panel.items()] == [ids[3], ids[2], ids[1], ids[4]]
+        assert (await panel.overview())["resident_events"] == 4

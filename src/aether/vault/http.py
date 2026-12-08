@@ -148,7 +148,7 @@ async def status(request: Request) -> Response:
                 if kid and key:
                     body["server_kid"] = kid
                     body["server_public"] = b64u_encode(key)
-        return JSONResponse(body, headers=_HEADERS)
+        return JSONResponse(body, headers={**_HEADERS, "X-Aether-Page-Resume": "1"})
     except VaultProtocolError as exc:
         return _error(exc)
     except STORAGE_ERRORS:
@@ -177,7 +177,7 @@ async def resume_panel(request: Request) -> Response:
             raise VaultProtocolError("locked")
         response = JSONResponse(
             {"token": token, "state": session["state"], "epoch": session["epoch"]},
-            headers=_HEADERS,
+            headers={**_HEADERS, "X-Aether-Page-Resume": "1"},
         )
         _panel_cookie(response, token)
         return response

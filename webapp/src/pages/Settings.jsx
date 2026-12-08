@@ -3,7 +3,7 @@
 // Everything editable still renders from the backend's settings feed —
 // groups, labels, hints, controls, choices and when-it-bites notes all come
 // from /api/settings/fields; this page hardcodes no setting of its own.
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Icon from "../components/Icon.jsx";
 import ModelPicker from "../components/ModelPicker.jsx";
 import CredentialInput from "../components/SettingsCredential.jsx";
@@ -26,6 +26,7 @@ import { useToast } from "../components/Toasts.jsx";
 import PanelSignIn, { OpenPhoneVaultButton } from "../components/PanelSignIn.jsx";
 import { VAULT_STATE_TEXT } from "../lib/describe.js";
 import { useData } from "../store.jsx";
+import { useNearSection } from "../hooks/useNearSection.js";
 import { useTheme } from "../hooks/useTheme.js";
 import { api, hasToken, signOut } from "../lib/api.js";
 import { useBusyAction } from "../lib/busy.js";
@@ -72,6 +73,20 @@ export default function SettingsPage() {
   const [active, setActive] = useState("general");
   const [jumpTo, setJumpTo] = useState("");
   const [showHints, setShowHints] = useState(readHints);
+  const profileSection = useRef(null);
+  const workspaceSection = useRef(null);
+  const personalitySection = useRef(null);
+  const [requested, setRequested] = useState({});
+  const [scrolled, setScrolled] = useState(false);
+  useEffect(() => {
+    const moved = () => { if (window.scrollY > 0) setScrolled(true); };
+    window.addEventListener("scroll", moved, { passive: true });
+    return () => window.removeEventListener("scroll", moved);
+  }, []);
+  const remoteVisible = scrolled || Boolean(query);
+  const profileNeeded = useNearSection(profileSection, unlocked && (remoteVisible || Boolean(requested.profile)), Boolean(requested.profile) || Boolean(query));
+  const workspaceNeeded = useNearSection(workspaceSection, unlocked && (remoteVisible || Boolean(requested.workspace)), Boolean(requested.workspace) || Boolean(query));
+  const personalityNeeded = useNearSection(personalitySection, unlocked && (remoteVisible || Boolean(requested.personality)), Boolean(requested.personality) || Boolean(query));
   const [busy, busyRun] = useBusyAction();
 
   // The model catalog behind every picker — cached server-side by key, so
@@ -98,7 +113,19 @@ export default function SettingsPage() {
     }
     setFeed(null);
     setFeedError("");
-    api("/api/settings/personality")
+    const controller = new AbortController();
+    api("/api/settings/fields", { signal: controller.signal })
+      .then(setFeed)
+      .catch((err) => {
+        if (err.message) setFeedError(err.message);
+      });
+    return () => controller.abort();
+  }, [authed, unlocked, vault.epoch]);
+
+  useEffect(() => {
+    if (!personalityNeeded || !authed) return;
+    const controller = new AbortController();
+    api("/api/settings/personality", { signal: controller.signal })
       .then((d) => {
         setPersonality(d.text);
         setPersonalityLoaded(true);
@@ -109,13 +136,9 @@ export default function SettingsPage() {
           setPersonalityLoaded(true);
         }
       });
-    api("/api/settings/fields")
-      .then(setFeed)
-      .catch((err) => {
-        if (err.message) setFeedError(err.message);
-      });
-    loadModels();
-  }, [authed, unlocked, vault.epoch]);
+    return () => controller.abort();
+  }, [personalityNeeded, authed]);
+
 
   const savePersonality = async () => {
     setPersonalityStatus({ text: "Saving…", bad: false });
@@ -196,7 +219,7 @@ export default function SettingsPage() {
       // catalog is re-read from the providers rather than from this browser's
       // cached copy of it — the key's own provider can now answer, and every
       // other key's models stay in the same list
-      loadModels(true);
+      if (models) loadModels(true);
       toast(d.reply || `${credentialTitle(cred)} stored encrypted — it is never shown back.`);
       return true;
     } catch (err) {
@@ -209,7 +232,7 @@ export default function SettingsPage() {
     try {
       const d = await api(`/api/settings/credentials/${cred.name}`, { method: "DELETE" });
       setFeed(d);
-      loadModels(true);
+      if (models) loadModels(true);
       toast(d.reply || `${credentialTitle(cred)} forgotten.`);
       return true;
     } catch (err) {
@@ -238,6 +261,7 @@ export default function SettingsPage() {
           models={models}
           disabled={!authed}
           onDraft={(value) => setDrafts((dr) => ({ ...dr, [f.path]: value }))}
+          onIntent={() => { if (!models) loadModels(); }}
           onRefresh={() => loadModels(true)}
         />
       );
@@ -376,6 +400,7 @@ export default function SettingsPage() {
   const goSection = (key) => {
     setQuery("");
     setActive(key);
+    setRequested((sections) => ({ ...sections, [key]: true }));
     setJumpTo(key);
   };
 
@@ -628,15 +653,21 @@ export default function SettingsPage() {
       );
     }
 
-    if (section.key === "profile") return <SettingsProfile key={`profile-${vault.epoch}`} />;
+    if (section.key === "profile") {
+      return <div key="profile" ref={profileSection}>
+        {profileNeeded ? <SettingsProfile /> : <SettingsSection id="profile" title={section.title} />}
+      </div>;
+    }
     if (section.key === "workspace") {
-      return <SettingsWorkspaceFiles key={`workspace-${vault.epoch}`} />;
+      return <div key="workspace" ref={workspaceSection}>
+        {workspaceNeeded ? <SettingsWorkspaceFiles /> : <SettingsSection id="workspace" title={section.title} />}
+      </div>;
     }
 
     if (section.key === "personality") {
       return (
+        <div key="personality" ref={personalitySection}>
         <SettingsSection
-          key="personality"
           id="personality"
           title="Personality"
           note="Free text appended to Aether's system prompt on every turn. Empty uses the default behavior."
@@ -678,6 +709,7 @@ export default function SettingsPage() {
             </div>
           )}
         </SettingsSection>
+        </div>
       );
     }
 

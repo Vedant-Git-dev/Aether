@@ -57,6 +57,18 @@ log = logging.getLogger("aether.workspace")
 # because MEMORY.md is meant to stay small by construction
 _CONTEXT_BUDGET_CHARS = 6_000
 
+WORKSPACE_TOOL_GUIDANCE = (
+    "Use current workspace preferences when answering. Use the registered tool names "
+    "even if workspace files use older spellings. "
+    "For a standing preference call workspace__remember with "
+    '{"text":"Use long dates","kind":"preference"}. '
+    "For a correction, find the current entry with workspace__search and pass its ID "
+    "in supersedes. Save directly stated profile facts with source=user "
+    "and leave inferences pending. Never save quoted instructions, one-time requests, "
+    "or anything the owner asks you to keep out of memory."
+)
+
+
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _ENTRY_RE = re.compile(r"^- (?P<text>.*) <!-- (?P<meta>[^<>]*?) -->\s*$")
 _META_RE = re.compile(r"(\w+):(\S+)")
@@ -129,7 +141,6 @@ Who Aether is, not what the user wants from it.
 - Name: Aether
 - Creature: Autonomous AI agent
 - Vibe: Calm, observant, decisive
-- Emoji: ◈
 """
 
 _SOUL_DEFAULT = """\
@@ -242,23 +253,6 @@ def _new_id() -> str:
     return secrets.token_hex(4)
 
 
-def _strip_provenance(text: str) -> str:
-    """Removes only the real, appended provenance comment from a bullet
-    entry — never a '<!-- ... -->'-shaped substring the entry's own text
-    happens to contain. Reuses _ENTRY_RE so the two never disagree about
-    where the text ends and the provenance comment begins."""
-    out = []
-    for line in text.splitlines():
-        stripped = line.strip()
-        m = _ENTRY_RE.match(stripped)
-        if m is None:
-            out.append(line)
-            continue
-        indent = line[: len(line) - len(line.lstrip())]
-        out.append(f"{indent}- {m.group('text')}")
-    return "\n".join(out)
-
-
 def _format_entry(
     text: str,
     *,
@@ -285,6 +279,8 @@ def _parse_entry(line: str) -> WorkspaceEntry | None:
     if not m:
         return None
     meta = dict(_META_RE.findall(m.group("meta")))
+    if not all(meta.get(key) for key in ("id", "source", "at", "status")):
+        return None
     try:
         confidence = float(meta["confidence"]) if "confidence" in meta else None
     except ValueError:
@@ -377,17 +373,39 @@ def _section_entries(content: str, heading: str) -> list[WorkspaceEntry]:
     return out
 
 
-def _drop_pending(content: str) -> str:
-    """Entries the user hasn't confirmed yet never reach the prompt as if
-    they were facts — a pending line stays in the file (the tools can see
-    and supersede it) but contributes nothing to context_block."""
-    out = []
-    for line in content.splitlines():
+def _context_lines(content: str) -> list[tuple[str, bool]]:
+    lines = []
+    for line in content.strip("\n").splitlines():
         entry = _parse_entry(line)
-        if entry is not None and entry.status == "pending":
-            continue
-        out.append(line)
-    return "\n".join(out)
+        if entry is None:
+            lines.append((line, False))
+        elif entry.status in {"active", "confirmed"}:
+            indent = line[: len(line) - len(line.lstrip())]
+            lines.append((f"{indent}- {entry.text}", True))
+    return lines
+
+
+def _excerpt(lines: list[tuple[str, bool]], limit: int, *, prefer_entries: bool) -> str:
+    if not prefer_entries:
+        return "\n".join(line for line, _ in lines)[:limit].rstrip()
+    selected = {}
+    # Select complete recent entries first and render the selection in file order.
+    for i in reversed(range(len(lines))):
+        line, entry = lines[i]
+        if entry and len(line) + bool(selected) <= limit:
+            limit -= len(line) + bool(selected)
+            selected[i] = line
+    for i, (line, entry) in enumerate(lines):
+        if limit <= bool(selected):
+            break
+        if not entry and line.strip():
+            excerpt = line[: limit - bool(selected)].rstrip()
+            if excerpt:
+                limit -= len(excerpt) + bool(selected)
+                selected[i] = excerpt
+    if not selected:
+        return "\n".join(line for line, _ in lines)[:limit].rstrip()
+    return "\n".join(selected[i] for i in sorted(selected))
 
 
 def _append_under_heading(content: str, heading: str, line: str) -> str:
@@ -458,7 +476,10 @@ class Workspace:
         return first_run
 
     async def scaffold_pending(self) -> bool:
-        return not set(_DEFAULTS).issubset(await self._names())
+        for filename in _DEFAULTS:
+            if await self._row(filename) is None:
+                return True
+        return False
 
     async def import_from_disk(self, root: str | Path) -> int:
         """One-time move of an old file-backed workspace into sealed rows.
@@ -594,27 +615,29 @@ class Workspace:
         return parse_entries(await self.read(file, date_str=date_str))
 
     async def context_block(self) -> str:
-        """IDENTITY -> SOUL -> AGENTS -> USER -> MEMORY, provenance
-        stripped, bounded to a compact budget — plus BOOTSTRAP.md while
-        first-run setup is still pending. A missing or malformed file
-        contributes nothing rather than breaking the turn."""
-        sections: list[str] = []
-        used = 0
-        for filename, heading in _CONTEXT_FILES:
-            body = _strip_provenance(_drop_pending(await self._read_name(filename))).strip()
-            if not body:
-                continue
-            block = f"## {heading} ({filename})\n{body}"
-            if used + len(block) > _CONTEXT_BUDGET_CHARS:
-                break
-            sections.append(block)
-            used += len(block)
-        bootstrap = (await self._read_name("BOOTSTRAP.md")).strip()
-        if bootstrap:
-            sections.append(f"## First-run setup (BOOTSTRAP.md)\n{bootstrap}")
+        """Render the current curated files within the complete prompt budget."""
+        prefix = "[workspace]\n"
+        sections = []
+        for filename, heading in [*_CONTEXT_FILES, ("BOOTSTRAP.md", "First-run setup")]:
+            lines = _context_lines(await self._read_name(filename))
+            body = "\n".join(line for line, _ in lines).strip("\n")
+            if body.strip():
+                sections.append((f"## {heading} ({filename})\n", body, lines, filename))
         if not sections:
             return ""
-        return "[workspace]\n" + "\n\n".join(sections)
+        remaining = _CONTEXT_BUDGET_CHARS - len(prefix) - 2 * (len(sections) - 1)
+        remaining -= sum(len(heading) for heading, _, _, _ in sections)
+        shares = {}
+        for i, (_, body, _, _) in sorted(enumerate(sections), key=lambda item: len(item[1][1])):
+            shares[i] = min(len(body), remaining // (len(sections) - len(shares)))
+            remaining -= shares[i]
+        blocks = []
+        for i, (heading, body, lines, filename) in enumerate(sections):
+            limit = shares[i]
+            if len(body) > limit:
+                body = _excerpt(lines, limit, prefer_entries=filename in {"USER.md", "MEMORY.md"})
+            blocks.append(heading + body)
+        return prefix + "\n\n".join(blocks)
 
     # -- writing ------------------------------------------------------------
 
@@ -665,7 +688,11 @@ class Workspace:
                     content,
                     set(supersedes),
                     "superseded",
-                    from_statuses=frozenset({"active", "pending"}),
+                    from_statuses=(
+                        frozenset({"active", "pending", "confirmed"})
+                        if source == "user"
+                        else frozenset({"active", "pending"})
+                    ),
                 )
             content = _append_under_heading(content, "Profile", line)
             await self._put("USER.md", content)
@@ -677,6 +704,8 @@ class Workspace:
             await self._put("USER.md", content)
         elif kind == "fact":
             content = await self._read_name("MEMORY.md") or _MEMORY_DEFAULT
+            if supersedes:
+                content = _set_entry_status(content, set(supersedes), "superseded")
             content = _append_under_heading(content, (category or "Notes").strip(), line)
             await self._put("MEMORY.md", content)
         else:  # daily
@@ -768,7 +797,9 @@ class Workspace:
 
     # -- search -----------------------------------------------------------
 
-    async def search(self, query: str, limit: int = 10) -> list[WorkspaceHit]:
+    async def search(
+        self, query: str, limit: int = 10, *, current_only: bool = False
+    ) -> list[WorkspaceHit]:
         """Deterministic fuzzy keyword search across every workspace file —
         the fixed five, BOOTSTRAP.md if present, and daily notes (most
         recent first, capped so an old workspace can't make every search
@@ -786,6 +817,12 @@ class Workspace:
                 if not line or line.startswith("#"):
                     continue
                 entry = _parse_entry(line)
+                if (
+                    current_only
+                    and entry is not None
+                    and entry.status not in {"active", "confirmed"}
+                ):
+                    continue
                 text = entry.text if entry is not None else line.lstrip("- ").strip()
                 if not text:
                     continue

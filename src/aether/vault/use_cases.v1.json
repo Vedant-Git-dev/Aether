@@ -16,7 +16,8 @@
       "ingress",
       "media",
       "memory",
-      "operations"
+      "operations",
+      "workspace"
     ],
     "index": [
       "memory"
@@ -64,7 +65,7 @@
     },
     "chat.reply": {
       "operation": "approved_dispatch",
-      "categories": ["credentials", "operations"]
+      "categories": ["credentials", "operations", "workspace"]
     },
     "vault.migration": {
       "operation": "maintenance",
@@ -93,7 +94,8 @@
         "ingress",
         "media",
         "memory",
-        "operations"
+        "operations",
+        "workspace"
       ]
     },
     "memory.embed_query": {
@@ -227,6 +229,10 @@
     "panel.alert_delete": {
       "operation": "panel_write",
       "categories": ["operations"]
+    },
+    "panel.approval_decide": {
+      "operation": "panel_write",
+      "categories": ["operations", "workspace"]
     },
     "panel.proactive_feedback": {
       "operation": "panel_write",

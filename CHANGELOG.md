@@ -4,6 +4,27 @@ All notable changes to Aether are documented here.
 
 ## [Unreleased]
 
+- Apply current workspace preferences on the first model request in owner 
+  Message. Report explicit saves from committed workspace results
+  and keep replaced preferences available in the panel history.
+
+- Record encrypted decision traces for bot conversations, alert matches and
+  actions, local scheduled actions, and panel approval decisions.
+- Show model turns and tool decisions in order, followed by the context used
+  and the message delivered to chat. Thinking text and summaries appear when
+  the selected provider and model return them.
+- Show recently viewed Tasks and Memory results immediately on Android and
+  the web while the session is verified and visible. Check for changes in
+  the background and clear private results when the app or tab is hidden,
+  the vault locks, or access ends.
+- Fetch fresh content on supported pages in the same request that verifies
+  a retained session on return. Android now clears private content when the
+  app is paused, even if the embedded browser still reports it as visible.
+- Load Memory items and counts without rebuilding the event index, batch
+  relationship-note lookups, and resolve names after Activity and Traces
+  render. Load secondary Settings sections as needed and fetch the model
+  catalog when a picker is used.
+
 ## [0.2.0] - 2026-12-06
 
 Aether 0.2.0 introduces Phone Vault, phone-approved access to the web panel,

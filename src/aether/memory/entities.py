@@ -386,6 +386,24 @@ class Entities:
             identity_id,
             limit,
         )
+        return self._decode_notes(rows)
+
+    async def latest_notes(self, identity_ids: list[int]) -> dict[int, EntityNote]:
+        self._rows.preflight()
+        if not identity_ids:
+            return {}
+        rows = await self._pool.fetch(
+            "SELECT n.id, n.identity_id, n.created_at, n.payload_enc"
+            " FROM unnest($1::bigint[]) AS ids(identity_id)"
+            " CROSS JOIN LATERAL ("
+            " SELECT id, identity_id, created_at, payload_enc FROM entity_notes"
+            " WHERE identity_id = ids.identity_id ORDER BY created_at DESC LIMIT 1"
+            " ) AS n",
+            identity_ids,
+        )
+        return {note.identity_id: note for note in self._decode_notes(rows)}
+
+    def _decode_notes(self, rows) -> list[EntityNote]:
         notes: list[EntityNote] = []
         for row in rows:
             try:

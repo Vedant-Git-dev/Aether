@@ -17,7 +17,7 @@ export default function ActivityPage() {
   const [salientOnly, setSalientOnly] = useState(false);
 
   // one fetch per session — names stop falling back to handles once it lands
-  useEffect(() => { ensurePeople(); }, [ensurePeople]);
+  useEffect(() => { if (eventsStatus.loaded) ensurePeople(); }, [ensurePeople, eventsStatus.loaded]);
 
   const sources = useMemo(
     () => Array.from(new Set(events.map((e) => e.source))).sort(),

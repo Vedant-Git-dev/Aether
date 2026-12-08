@@ -30,6 +30,7 @@ from typing import Any
 
 import asyncpg
 
+from ..llm.types import Turn
 from ..memory.crypto import Cipher
 from ..memory.rows import CipherRows, Rows, ScopedRows
 from ..vault.scope import KeyScope
@@ -42,6 +43,28 @@ ALERT = "alert"
 ROUTINE = "routine"  # legacy rows only; new fires use ALERT
 SCHEDULED = "scheduled"
 CARRY_OUT = "carry_out"
+
+
+def model_step(turn: Turn) -> dict[str, Any]:
+    return {
+        "thinking": turn.thinking.strip(),
+        "thinking_is_summary": turn.thinking_is_summary,
+    }
+
+
+def ordered_steps(proposals, calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    for index, (step, start, proposed) in enumerate(proposals):
+        end = proposals[index + 1][1] if index + 1 < len(proposals) else len(calls)
+        by_id = {calls[i].get("id"): i for i in range(start, end)}
+        step["call_indexes"] = [by_id[call_id] for call_id in proposed if call_id in by_id]
+    return [step for step, _, _ in proposals]
+
+
+class ScheduledTraceFailure(RuntimeError):
+    def __init__(self, label: str, payload: dict[str, Any], message: str) -> None:
+        super().__init__(message)
+        self.label = label
+        self.payload = payload
 
 
 def _aad(trace_id: int) -> str:

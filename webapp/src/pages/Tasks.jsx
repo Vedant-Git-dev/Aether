@@ -6,7 +6,7 @@ import { Button, Card, SectionLabel } from "../components/ui.jsx";
 import EmptyState, { NoToken } from "../components/EmptyState.jsx";
 import { useToast } from "../components/Toasts.jsx";
 import { useIsMobile } from "../hooks/useMediaQuery.js";
-import { api, currentGeneration, hasToken, isReady } from "../lib/api.js";
+import { api, cachedPage, currentGeneration, hasToken, isReady } from "../lib/api.js";
 import { useBusyAction } from "../lib/busy.js";
 import { fmtTime } from "../lib/format.js";
 import {
@@ -108,7 +108,7 @@ export default function TasksPage() {
   const toast = useToast();
   const isMobile = useIsMobile();
   const detail = useListDetail();
-  const [tasks, setTasks] = useState(null);
+  const [tasks, setTasks] = useState(() => cachedPage("/api/tasks")?.tasks ?? null);
   const [error, setError] = useState("");
   const [filter, setFilter] = useState("all");
 
@@ -120,12 +120,12 @@ export default function TasksPage() {
 
   useEffect(() => {
     if (!hasToken()) return;
-    let alive = true;
+    const controller = new AbortController();
     setError("");
-    api("/api/tasks")
-      .then((d) => alive && setTasks(d.tasks))
-      .catch((e) => alive && setError(e.message));
-    return () => { alive = false; };
+    api("/api/tasks", { signal: controller.signal })
+      .then((d) => setTasks(d.tasks))
+      .catch((e) => { if (e.message) setError(e.message); });
+    return () => controller.abort();
   }, [scheduledAttempt]);
 
   useEffect(() => {
@@ -288,7 +288,7 @@ export default function TasksPage() {
             ))}
           </div>
           <Card className={isMobile ? "" : "overflow-x-auto"}>
-            {error ? (
+            {error && tasks === null ? (
               <div>
                 <EmptyState title="Could not load tasks." sub={error} />
                 <div className="px-4 pb-4 text-center">

@@ -16,6 +16,10 @@ import asyncpg
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
 from pyhpke import AEADId, CipherSuite, KDFId, KEMId, KEMKey
 
+from ..agent.traces import ALERT, Traces
+from ..alerts.engine import AlertEngine
+from ..alerts.notifications import AlertNotifications
+from ..alerts.store import AlertStore
 from ..authz.audit import AuditLog
 from ..db_resilience import DatabaseUnavailable
 from ..media.store import MediaStore
@@ -80,7 +84,7 @@ class _AlreadySettled(Exception):
 
 def sealed_destination(config_path: str | None) -> Apply:
     """Persist a normalized delivery using the drain's fenced transaction."""
-    from .keyed_work import TransactionPool, scoped_config
+    from .keyed_work import TransactionPool, local_action_agent, scoped_config
 
     async def persist(conn, scope, event, stream) -> None:
         source = event.get("source")
@@ -183,6 +187,50 @@ def sealed_destination(config_path: str | None) -> Apply:
                     if isinstance(chat_ref, str) and isinstance(message_id, str):
                         inbound = DbInboundStates.scoped(pool, scope, ver=versions["operations"])
                         await inbound.record(source, chat_ref, message_id, key=source_id)
+                if config.alerts.enabled and result.event_id is not None:
+                    event_row = await events.get(result.event_id)
+                    ver = versions["operations"]
+                    engine = AlertEngine(
+                        config=config,
+                        store=AlertStore.scoped(pool, scope, audit, ver=ver),
+                        notifications=AlertNotifications.scoped(pool, scope, ver=ver),
+                        timezone=config.memory.default_timezone,
+                    )
+                    agent, _ = local_action_agent(pool, scope, versions, config)
+                    engine.attach_action_runner(agent._run_alert_action)
+
+                    async def trace_notification(alert, event):
+                        try:
+                            await Traces.scoped(pool, scope, ver=ver).create(
+                                kind=ALERT,
+                                label=alert.title,
+                                payload={
+                                    "alert": {"title": alert.title},
+                                    "event": {
+                                        "source": event.source,
+                                        "kind": event.kind,
+                                        "line": agent._event_line(event),
+                                    },
+                                    "model_steps": [],
+                                    "chat_output": [],
+                                },
+                            )
+                        except Exception as exc:
+                            logging.getLogger(__name__).warning(
+                                "Could not save the alert trace (%s).", type(exc).__name__
+                            )
+
+                    if event_row is not None:
+                        try:
+                            async with conn.transaction():
+                                await engine.evaluate_event(
+                                    event_row, on_notification=trace_notification
+                                )
+                        except Exception as exc:
+                            logging.getLogger(__name__).warning(
+                                "Could not evaluate alerts for the delivery (%s).",
+                                type(exc).__name__,
+                            )
         except _AlreadySettled:
             return
 
@@ -416,7 +464,7 @@ class Ingress:
             return "drained"
 
     async def drain_pending(self, service: LeaseService) -> DrainResult:
-        from .keyed_work import active_refs
+        from .keyed_work import active_refs, optional_workspace_work
 
         row = await self._store.first_ingress(service.installation.vault_id)
         if row is None:
@@ -429,11 +477,13 @@ class Ingress:
         if ingress_version is None:
             ingress_version = active_refs(service, ("ingress",))["ingress"]
         historical = await self._store.retained_event_refs(service.installation.vault_id)
-        async with service.work(
+        async with optional_workspace_work(
+            service,
             operation="drain",
             use_case="ingress.drain",
             refs=[("ingress", ingress_version), *versions.items(), *historical],
             writes=dict.fromkeys(versions.items(), 32),
+            workspace_writes=32,
             ttl=30,
         ) as task:
             return await self.drain(task, row["queue_id"])

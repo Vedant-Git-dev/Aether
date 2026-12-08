@@ -182,6 +182,7 @@ def turn_from_gemini(response: Any) -> Turn:
     candidate = candidates[0]
     parts = getattr(getattr(candidate, "content", None), "parts", None) or []
     text_parts: list[str] = []
+    thinking: list[str] = []
     calls: list[ToolCall] = []
     signatures: dict[str, str] = {}
     for i, part in enumerate(parts):
@@ -201,7 +202,7 @@ def turn_from_gemini(response: Any) -> Turn:
             continue
         text = getattr(part, "text", None)
         if isinstance(text, str):
-            text_parts.append(text)
+            (thinking if getattr(part, "thought", False) else text_parts).append(text)
     finish = str(getattr(candidate, "finish_reason", "") or "")
     if finish.endswith("MAX_TOKENS"):
         reason = "max_output_tokens"
@@ -213,6 +214,8 @@ def turn_from_gemini(response: Any) -> Turn:
         tool_calls=calls,
         stop_reason=reason,
         provider_extra=signatures or None,
+        thinking="\n\n".join(thinking),
+        thinking_is_summary=True,
         usage=Usage(
             input_tokens=_count(meta, "prompt_token_count"),
             output_tokens=_count(meta, "candidates_token_count"),
@@ -273,6 +276,8 @@ class GeminiProvider:
         config_kwargs: dict[str, Any] = {
             "system_instruction": system,
         }
+        if self.model.removeprefix("models/").startswith(("gemini-2.5-", "gemini-3")):
+            config_kwargs["thinking_config"] = gtypes.ThinkingConfig(include_thoughts=True)
         if self.max_tokens is not None:
             config_kwargs["max_output_tokens"] = self.max_tokens
         if tools:

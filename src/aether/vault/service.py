@@ -68,6 +68,7 @@ class LeaseTicket:
     timer: asyncio.TimerHandle | None = None
     scope: KeyScope | None = None
     error: str = "expired_request"
+    denial_reason: str = ""
     previous: LeaseTicket | None = None
     renewal_at: float = 0
     expires: float = 0
@@ -75,7 +76,7 @@ class LeaseTicket:
     async def wait(self) -> KeyScope:
         await self.ready.wait()
         if self.scope is None or self.scope.closed:
-            raise VaultProtocolError(self.error)
+            raise VaultProtocolError(self.error, denial_reason=self.denial_reason)
         return self.scope
 
 
@@ -438,6 +439,7 @@ class LeaseService:
             if not ticket.body["iat"] - skew <= body["iat"] <= now + skew:
                 raise VaultProtocolError("expired_request")
             if kind == "lease_denied":
+                ticket.denial_reason = body["reason"]
                 self._reject(task, ticket, "denied")
                 return
             if (

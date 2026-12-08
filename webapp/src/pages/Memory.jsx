@@ -8,12 +8,14 @@ import { Card, Button, Field, Loading } from "../components/ui.jsx";
 import EmptyState, { NoToken } from "../components/EmptyState.jsx";
 import PersonCard from "../components/PersonCard.jsx";
 import { useData } from "../store.jsx";
-import { api, hasToken } from "../lib/api.js";
+import { useNearSection } from "../hooks/useNearSection.js";
+import { api, cachedPage, hasToken } from "../lib/api.js";
 import { fmtTime } from "../lib/format.js";
 import { describeClaimKind, describeMemoryItem } from "../lib/describe.js";
 
 function ForgetControl({ id, busy, onForget }) {
   const [confirming, setConfirming] = useState(false);
+  if (!onForget) return null;
   if (!busy && !confirming) {
     return (
       <Button kind="neutral" className="px-2.5 py-1 text-[12px]" onClick={() => setConfirming(true)}>
@@ -70,56 +72,62 @@ function StatusLine({ overview }) {
 }
 
 export default function MemoryPage() {
-  const { people, updatePeople } = useData();
+  const { updatePeople } = useData();
+  const [people, setPeople] = useState(() => cachedPage("/api/memory")?.people ?? null);
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
-  const [loaded, setLoaded] = useState(false);
-  const [overview, setOverview] = useState(null);
-  const [items, setItems] = useState([]);
-  const [itemsLoaded, setItemsLoaded] = useState(false);
-  const [claims, setClaims] = useState([]);
+  const [overview, setOverview] = useState(() => cachedPage("/api/memory/overview"));
+  const [items, setItems] = useState(() => cachedPage("/api/memory/items")?.items ?? null);
+  const [freshItems, setFreshItems] = useState("");
+  const [claims, setClaims] = useState(() => cachedPage("/api/memory/claims")?.claims ?? null);
+  const [claimsFresh, setClaimsFresh] = useState(false);
   const [busy, setBusy] = useState("");
-  const previousSearch = useRef("");
+  const peopleSection = useRef(null);
+  const claimsSection = useRef(null);
+  const peopleNeeded = useNearSection(peopleSection, items !== null, Boolean(search) || people !== null);
+  const claimsNeeded = useNearSection(claimsSection, items !== null, claims !== null);
+  const itemsPath = search ? `/api/memory/items?q=${encodeURIComponent(search)}` : "/api/memory/items";
 
   useEffect(() => {
-    if (!hasToken() || loaded) return;
-    let alive = true;
-    // this page always shows the current graph — it refetches on every visit
-    api("/api/memory")
-      .then((d) => { if (alive) { updatePeople(d.people); setLoaded(true); } })
-      .catch((e) => alive && setError(e.message));
-    return () => { alive = false; };
-  }, [loaded, updatePeople]);
+    const controller = new AbortController();
+    const fetchItems = () => api(itemsPath, { signal: controller.signal })
+      .then((value) => { setItems(value.items); setFreshItems(itemsPath); })
+      .catch((err) => { if (err.message) setError(err.message); });
+    const timer = search ? setTimeout(fetchItems, 250) : null;
+    if (!search) fetchItems();
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [itemsPath, search]);
+
+  const showOverview = items !== null;
+  useEffect(() => {
+    if (!showOverview) return;
+    const controller = new AbortController();
+    api("/api/memory/overview", { signal: controller.signal })
+      .then(setOverview)
+      .catch((err) => { if (err.message) setError(err.message); });
+    return () => controller.abort();
+  }, [showOverview]);
 
   useEffect(() => {
-    if (!hasToken()) return;
-    let alive = true;
-    const failed = (err) => { if (alive && err.message) setError(err.message); };
-    api("/api/memory/overview")
-      .then((value) => { if (alive) setOverview(value); }).catch(failed);
-    api("/api/memory/items")
-      .then((value) => { if (alive) setItems(value.items || []); })
-      .catch(failed)
-      .finally(() => { if (alive) setItemsLoaded(true); });
-    api("/api/memory/claims")
-      .then((value) => { if (alive) setClaims(value.claims || []); }).catch(failed);
-    return () => { alive = false; };
-  }, []);
+    if (!peopleNeeded) return;
+    const controller = new AbortController();
+    api("/api/memory", { signal: controller.signal })
+      .then(({ people }) => { setPeople(people); updatePeople(people); })
+      .catch((err) => { if (err.message) setError(err.message); });
+    return () => controller.abort();
+  }, [peopleNeeded, updatePeople]);
 
   useEffect(() => {
-    if (!hasToken() || !itemsLoaded || search === previousSearch.current) return;
-    let alive = true;
-    const timer = setTimeout(() => {
-      previousSearch.current = search;
-      api(`/api/memory/items?q=${encodeURIComponent(search)}`)
-        .then((d) => alive && setItems(d.items || []))
-        .catch((e) => alive && setError(e.message));
-    }, 250);
-    return () => { alive = false; clearTimeout(timer); };
-  }, [search, itemsLoaded]);
+    if (!claimsNeeded) return;
+    const controller = new AbortController();
+    api("/api/memory/claims", { signal: controller.signal })
+      .then(({ claims }) => { setClaims(claims); setClaimsFresh(true); })
+      .catch((err) => { if (err.message) setError(err.message); });
+    return () => controller.abort();
+  }, [claimsNeeded]);
 
   const handleCount = useMemo(
-    () => people.reduce((n, p) => n + p.handles.length, 0),
+    () => (people || []).reduce((n, p) => n + p.handles.length, 0),
     [people],
   );
 
@@ -142,7 +150,7 @@ export default function MemoryPage() {
     }
   }
 
-  const visible = people.filter((p) => {
+  const visible = (people || []).filter((p) => {
     if (!search) return true;
     const note = p.latest_note ? JSON.stringify(p.latest_note.payload) : "";
     return `${p.display_name} ${note}`.toLowerCase().includes(search.toLowerCase());
@@ -178,7 +186,7 @@ export default function MemoryPage() {
                 data-testid="memory-search"
               />
             </div>
-            {!itemsLoaded ? (
+            {items === null ? (
               <Loading />
             ) : items.length === 0 ? (
               <EmptyState
@@ -204,7 +212,7 @@ export default function MemoryPage() {
                     <ForgetControl
                       id={item.id}
                       busy={busy === `event:${item.id}`}
-                      onForget={(id) => forget("event", id)}
+                      onForget={freshItems === itemsPath ? (id) => forget("event", id) : null}
                     />
                   </li>
                 ))}
@@ -212,7 +220,8 @@ export default function MemoryPage() {
             )}
           </Card>
 
-          {claims.length > 0 && (
+          <div ref={claimsSection} className="min-h-px" />
+          {claims?.length > 0 && (
             <Card className="mb-4 p-5">
               <h2 className="mb-3 text-[13px] font-medium text-ink">Claims and promises</h2>
               <ul className="divide-y divide-[var(--aether-hairline)]">
@@ -231,7 +240,7 @@ export default function MemoryPage() {
                     <ForgetControl
                       id={claim.id}
                       busy={busy === `${claim.kind}:${claim.id}`}
-                      onForget={(id) => forget(claim.kind, id)}
+                      onForget={claimsFresh ? (id) => forget(claim.kind, id) : null}
                     />
                   </li>
                 ))}
@@ -239,7 +248,8 @@ export default function MemoryPage() {
             </Card>
           )}
 
-          {loaded && <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-ink-3">
+          <div ref={peopleSection} className="min-h-px" />
+          {people && <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-ink-3">
             <span className="font-medium text-ink-2 tabular-nums">{people.length}</span> recognized
             people
             <span aria-hidden="true">·</span>
@@ -248,7 +258,7 @@ export default function MemoryPage() {
             <span aria-hidden="true">·</span>
             <span>encrypted at rest</span>
           </div>}
-          {!loaded ? null : people.length === 0 ? (
+          {!people ? null : people.length === 0 ? (
             <Card>
               <EmptyState
                 title="No one recognized yet."

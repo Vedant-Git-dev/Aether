@@ -666,6 +666,14 @@ class FakeEntities:
     async def list_people(self, limit: int = 50, offset: int = 0) -> list[Entity]:
         return self.people[offset : offset + limit]
 
+    async def latest_notes(self, identity_ids: list[int]) -> dict[int, EntityNote]:
+        out = {}
+        for identity_id in identity_ids:
+            notes = await self.notes_for(identity_id, limit=1)
+            if notes:
+                out[identity_id] = notes[0]
+        return out
+
     async def notes_for(self, identity_id: int, limit: int = 10) -> list[EntityNote]:
         return self.notes.get(identity_id, [])[:limit]
 
@@ -815,8 +823,7 @@ class FakeScheduler:
 
 
 class FakeTraces:
-    """One trace per kind, with realistic payloads — the Decision Traces page
-    renders all four shapes from these."""
+    """Legacy and current trace payloads for all four kinds."""
 
     def __init__(self, now: datetime) -> None:
         # the real AgentLoop._event_line format — the panel parses the payload
@@ -826,6 +833,34 @@ class FakeTraces:
             '{"from": "sam@example.com", "subject": "Re: Thursday"}'
         )
         self.rows = [
+            Trace(
+                id=5,
+                kind="turn",
+                label="Chat reply",
+                payload={
+                    "trigger": {"messages": [{"handle": "user", "text": "Find my planning note"}]},
+                    "calls": [
+                        {
+                            "id": "search",
+                            "name": "workspace_search",
+                            "plain": "Searching your workspace notes",
+                            "decision": "allow",
+                            "status": "ok",
+                            "result": "Planning note found",
+                        }
+                    ],
+                    "model_steps": [
+                        {
+                            "thinking": "The workspace may have the note.",
+                            "thinking_is_summary": True,
+                            "call_indexes": [0],
+                        },
+                        {"thinking": "", "thinking_is_summary": False, "call_indexes": []},
+                    ],
+                    "chat_output": ["I found the planning note."],
+                },
+                created_at=now,
+            ),
             Trace(
                 id=4,
                 kind="carry_out",

@@ -23,7 +23,7 @@ from .types import (
 
 # Adaptive thinking: the model decides per request whether to think and how
 # much. Tool results can then reference earlier thinking blocks automatically.
-DEFAULT_THINKING: dict[str, Any] | None = {"type": "adaptive"}
+DEFAULT_THINKING: dict[str, Any] | None = {"type": "adaptive", "display": "summarized"}
 
 
 # The prompt cache is read in tools -> system -> messages order, so one
@@ -137,6 +137,7 @@ def turn_from_anthropic(response: Any) -> Turn:
     text_parts: list[str] = []
     calls: list[ToolCall] = []
     extra: list[Any] = []
+    thinking: list[str] = []
     for block in content:
         kind = getattr(block, "type", None)
         if kind == "text":
@@ -150,6 +151,8 @@ def turn_from_anthropic(response: Any) -> Turn:
                 )
             )
         elif kind in ("thinking", "redacted_thinking"):
+            if kind == "thinking" and (summary := getattr(block, "thinking", "")):
+                thinking.append(summary)
             extra.append(
                 block.model_dump(exclude_none=True) if hasattr(block, "model_dump") else block
             )
@@ -161,6 +164,8 @@ def turn_from_anthropic(response: Any) -> Turn:
         tool_calls=calls,
         stop_reason=reason,
         provider_extra=extra or None,
+        thinking="\n\n".join(thinking),
+        thinking_is_summary=True,
         usage=Usage(
             input_tokens=_token_count(usage, "input_tokens"),
             output_tokens=_token_count(usage, "output_tokens"),

@@ -102,6 +102,7 @@ def test_activity_source_filter_actually_filters(page, live_server, token) -> No
 def test_personality_text_survives_a_full_reload(page, live_server, token) -> None:
     _set_token(page, live_server)
     page.goto(f"{live_server}/#/settings")
+    page.get_by_test_id("settings-nav-personality").click()
     page.wait_for_selector('[data-testid="personality-input"]')
 
     text = "Be extremely terse. Never use emoji."
@@ -110,6 +111,7 @@ def test_personality_text_survives_a_full_reload(page, live_server, token) -> No
     page.wait_for_selector('[data-testid="personality-status"]:has-text("Saved")')
 
     page.reload()
+    page.get_by_test_id("settings-nav-personality").click()
     page.wait_for_selector('[data-testid="personality-input"]')
     assert page.input_value('[data-testid="personality-input"]') == text
 
@@ -118,7 +120,7 @@ def test_trace_row_expands_to_show_its_detail(page, live_server, token) -> None:
     _set_token(page, live_server)
     page.goto(f"{live_server}/#/traces")
     page.wait_for_selector('[data-testid="trace-row"]')
-    assert page.locator('[data-testid="trace-row"]').count() == 4  # one per kind in the dev fixture
+    assert page.locator('[data-testid="trace-row"]').count() == 5
 
     # expand the turn trace — the detail lazy-fetches /api/traces/1
     page.locator('[data-testid="trace-head"]', has_text="can you confirm thursday at 4?").click()

@@ -97,6 +97,14 @@ Setup is finished when the model is saved. A direct message to your bot is then
 answered with that model, and the text you send to the bot goes to the selected
 provider.
 
+## Review a decision trace
+
+Open **Decision Traces** in the Android app or browser and expand a row.
+Each model turn appears with its tool calls and their authorization and
+execution status. Open **Context supplied to the model** to see the references
+the trace recorded. **Chat output** shows messages confirmed as delivered.
+Thinking text and summaries depend on the selected model and provider.
+
 ## Try the panel with sample data
 
 For development, the fixture server opens the panel with in-memory sample data.

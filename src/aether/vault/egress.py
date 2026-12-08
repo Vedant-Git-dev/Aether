@@ -25,8 +25,8 @@ def require_unscoped() -> None:
 
 
 @contextmanager
-def bot_chat_adapter(adapter: object) -> Iterator[None]:
-    token = _chat_adapter.set(adapter)
+def bot_chat_adapter(adapter: object, tools=()) -> Iterator[None]:
+    token = _chat_adapter.set((adapter, tuple(tools)))
     try:
         yield
     finally:
@@ -34,5 +34,10 @@ def bot_chat_adapter(adapter: object) -> Iterator[None]:
 
 
 def require_model_access(adapter: object, tools: list) -> None:
-    if tools or _chat_adapter.get() is not adapter:
+    grant = _chat_adapter.get()
+    if (
+        grant is None
+        or grant[0] is not adapter
+        or any(not any(tool is permitted for permitted in grant[1]) for tool in tools)
+    ):
         require_unscoped()

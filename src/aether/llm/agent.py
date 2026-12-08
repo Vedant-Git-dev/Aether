@@ -40,6 +40,9 @@ async def run_tool_loop(
     max_iterations: int = DEFAULT_MAX_ITERATIONS,
     progress: list[Message] | None = None,
     terminal: frozenset[str] | set[str] | None = None,
+    on_turn: Callable[[Turn], None] | None = None,
+    on_idle: Callable[[], Message | None] | None = None,
+    stop_after_tools: Callable[[], bool] | None = None,
 ) -> tuple[Turn, list[Message]]:
     """Run reason -> act -> observe until the model replies without tool calls.
 
@@ -66,16 +69,23 @@ async def run_tool_loop(
     turn = Turn()
     total = Usage()
     active: set[str] = {t.name for t in tools} if isinstance(tools, list) else set()
-    for _ in range(max_iterations):
+    for iteration in range(max_iterations):
         offered = tools(active, history) if callable(tools) else list(tools)
         turn = await provider.complete(system, history, offered)
+        if on_turn is not None:
+            on_turn(turn)
         total = total + turn.usage
         if not turn.tool_calls:
             # a blank or a bare placeholder never joins the history: it is
             # not words the model said, and putting it back in would feed
             # the stand-in to the very next call
             if is_deliverable(turn.text):
-                history.append(Message.assistant(turn.text))
+                history.append(Message.assistant(turn.text, provider_extra=turn.provider_extra))
+            if on_idle is not None and iteration + 1 < max_iterations:
+                follow_up = on_idle()
+                if follow_up is not None:
+                    history.append(follow_up)
+                    continue
             turn.usage = total
             return turn, history
 
@@ -132,7 +142,9 @@ async def run_tool_loop(
         # A terminal outcome tool ends the turn. The caller records the
         # typed outcome from its call record; letting the model keep going
         # would invite a second, differently worded delivery.
-        if terminal and any(result.name in terminal for result in results):
+        if (terminal and any(result.name in terminal for result in results)) or (
+            stop_after_tools is not None and stop_after_tools()
+        ):
             turn.usage = total
             return turn, history
 
@@ -144,8 +156,10 @@ async def run_tool_loop(
         max_iterations,
     )
     turn = await provider.complete(system, history, tools=[])
+    if on_turn is not None:
+        on_turn(turn)
     total = total + turn.usage
     if is_deliverable(turn.text):
-        history.append(Message.assistant(turn.text))
+        history.append(Message.assistant(turn.text, provider_extra=turn.provider_extra))
     turn.usage = total
     return turn, history

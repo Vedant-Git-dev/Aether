@@ -2,13 +2,13 @@
 // loading, offline, delayed, unpaired and signed-out are local readings of the
 // same authenticated status request. A lock needs the owner's phone; offline
 // and delayed resume on their own.
-import { apiUrl, authHeaders, hasToken } from "./api.js";
+import { apiUrl, authHeaders, hasToken, readResumePage } from "./api.js";
 import { browserMayResume, inShell, readNativeSession } from "./panel-session.js";
 
 export const STATUS_INTERVAL_MS = 10_000;
 
-export async function probeVault(signal) {
-  const bounded = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
+export async function probeVault(signal, firstPage) {
+  let bounded = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
   let token = "";
   let res;
   try {
@@ -25,7 +25,7 @@ export async function probeVault(signal) {
         if (resumed.ok && resumed.status !== 204) {
           const body = await resumed.json().catch(() => null);
           if (body?.state === "available" && Number.isInteger(body.epoch) && typeof body.token === "string" && body.token) {
-            return { state: body.state, epoch: body.epoch, token: body.token };
+            return { state: body.state, epoch: body.epoch, token: body.token, pageResume: resumed.headers.get("x-aether-page-resume") === "1" };
           }
           return { state: "delayed", epoch: null };
         }
@@ -33,6 +33,11 @@ export async function probeVault(signal) {
         if (resumed.status >= 500) return { state: "delayed", epoch: null };
       }
     }
+    if (firstPage && (token || hasToken()) && !signal.aborted) {
+      const result = await readResumePage(firstPage, signal, token);
+      if (result) return result;
+    }
+    bounded = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
     res = await fetch(apiUrl("/api/v1/vault/status"), {
       headers: token ? { authorization: `Bearer ${token}` } : authHeaders(),
       cache: "no-store",
@@ -63,7 +68,7 @@ export async function probeVault(signal) {
     (body.state === "available" || body.state === "locked") &&
     Number.isInteger(body.epoch)
   ) {
-    return { state: body.state, epoch: body.epoch, token };
+    return { state: body.state, epoch: body.epoch, token, pageResume: res.headers.get("x-aether-page-resume") === "1" };
   }
   return { state: "delayed", epoch: null };
 }
