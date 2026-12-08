@@ -823,8 +823,7 @@ class FakeScheduler:
 
 
 class FakeTraces:
-    """One trace per kind, with realistic payloads — the Decision Traces page
-    renders all four shapes from these."""
+    """Legacy and current trace payloads for all four kinds."""
 
     def __init__(self, now: datetime) -> None:
         # the real AgentLoop._event_line format — the panel parses the payload
@@ -834,6 +833,34 @@ class FakeTraces:
             '{"from": "sam@example.com", "subject": "Re: Thursday"}'
         )
         self.rows = [
+            Trace(
+                id=5,
+                kind="turn",
+                label="Chat reply",
+                payload={
+                    "trigger": {"messages": [{"handle": "user", "text": "Find my planning note"}]},
+                    "calls": [
+                        {
+                            "id": "search",
+                            "name": "workspace_search",
+                            "plain": "Searching your workspace notes",
+                            "decision": "allow",
+                            "status": "ok",
+                            "result": "Planning note found",
+                        }
+                    ],
+                    "model_steps": [
+                        {
+                            "thinking": "The workspace may have the note.",
+                            "thinking_is_summary": True,
+                            "call_indexes": [0],
+                        },
+                        {"thinking": "", "thinking_is_summary": False, "call_indexes": []},
+                    ],
+                    "chat_output": ["I found the planning note."],
+                },
+                created_at=now,
+            ),
             Trace(
                 id=4,
                 kind="carry_out",

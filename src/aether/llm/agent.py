@@ -40,6 +40,7 @@ async def run_tool_loop(
     max_iterations: int = DEFAULT_MAX_ITERATIONS,
     progress: list[Message] | None = None,
     terminal: frozenset[str] | set[str] | None = None,
+    on_turn: Callable[[Turn], None] | None = None,
 ) -> tuple[Turn, list[Message]]:
     """Run reason -> act -> observe until the model replies without tool calls.
 
@@ -69,13 +70,15 @@ async def run_tool_loop(
     for _ in range(max_iterations):
         offered = tools(active, history) if callable(tools) else list(tools)
         turn = await provider.complete(system, history, offered)
+        if on_turn is not None:
+            on_turn(turn)
         total = total + turn.usage
         if not turn.tool_calls:
             # a blank or a bare placeholder never joins the history: it is
             # not words the model said, and putting it back in would feed
             # the stand-in to the very next call
             if is_deliverable(turn.text):
-                history.append(Message.assistant(turn.text))
+                history.append(Message.assistant(turn.text, provider_extra=turn.provider_extra))
             turn.usage = total
             return turn, history
 
@@ -144,8 +147,10 @@ async def run_tool_loop(
         max_iterations,
     )
     turn = await provider.complete(system, history, tools=[])
+    if on_turn is not None:
+        on_turn(turn)
     total = total + turn.usage
     if is_deliverable(turn.text):
-        history.append(Message.assistant(turn.text))
+        history.append(Message.assistant(turn.text, provider_extra=turn.provider_extra))
     turn.usage = total
     return turn, history

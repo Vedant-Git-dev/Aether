@@ -238,8 +238,14 @@ def _scope_matches(scope: str, event: Any) -> bool:
     if clean == _MAIL_SCOPE:
         return event.kind == MAIL_KIND
     if clean == _CHAT_SCOPE:
-        return event.kind == "chat_message"
+        return _event_kind(event) == "chat_message"
     return event.source.lower() == clean
+
+
+def _event_kind(event: Any) -> str:
+    if event.kind == "message" and event.source.lower() in {"telegram", "discord", "web"}:
+        return "chat_message"
+    return event.kind
 
 
 def _address_matches(wanted: str, address: str, name: str) -> bool:
@@ -287,7 +293,7 @@ def alert_matches(spec: AlertSpec, event: Any) -> bool:
         return False
     if not _scope_matches(spec.scope, event):
         return False
-    if spec.event and spec.event.lower() not in ("", "*") and spec.event != event.kind:
+    if spec.event.lower() not in ("", "*", event.kind, _event_kind(event)):
         return False
     if spec.urgency_min and int(getattr(event, "urgency", 0)) < spec.urgency_min:
         return False

@@ -282,7 +282,7 @@ async def decide_approval(approval_id: int, body: DecisionBody, request: Request
     tap takes: decide, then run a freshly approved call."""
     if not _authorized(request):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    agent = getattr(request.app.state, "agent", None)
+    agent = getattr(request.state, "agent", None) or getattr(request.app.state, "agent", None)
     if agent is None:
         raise HTTPException(status_code=503, detail="agent loop is not running")
     try:

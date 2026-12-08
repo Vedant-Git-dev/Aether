@@ -220,3 +220,5 @@ class Turn:
     stop_reason: str = "end_turn"  # end_turn | tool_use | max_output_tokens | error
     provider_extra: Any = None
     usage: Usage = field(default_factory=Usage)
+    thinking: str = ""
+    thinking_is_summary: bool = False

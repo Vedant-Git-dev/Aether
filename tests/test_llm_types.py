@@ -506,10 +506,104 @@ async def test_groq_sends_no_token_cap() -> None:
 
 async def test_openai_still_sends_its_token_cap() -> None:
     client = _StubOpenAIClient()
-    provider = OpenAIProvider(client, "gpt-5.6", 16000)
+    provider = OpenAIProvider(client, "gpt-4o", 16000)
     await provider.complete("sys", [Message.user("hi")], [])
     assert client.kwargs is not None
     assert client.kwargs["max_completion_tokens"] == 16000
+
+
+async def test_openai_responses_preserves_reasoning_and_tool_results() -> None:
+    requests = []
+    reasoning = {
+        "type": "reasoning",
+        "id": "rs_one",
+        "encrypted_content": "sealed",
+        "summary": [{"type": "summary_text", "text": "I'll look this up."}],
+    }
+    call = {
+        "type": "function_call",
+        "id": "fc_one",
+        "call_id": "call_one",
+        "name": "lookup",
+        "arguments": "{}",
+    }
+
+    async def create(**kwargs):
+        requests.append(kwargs)
+        return SimpleNamespace(
+            output=[
+                SimpleNamespace(
+                    type="reasoning",
+                    summary=[SimpleNamespace(**reasoning["summary"][0])],
+                    model_dump=lambda **_: reasoning,
+                ),
+                SimpleNamespace(**call, model_dump=lambda **_: call),
+            ]
+            if len(requests) == 1
+            else [],
+            output_text="" if len(requests) == 1 else "Answer",
+            usage=None,
+        )
+
+    provider = OpenAIProvider(SimpleNamespace(responses=SimpleNamespace(create=create)), "gpt-5.6")
+    history = [Message.user("Question")]
+    first = await provider.complete("sys", history, [WireSpec("lookup", "Look up a record")])
+    assert first.thinking == "I'll look this up."
+    assert first.thinking_is_summary
+    assert requests[0]["reasoning"] == {"summary": "auto"}
+    assert requests[0]["store"] is False
+    assert requests[0]["max_output_tokens"] == 16000
+    history += [
+        Message.assistant(first.text, first.tool_calls, first.provider_extra),
+        Message.tool_results([ToolResult("call_one", "lookup", "Found")]),
+    ]
+    assert (await provider.complete("sys", history, [])).text == "Answer"
+    assert requests[1]["input"][-3:] == [
+        reasoning,
+        call,
+        {"type": "function_call_output", "call_id": "call_one", "output": "Found"},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("provider", "field"),
+    [("groq", "reasoning"), ("nvidia", "reasoning_content"), ("ollama", "reasoning")],
+)
+def test_compatible_thinking_is_separate_from_answer(provider, field) -> None:
+    message = SimpleNamespace(content="Answer", **{field: "Thinking text"})
+    response = SimpleNamespace(choices=[SimpleNamespace(message=message)])
+    turn = turn_from_openai(response, provider=provider)
+    assert turn.text == "Answer"
+    assert turn.thinking == "Thinking text"
+
+
+def test_gemini_and_anthropic_keep_thinking_separate() -> None:
+    gemini = turn_from_gemini(
+        SimpleNamespace(
+            candidates=[
+                SimpleNamespace(
+                    content=SimpleNamespace(
+                        parts=[
+                            SimpleNamespace(text="Summary", thought=True),
+                            SimpleNamespace(text="Answer"),
+                        ]
+                    )
+                )
+            ]
+        )
+    )
+    assert (gemini.text, gemini.thinking, gemini.thinking_is_summary) == ("Answer", "Summary", True)
+    claude = turn_from_anthropic(
+        SimpleNamespace(
+            content=[
+                SimpleNamespace(type="thinking", thinking="Summary"),
+                SimpleNamespace(type="redacted_thinking", data="hidden"),
+                SimpleNamespace(type="text", text="Answer"),
+            ]
+        )
+    )
+    assert (claude.text, claude.thinking, claude.thinking_is_summary) == ("Answer", "Summary", True)
+    assert len(claude.provider_extra) == 2
 
 
 # ---------------------------------------------------------------------------

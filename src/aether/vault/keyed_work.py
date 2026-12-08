@@ -7,7 +7,7 @@ import base64
 import logging
 import re
 from collections.abc import Awaitable, Callable
-from contextlib import asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
@@ -25,7 +25,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..agent import AgentLoop, CaptureRequestBox, SurfaceFanout, register_native_tools
 from ..agent.settings import AgentSettings
-from ..agent.traces import Traces
+from ..agent.traces import SCHEDULED, ScheduledTraceFailure, Traces
 from ..alerts.engine import AlertEngine
 from ..alerts.notifications import AlertNotifications
 from ..alerts.store import AlertStore
@@ -66,7 +66,7 @@ from ..providers.oauth import OAuthEngine, app_return
 from ..providers.runtime import ProviderRuntime, verify_static_token
 from ..providers.store import ProviderStore
 from ..providers.types import ProviderError
-from ..scheduler.jobs import ScheduledAction, Scheduler
+from ..scheduler.jobs import FAILED, ScheduledAction, Scheduler
 from ..secret_store import SecretStore
 from ..settings_catalog import credential_for
 from ..workspace.store import Workspace
@@ -88,12 +88,14 @@ _PANEL_GRANT_WAIT = 12
 _PROVIDER_WRITES = 16
 _SCHEDULE_INTERVAL = 20
 _REFRESH_INTERVAL = 60
-_LOCAL_SCHEDULE_TOOLS = frozenset(
+LOCAL_ACTION_TOOLS = frozenset(
     {
         "workspace.remember",
         "workspace.rewrite",
         "workspace.promote",
         "workspace.finish_setup",
+        "workspace.read",
+        "workspace.search",
     }
 )
 log = logging.getLogger("aether.vault.work")
@@ -175,6 +177,7 @@ _PANEL_MUTATIONS = (
     ("PUT", r"/api/contacts/(apps/[^/]+/)?mode", "contact_mode"),
     ("PATCH", r"/api/alerts/[0-9]+", "alert_toggle"),
     ("DELETE", r"/api/alerts/[0-9]+", "alert_delete"),
+    ("POST", r"/api/approvals/[0-9]+/decide", "approval_decide"),
     ("POST", r"/api/proactive/tasks/[0-9]+/decide", "proactive_feedback"),
     ("POST", r"/api/memory/forget", "memory_forget"),
     ("POST", r"/api/profile/confirm", "profile_confirm"),
@@ -191,6 +194,35 @@ def active_refs(service: LeaseService, categories: tuple[str, ...]) -> dict[str,
     if refs.keys() != set(categories):
         raise VaultProtocolError("category_unavailable")
     return refs
+
+
+@asynccontextmanager
+async def optional_workspace_work(service, *, workspace_writes: int, refs, writes, **kwargs):
+    workspace = next(
+        (
+            (cat, ver)
+            for (cat, ver), state in service.installation.entries.items()
+            if cat == "workspace" and state == "active"
+        ),
+        None,
+    )
+    async with AsyncExitStack() as stack:
+        if workspace is not None:
+            try:
+                task = await stack.enter_async_context(
+                    service.work(
+                        refs=(*refs, workspace),
+                        writes={**writes, workspace: workspace_writes},
+                        **kwargs,
+                    )
+                )
+            except VaultProtocolError as exc:
+                if (exc.code, exc.denial_reason) != ("denied", "bad_scope"):
+                    raise
+            else:
+                yield task
+                return
+        yield await stack.enter_async_context(service.work(refs=refs, writes=writes, **kwargs))
 
 
 class TransactionPool:
@@ -274,6 +306,60 @@ class _DeferredSchedule(Exception):
     pass
 
 
+class PanelOnlySurfaces(SurfaceFanout):
+    panel_only = True
+
+    async def present_approval(self, approval_id, ask):
+        return None
+
+    async def send_to_user(self, text, **kwargs):
+        return {}
+
+
+def local_action_agent(pool, scope, refs, config, *, events=None):
+    ver = refs["operations"]
+    audit = AuditLog.scoped(pool, scope, ver=ver)
+    approvals = Approvals.scoped(pool, scope, audit, ver=ver)
+    scheduler = Scheduler.scoped(pool, scope, audit, ver=ver)
+    traces = Traces.scoped(pool, scope, ver=ver)
+    surfaces = PanelOnlySurfaces()
+    capture = CaptureRequestBox()
+    workspace = (
+        Workspace.scoped(pool, scope, ver=refs["workspace"])
+        if "workspace" in refs and config.workspace.enabled
+        else None
+    )
+    tools = ToolRegistry(local_tools=LOCAL_ACTION_TOOLS)
+    register_native_tools(
+        registry=tools,
+        events=None,
+        entities=None,
+        approvals=approvals,
+        scheduler=scheduler,
+        surfaces=surfaces,
+        capture_box=capture,
+        workspace=workspace,
+        audit=audit,
+        traces=traces,
+    )
+    return AgentLoop(
+        providers=None,
+        tools=tools,
+        policy=Policy(config.authz.rules),
+        approvals=approvals,
+        audit=audit,
+        events=events,
+        salience=None,
+        context=None,
+        scheduler=scheduler,
+        surfaces=surfaces,
+        capture_box=capture,
+        config=config,
+        workspace=workspace,
+        traces=traces,
+    ), tools
+
+
 async def run_schedule(service: LeaseService, action_id: int, config_path: str | None) -> None:
     refs = active_refs(service, ("operations", "workspace"))
     operation_ver = refs["operations"]
@@ -292,51 +378,27 @@ async def run_schedule(service: LeaseService, action_id: int, config_path: str |
             pool = TransactionPool(conn)
             audit = AuditLog.scoped(pool, task.scope, ver=operation_ver)
             scheduler = Scheduler.scoped(pool, task.scope, audit, ver=operation_ver)
+            config = await scoped_config(pool, task.scope, operation_ver, config_path)
+            agent, tools = local_action_agent(pool, task.scope, refs, config)
 
             async def execute(action: ScheduledAction) -> str:
-                config = await scoped_config(pool, task.scope, operation_ver, config_path)
                 if not config.workspace.enabled:
                     raise _DeferredSchedule()
-                workspace = Workspace.scoped(pool, task.scope, ver=workspace_ver)
-                approvals = Approvals.scoped(pool, task.scope, audit, ver=operation_ver)
-                traces = Traces.scoped(pool, task.scope, ver=operation_ver)
-                surfaces = SurfaceFanout()
-                capture = CaptureRequestBox()
-                tools = ToolRegistry(local_tools=_LOCAL_SCHEDULE_TOOLS)
-                register_native_tools(
-                    registry=tools,
-                    events=None,
-                    entities=None,
-                    approvals=approvals,
-                    scheduler=scheduler,
-                    surfaces=surfaces,
-                    capture_box=capture,
-                    workspace=workspace,
-                    audit=audit,
-                    traces=traces,
-                )
                 tool = tools.get(str(action.payload.get("tool", "")))
-                if tool is None or tool.spec.id not in _LOCAL_SCHEDULE_TOOLS:
+                if tool is None or tool.spec.id not in LOCAL_ACTION_TOOLS:
                     raise _DeferredSchedule()
-                agent = AgentLoop(
-                    providers=None,
-                    tools=tools,
-                    policy=Policy(config.authz.rules),
-                    approvals=approvals,
-                    audit=audit,
-                    events=None,
-                    salience=None,
-                    context=None,
-                    scheduler=scheduler,
-                    surfaces=surfaces,
-                    capture_box=capture,
-                    config=config,
-                    workspace=workspace,
-                    traces=traces,
+                return await task.step(
+                    lambda: agent.execute_scheduled(action, defer_failure_trace=True)
                 )
-                return await task.step(lambda: agent.execute_scheduled(action))
 
-            await scheduler.run_pending(action_id, execute)
+            try:
+                if await scheduler.lock_pending(action_id):
+                    await scheduler.run_pending(action_id, execute)
+            except ScheduledTraceFailure as exc:
+                await scheduler.mark(action_id, FAILED)
+                await Traces.scoped(pool, task.scope, ver=operation_ver).create(
+                    kind=SCHEDULED, label=exc.label, payload=exc.payload
+                )
     except* _DeferredSchedule:
         pass
 
@@ -1420,6 +1482,7 @@ class PrivateRoutes:
             "memory_forget": ("memory", "operations"),
             "profile_confirm": ("operations", "workspace"),
             "workspace_save": ("operations", "workspace"),
+            "approval_decide": ("operations", "workspace"),
         }.get(mutation, ("operations",))
         refs = active_refs(service, categories)
         ver = refs["operations"]
@@ -1455,6 +1518,9 @@ class PrivateRoutes:
                     elif mutation == "memory_forget":
                         config = await scoped_config(tx, task.scope, ver, self.config_path)
                         state.memory_control = await _panel_memory(request, tx, task, config, refs)
+                    elif mutation == "approval_decide":
+                        config = await scoped_config(tx, task.scope, ver, self.config_path)
+                        state.agent, _ = local_action_agent(tx, task.scope, refs, config)
                     elif "workspace" in refs:
                         await conn.execute("SELECT pg_advisory_xact_lock(201112159, 11)")
                         config = await scoped_config(tx, task.scope, ver, self.config_path)

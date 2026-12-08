@@ -110,7 +110,7 @@ class AlertEngine:
 
     # -- matching ------------------------------------------------------------
 
-    async def evaluate_event(self, event: Any) -> list[str]:
+    async def evaluate_event(self, event: Any, *, on_notification=None) -> list[str]:
         """Match one ingested event and queue one candidate per match.
 
         Returns the titles that matched, so the event's sealed meta can say
@@ -136,6 +136,8 @@ class AlertEngine:
             titles.append(alert.title or self.describe(alert.spec))
             if alert.spec.action:
                 await self._fire_action(alert, event)
+            elif on_notification is not None:
+                await on_notification(alert, event)
         return titles
 
     async def _advance(self, event_id: int) -> None:

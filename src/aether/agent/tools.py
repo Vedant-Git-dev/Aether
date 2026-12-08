@@ -859,6 +859,26 @@ def sanitize_trace_payload(payload: Any) -> Any:
         return payload
     out = dict(payload)
     out.pop("chat_refs", None)
+    if isinstance(out.get("chat_output"), list):
+        out["chat_output"] = [
+            sanitize_plain_text(text) for text in out["chat_output"] if isinstance(text, str)
+        ]
+    if isinstance(out.get("model_steps"), list):
+        out["model_steps"] = [
+            {
+                "thinking": sanitize_plain_text(step["thinking"])
+                if isinstance(step.get("thinking"), str)
+                else "",
+                "thinking_is_summary": step.get("thinking_is_summary") is True,
+                "call_indexes": [
+                    index
+                    for index in (step.get("call_indexes") or [])
+                    if type(index) is int and index >= 0
+                ],
+            }
+            for step in out["model_steps"]
+            if isinstance(step, dict)
+        ]
     if isinstance(out.get("params"), dict):
         out["params"] = sanitize_params(out["params"])
     if isinstance(out.get("calls"), list):
@@ -1520,34 +1540,38 @@ def register_native_tools(
             return 'set needs a value — pass "value": null to clear one.'
         return await config_manager.set(op=op, path=path, value=params.get("value"), source="tool")
 
-    async def workspace_read(params: dict[str, Any]) -> str:
+    async def workspace_read(params: dict[str, Any]) -> str | ToolOutcome:
         file = str(params.get("file", "")).strip().lower()
         if not file:
-            return "workspace_read needs a file: identity, soul, agents, user, memory, bootstrap, or daily."
+            return ToolOutcome.refused(
+                "workspace_read needs a file: identity, soul, agents, user, memory, bootstrap, or daily."
+            )
         date_str = str(params.get("date", "")).strip() or None
         try:
             text = await workspace.read(file, date_str=date_str)
         except ValueError as exc:
-            return str(exc)
-        return text or f"{file} is empty."
+            return ToolOutcome.refused(str(exc))
+        return text or ToolOutcome.empty(f"{file} is empty.")
 
-    async def workspace_search(params: dict[str, Any]) -> str:
+    async def workspace_search(params: dict[str, Any]) -> str | ToolOutcome:
         query = str(params.get("query", "")).strip()
         if not query:
-            return "workspace_search needs a query."
+            return ToolOutcome.refused("workspace_search needs a query.")
         limit = _parse_int_param(params, "limit", 5)
         if limit is None:
-            return "workspace_search needs limit to be a number."
+            return ToolOutcome.refused("workspace_search needs limit to be a number.")
         hits = await workspace.search(query, limit=limit)
         if not hits:
-            return "No matching workspace memory."
+            return ToolOutcome.empty("No matching workspace memory.")
         return "\n".join(f"[{h.file}#{h.id or '-'}] {h.text}" for h in hits)
 
-    async def workspace_remember(params: dict[str, Any]) -> str:
+    async def workspace_remember(params: dict[str, Any]) -> str | ToolOutcome:
         text = str(params.get("text", "")).strip()
         kind = str(params.get("kind", "")).strip().lower()
         if not text or kind not in ("preference", "fact", "daily", "profile"):
-            return "workspace_remember needs text and a kind: preference, fact, daily, or profile."
+            return ToolOutcome.refused(
+                "workspace_remember needs text and a kind: preference, fact, daily, or profile."
+            )
         source = str(params.get("source") or "agent").strip().lower()
         try:
             entry_id = await workspace.remember(
@@ -1559,55 +1583,61 @@ def register_native_tools(
                 supersedes=[str(s) for s in (params.get("supersedes") or [])] or None,
             )
         except (SecretRejected, ValueError) as exc:
-            return f"not saved: {exc}"
+            return ToolOutcome.refused(f"not saved: {exc}")
         except WorkspaceWriteError as exc:
-            return f"not saved — {exc}"
+            return ToolOutcome.error(f"not saved — {exc}")
         return f"Saved to the workspace as entry {entry_id}."
 
-    async def workspace_promote(params: dict[str, Any]) -> str:
+    async def workspace_promote(params: dict[str, Any]) -> str | ToolOutcome:
         date_str = str(params.get("date", "")).strip()
         entry_id = str(params.get("entry_id", "")).strip()
         if not date_str or not entry_id:
-            return "workspace_promote needs a date (YYYY-MM-DD) and an entry_id."
+            return ToolOutcome.refused(
+                "workspace_promote needs a date (YYYY-MM-DD) and an entry_id."
+            )
         try:
             ok = await workspace.promote(
                 date_str, entry_id, category=str(params.get("category") or "").strip() or None
             )
         except ValueError as exc:
-            return str(exc)
+            return ToolOutcome.refused(str(exc))
         except WorkspaceWriteError as exc:
-            return f"not promoted — {exc}"
+            return ToolOutcome.error(f"not promoted — {exc}")
         return (
             f"Promoted {entry_id} into MEMORY.md."
             if ok
-            else f"No active entry {entry_id} on {date_str}."
+            else ToolOutcome.empty(f"No active entry {entry_id} on {date_str}.")
         )
 
-    async def workspace_rewrite(params: dict[str, Any]) -> str:
+    async def workspace_rewrite(params: dict[str, Any]) -> str | ToolOutcome:
         file = str(params.get("file", "")).strip().lower()
         text = str(params.get("text", "")).strip()
         if file not in ("identity", "soul"):
-            return (
+            return ToolOutcome.refused(
                 "workspace_rewrite can only replace identity or soul whole — "
                 "use workspace_remember for a preference or fact, and ask the "
                 "user to edit agents/user/memory directly for anything else."
             )
         if not text:
-            return "workspace_rewrite needs text."
+            return ToolOutcome.refused("workspace_rewrite needs text.")
         try:
             await workspace.write_raw(file, text)
         except SecretRejected as exc:
-            return f"not saved: {exc}"
+            return ToolOutcome.refused(f"not saved: {exc}")
         except WorkspaceWriteError as exc:
-            return f"not saved — {exc}"
+            return ToolOutcome.error(f"not saved — {exc}")
         return f"{file}.md replaced."
 
-    async def workspace_finish_bootstrap(params: dict[str, Any]) -> str:
+    async def workspace_finish_bootstrap(params: dict[str, Any]) -> str | ToolOutcome:
         try:
             done = await workspace.finish_bootstrap()
         except WorkspaceWriteError as exc:
-            return f"not finished — {exc}"
-        return "First-run setup marked complete." if done else "No first-run setup was pending."
+            return ToolOutcome.error(f"not finished — {exc}")
+        return (
+            "First-run setup marked complete."
+            if done
+            else ToolOutcome.empty("No first-run setup was pending.")
+        )
 
     def _alert_id(params: dict[str, Any]) -> int | None:
         raw = str(params.get("alert_id", "")).strip()

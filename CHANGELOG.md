@@ -4,6 +4,12 @@ All notable changes to Aether are documented here.
 
 ## [Unreleased]
 
+- Record encrypted decision traces for bot conversations, alert matches and
+  actions, local scheduled actions, and panel approval decisions.
+- Show model turns and tool decisions in order, followed by the context used
+  and the message delivered to chat. Thinking text and summaries appear when
+  the selected provider and model return them.
+
 ## [0.2.0] - 2026-12-06
 
 Aether 0.2.0 introduces Phone Vault, phone-approved access to the web panel,

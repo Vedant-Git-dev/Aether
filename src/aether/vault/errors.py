@@ -78,12 +78,13 @@ class VaultProtocolError(ValueError):
     return: the code and nothing that could identify the rejected input.
     """
 
-    def __init__(self, code: str, detail: str = "") -> None:
+    def __init__(self, code: str, detail: str = "", *, denial_reason: str = "") -> None:
         if code not in ERROR_CODES:
             raise ValueError(f"unknown vault error code {code!r}")
         super().__init__(detail or code)
         self.code = code
         self.detail = detail
+        self.denial_reason = denial_reason
 
     @property
     def status(self) -> int:

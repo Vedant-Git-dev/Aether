@@ -120,7 +120,7 @@ def test_trace_row_expands_to_show_its_detail(page, live_server, token) -> None:
     _set_token(page, live_server)
     page.goto(f"{live_server}/#/traces")
     page.wait_for_selector('[data-testid="trace-row"]')
-    assert page.locator('[data-testid="trace-row"]').count() == 4  # one per kind in the dev fixture
+    assert page.locator('[data-testid="trace-row"]').count() == 5
 
     # expand the turn trace — the detail lazy-fetches /api/traces/1
     page.locator('[data-testid="trace-head"]', has_text="can you confirm thursday at 4?").click()

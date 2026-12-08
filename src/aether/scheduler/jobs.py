@@ -167,6 +167,17 @@ class Scheduler:
             )
         return True
 
+    async def lock_pending(self, action_id: int) -> bool:
+        """Hold a pending row through execution and failure settlement."""
+        self._rows.preflight()
+        return (
+            await self._pool.fetchval(
+                "SELECT id FROM scheduled_actions WHERE id = $1 AND status = 'pending' FOR UPDATE",
+                action_id,
+            )
+            is not None
+        )
+
     @staticmethod
     async def pending_ids(pool: asyncpg.Pool) -> list[int]:
         rows = await pool.fetch(

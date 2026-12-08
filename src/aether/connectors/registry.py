@@ -191,6 +191,8 @@ class ToolRegistry:
         """
         if isinstance(spec, WireSpec):
             spec = self._from_wire(spec)
+        if self._local_tools and spec.id not in self._local_tools:
+            return
         self._claim(spec, kind="native")
         self._tools[spec.id] = RegisteredTool(spec, "native", handler)
         self._intents[(spec.capability, spec.intent)] = spec.id

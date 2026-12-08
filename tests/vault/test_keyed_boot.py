@@ -566,14 +566,14 @@ async def test_scheduled_retry_settles_one_transaction(db, paired, tmp_path):
     async with VaultRuntime(store, signer) as runtime, http(runtime) as device:
         service = await until(runtime.serving)
 
-        async def in_scope(operation):
+        async def in_scope(operation, *, writes=3):
             async def work():
                 async with (
                     service.work(
                         operation="scheduled",
                         use_case="scheduler.local",
                         refs=[("operations", 1)],
-                        writes={("operations", 1): 3},
+                        writes={("operations", 1): writes},
                         ttl=10,
                     ) as task,
                     task.transaction() as conn,
@@ -609,7 +609,9 @@ async def test_scheduled_retry_settles_one_transaction(db, paired, tmp_path):
                         raise RuntimeError("interrupted")
                     return "done"
 
-                return await scheduler.run_pending(action.id, execute)
+                ran = await scheduler.run_pending(action.id, execute)
+                assert not await scheduler.run_pending(action.id, execute)
+                return ran
 
             return await in_scope(attempt)
 
@@ -617,11 +619,10 @@ async def test_scheduled_retry_settles_one_transaction(db, paired, tmp_path):
             await run(True)
         assert await db.fetchval("SELECT count(*) FROM scheduled_actions") == 1
         assert await run()
-        assert not await run()
         assert await db.fetchval("SELECT count(*) FROM scheduled_actions") == 2
 
-        due = await in_scope(
-            lambda scheduler: scheduler.create(
+        async def seed_due(scheduler):
+            due = await scheduler.create(
                 label="Remember this",
                 run_at=datetime.now(UTC) - timedelta(seconds=1),
                 payload={
@@ -630,7 +631,18 @@ async def test_scheduled_retry_settles_one_transaction(db, paired, tmp_path):
                     "params": {"kind": "fact", "text": "A synthetic fact"},
                 },
             )
-        )
+            invalid = await scheduler.create(
+                label="Invalid note",
+                run_at=datetime.now(UTC) - timedelta(seconds=1),
+                payload={
+                    "type": "tool",
+                    "tool": "workspace_remember",
+                    "params": {"kind": "unknown", "text": "A note that cannot be saved"},
+                },
+            )
+            return due, invalid
+
+        due, invalid = await in_scope(seed_due, writes=6)
         config = tmp_path / "scheduler-test.yaml"
         config.write_text("workspace:\n  enabled: true\n", encoding="utf-8")
         executing = asyncio.create_task(keyed_work.run_schedule(service, due.id, str(config)))
@@ -643,6 +655,20 @@ async def test_scheduled_retry_settles_one_transaction(db, paired, tmp_path):
             == "done"
         )
         assert await db.fetchval("SELECT count(*) FROM workspace_files") == 1
+        assert (
+            await db.fetchval("SELECT count(*) FROM decision_traces WHERE kind = 'scheduled'") == 1
+        )
+        failed = asyncio.create_task(keyed_work.run_schedule(service, invalid.id, str(config)))
+        grant = phone.issue(await pending(device), now=int(time.time())).envelope
+        assert (await device.post(GRANT, json=grant)).status_code == 204
+        await asyncio.wait_for(failed, 5)
+        assert (
+            await db.fetchval("SELECT status FROM scheduled_actions WHERE id = $1", invalid.id)
+            == "failed"
+        )
+        assert (
+            await db.fetchval("SELECT count(*) FROM decision_traces WHERE kind = 'scheduled'") == 2
+        )
 
 
 @pytest.mark.integration
@@ -1301,10 +1327,10 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(db, paired, mon
     """One owner DM: the reply takes its own lease and reads both halves of
     the answer there — the configured model through the scoped config, and
     the provider key out of the sealed store. Nothing was saved for a setup
-    first, and answering leaves no record behind."""
-    from types import SimpleNamespace
+    first. Decision traces are available to the owner through the panel."""
 
     from aether.llm.base import ProviderError
+    from aether.llm.types import ToolCall, Turn
     from aether.vault import chat_reply
 
     _, _, phone = paired
@@ -1321,8 +1347,17 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(db, paired, mon
 
         class _Adapter:
             async def complete(self, system, messages, tools):
-                text = "" if messages[-1].text == "Fail" else "A real model reply"
-                return SimpleNamespace(text=text)
+                if messages[-1].text == "Fail":
+                    return Turn()
+                if messages[-1].role == "user":
+                    tool = next(spec for spec in tools if spec.name == "workspace__search")
+                    return Turn(
+                        thinking="I'll look for a note.",
+                        tool_calls=[
+                            ToolCall("search", tool.name, {"query": "example"}),
+                        ],
+                    )
+                return Turn(text="A real model reply", thinking="I can answer now.")
 
         return _Adapter()
 
@@ -1356,12 +1391,27 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(db, paired, mon
                 asyncio.create_task(chat_reply.reply_to_bot_dm(lambda: service, None, text, send)),
                 "chat.reply",
                 operation="approved_dispatch",
-                refs=["credentials", "operations"],
+                refs=["credentials", "operations", "workspace"],
             )
 
         # nothing is stored yet: no model was chosen either, so the reply has
         # nothing to answer with — it never even builds a provider
-        assert await dm("Hello") is None
+        legacy = asyncio.create_task(
+            chat_reply.reply_to_bot_dm(lambda: service, None, "Hello", send)
+        )
+        proof = await pending(device)
+        assert any(ref["cat"] == "workspace" for ref in proof["body"]["refs"])
+        denied = phone.deny(proof["body"], "bad_scope", now=int(time.time()))
+        assert (await device.post(DENY, json=denied)).status_code == 204
+        assert (
+            await settle(
+                legacy,
+                "chat.reply",
+                operation="approved_dispatch",
+                refs=["credentials", "operations"],
+            )
+            is None
+        )
         assert delivered == []
         assert asked == []
 
@@ -1398,9 +1448,127 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(db, paired, mon
             ("gemini/gemini-2.5-flash", "fixture-key"),
             ("gemini/gemini-2.5-flash", "fixture-key"),
         ]
+        assert await db.fetchval("SELECT count(*) FROM decision_traces") == 2
+        trace_id = await db.fetchval("SELECT max(id) FROM decision_traces")
+        detail = await settle(
+            asyncio.create_task(panel.get(f"/api/traces/{trace_id}")),
+            "panel.traces",
+            operation="panel_read",
+            refs=["operations"],
+        )
+        assert detail.status_code == 200, detail.text
+        trace = detail.json()["payload"]
+        assert trace["trigger"]["messages"][0]["text"] == "Hello"
+        assert [step["thinking"] for step in trace["model_steps"]] == [
+            "I'll look for a note.",
+            "I can answer now.",
+        ]
+        assert trace["model_steps"][0]["call_indexes"] == [0]
+        assert trace["calls"][0]["decision"] == "allow"
+        assert trace["chat_output"] == ["A real model reply"]
         # the pasted key is the only secret anywhere: setup left no record
         rows = await db.fetch("SELECT name FROM app_secrets")
         assert {row["name"] for row in rows} == {"GEMINI_API_KEY"}
+
+
+@pytest.mark.integration
+async def test_ingress_alert_and_panel_approval_create_scoped_traces(db, paired):
+    from aether.alerts.spec import AlertSpec
+    from aether.alerts.store import AlertStore
+    from aether.authz.approvals import Approvals
+    from aether.origin import owner_message
+    from aether.vault.ingress import TransportDelivery
+
+    _, _, phone = paired
+    app, transport = _credential_app()
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"p" * 32)
+        ) as panel,
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"d" * 32)
+        ) as device,
+    ):
+        service = await until(app.state.vault_runtime.serving)
+
+        async def grant(use_case):
+            proof = await pending(device)
+            assert proof["body"]["use_case"] == use_case
+            issued = phone.issue(proof, now=int(time.time())).envelope
+            assert (await device.post(GRANT, json=issued)).status_code == 204
+
+        async def seed():
+            async with (
+                service.work(
+                    operation="scheduled",
+                    use_case="scheduler.local",
+                    refs=[("operations", 1)],
+                    writes={("operations", 1): 12},
+                    ttl=10,
+                ) as work,
+                work.transaction() as conn,
+            ):
+                tx = keyed_work.TransactionPool(conn)
+                audit = AuditLog.scoped(tx, work.scope)
+                approvals = Approvals.scoped(tx, work.scope, audit)
+                row = await approvals.create(
+                    tool_name="workspace_remember",
+                    params={"kind": "fact", "text": "Approved fact"},
+                    rules_matched="owner review",
+                    note="Review this fact",
+                )
+                await AlertStore.scoped(tx, work.scope, audit).create(
+                    spec=AlertSpec(
+                        title="Check the planning notes",
+                        scope="chat",
+                        contains="planning",
+                        action={"tool": "workspace_search", "params": {"query": "planning"}},
+                    ),
+                    origin=owner_message(),
+                )
+                return row.id
+
+        seeds = asyncio.create_task(seed())
+        await grant("scheduler.local")
+        approval_id = await seeds
+        decision = asyncio.create_task(
+            panel.post(f"/api/approvals/{approval_id}/decide", json={"decision": "approve"})
+        )
+        await grant("panel.approval_decide")
+        result = await decision
+        assert result.status_code == 200, result.text
+        assert (
+            await db.fetchval("SELECT status FROM pending_approvals WHERE id = $1", approval_id)
+            == "executed"
+        )
+
+        async def delivery():
+            return TransportDelivery(
+                b"t" * 32,
+                {
+                    "source": "telegram",
+                    "source_id": "synthetic-event",
+                    "kind": "message",
+                    "text": "planning",
+                },
+                0,
+            )
+
+        async def empty():
+            for chunk in ():
+                yield chunk
+
+        await app.state.ingress.accept(empty(), delivery)
+        await grant("ingress.drain")
+        async with asyncio.timeout(3):
+            while not await db.fetchval(
+                "SELECT count(*) FROM decision_traces WHERE kind = 'alert'"
+            ):
+                await asyncio.sleep(0.02)
+        assert (
+            await db.fetchval("SELECT count(*) FROM decision_traces WHERE kind = 'carry_out'") == 1
+        )
 
 
 @pytest.mark.integration

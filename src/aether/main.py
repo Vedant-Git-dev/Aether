@@ -155,7 +155,7 @@ def create_app(
                             config_path,
                             fallback=bootstrap.telegram_bot_token,
                         ),
-                        reply=reply,
+                        reply=partial(reply, surface="telegram"),
                     )
                 )
             if discord_owners:
@@ -171,7 +171,7 @@ def create_app(
                             config_path,
                             fallback=bootstrap.discord_bot_token,
                         ),
-                        reply=reply,
+                        reply=partial(reply, surface="discord"),
                     )
                 )
             async with httpx.AsyncClient(timeout=8, trust_env=False) as push_http:

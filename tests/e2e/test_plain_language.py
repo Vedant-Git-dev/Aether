@@ -137,6 +137,22 @@ def test_plain_renderings_against_the_fixture(page, live_server, token) -> None:
     assert "finding-7" not in text
     assert "[E99]" not in text
 
+    trace = page.get_by_test_id("trace-row").filter(has_text="Chat reply")
+    trace.get_by_text("Turn 1 · Reasoning summary").click()
+    trace.get_by_text("Context supplied to the model").click()
+    timeline = trace.inner_text()
+    assert timeline.index("Find my planning note") < timeline.index(
+        "The workspace may have the note."
+    )
+    assert timeline.index("The workspace may have the note.") < timeline.index(
+        "Searching your workspace notes"
+    )
+    assert timeline.index("Searching your workspace notes") < timeline.index(
+        "Turn 2 · Thinking unavailable"
+    )
+    assert timeline.index("Turn 2 · Thinking unavailable") < timeline.index("Chat output")
+    assert "I found the planning note." in timeline
+
     page.goto(f"{live_server}/#/activity")
     page.wait_for_selector('[data-testid="event-row"]')
     page.wait_for_timeout(700)
