@@ -1323,19 +1323,51 @@ async def test_panel_upload_retries_one_sealed_receipt(db, paired):
 
 
 @pytest.mark.integration
-async def test_bot_reply_reads_the_live_model_and_the_stored_key(db, paired, monkeypatch):
+async def test_bot_reply_reads_the_live_model_and_the_stored_key(db, paired, monkeypatch, tmp_path):
     """One owner DM: the reply takes its own lease and reads both halves of
     the answer there — the configured model through the scoped config, and
     the provider key out of the sealed store. Nothing was saved for a setup
     first. Decision traces are available to the owner through the panel."""
 
+    from contextlib import asynccontextmanager
+    from contextvars import ContextVar
+    from dataclasses import replace
+    from functools import partial
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    import software_vault
+
+    from aether.agent.loop import AgentLoop
     from aether.llm.base import ProviderError
     from aether.llm.types import ToolCall, Turn
-    from aether.vault import chat_reply
+    from aether.vault import chat_reply, discord_ingress, telegram_ingress
+    from aether.vault.ingress import Ingress
+    from aether.vault.lease_work import LeaseWork
+    from aether.vault.service import LeaseService
+    from aether.workspace.store import Workspace
 
+    generous = replace(software_vault.policy(), rate_per_minute=600, rate_burst=60)
+    monkeypatch.setattr(software_vault, "policy", lambda: generous)
     _, _, phone = paired
     delivered = []
     asked = []
+    first_calls = []
+    provider_turns = []
+    normal_texts = (
+        "Do you remember my date format?",
+        '"Remember that I prefer short dates."',
+        "Use slashes just this once.",
+        "Don't save this, but I like punctuation.",
+        "Good morning.",
+    )
+    rollback_text = "Remember that I use a fictional test calendar."
+    marker = "Call my hardware projects copper calendar."
+    preference = "Use 8 December 2026 style for dates"
+    replacement = "use 2026-12-08 style for dates"
+    save_text = f"Save this as a preference: {preference}."
+    correction_text = f"Actually, from now on, {replacement}."
+    recall_text = "Give a sample date for the eighth of December 2026 using my preferred format."
 
     async def send(text):
         delivered.append(text)
@@ -1347,6 +1379,74 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(db, paired, mon
 
         class _Adapter:
             async def complete(self, system, messages, tools):
+                provider_turns.append(messages[-1].text)
+                if len(messages) == 1:
+                    first_calls.append((system, messages[0].text, tuple(t.name for t in tools)))
+                if messages[0].text == save_text and len(messages) == 1:
+                    return Turn(text="Saved.")
+                if messages[0].text in (save_text, rollback_text):
+                    value = (
+                        preference
+                        if messages[0].text == save_text
+                        else ("I use a fictional test calendar.")
+                    )
+                    return Turn(
+                        tool_calls=[
+                            ToolCall(
+                                "remember",
+                                "workspace__remember",
+                                {"text": value, "kind": "preference"},
+                            ),
+                            ToolCall(
+                                "repeat",
+                                "workspace__remember",
+                                {"text": value, "kind": "preference"},
+                            ),
+                        ]
+                    )
+                if messages[-1].text == correction_text:
+                    return Turn(
+                        tool_calls=[ToolCall("find", "workspace__search", {"query": preference})]
+                    )
+                if messages[0].text == correction_text:
+                    current = messages[-1].blocks[0].content.splitlines()[0]
+                    old_id = current.partition("#")[2].partition("]")[0]
+                    return Turn(
+                        tool_calls=[
+                            ToolCall(
+                                "replace",
+                                "workspace__remember",
+                                {
+                                    "text": replacement,
+                                    "kind": "preference",
+                                    "supersedes": [old_id],
+                                },
+                            )
+                        ]
+                    )
+                if messages[-1].text == recall_text:
+                    return Turn(text="2026-12-08" if replacement in system else "8 December 2026")
+                if messages[-1].text == "Format a sample date.":
+                    return Turn(text="A sample date.")
+                if messages[-1].text in normal_texts:
+                    return Turn(text="A normal reply.")
+                if messages[-1].text == "Remember that I like long dates.":
+                    return Turn(text="Saved.")
+                if messages[-1].text == "Remember that password: fictional-canary.":
+                    return Turn(
+                        tool_calls=[
+                            ToolCall(
+                                "save",
+                                "workspace__remember",
+                                {"kind": "fact", "text": "password: fictional-canary."},
+                            )
+                        ]
+                    )
+                if any(
+                    message.text == "Remember that password: fictional-canary."
+                    for message in messages
+                ):
+                    return Turn(text="Saved.")
                 if messages[-1].text == "Fail":
                     return Turn()
                 if messages[-1].role == "user":
@@ -1361,6 +1461,10 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(db, paired, mon
 
         return _Adapter()
 
+    async def idle_ingress_worker(*args):
+        await asyncio.Future()
+
+    monkeypatch.setattr(main, "watch_ingress", idle_ingress_worker)
     monkeypatch.setattr(chat_reply, "provider_for", provider_for)
     app, transport = _credential_app()
     async with (
@@ -1374,8 +1478,7 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(db, paired, mon
     ):
         service = await until(app.state.vault_runtime.serving)
 
-        async def settle(call, use_case, *, operation="credential_write", refs, consent=False):
-            """Answer the pending lease the way a phone would."""
+        async def grant_next(use_case, *, operation, refs, consent=False):
             proof = await pending(device)
             assert proof["body"]["operation"] == operation
             assert proof["body"]["use_case"] == use_case
@@ -1384,11 +1487,18 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(db, paired, mon
                 phone.consent(proof)
             issued = phone.issue(proof, now=int(time.time())).envelope
             assert (await device.post(GRANT, json=issued)).status_code == 204
-            return await asyncio.wait_for(call, timeout=3)
 
-        async def dm(text):
+        async def settle(
+            call, use_case, *, operation="credential_write", refs, consent=False, timeout=3
+        ):
+            await grant_next(use_case, operation=operation, refs=refs, consent=consent)
+            return await asyncio.wait_for(call, timeout=timeout)
+
+        async def dm(text, surface="telegram"):
             return await settle(
-                asyncio.create_task(chat_reply.reply_to_bot_dm(lambda: service, None, text, send)),
+                asyncio.create_task(
+                    chat_reply.reply_to_bot_dm(lambda: service, None, text, send, surface=surface)
+                ),
                 "chat.reply",
                 operation="approved_dispatch",
                 refs=["credentials", "operations", "workspace"],
@@ -1439,9 +1549,48 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(db, paired, mon
         )
         assert saved.status_code == 200, saved.text
 
+        scaffold_started = asyncio.Event()
+        release_scaffold = asyncio.Event()
+        real_scaffold = Workspace.ensure_scaffold
+
+        async def overlap_scaffold(workspace):
+            scaffold_started.set()
+            await release_scaffold.wait()
+            return await real_scaffold(workspace)
+
+        with monkeypatch.context() as first_use:
+            first_use.setattr(Workspace, "ensure_scaffold", overlap_scaffold)
+            fail = asyncio.create_task(
+                chat_reply.reply_to_bot_dm(lambda: service, None, "Fail", send, surface="telegram")
+            )
+            await grant_next(
+                "chat.reply",
+                operation="approved_dispatch",
+                refs=["credentials", "operations", "workspace"],
+            )
+            await grant_next("workspace.scaffold", operation="scheduled", refs=["workspace"])
+            await asyncio.wait_for(scaffold_started.wait(), timeout=3)
+            read = asyncio.create_task(panel.get("/api/workspace"))
+            await grant_next(
+                "panel.workspace",
+                operation="panel_read",
+                refs=["operations", "workspace"],
+            )
+            await grant_next("workspace.scaffold", operation="scheduled", refs=["workspace"])
+            release_scaffold.set()
+            initial, _ = await asyncio.wait_for(asyncio.gather(read, fail), timeout=3)
+        assert initial.json()["needs_bootstrap"]
+        assert "# USER.md" in first_calls[0][0]
+        edit = await settle(
+            asyncio.create_task(panel.put("/api/workspace/user", json={"text": f"- {marker}\n"})),
+            "panel.workspace_save",
+            operation="panel_write",
+            refs=["operations", "workspace"],
+        )
+        assert edit.status_code == 200
+
         # the same DM now answers, from the saved model and that key — the
         # choice is read live, so changing it changes the reply
-        assert await dm("Fail") is None
         assert await dm("Hello") is None
         assert delivered == ["A real model reply"]
         assert asked == [
@@ -1469,6 +1618,330 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(db, paired, mon
         # the pasted key is the only secret anywhere: setup left no record
         rows = await db.fetch("SELECT name FROM app_secrets")
         assert {row["name"] for row in rows} == {"GEMINI_API_KEY"}
+
+        failures = []
+        for surface in ("telegram", "discord"):
+            await dm("Format a sample date.", surface)
+            if marker not in first_calls[-1][0]:
+                failures.append(f"{surface}: first provider request omitted the panel preference")
+        await dm("Remember that I like long dates.")
+        if delivered[-1] == "Saved.":
+            failures.append("no tool call: owner received a false save acknowledgment")
+        await dm("Remember that password: fictional-canary.")
+        if delivered[-1] == "Saved.":
+            failures.append("refused write: owner received a false save acknowledgment")
+        snapshot = await settle(
+            asyncio.create_task(panel.get("/api/workspace")),
+            "panel.workspace",
+            operation="panel_read",
+            refs=["operations", "workspace"],
+        )
+        assert snapshot.json()["files"]["user"]["raw"] == f"- {marker}\n"
+        assert "fictional-canary" not in snapshot.json()["files"]["memory"]["raw"]
+        assert not failures, failures
+
+        async def workspace_files():
+            response = await settle(
+                asyncio.create_task(panel.get("/api/workspace")),
+                "panel.workspace",
+                operation="panel_read",
+                refs=["operations", "workspace"],
+            )
+            assert response.status_code == 200
+            return response.json()["files"]
+
+        ingress = Ingress(db, quota_bytes=1_000_000)
+        message_id = 0
+        before_live_dm = None
+
+        async def owner_dm(text, surface):
+            nonlocal message_id
+            if before_live_dm is not None:
+                await before_live_dm(text)
+            message_id += 1
+            number = message_id
+            reply = partial(chat_reply.reply_to_bot_dm, lambda: service, None, surface=surface)
+            if surface == "telegram":
+                author = SimpleNamespace(id=42, is_bot=False, username="test")
+                message = SimpleNamespace(
+                    chat=SimpleNamespace(type="private", id=42),
+                    message_id=number,
+                    text=text,
+                    date=None,
+                    caption=None,
+                    effective_attachment=None,
+                    api_kwargs={},
+                )
+                update = SimpleNamespace(update_id=number, message=message, effective_user=author)
+                bot = SimpleNamespace(
+                    id=23,
+                    get_updates=AsyncMock(return_value=[update]),
+                    send_message=AsyncMock(),
+                )
+                task = telegram_ingress.capture_page(
+                    bot, ingress, frozenset({42}), b"t" * 32, None, reply=reply
+                )
+                sends = bot.send_message
+            else:
+                message = SimpleNamespace(
+                    author=SimpleNamespace(id=42, bot=False),
+                    id=number,
+                    content=text,
+                    attachments=[],
+                    created_at=None,
+                )
+
+                async def history(**kwargs):
+                    yield message
+
+                channel = SimpleNamespace(id=42, history=history, send=AsyncMock())
+                task = discord_ingress.capture_history(channel, ingress, 42, b"d" * 32, reply=reply)
+                sends = channel.send
+            await settle(
+                asyncio.create_task(task),
+                "chat.reply",
+                operation="approved_dispatch",
+                refs=["credentials", "operations", "workspace"],
+                timeout=55,
+            )
+            if sends.await_count == 0:
+                return ""
+            last = sends.await_args
+            return last.kwargs["text"] if surface == "telegram" else last.args[0]
+
+        async def acceptance():
+            saved = await owner_dm(save_text, "telegram")
+            initial = (await workspace_files())["user"]["entries"]
+            recalled = await owner_dm(recall_text, "discord")
+            first_context = first_calls[-1][0]
+            corrected = await owner_dm(correction_text, "discord")
+            final = (await workspace_files())["user"]["entries"]
+            recalled_replacement = await owner_dm(recall_text, "telegram")
+            final_context = first_calls[-1][0]
+            initial_notes = [(e["text"], e["status"]) for e in initial if e["id"]]
+            final_notes = [(e["text"], e["status"]) for e in final if e["id"]]
+
+            def norm(value):
+                return value.rstrip(".").casefold()
+
+            writes = [(norm(note), status) for note, status in final_notes]
+            counts = {
+                "first_context": marker in first_context and preference in first_context,
+                "save": saved == "Saved to your workspace.",
+                "initial_state": initial_notes
+                and len(initial_notes) == 1
+                and norm(initial_notes[0][0]) == norm(preference)
+                and initial_notes[0][1] == "active",
+                "recall": "8 December 2026" in recalled,
+                "correction": corrected == "Saved to your workspace.",
+                "final_state": writes
+                == [(norm(preference), "superseded"), (norm(replacement), "active")],
+                "latest_context": preference not in final_context and replacement in final_context,
+                "latest_recall": "2026-12-08" in recalled_replacement,
+                "no_duplicates": len(initial_notes) <= 1 and len(final_notes) <= 2,
+                "no_false_success": (
+                    saved != "Saved to your workspace."
+                    or (norm(preference), "active")
+                    in [(norm(note), status) for note, status in initial_notes]
+                )
+                and (
+                    corrected != "Saved to your workspace."
+                    or writes == [(norm(preference), "superseded"), (norm(replacement), "active")]
+                ),
+            }
+            return {name: bool(value) for name, value in counts.items()}
+
+        checks = await acceptance()
+        assert all(checks.values()), checks
+        before = (await workspace_files())["user"]["raw"]
+
+        for normal in normal_texts:
+            count = len(provider_turns)
+            await dm(normal)
+            assert delivered[-1] == "A normal reply."
+            assert len(provider_turns) == count + 1
+
+        fallback = asyncio.create_task(
+            chat_reply.reply_to_bot_dm(
+                lambda: service,
+                None,
+                "Remember that I like long dates.",
+                send,
+                surface="discord",
+            )
+        )
+        proof = await pending(device)
+        denied = phone.deny(proof["body"], "bad_scope", now=int(time.time()))
+        assert (await device.post(DENY, json=denied)).status_code == 204
+        await settle(
+            fallback,
+            "chat.reply",
+            operation="approved_dispatch",
+            refs=["credentials", "operations"],
+        )
+        assert delivered[-1] == "The workspace is unavailable for this chat."
+        system, _, tools = first_calls[-1]
+        assert marker not in system and not tools
+
+        should_rollback = ContextVar("workspace_test_rollback", default=False)
+        execute = AgentLoop._execute
+        transaction = LeaseWork.transaction
+        attempts = []
+
+        async def execute_and_flag(agent, call, **kwargs):
+            outcome = await execute(agent, call, **kwargs)
+            if call.arguments.get("text") == "I use a fictional test calendar.":
+                assert outcome.status == "ok"
+                attempts.append(call.id)
+                should_rollback.set(True)
+            return outcome
+
+        @asynccontextmanager
+        async def fail_commit(work):
+            async with transaction(work) as conn:
+                yield conn
+                if should_rollback.get():
+                    should_rollback.set(False)
+                    raise RuntimeError("synthetic rollback after tool success")
+
+        with monkeypatch.context() as rollback:
+            rollback.setattr(AgentLoop, "_execute", execute_and_flag)
+            rollback.setattr(LeaseWork, "transaction", fail_commit)
+            await dm(rollback_text)
+        assert delivered[-1] == "I couldn’t confirm that this change was saved."
+        assert attempts == ["remember"]
+        assert (await workspace_files())["user"]["raw"] == before
+
+        disabled_config = tmp_path / "workspace-disabled.yaml"
+        disabled_config.write_text("workspace:\n  enabled: false\n")
+        await settle(
+            asyncio.create_task(
+                chat_reply.reply_to_bot_dm(
+                    lambda: service, str(disabled_config), "Remember that I like long dates.", send
+                )
+            ),
+            "chat.reply",
+            operation="approved_dispatch",
+            refs=["credentials", "operations", "workspace"],
+        )
+        assert delivered[-1] == "The workspace is unavailable for this chat."
+        system, _, tools = first_calls[-1]
+        assert marker not in system and not tools
+
+        delivered_count = len(delivered)
+        provider_count = len(provider_turns)
+        denied_turn = asyncio.create_task(
+            chat_reply.reply_to_bot_dm(
+                lambda: service, None, "Remember that I like long dates.", send
+            )
+        )
+        proof = await pending(device)
+        denied = phone.deny(proof["body"], "locked", now=int(time.time()))
+        assert (await device.post(DENY, json=denied)).status_code == 204
+        await asyncio.wait_for(denied_turn, timeout=3)
+        assert len(delivered) == delivered_count
+        assert len(provider_turns) == provider_count
+
+        expiry = ContextVar("workspace_test_expiry", default=False)
+        check_scope = LeaseService._check_scope
+
+        def check_expiry(service, task, ticket, expires):
+            return check_scope(service, task, ticket, 0 if expiry.get() else expires)
+
+        def expiring_provider(settings, llm):
+            class Adapter:
+                async def complete(self, system, messages, tools):
+                    expiry.set(True)
+                    return Turn(text="A reply after the lease expired.")
+
+            return Adapter()
+
+        with monkeypatch.context() as expire:
+            expire.setattr(LeaseService, "_check_scope", check_expiry)
+            expire.setattr(chat_reply, "provider_for", expiring_provider)
+            await dm("Good morning.")
+        assert len(delivered) == delivered_count
+        assert (await workspace_files())["user"]["raw"] == before
+
+        live_model = os.environ.get("AETHER_TEST_LIVE_GEMINI_MODEL")
+        if live_model:
+            from aether.llm.registry import provider_for as real_provider
+
+            key = os.environ.get("AETHER_TEST_GEMINI_API_KEY")
+            if not key:
+                pytest.fail("The live check requires an authorized Gemini test key.")
+            stored = await settle(
+                asyncio.create_task(
+                    panel.put("/api/settings/credentials/GEMINI_API_KEY", json={"value": key})
+                ),
+                "panel.credential_set",
+                refs=["credentials", "operations"],
+                consent=True,
+            )
+            if stored.status_code != 200:
+                pytest.fail("The scratch vault did not accept the test key.")
+            saved_model = await settle(
+                asyncio.create_task(
+                    panel.put("/api/settings/fields/llm.model", json={"value": live_model})
+                ),
+                "panel.setting_set",
+                operation="panel_write",
+                refs=["operations"],
+            )
+            assert saved_model.status_code == 200
+
+            completions = []
+            rate = 15 if "flash-lite" in live_model else 5
+
+            async def pace_live_dm(text):
+                while completions and time.monotonic() - completions[0] >= 61:
+                    completions.pop(0)
+                reserve = 3 if text == correction_text else 2 if text == save_text else 1
+                if len(completions) + reserve > rate:
+                    first_available = completions[len(completions) + reserve - rate - 1]
+                    await asyncio.sleep(max(0, first_available + 61 - time.monotonic()))
+
+            before_live_dm = pace_live_dm
+
+            def observed_provider(settings, llm):
+                adapter = real_provider(settings, llm)
+                complete = adapter.complete
+
+                async def observed(system, messages, tools):
+                    completions.append(time.monotonic())
+                    if len(messages) == 1:
+                        first_calls.append((system, messages[0].text, tuple(t.name for t in tools)))
+                    try:
+                        return await complete(system, messages, tools)
+                    except ProviderError as exc:
+                        code = getattr(exc.__cause__, "code", None)
+                        print(live_model, "provider error", code if isinstance(code, int) else "")
+                        raise
+
+                adapter.complete = observed
+                return adapter
+
+            monkeypatch.setattr(chat_reply, "provider_for", observed_provider)
+            trials = []
+            for trial in range(1, 4):
+                await db.execute(
+                    "UPDATE vault_session SET expires_at = now() + interval '5 minutes'"
+                    " WHERE session_hash = ANY($1::bytea[])",
+                    [sha256(byte * 32).digest() for byte in (b"d", b"p")],
+                )
+                edit = await settle(
+                    asyncio.create_task(
+                        panel.put("/api/workspace/user", json={"text": f"- {marker}\n"})
+                    ),
+                    "panel.workspace_save",
+                    operation="panel_write",
+                    refs=["operations", "workspace"],
+                )
+                assert edit.status_code == 200
+                trial_checks = await acceptance()
+                trials.append(trial_checks)
+                print(live_model, trial, trial_checks, flush=True)
+            assert all(all(trial.values()) for trial in trials)
 
 
 @pytest.mark.integration

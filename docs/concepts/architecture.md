@@ -232,7 +232,11 @@ the channel layer and never stored, traced or recalled.
 #### Workspace
 
 `src/aether/workspace/` is a separate, smaller Markdown layer for identity, tone,
-preferences, and curated memory. It is not the event store.
+preferences, and curated memory. The first model request in an authorized
+Telegram or Discord owner DM includes the current workspace preferences and
+confirmed profile facts. The reply reports an explicit save after its workspace
+write commits. Replaced entries stay in the panel's Markdown history, while
+current entries guide new conversations. Daily notes can be looked up as needed.
 
 ### Media
 

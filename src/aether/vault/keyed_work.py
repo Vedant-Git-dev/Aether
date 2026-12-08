@@ -286,6 +286,10 @@ async def _panel_memory(request: Request, pool, task: LeaseWork, config: AppConf
     )
 
 
+async def lock_workspace(conn) -> None:
+    await conn.execute("SELECT pg_advisory_xact_lock(201112159, 11)")
+
+
 async def scaffold_workspace(service: LeaseService) -> None:
     versions = active_refs(service, ("workspace",))
     ver = versions["workspace"]
@@ -299,6 +303,7 @@ async def scaffold_workspace(service: LeaseService) -> None:
         ) as task,
         task.transaction() as conn,
     ):
+        await lock_workspace(conn)
         await Workspace.scoped(TransactionPool(conn), task.scope, ver=ver).ensure_scaffold()
 
 
@@ -1522,7 +1527,7 @@ class PrivateRoutes:
                         config = await scoped_config(tx, task.scope, ver, self.config_path)
                         state.agent, _ = local_action_agent(tx, task.scope, refs, config)
                     elif "workspace" in refs:
-                        await conn.execute("SELECT pg_advisory_xact_lock(201112159, 11)")
+                        await lock_workspace(conn)
                         config = await scoped_config(tx, task.scope, ver, self.config_path)
                         if not config.workspace.enabled:
                             raise VaultProtocolError("category_unavailable")

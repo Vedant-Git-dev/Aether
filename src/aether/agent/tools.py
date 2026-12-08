@@ -1560,7 +1560,7 @@ def register_native_tools(
         limit = _parse_int_param(params, "limit", 5)
         if limit is None:
             return ToolOutcome.refused("workspace_search needs limit to be a number.")
-        hits = await workspace.search(query, limit=limit)
+        hits = await workspace.search(query, limit=limit, current_only=True)
         if not hits:
             return ToolOutcome.empty("No matching workspace memory.")
         return "\n".join(f"[{h.file}#{h.id or '-'}] {h.text}" for h in hits)

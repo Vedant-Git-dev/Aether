@@ -101,6 +101,7 @@ from ..secret_env import EnvResolver
 from ..secret_store import SecretStore
 from ..vault.egress import require_unscoped
 from ..workspace import SecretRejected, WorkspaceWriteError
+from ..workspace.store import WORKSPACE_TOOL_GUIDANCE
 from .apps_wizard import AppsWizard
 from .composer import compose_answer, deterministic_compose, unresolved
 from .config_wizard import ConfigWizard
@@ -2423,7 +2424,7 @@ class AgentLoop:
         if self._workspace is not None:
             block = await self._workspace.context_block()
             if block:
-                base = f"{base}\n\n{block}"
+                base = f"{base}\n\n{WORKSPACE_TOOL_GUIDANCE}\n\n{block}"
         if self._agent_settings is None:
             return base
         personality = await self._agent_settings.get_personality()

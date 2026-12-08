@@ -4,6 +4,10 @@ All notable changes to Aether are documented here.
 
 ## [Unreleased]
 
+- Apply current workspace preferences on the first model request in owner 
+  Message. Report explicit saves from committed workspace results
+  and keep replaced preferences available in the panel history.
+
 - Record encrypted decision traces for bot conversations, alert matches and
   actions, local scheduled actions, and panel approval decisions.
 - Show model turns and tool decisions in order, followed by the context used
