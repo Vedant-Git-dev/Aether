@@ -22,6 +22,7 @@ All notable changes to Aether are documented here.
   app is paused, even if the embedded browser still reports it as visible.
 - Keep a single resume read in flight for the selected page and load scheduled
   tasks ahead of background work. Recheck cached alerts before enabling edits.
+- Keep Android panel sign-in pending through the phone's screen-lock prompt.
 - Load Memory items and counts without rebuilding the event index, batch
   relationship-note lookups, and resolve names after Activity and Traces
   render. Load secondary Settings sections as needed and fetch the model

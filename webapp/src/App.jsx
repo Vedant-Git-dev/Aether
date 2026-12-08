@@ -54,6 +54,7 @@ export default function App() {
   const { title, el: Page } = PAGES[route];
   const showPage = route === "settings" || vault.state === "available";
   const generation = currentGeneration();
+  const pageKey = route === "settings" && !hasToken() ? "sign-in" : generation;
 
   useLayoutEffect(() => abortPageReads, [route, pageRevision]);
 
@@ -161,7 +162,7 @@ export default function App() {
           }`}
         >
           {showPage ? (
-            <Page key={`${generation}:${pageRevision}`} />
+            <Page key={`${pageKey}:${pageRevision}`} />
           ) : (
             <VaultState
               state={vault.state}
