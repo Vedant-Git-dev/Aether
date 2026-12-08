@@ -22,6 +22,7 @@ const DataContext = createContext(null);
 const FIRST_PAGE = {
   "#/activity": "/api/events?limit=100",
   "#/tasks": "/api/tasks",
+  "#/alerts": "/api/alerts",
   "#/memory": "/api/memory/items",
   "#/traces": "/api/traces?limit=50",
 };
@@ -52,7 +53,7 @@ export function DataProvider({ children }) {
   const decideTimers = useRef(new Set());
   const traceDetailsRef = useRef({});
   const vaultRef = useRef(vault);
-  const probeAbort = useRef(null);
+  const activeProbe = useRef(null);
   const pageActive = useRef(true);
   const nativeActive = useRef(true);
   const supportsResumeRead = useRef(inShell);
@@ -83,8 +84,8 @@ export function DataProvider({ children }) {
   }, []);
 
   const cancelProbe = useCallback(() => {
-    probeAbort.current?.abort();
-    probeAbort.current = null;
+    activeProbe.current?.controller.abort();
+    activeProbe.current = null;
   }, []);
 
   const refreshApprovals = useCallback(async () => {
@@ -137,21 +138,32 @@ export function DataProvider({ children }) {
     if (page === "traces") await refreshTraces();
   }, [refreshEvents, refreshAudit, refreshTraces]);
 
-  const checkVault = useCallback(async () => {
+  const checkVault = useCallback(async function checkVault() {
     if (!pageActive.current || !nativeActive.current || document.hidden) return;
+    const generation = currentGeneration();
+    const route = location.hash;
+    const firstPage = supportsResumeRead.current && !isReady() &&
+      ["loading", "delayed", "offline"].includes(vaultRef.current.state)
+      ? FIRST_PAGE[route] : undefined;
+    const active = activeProbe.current;
+    if (active?.generation === generation && active.firstPage === firstPage) return;
     cancelProbe();
     const controller = new AbortController();
-    const generation = currentGeneration();
-    probeAbort.current = controller;
-    const route = location.hash;
-    const firstPage = supportsResumeRead.current && vaultRef.current.state === "loading"
-      ? FIRST_PAGE[route] : null;
+    activeProbe.current = { controller, generation, firstPage };
+    if (vaultRef.current.state === "loading") {
+      updateVault({ ...vaultRef.current, loadingRoute: firstPage ? route : null });
+    }
     const { token, page, pageResume, ...next } = await probeVault(controller.signal, firstPage);
+    if (activeProbe.current?.controller !== controller) return;
+    activeProbe.current = null;
     if (
-      controller.signal.aborted || generation !== currentGeneration() ||
+      generation !== currentGeneration() ||
       !pageActive.current || !nativeActive.current || document.hidden
     ) return;
-    probeAbort.current = null;
+    if (firstPage && route !== location.hash) {
+      checkVault();
+      return;
+    }
 
     const previous = vaultRef.current;
     if (next.state === "available" && token) restoreSessionToken(token);
@@ -189,6 +201,9 @@ export function DataProvider({ children }) {
     });
     const onVisibility = () => document.hidden ? invalidate("background") : checkVault();
     const onOnline = () => checkVault();
+    const onRoute = () => {
+      if (activeProbe.current?.firstPage) checkVault();
+    };
     const onOffline = () => invalidate("offline");
     const onPageHide = () => {
       pageActive.current = false;
@@ -213,12 +228,13 @@ export function DataProvider({ children }) {
       const state = vaultRef.current.state;
       if (!hasToken() && !["loading", "offline", "delayed", "locked"].includes(state)) return;
       if (state === "available" && !isReady()) invalidate("expired");
-      if (!probeAbort.current) checkVault();
+      if (!activeProbe.current) checkVault();
     }, STATUS_INTERVAL_MS);
 
     checkVault();
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("online", onOnline);
+    window.addEventListener("hashchange", onRoute);
     window.addEventListener("offline", onOffline);
     window.addEventListener("pagehide", onPageHide);
     window.addEventListener("pageshow", onPageShow);
@@ -230,6 +246,7 @@ export function DataProvider({ children }) {
       clearInterval(poll);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("online", onOnline);
+      window.removeEventListener("hashchange", onRoute);
       window.removeEventListener("offline", onOffline);
       window.removeEventListener("pagehide", onPageHide);
       window.removeEventListener("pageshow", onPageShow);

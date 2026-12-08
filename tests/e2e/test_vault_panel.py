@@ -31,6 +31,14 @@ def _wake_status(page) -> None:
     page.evaluate("window.dispatchEvent(new Event('online'))")
 
 
+def _enable_page_resume(page) -> None:
+    def status(route):
+        response = route.fetch()
+        route.fulfill(response=response, headers={**response.headers, "x-aether-page-resume": "1"})
+
+    page.route("**/api/v1/vault/status", status)
+
+
 def test_loading_holds_private_pages_until_status_arrives(page, live_server, token) -> None:
     held = []
 
@@ -641,43 +649,218 @@ def test_tasks_revisit_paints_cached_rows_then_background_clears_them(page, live
 
 
 @pytest.mark.parametrize("epoch_header", [True, False])
-def test_tasks_resume_read_supports_new_and_old_servers(page, live_server, epoch_header):
-    def status(route):
-        response = route.fetch()
-        route.fulfill(response=response, headers={**response.headers, "x-aether-page-resume": "1"})
-
-    page.route("**/api/v1/vault/status", status)
+@pytest.mark.parametrize("name", ["tasks", "alerts"])
+def test_resume_read_supports_new_and_old_servers(page, live_server, epoch_header, name):
+    _enable_page_resume(page)
     sign_in(page, live_server)
-    page.goto(f"{live_server}/#/tasks")
-    row = page.get_by_text("follow up with sam re: thursday", exact=True).first
+    page.goto(f"{live_server}/#/{name}")
+    row = (
+        page.get_by_text("follow up with sam re: thursday", exact=True).first
+        if name == "tasks"
+        else page.get_by_test_id("alert-row").first
+    )
     row.wait_for()
 
-    def first_read(route):
-        response = route.fetch()
-        headers = (
-            {**response.headers, "x-aether-vault-epoch": "1"} if epoch_header else response.headers
-        )
-        route.fulfill(response=response, headers=headers)
-
-    page.route("**/api/tasks?_panel_resume=1", first_read)
+    path = f"/api/{name}"
+    combined = f"{path}?_panel_resume=1"
+    held = []
+    page.route(f"**{combined}", lambda route: held.append(route))
     page.evaluate(
         """() => {
             window.benchmarkHidden = true;
             Object.defineProperty(document, 'hidden', { configurable: true, get: () => window.benchmarkHidden });
             document.dispatchEvent(new Event('visibilitychange'));
+            window.dispatchEvent(new Event('aether-panel-pause'));
+            window.dispatchEvent(new Event('pagehide'));
         }"""
     )
     page.get_by_test_id("vault-state-loading").wait_for()
     assert row.count() == 0
     requests = []
     page.on("request", lambda request: requests.append(request.url.removeprefix(live_server)))
+    if name == "tasks":
+        page.route("**/api/proactive/tasks", lambda route: None)
+    with page.expect_request(f"**{combined}"):
+        page.evaluate(
+            """() => {
+                window.benchmarkHidden = false;
+                window.dispatchEvent(new Event('aether-panel-resume'));
+                window.dispatchEvent(new Event('pageshow'));
+                document.dispatchEvent(new Event('visibilitychange'));
+                window.dispatchEvent(new Event('online'));
+            }"""
+        )
+    assert row.count() == 0
+    assert requests == [combined]
+    response = held[0].fetch()
+    headers = (
+        {**response.headers, "x-aether-vault-epoch": "1"} if epoch_header else response.headers
+    )
+    held[0].fulfill(response=response, headers=headers)
+    row.wait_for()
+    primary = [
+        request for request in requests if request.startswith(path) or request.endswith("/status")
+    ]
+    assert primary == ([combined] if epoch_header else [combined, "/api/v1/vault/status", path])
+    if name == "tasks":
+        assert page.get_by_test_id("proactive-row").count() == 0
+
+
+@pytest.mark.parametrize("populated", [True, False])
+def test_alerts_revisit_uses_verified_rows_and_revalidates(page, live_server, populated):
+    etag = '"fixture-alerts"'
+    calls = []
+    first_rows = page.get_by_test_id("alert-row").first
+    empty = page.get_by_text("Nothing set.", exact=True)
+
+    def alerts(route):
+        calls.append(route)
+        if len(calls) == 1:
+            if populated:
+                response = route.fetch()
+                route.fulfill(response=response, headers={**response.headers, "etag": etag})
+            else:
+                route.fulfill(json={"alerts": []}, headers={"etag": etag})
+
+    sign_in(page, live_server)
+    page.route("**/api/alerts", alerts)
+    page.goto(f"{live_server}/#/alerts")
+    initial = first_rows if populated else empty
+    initial.wait_for()
+    page.goto(f"{live_server}/#/settings")
+    with page.expect_request("**/api/alerts") as revalidation:
+        page.go_back()
+    assert revalidation.value.headers["if-none-match"] == etag
+    initial.wait_for()
+    if populated:
+        assert page.get_by_test_id("alert-toggle-1").is_disabled()
+        assert page.get_by_test_id("alert-remove-1").is_disabled()
+        calls[1].fulfill(status=304, headers={"etag": etag})
+        page.wait_for_selector('[data-testid="alert-toggle-1"]:enabled')
+    else:
+        response = calls[1].fetch()
+        calls[1].fulfill(response=response, headers={**response.headers, "etag": '"updated"'})
+        first_rows.wait_for()
+        assert empty.count() == 0
+    assert len(calls) == 2
+
+
+def test_alerts_revalidation_discards_read_started_before_a_mutation(page, live_server):
+    sign_in(page, live_server)
+    page.goto(f"{live_server}/#/alerts")
+    first = page.get_by_test_id("alert-remove-1")
+    first.wait_for()
+    writes = []
+    page.route("**/api/alerts/1", lambda route: writes.append(route))
+    first.click()
+    page.goto(f"{live_server}/#/settings")
+    reads = []
+    page.route(
+        "**/api/alerts", lambda route: reads.append(route) if not reads else route.continue_()
+    )
+    with page.expect_request("**/api/alerts"):
+        page.go_back()
+    first.wait_for()
+    assert first.is_disabled()
+    old = reads[0].fetch()
+    response = writes[0].fetch()
+    assert response.ok
+    writes[0].fulfill(response=response)
+    page.get_by_text("Removed.", exact=True).wait_for()
+    with page.expect_request("**/api/alerts"):
+        reads[0].fulfill(response=old)
+    page.get_by_test_id("alert-remove-2").wait_for()
+    page.wait_for_selector('[data-testid="alert-remove-1"]', state="detached")
+
+
+@pytest.mark.parametrize("leave_page", [True, False])
+def test_late_combined_alerts_read_is_discarded(page, live_server, leave_page):
+    _enable_page_resume(page)
+    sign_in(page, live_server)
+    page.goto(f"{live_server}/#/alerts")
+    row = page.get_by_test_id("alert-row").first
+    row.wait_for()
+    held = []
+    page.route("**/api/alerts?_panel_resume=1", lambda route: held.append(route))
+    with page.expect_request("**/api/alerts?_panel_resume=1"):
+        page.evaluate(
+            """() => {
+                window.dispatchEvent(new Event('aether-panel-pause'));
+                window.dispatchEvent(new Event('aether-panel-resume'));
+            }"""
+        )
+    page.get_by_text("Loading alerts", exact=True).wait_for()
+    assert row.count() == 0
+    if leave_page:
+        page.route(
+            "**/api/tasks?_panel_resume=1",
+            lambda route: route.fulfill(json={"tasks": []}, headers={"x-aether-vault-epoch": "1"}),
+        )
+        page.goto(f"{live_server}/#/tasks")
+        page.get_by_text("Nothing scheduled.", exact=True).wait_for()
+    else:
+        page.evaluate("window.dispatchEvent(new Event('aether-panel-pause'))")
+        page.get_by_test_id("vault-state-loading").wait_for()
+    with contextlib.suppress(Exception):
+        held[0].fulfill(json={"alerts": [], "tasks": []}, headers={"x-aether-vault-epoch": "1"})
+    assert row.count() == 0
+    assert page.get_by_text("Nothing set.", exact=True).count() == 0
+
+
+@pytest.mark.parametrize("stalled", [False, True], ids=["expired-grant", "stalled-response"])
+def test_resume_timeout_retries_combined_read_without_status_fallback(page, live_server, stalled):
+    if stalled:
+        page.add_init_script("""
+            const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+            AbortSignal.timeout = (ms) => originalTimeout(ms === 16_000 ? 500 : ms);
+        """)
+    _enable_page_resume(page)
+    sign_in(page, live_server)
+    page.goto(f"{live_server}/#/tasks")
+    page.get_by_text("follow up with sam re: thursday", exact=True).first.wait_for()
+    combined = "/api/tasks?_panel_resume=1"
+    attempts = []
+    requests = []
+
+    def tasks(route):
+        attempts.append(route)
+        if len(attempts) == 1:
+            if not stalled:
+                route.fulfill(status=410, json={"code": "expired_request"})
+        else:
+            route.fulfill(json={"tasks": []}, headers={"x-aether-vault-epoch": "1"})
+
+    page.route(f"**{combined}", tasks)
+    page.on("request", lambda request: requests.append(request.url.removeprefix(live_server)))
     page.evaluate(
         """() => {
-            window.benchmarkHidden = false;
-            document.dispatchEvent(new Event('visibilitychange'));
+            window.dispatchEvent(new Event('aether-panel-pause'));
+            window.dispatchEvent(new Event('aether-panel-resume'));
         }"""
     )
-    row.wait_for()
-    assert requests[0] == "/api/tasks?_panel_resume=1"
-    assert ("/api/v1/vault/status" in requests) is not epoch_header
-    assert ("/api/tasks" in requests) is not epoch_header
+    page.get_by_test_id("vault-state-delayed").wait_for()
+    assert requests == [combined]
+    page.get_by_test_id("vault-retry").click()
+    page.get_by_text("Nothing scheduled.", exact=True).wait_for()
+    assert [request for request in requests if request != "/api/proactive/tasks"] == [
+        combined,
+        combined,
+    ]
+
+
+def test_fresh_browser_recovers_cookie_then_loads_alerts_once(page, live_server):
+    _enable_page_resume(page)
+    sign_in(page, live_server)
+    page.goto(f"{live_server}/#/alerts")
+    page.get_by_test_id("alert-row").first.wait_for()
+    requests = []
+    page.on(
+        "request",
+        lambda request: requests.append((request.method, request.url.removeprefix(live_server))),
+    )
+    page.reload()
+    page.get_by_test_id("alert-row").first.wait_for()
+    assert [(method, path) for method, path in requests if path.startswith("/api/")] == [
+        ("POST", "/api/v1/vault/status"),
+        ("GET", "/api/alerts"),
+    ]

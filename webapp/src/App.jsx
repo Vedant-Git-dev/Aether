@@ -163,7 +163,11 @@ export default function App() {
           {showPage ? (
             <Page key={`${generation}:${pageRevision}`} />
           ) : (
-            <VaultState state={vault.state} onRetry={retryVault} />
+            <VaultState
+              state={vault.state}
+              loadingTitle={vault.loadingRoute === `#/${route}` ? title : null}
+              onRetry={retryVault}
+            />
           )}
         </main>
       </div>

@@ -83,7 +83,9 @@ from .service import LeaseService
 from .store import VaultStore
 
 _TTL = 30
-_PANEL_RESUME_PATHS = frozenset({"/api/tasks", "/api/events", "/api/traces", "/api/memory/items"})
+_PANEL_RESUME_PATHS = frozenset(
+    {"/api/tasks", "/api/alerts", "/api/events", "/api/traces", "/api/memory/items"}
+)
 _PANEL_GRANT_WAIT = 12
 _PROVIDER_WRITES = 16
 _SCHEDULE_INTERVAL = 20

@@ -37,6 +37,7 @@ export async function probeVault(signal, firstPage) {
       const result = await readResumePage(firstPage, signal, token);
       if (result) return result;
     }
+    // Status covers older servers and distinguishes a lock from an ended session.
     bounded = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
     res = await fetch(apiUrl("/api/v1/vault/status"), {
       headers: token ? { authorization: `Bearer ${token}` } : authHeaders(),

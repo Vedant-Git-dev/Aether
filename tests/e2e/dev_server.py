@@ -53,6 +53,7 @@ from aether.memory.events import Event
 from aether.proactive import ProactiveTask
 from aether.providers.types import ConnectResult, ProviderConnection
 from aether.scheduler.jobs import ScheduledAction
+from aether.tools.result import ToolOutcome
 from aether.workspace import WorkspaceEntry
 
 WEB_DIR = Path(__file__).resolve().parents[2] / "src" / "aether" / "web"
@@ -719,12 +720,15 @@ class FakeAlertEngine:
     def when(self, spec) -> str:
         return next((row._when for row in self.rows if row.spec is spec), "")
 
-    async def set_enabled(self, alert_id: int, enabled: bool, origin) -> str:
-        return "Paused." if not enabled else "Resumed."
+    async def set_enabled(self, alert_id: int, enabled: bool, origin) -> ToolOutcome:
+        for row in self.rows:
+            if row.id == alert_id:
+                row.status = "active" if enabled else "paused"
+        return ToolOutcome.ok("Resumed." if enabled else "Paused.")
 
-    async def remove(self, alert_id: int, origin) -> str:
+    async def remove(self, alert_id: int, origin) -> ToolOutcome:
         self.rows = [row for row in self.rows if row.id != alert_id]
-        return "Removed."
+        return ToolOutcome.ok("Removed.")
 
 
 class FakeAlertStore:
