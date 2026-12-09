@@ -93,7 +93,6 @@ class VaultRuntime:
         self._transitions: set[asyncio.Task[bool]] = set()
         self._stopping = False
         self._fenced_epoch: tuple[bytes, int] | None = None
-        self._fenced_delegation: tuple[bytes, int] | None = None
 
     async def __aenter__(self) -> VaultRuntime:
         if self._signer is not None:
@@ -149,7 +148,7 @@ class VaultRuntime:
             raise VaultProtocolError("stale_generation")
         return service
 
-    async def prepare_delegate(self, service: LeaseService, envelope, revoke_digest: bytes):
+    async def prepare_delegate(self, service: LeaseService, envelope):
         item = service.installation
         body = self.delegate.check_package(envelope, item)
         async with self._updates:
@@ -159,7 +158,7 @@ class VaultRuntime:
             previous = await self.delegate.get(item.vault_id)
             if previous is None or previous["sequence"] != body["sequence"]:
                 self._start_retirement()
-            await self.delegate.prepare(item, body, revoke_digest)
+            await self.delegate.prepare(item, body)
             await self._retire()
             await self._refresh(self._leader)
         return body["sequence"]
@@ -182,34 +181,6 @@ class VaultRuntime:
             await self._refresh(self._leader)
             self.wake_scheduled_work()
         return await self.delegate.status(await self.delegate.get(item.vault_id))
-
-    async def revoke_delegate(
-        self, vault: bytes, sequence: int, *, code: bytes | None = None
-    ) -> bool:
-        row = await self.delegate.get(vault)
-        if row is None or row["sequence"] != sequence:
-            raise VaultProtocolError("unauthorized")
-        if code is not None:
-            from hashlib import sha256
-            from hmac import compare_digest
-
-            if not compare_digest(row["revoke_digest"], sha256(code).digest()):
-                raise VaultProtocolError("unauthorized")
-        self.rotation.fence(vault, row["epoch"])
-        self._fenced_delegation = (vault, sequence)
-        service = self._service
-        if (
-            service is not None
-            and service.installation.vault_id == vault
-            and (service.authorization or {}).get("sequence") == sequence
-        ):
-            self._start_retirement()
-        async with self._updates:
-            row = await self.delegate.stop(vault, sequence, code=code)
-            if self._fenced_delegation == (vault, sequence):
-                self._fenced_delegation = None
-            await self._retire()
-        return await self.delegate.settle_stop(row)
 
     async def apply_verified_control(
         self, *, vault_id: bytes, epoch: int, generation: int, state: str
@@ -277,6 +248,8 @@ class VaultRuntime:
                         expected_generation=generation,
                         boot=boot,
                     )
+                    if applied and state in {"locked", "revoked"}:
+                        self._delegate_probe_at = 0.0
                     return "applied" if applied else "stale"
                 finally:
                     await self._retire()
@@ -390,7 +363,10 @@ class VaultRuntime:
                 self._fenced_epoch = (vault_id, epoch)
             self._start_retirement()
             try:
-                return await persist(boot)
+                applied = await persist(boot)
+                if applied and fence_epoch:
+                    self._delegate_probe_at = 0.0
+                return applied
             finally:
                 await self._retire()
 
@@ -458,16 +434,9 @@ class VaultRuntime:
                     and grant["manifest_digest"] == row["digest"]
                     and row["state"] == "available"
                 )
-                local_revoke = self._fenced_delegation == (row["vault_id"], grant["sequence"])
-                if (local_revoke or not bound) and grant["state"] in {"pending", "active"}:
+                if not bound and grant["state"] in {"pending", "active"}:
                     self._start_retirement()
-                    await self.delegate.stop(
-                        row["vault_id"],
-                        grant["sequence"],
-                        cancel_jobs=local_revoke or row["state"] == "revoked",
-                    )
-                    if local_revoke:
-                        self._fenced_delegation = None
+                    await self.delegate.stop(row["vault_id"], grant["sequence"])
                     grant = await self.delegate.get(row["vault_id"])
                 if bound:
                     current = authorization(grant)

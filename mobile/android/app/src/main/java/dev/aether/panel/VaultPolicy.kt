@@ -74,17 +74,9 @@ internal class VaultUseCases(text: String) {
             refs.all { it.category in entry.categories }
     }
 
-    fun delegated(activities: Set<Int>): Pair<List<String>, Set<String>> {
-        require(activities.isNotEmpty() && activities.all { it in 0..3 })
+    fun delegated(): Pair<List<String>, Set<String>> {
         val chosen = useCases.filter { (id, entry) ->
-            entry.operation !in setOf("maintenance", "credential_write") && id != "provider.oauth_callback" && (
-                (0 in activities && (id.startsWith("panel.") || id.startsWith("provider.panel") ||
-                    id == "memory.search_index")) ||
-                (1 in activities && (id.startsWith("ingress.") || id.startsWith("chat.") ||
-                    id.startsWith("workspace."))) ||
-                (2 in activities && id.startsWith("scheduler.")) ||
-                (3 in activities && id in setOf("provider.refresh", "provider.poll"))
-            )
+            entry.operation !in setOf("maintenance", "credential_write") && id != "provider.oauth_callback"
         }
         return chosen.keys.sorted() to chosen.values.flatMap { it.categories }.toSet()
     }

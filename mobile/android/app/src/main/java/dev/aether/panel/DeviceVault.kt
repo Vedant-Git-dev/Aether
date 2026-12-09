@@ -16,6 +16,11 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
         return checkNotNull(reply.body)
     }
 
+    internal fun trustedDelegateFingerprint(setup: JSONObject): String? =
+        store.delegateFingerprint()?.takeIf {
+            it == VaultWire.digest(listOf(setup.getString("origin"), setup.getString("signer"), setup.getString("recipient")))
+        }
+
     internal fun pendingCredentialPermit(): JSONObject {
         check(renew())
         val reply = api.get("/api/v1/vault/delegate/permit", bearer = true)
@@ -71,6 +76,7 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
             check(live() && renew(call))
             val confirmation = api.post("/api/v1/vault/delegate/permit", envelope, bearer = true, call = call)
             require(confirmation.code == 204)
+            store.rememberDelegateFingerprint(epoch, fingerprint)
         } finally {
             delegateCall.compareAndSet(call, null)
         }
@@ -83,13 +89,6 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
         return checkNotNull(reply.body)
     }
 
-    internal fun stopDelegate(call: VaultApi.Call): JSONObject {
-        check(renew(call))
-        val reply = api.post("/api/v1/vault/delegate/revoke", JSONObject(), bearer = true, call = call)
-        require(reply.code == 200)
-        return checkNotNull(reply.body)
-    }
-
     internal fun cancelWaiting(call: VaultApi.Call) {
         check(renew(call))
         val reply = api.post("/api/v1/vault/delegate/cancel-waiting", JSONObject(), bearer = true, call = call)
@@ -97,9 +96,9 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
     }
 
     internal fun provisionDelegate(
-        setup: JSONObject, fingerprint: String, activities: Set<Int>, hours: Int, limit: Int?,
+        setup: JSONObject, fingerprint: String, hours: Int, limit: Int?,
         call: VaultApi.Call,
-    ): String {
+    ) {
         require(hours in 1..168 && (limit == null || limit in 1..100_000))
         val origin = setup.getString("origin")
         require(ShellPolicy.normalizedOrigin(origin) == origin)
@@ -108,7 +107,7 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
         require(VaultWire.digest(listOf(origin, b64u(signing), b64u(recipient))) == fingerprint)
         val epoch = store.issuanceEpoch()
         val pin = checkNotNull(store.manifestPin())
-        val selection = store.useCases.delegated(activities)
+        val selection = store.useCases.delegated()
         val refs = pin.signed.getJSONObject("body").getJSONArray("entries").let { entries ->
             (0 until entries.length()).map(entries::getJSONObject)
                 .filter { it.getString("cat") in selection.second }
@@ -134,11 +133,9 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
                 VaultDelegation.provision(header, recipient, refs, keys, crypto::signedBytes)
             })
             check(live() && renew(call))
-            val code = crypto.randomBytes(32)
             val prepared = api.post(
                 "/api/v1/vault/delegate/prepare", JSONObject()
-                    .put("authorization", VaultWire.parse(bytes.decodeToString()))
-                    .put("revoke_digest", b64u(VaultCrypto.sha256(code))),
+                    .put("authorization", VaultWire.parse(bytes.decodeToString())),
                 bearer = true, call = call,
             )
             require(prepared.code == 200 && live())
@@ -153,7 +150,7 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
             check(live())
             val confirmed = api.post("/api/v1/vault/delegate/confirm", JSONObject(), bearer = true, call = call)
             require(confirmed.code == 200 && confirmed.body?.optString("state") in setOf("active", "exhausted"))
-            return b64u(code)
+            store.rememberDelegateFingerprint(epoch, fingerprint)
         } finally {
             delegateCall.compareAndSet(call, null)
         }

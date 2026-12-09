@@ -165,9 +165,9 @@ export default function App() {
         >
           {route === "vault" ? (
             <SettingsVaultAccess
-              key={`${pageKey}:${pageRevision}`}
-              signedIn={vault.state === "available" && hasToken()}
-              onChanged={retryVault}
+              key={hasToken() ? "signed-in" : "signed-out"}
+              signedIn={hasToken()}
+              refreshRevision={pageRevision}
             />
           ) : showPage ? (
             <Page key={`${pageKey}:${pageRevision}`} />

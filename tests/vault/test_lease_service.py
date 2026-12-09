@@ -65,8 +65,8 @@ async def running(db, monkeypatch):
     }
     await db.execute(
         "INSERT INTO vault_delegate (vault_id, device_id, grant_id, sequence, epoch, manifest_digest,"
-        " certificate_digest, expires_at, use_cases, refs, state, revoke_digest)"
-        " VALUES ($1,$2,$3,1,$4,$5,$5,$6,$7,$8::jsonb,'active',$5)",
+        " certificate_digest, expires_at, use_cases, refs, state)"
+        " VALUES ($1,$2,$3,1,$4,$5,$5,$6,$7,$8::jsonb,'active')",
         VAULT,
         PHONE,
         GRANT,

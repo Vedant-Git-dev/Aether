@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from hashlib import sha256
 from hmac import compare_digest
 from time import time
 
@@ -38,6 +37,14 @@ def authorization(row) -> dict:
         "use_cases": row["use_cases"],
         "state": row["state"],
     }
+
+
+async def cancel_credential_permits(conn, vault: bytes) -> None:
+    await conn.execute(
+        "UPDATE vault_credential_permit SET state = 'cancelled' WHERE vault_id = $1"
+        " AND state IN ('pending','active')",
+        vault,
+    )
 
 
 class DelegateState:
@@ -96,7 +103,7 @@ class DelegateState:
             raise VaultProtocolError("bad_scope")
         return body
 
-    async def prepare(self, item, body, revoke_digest: bytes) -> None:
+    async def prepare(self, item, body) -> None:
         grant = b64u_decode(body["grant"], field="grant", length=16)
         certificate = b64u_decode(digest(body), field="certificate", length=32)
         async with self.pool.acquire() as conn, conn.transaction():
@@ -105,10 +112,8 @@ class DelegateState:
                 "SELECT * FROM vault_delegate WHERE vault_id = $1 FOR UPDATE", item.vault_id
             )
             if row is not None and body["sequence"] == row["sequence"]:
-                if (
-                    row["state"] not in {"pending", "active"}
-                    or not compare_digest(row["certificate_digest"], certificate)
-                    or not compare_digest(row["revoke_digest"], revoke_digest)
+                if row["state"] not in {"pending", "active"} or not compare_digest(
+                    row["certificate_digest"], certificate
                 ):
                     raise VaultProtocolError("stale_generation")
                 return
@@ -119,15 +124,14 @@ class DelegateState:
             await conn.execute(
                 "INSERT INTO vault_delegate (vault_id, device_id, grant_id, sequence, epoch,"
                 " manifest_digest, certificate_digest, expires_at, task_limit, use_cases, refs,"
-                " state, revoke_digest) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,"
-                " 'pending',$12) ON CONFLICT (vault_id) DO UPDATE SET"
+                " state) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,"
+                " 'pending') ON CONFLICT (vault_id) DO UPDATE SET"
                 " device_id = excluded.device_id, grant_id = excluded.grant_id,"
                 " sequence = excluded.sequence, epoch = excluded.epoch,"
                 " manifest_digest = excluded.manifest_digest,"
                 " certificate_digest = excluded.certificate_digest, expires_at = excluded.expires_at,"
                 " task_limit = excluded.task_limit, use_cases = excluded.use_cases,"
-                " refs = excluded.refs, state = 'pending', consumed = 0, verified_at = NULL,"
-                " revoke_digest = excluded.revoke_digest",
+                " refs = excluded.refs, state = 'pending', consumed = 0, verified_at = NULL",
                 item.vault_id,
                 item.device_id,
                 grant,
@@ -139,7 +143,6 @@ class DelegateState:
                 body["task_limit"],
                 body["use_cases"],
                 canonical_bytes(body["refs"]).decode(),
-                revoke_digest,
             )
 
     async def confirm(self, item, body, receipt) -> bool:
@@ -267,45 +270,19 @@ class DelegateState:
             vault,
         )
 
-    async def stop(
-        self,
-        vault: bytes,
-        sequence: int,
-        *,
-        code: bytes | None = None,
-        cancel_jobs: bool = True,
-    ):
+    async def stop(self, vault: bytes, sequence: int) -> None:
         async with self.pool.acquire() as conn, conn.transaction():
             await conn.fetchval(
                 "SELECT true FROM vault_state WHERE vault_id = $1 FOR UPDATE", vault
             )
-            row = await conn.fetchrow(
-                "SELECT * FROM vault_delegate WHERE vault_id = $1 AND sequence = $2 FOR UPDATE",
+            updated = await conn.fetchval(
+                "UPDATE vault_delegate SET state = 'revoking' WHERE vault_id = $1 AND sequence = $2"
+                " AND state IN ('pending','active') RETURNING true",
                 vault,
                 sequence,
             )
-            if row is None or (
-                code is not None and not compare_digest(row["revoke_digest"], sha256(code).digest())
-            ):
-                raise VaultProtocolError("unauthorized")
-            if row["state"] != "revoked":
-                await conn.execute(
-                    "UPDATE vault_delegate SET state = 'revoking' WHERE vault_id = $1", vault
-                )
-            await conn.execute(
-                "UPDATE vault_credential_permit SET state = 'cancelled' WHERE vault_id = $1"
-                " AND state IN ('pending','active')",
-                vault,
-            )
-            if cancel_jobs:
-                await conn.execute(
-                    "UPDATE vault_job SET phase = 'cancelled', reason = 'authorization_revoked',"
-                    " updated_at = clock_timestamp() WHERE vault_id = $1 AND parent_sequence <= $2"
-                    " AND phase IN ('waiting','claimed','running')",
-                    vault,
-                    sequence,
-                )
-            return row
+            if updated:
+                await cancel_credential_permits(conn, vault)
 
     async def settle_stop(self, row) -> bool:
         if self.client is None:

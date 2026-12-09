@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from hashlib import sha256
-from time import monotonic
 from uuid import UUID
 
 from fastapi import APIRouter, Request, Response
@@ -332,10 +331,12 @@ async def delegate_prepare(request: Request) -> Response:
     try:
         runtime, service = await _device(request)
         body = await _json(request)
-        if not isinstance(body, dict) or set(body) != {"authorization", "revoke_digest"}:
+        if not isinstance(body, dict) or set(body) not in (
+            {"authorization"},
+            {"authorization", "revoke_digest"},
+        ):
             raise VaultProtocolError("bad_field")
-        revoke = b64u_decode(body["revoke_digest"], field="revoke_digest", length=32)
-        sequence = await runtime.prepare_delegate(service, body["authorization"], revoke)
+        sequence = await runtime.prepare_delegate(service, body["authorization"])
         return JSONResponse({"sequence": sequence}, headers=_HEADERS)
     except VaultProtocolError as exc:
         return _error(exc)
@@ -391,21 +392,6 @@ async def delegate_status(request: Request) -> Response:
         return _error(VaultProtocolError("unavailable"))
 
 
-@router.post("/api/v1/vault/delegate/revoke")
-async def delegate_revoke(request: Request) -> Response:
-    try:
-        runtime, vault = await _delegate_owner(request)
-        row = await runtime.delegate.get(vault)
-        if row is None:
-            raise VaultProtocolError("delegate_setup_required")
-        complete = await runtime.revoke_delegate(vault, row["sequence"])
-        return JSONResponse({"state": "revoked" if complete else "revoking"}, headers=_HEADERS)
-    except VaultProtocolError as exc:
-        return _error(exc)
-    except STORAGE_ERRORS:
-        return _error(VaultProtocolError("unavailable"))
-
-
 @router.post("/api/v1/vault/delegate/cancel-waiting")
 async def delegate_cancel_waiting(request: Request) -> Response:
     try:
@@ -436,38 +422,6 @@ async def delegate_expiry(request: Request) -> Response:
         runtime = _runtime(request)
         accepted = await runtime.delegate.accept_expiry(await _json(request))
         return Response(status_code=204 if accepted else 410, headers=_HEADERS)
-    except VaultProtocolError as exc:
-        return _error(exc)
-    except STORAGE_ERRORS:
-        return _error(VaultProtocolError("unavailable"))
-
-
-@router.post("/api/v1/vault/delegate/stop")
-async def delegate_stop(request: Request) -> Response:
-    try:
-        runtime = _runtime(request)
-        now = monotonic()
-        hits = getattr(runtime, "_revoke_code_attempts", [])
-        hits = [started for started in hits if now - started < 60]
-        if len(hits) >= 12:
-            raise VaultProtocolError("rate_limited")
-        runtime._revoke_code_attempts = hits + [now]
-        item = await runtime.store.installation()
-        if item is None:
-            raise VaultProtocolError("unauthorized")
-        panel_origin(request.headers.getlist("origin"), pins_of(item).get("origin"))
-        body = await _json(request)
-        if not isinstance(body, dict) or set(body) != {"code"}:
-            raise VaultProtocolError("unauthorized")
-        try:
-            code = b64u_decode(body["code"], field="code", length=32)
-        except VaultProtocolError:
-            raise VaultProtocolError("unauthorized") from None
-        current = await runtime.delegate.get(item["vault_id"])
-        if current is None:
-            raise VaultProtocolError("unauthorized")
-        complete = await runtime.revoke_delegate(item["vault_id"], current["sequence"], code=code)
-        return JSONResponse({"state": "revoked" if complete else "revoking"}, headers=_HEADERS)
     except VaultProtocolError as exc:
         return _error(exc)
     except STORAGE_ERRORS:

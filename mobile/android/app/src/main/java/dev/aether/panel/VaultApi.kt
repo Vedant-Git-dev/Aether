@@ -173,7 +173,7 @@ internal class VaultApi(
             "$PREFIX/status", "$PREFIX/manifest",
             "$PREFIX/delegate/migration-request", "$PREFIX/delegate/migration-confirm",
             "$PREFIX/delegate/setup", "$PREFIX/delegate/status", "$PREFIX/delegate/prepare",
-            "$PREFIX/delegate/confirm", "$PREFIX/delegate/revoke", "$PREFIX/delegate/permit",
+            "$PREFIX/delegate/confirm", "$PREFIX/delegate/permit",
             "$PREFIX/delegate/cancel-waiting",
             "$PREFIX/control", "$PREFIX/panel-consent", "$PREFIX/push-registration", "$PREFIX/delegate/rotation", "$PREFIX/recovery-authority",
         )

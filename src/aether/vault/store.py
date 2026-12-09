@@ -16,6 +16,7 @@ from typing import Any
 import asyncpg
 
 from ..memory.allowlist import PLAINTEXT_ALLOWLIST, SEALED_COLUMNS
+from .delegate_state import cancel_credential_permits
 from .errors import VaultProtocolError
 from .policy import policy
 from .schema import CATEGORIES, DIGEST_BYTES, ID_BYTES, MAX_SAFE_INTEGER
@@ -259,9 +260,24 @@ class VaultStore:
                 expected_generation,
                 _CONTROL_FROM[state],
             )
-            if row is not None and boot is not None:
+            if row is None:
+                return False
+            if state in {"locked", "revoked"}:
+                await conn.execute(
+                    "UPDATE vault_delegate SET state = 'revoking' WHERE vault_id = $1"
+                    " AND state IN ('pending','active')",
+                    vault_id,
+                )
+                await cancel_credential_permits(conn, vault_id)
+                await conn.execute(
+                    "UPDATE vault_job SET phase = 'cancelled', reason = 'authorization_revoked',"
+                    " updated_at = clock_timestamp() WHERE vault_id = $1"
+                    " AND phase IN ('waiting','claimed','running')",
+                    vault_id,
+                )
+            if boot is not None:
                 boot.authorization_revision += 1
-            return row is not None
+            return True
 
     async def reserve_aead(
         self,

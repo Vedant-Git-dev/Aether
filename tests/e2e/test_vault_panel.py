@@ -902,3 +902,47 @@ def test_vault_access_is_reachable_from_the_shell_and_can_cancel_waiting_work(pa
     page.get_by_text("Waiting jobs cancelled.").wait_for()
     page.get_by_role("button", name="Cancel waiting jobs").wait_for(state="detached")
     assert requests == ["GET", "POST", "GET"]
+
+
+def test_vault_access_keeps_status_during_refresh_and_hides_stopped_grant(page, live_server):
+    sign_in(page, live_server)
+    state = {"state": "active"}
+
+    def status(route):
+        if state["state"] == "offline":
+            route.fulfill(status=503)
+            return
+        route.fulfill(
+            json={
+                **state,
+                "server_time": 1800,
+                "expires_at": 2400,
+                "last_verified": 1800,
+                "remaining": None,
+                "used": 0,
+                "covered": ["Private panel work"],
+                "waiting": 0,
+            }
+        )
+
+    page.route("**/api/v1/vault/delegate/status", status)
+    page.goto(f"{live_server}/#/vault")
+    active = page.get_by_text("Cloudflare vault access is active.")
+    active.wait_for()
+    page.get_by_text("No task limit").wait_for()
+    state["state"] = "offline"
+    check = page.get_by_role("button", name="Check vault access")
+    check.click()
+    page.get_by_text("Unable to confirm vault access. Showing the last status.").wait_for()
+    assert active.is_visible()
+    state["state"] = "revoked"
+    page.evaluate("""() => {
+      window.dispatchEvent(new Event('aether-panel-pause'));
+      window.dispatchEvent(new Event('aether-panel-resume'));
+    }""")
+    page.get_by_text("Cloudflare vault access was stopped.").wait_for()
+    for label in ("Access ends", "No task limit", "Tasks used", "Covered work"):
+        assert not page.get_by_text(label, exact=True).is_visible()
+    assert page.get_by_text("Last checked").is_visible()
+    assert page.get_by_text("Jobs waiting").is_visible()
+    assert page.get_by_text("choose Lock the vault", exact=False).is_visible()

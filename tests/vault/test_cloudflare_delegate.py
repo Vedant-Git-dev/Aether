@@ -406,7 +406,7 @@ async def test_production_alerts_uses_worker_and_rejects_all_phone_callbacks(
         }
         response = await device.post(
             "/api/v1/vault/delegate/prepare",
-            json={"authorization": envelope, "revoke_digest": encoded(7, 32)},
+            json={"authorization": envelope},
         )
         assert response.status_code == 200, response.text
         delegate = CloudflareDelegate(pins, signer, worker_http)
@@ -434,11 +434,59 @@ async def test_production_alerts_uses_worker_and_rejects_all_phone_callbacks(
             result = await device.post("/api/v1/vault/" + path, json=envelope)
             assert result.status_code == 410
         assert (await device.get("/api/v1/vault/pending")).status_code == 410
+        async with store.pool.acquire() as conn, conn.transaction():
+            await enqueue(
+                conn,
+                vault=row["vault_id"],
+                job=b"after-authorize!",
+                fingerprint=sha256(b"queued before lock").digest(),
+                epoch=row["epoch"],
+                manifest=row["digest"],
+                generation=row["generation"],
+            )
+        for path in ("revoke", "stop"):
+            retired = await panel.post(
+                f"/api/v1/vault/delegate/{path}", headers={"Origin": phone.origin}
+            )
+            assert retired.status_code in {404, 405}
+        challenge = await device.post(
+            "/api/v1/vault/challenge",
+            json={
+                "vault": b64u_encode(row["vault_id"]),
+                "device": b64u_encode(row["device_id"]),
+                "purpose": "control",
+            },
+        )
+        from test_pairing_http import common, signed
+
+        lock = signed(
+            phone,
+            common(
+                phone,
+                "control",
+                epoch=row["epoch"],
+                op="lock",
+                next_epoch=row["epoch"] + 1,
+                challenge=challenge.json()["challenge"],
+                iat=int(time.time()),
+            ),
+        )
+        response = await device.post("/api/v1/vault/control", json=lock)
+        assert response.status_code == 200, response.text
+        assert response.json()["state"] == "locked"
+        assert (await panel.get("/api/alerts")).status_code in {401, 423, 503}
         assert (
-            await panel.post("/api/v1/vault/delegate/revoke", headers={"Origin": phone.origin})
-        ).json() == {"state": "revoked"}
-        assert (await panel.get("/api/alerts")).status_code in {423, 503}
-        assert (await delegate.control("status", envelope["body"]))["used"] == 1
+            await store.pool.fetchval(
+                "SELECT phase FROM vault_job WHERE job_id = $1", b"after-authorize!"
+            )
+            == "cancelled"
+        )
+        async with asyncio.timeout(8):
+            while (remote := await delegate.control("status", envelope["body"]))[
+                "state"
+            ] != "revoked":
+                await asyncio.sleep(0.05)
+        assert remote["used"] == 1
 
 
 @pytest.mark.integration
@@ -496,7 +544,7 @@ async def test_expired_step_rolls_back_and_durable_job_resumes_once(
         delegate = CloudflareDelegate(pins, signer, http)
         async with VaultRuntime(store, signer, delegate=delegate) as runtime:
             service = await until(runtime.serving)
-            await runtime.prepare_delegate(service, envelope, sha256(b"stop").digest())
+            await runtime.prepare_delegate(service, envelope)
             await delegate.activate(envelope)
             await runtime.confirm_delegate(runtime.serving())
             await store.revoke_session(sha256(b"d" * 32).digest())
@@ -522,7 +570,24 @@ async def test_expired_step_rolls_back_and_durable_job_resumes_once(
             )
             assert tuple(checkpoint) == (1, "waiting")
             if interruption == "revoke":
-                assert await runtime.revoke_delegate(row["vault_id"], 1)
+                item = service.installation
+                assert await runtime.apply_verified_control(
+                    vault_id=item.vault_id,
+                    epoch=item.epoch,
+                    generation=item.generation,
+                    state="locked",
+                )
+                locked = await store.installation()
+                async with asyncio.timeout(8):
+                    while (await runtime.delegate.get(item.vault_id))["state"] != "revoked":
+                        await asyncio.sleep(0.05)
+                assert await runtime.apply_verified_control(
+                    vault_id=item.vault_id,
+                    epoch=locked["epoch"],
+                    generation=locked["generation"],
+                    state="available",
+                )
+                arguments["epoch"] = locked["epoch"] + 1
             else:
                 await store.pool.execute(
                     "UPDATE vault_job SET phase = 'running', claim_until = now() + interval '10 minutes'"
@@ -536,7 +601,7 @@ async def test_expired_step_rolls_back_and_durable_job_resumes_once(
                 grant = package(
                     owner, install, recipient, sequence=sequence, use_cases=use_cases, **arguments
                 )
-                await runtime.prepare_delegate(runtime.serving(), grant, sha256(b"stop").digest())
+                await runtime.prepare_delegate(runtime.serving(), grant)
                 await delegate.activate(grant)
                 await runtime.confirm_delegate(runtime.serving())
                 return grant
@@ -620,7 +685,6 @@ async def test_idle_expiry_has_one_inbox_notice_without_a_phone_or_panel(
             await runtime.prepare_delegate(
                 await until(runtime.serving),
                 envelope,
-                sha256(b"stop").digest(),
             )
             await delegate.activate(envelope)
             await runtime.confirm_delegate(runtime.serving())
@@ -705,7 +769,6 @@ async def test_reminder_uses_configured_destination_and_records_receipt_or_revie
             await runtime.prepare_delegate(
                 await until(runtime.serving),
                 envelope,
-                sha256(b"stop").digest(),
             )
             await delegate.activate(envelope)
             await runtime.confirm_delegate(runtime.serving())
@@ -843,9 +906,7 @@ async def test_authenticated_event_replays_from_the_sealed_queue_after_restart(
     async with httpx.AsyncClient(verify=tls, trust_env=False) as http:
         delegate = CloudflareDelegate(pins, signer, http)
         async with VaultRuntime(store, signer, delegate=delegate) as runtime:
-            await runtime.prepare_delegate(
-                await until(runtime.serving), envelope, sha256(b"stop").digest()
-            )
+            await runtime.prepare_delegate(await until(runtime.serving), envelope)
             await delegate.activate(envelope)
             await runtime.confirm_delegate(runtime.serving())
             for token in (b"d" * 32, b"p" * 32):
@@ -1120,7 +1181,7 @@ async def test_oauth_return_requires_an_exact_owner_permit(
         runtime = app.state.vault_runtime
         service = await until(runtime.serving)
         delegate = CloudflareDelegate(pins, signer, worker_http)
-        await runtime.prepare_delegate(service, auth, sha256(b"stop").digest())
+        await runtime.prepare_delegate(service, auth)
         await delegate.activate(auth)
         await runtime.confirm_delegate(runtime.serving())
         opened = await panel.post("/api/providers/gmail/connect")
@@ -1254,7 +1315,7 @@ async def test_gmail_history_commits_the_sealed_event_and_cursor_with_the_phone_
         delegate = CloudflareDelegate(pins, signer, http)
         async with VaultRuntime(store, signer, delegate=delegate) as runtime:
             service = await until(runtime.serving)
-            await runtime.prepare_delegate(service, envelope, sha256(b"stop").digest())
+            await runtime.prepare_delegate(service, envelope)
             await delegate.activate(envelope)
             await runtime.confirm_delegate(runtime.serving())
             for token in (b"d", b"p"):

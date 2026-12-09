@@ -298,7 +298,6 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
             "refs",
             "state",
             "verified_at",
-            "revoke_digest",
         }
     ),
     "vault_job": frozenset(

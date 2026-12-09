@@ -76,7 +76,7 @@ class SyntheticWorker:
 
         service = await until(runtime.serving)
         envelope = self.package(service.installation, use_cases=use_cases)
-        await runtime.prepare_delegate(runtime.serving(), envelope, sha256(b"revoke").digest())
+        await runtime.prepare_delegate(runtime.serving(), envelope)
         await runtime.delegate.client.activate(envelope)
         await runtime.confirm_delegate(runtime.serving())
         return runtime.serving()

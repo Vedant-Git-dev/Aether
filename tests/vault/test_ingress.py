@@ -51,7 +51,7 @@ def serving_delegate(paired, delegate_installation):
             delegate = CloudflareDelegate(pins, signer, http)
             async with VaultRuntime(store, signer, delegate=delegate) as runtime:
                 service = await until(runtime.serving)
-                await runtime.prepare_delegate(service, envelope, sha256(b"stop").digest())
+                await runtime.prepare_delegate(service, envelope)
                 await delegate.activate(envelope)
                 await runtime.confirm_delegate(runtime.serving())
                 await store.revoke_session(sha256(b"d" * 32).digest())

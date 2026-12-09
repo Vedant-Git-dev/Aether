@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "./ui.jsx";
-import { apiUrl, authHeaders, invalidate } from "../lib/api.js";
+import { OpenPhoneVaultButton } from "./PanelSignIn.jsx";
+import { apiUrl, authHeaders } from "../lib/api.js";
 
 const base = "/api/v1/vault/delegate";
 const messages = {
@@ -15,88 +16,108 @@ const messages = {
 };
 
 const formatDate = (seconds) => new Date(seconds * 1000).toLocaleString();
+const current = (state) => ["active", "exhausted"].includes(state);
 
-export default function SettingsVaultAccess({ signedIn, onChanged }) {
+export default function SettingsVaultAccess({ signedIn, refreshRevision }) {
   const [status, setStatus] = useState(null);
   const [offline, setOffline] = useState(false);
   const [time, setTime] = useState(Date.now());
-  const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
-  const [confirm, setConfirm] = useState(false);
+  const [checking, setChecking] = useState(false);
   const [result, setResult] = useState("");
-  const refresh = useCallback(async (signal) => {
-    if (!signedIn || document.hidden) return;
+  const request = useRef(null);
+  const paused = useRef(false);
+  const refresh = useCallback(async () => {
+    if (!signedIn || document.hidden || paused.current || request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setChecking(true);
     try {
       const reply = await fetch(apiUrl(`${base}/status`), {
         cache: "no-store",
         credentials: "omit",
         headers: authHeaders(),
-        signal: signal || AbortSignal.timeout(3500),
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(35_000)]),
       });
+      if (reply.status === 401) {
+        setStatus(null);
+      }
       if (!reply.ok) throw new Error();
       const next = await reply.json();
+      if (controller.signal.aborted) return;
       setStatus({ ...next, receivedAt: Date.now() });
       setOffline(false);
     } catch {
-      if (!signal?.aborted) setOffline(true);
+      if (!controller.signal.aborted) setOffline(true);
+    } finally {
+      if (request.current === controller) {
+        request.current = null;
+        setChecking(false);
+      }
     }
   }, [signedIn]);
 
   useEffect(() => {
-    const controller = new AbortController();
-    const verify = () => refresh(AbortSignal.any([controller.signal, AbortSignal.timeout(3500)]));
-    verify();
+    const onPause = () => {
+      paused.current = true;
+      request.current?.abort();
+      request.current = null;
+      setChecking(false);
+    };
+    const onResume = () => {
+      paused.current = false;
+      refresh();
+    };
     const clock = setInterval(() => setTime(Date.now()), 1000);
-    const verification = setInterval(verify, 30_000);
-    window.addEventListener("online", verify);
-    document.addEventListener("visibilitychange", verify);
+    const verification = setInterval(refresh, 30_000);
+    window.addEventListener("online", refresh);
+    window.addEventListener("aether-panel-pause", onPause);
+    window.addEventListener("aether-panel-resume", onResume);
+    document.addEventListener("visibilitychange", refresh);
     return () => {
-      controller.abort();
+      request.current?.abort();
+      request.current = null;
       clearInterval(clock);
       clearInterval(verification);
-      window.removeEventListener("online", verify);
-      document.removeEventListener("visibilitychange", verify);
+      window.removeEventListener("online", refresh);
+      window.removeEventListener("aether-panel-pause", onPause);
+      window.removeEventListener("aether-panel-resume", onResume);
+      document.removeEventListener("visibilitychange", refresh);
     };
   }, [refresh]);
 
+  useEffect(() => { refresh(); }, [refresh, refreshRevision]);
+
   const remaining = status?.expires_at == null ? null :
     Math.ceil(Math.max(0, (status.expires_at - status.server_time) * 1000 - (time - status.receivedAt)) / 1000);
-  const stopped = ["revoked", "revoking", "setup_required"].includes(status?.state);
-  const deadlineReached = remaining === 0 && ["active", "exhausted"].includes(status?.state);
+  const deadlineReached = remaining === 0 && current(status?.state);
+  const state = deadlineReached ? "expired" : status?.state;
+  const showGrant = current(state);
   useEffect(() => {
     if (deadlineReached) refresh();
   }, [deadlineReached, refresh]);
 
-  const stop = async (event, waitingOnly = false) => {
-    event?.preventDefault();
+  const cancelWaiting = async () => {
+    if (busy) return;
     setBusy(true);
     setResult("");
     try {
-      const action = waitingOnly ? "cancel-waiting" : signedIn ? "revoke" : "stop";
-      const reply = await fetch(apiUrl(`${base}/${action}`), {
+      const reply = await fetch(apiUrl(`${base}/cancel-waiting`), {
         method: "POST",
         cache: "no-store",
         credentials: "omit",
-        headers: signedIn ? authHeaders({ "content-type": "application/json" }) :
-          { "content-type": "application/json" },
-        body: JSON.stringify(signedIn ? {} : { code: code.trim() }),
-        signal: AbortSignal.timeout(5000),
+        headers: authHeaders(),
+        signal: AbortSignal.timeout(35_000),
       });
       if (!reply.ok) throw new Error();
       const next = await reply.json();
-      if (waitingOnly) {
-        setResult(next.cancelled ? "Waiting jobs cancelled." : "No jobs were waiting.");
-        await refresh();
-        return;
-      }
-      setCode("");
-      setConfirm(false);
-      setResult(messages[next.state] || messages.unavailable);
-      invalidate("stale");
-      onChanged?.();
-      if (signedIn) await refresh();
+      request.current?.abort();
+      request.current = null;
+      setChecking(false);
+      setResult(next.cancelled ? "Waiting jobs cancelled." : "No jobs were waiting.");
+      await refresh();
     } catch {
-      setResult(waitingOnly ? "Unable to cancel waiting jobs." : "Unable to confirm that access stopped.");
+      setResult("Unable to cancel waiting jobs.");
     } finally {
       setBusy(false);
     }
@@ -107,15 +128,17 @@ export default function SettingsVaultAccess({ signedIn, onChanged }) {
       {signedIn ? (
         <>
           <p className="text-sm text-ink-2" aria-live="polite">
-            {offline ? messages.unavailable : messages[deadlineReached ? "expired" : status?.state] || "Checking vault access."}
+            {messages[state] || (offline ? messages.unavailable : "Checking vault access.")}
           </p>
+          {offline && status && state !== "unavailable" &&
+            <p className="text-sm text-ink-2">{messages.unavailable} Showing the last status.</p>}
           {status && (
             <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm text-ink-2">
-              {remaining != null && !stopped && <><dt>Time left</dt><dd>{remaining ? `${Math.ceil(remaining / 60)} min` : "None"}</dd></>}
-              {status.expires_at != null && !stopped && <><dt>Access ends</dt><dd>{formatDate(status.expires_at)}</dd></>}
-              {status.used != null && <><dt>Tasks used</dt><dd>{status.used}</dd></>}
-              {status.used != null && !stopped && <><dt>Tasks left</dt><dd>{status.remaining ?? "No task limit"}</dd></>}
-              {status.covered?.length > 0 && <><dt>Covered work</dt><dd>{status.covered.join(", ")}</dd></>}
+              {showGrant && remaining != null && <><dt>Time left</dt><dd>{`${Math.ceil(remaining / 60)} min`}</dd></>}
+              {showGrant && status.expires_at != null && <><dt>Access ends</dt><dd>{formatDate(status.expires_at)}</dd></>}
+              {showGrant && status.used != null && <><dt>Tasks used</dt><dd>{status.used}</dd></>}
+              {showGrant && status.used != null && <><dt>Tasks left</dt><dd>{status.remaining ?? "No task limit"}</dd></>}
+              {showGrant && status.covered?.length > 0 && <><dt>Covered work</dt><dd>{status.covered.join(", ")}</dd></>}
               {status.waiting != null && <><dt>Jobs waiting</dt><dd>{status.waiting}</dd></>}
               {status.last_verified && <><dt>Last checked</dt><dd>{formatDate(status.last_verified)}</dd></>}
             </dl>
@@ -133,31 +156,14 @@ export default function SettingsVaultAccess({ signedIn, onChanged }) {
             </ul>
           }
           <div className="flex flex-wrap items-center gap-2">
-            <Button onClick={() => refresh()}>Check vault access</Button>
-            {status?.waiting > 0 && <Button onClick={(event) => stop(event, true)} disabled={busy}>Cancel waiting jobs</Button>}
-            {status && !stopped && (
-              confirm ? (
-                <>
-                  <Button onClick={stop} disabled={busy}>Confirm stop</Button>
-                  <Button onClick={() => setConfirm(false)}>Cancel</Button>
-                </>
-              ) : <Button onClick={() => setConfirm(true)}>Stop vault access</Button>
-            )}
+            <Button onClick={refresh} disabled={checking}>Check vault access</Button>
+            {checking && status && <span className="text-sm text-ink-2" role="status">Checking vault access.</span>}
+            {status?.waiting > 0 && <Button onClick={cancelWaiting} disabled={busy}>Cancel waiting jobs</Button>}
           </div>
         </>
-      ) : (
-        <form className="space-y-2" onSubmit={stop}>
-          <p className="text-sm text-ink-2">Use the stop code you saved when you authorized Cloudflare.</p>
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              aria-label="Stop access code" autoComplete="off" value={code}
-              onChange={(event) => setCode(event.target.value)} maxLength={43} type="password"
-              className="rounded border border-line bg-transparent px-3 py-2 text-sm text-ink"
-            />
-            <Button type="submit" disabled={busy || code.trim().length !== 43}>Stop vault access</Button>
-          </div>
-        </form>
-      )}
+      ) : <p className="text-sm text-ink-2">Sign in to check Cloudflare vault access.</p>}
+      <p className="text-sm text-ink-2">To stop Cloudflare access, open the vault on your paired phone and choose Lock the vault.</p>
+      <OpenPhoneVaultButton />
       {result && <p role="status" className="text-sm text-ink-2">{result}</p>}
     </div>
   );
