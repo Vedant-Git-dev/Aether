@@ -21,8 +21,11 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from fastapi import FastAPI
 from software_vault import SoftwareVault
+from test_cloudflare_delegate import delegate_installation as delegate_installation
+from test_cloudflare_delegate import package
 
 from aether.vault import schema
+from aether.vault.delegate import CloudflareDelegate
 from aether.vault.http import router
 from aether.vault.operator_pair import issue
 from aether.vault.runtime import VaultRuntime
@@ -1043,70 +1046,64 @@ async def test_rotation_checkpoint_retry_and_workspace_token_cutover(pairing, db
         )
 
 
-def rotation_grant(phone, request, new_key):
-    body = wire.verify_body(request, wire.ec_public_key(SERVER_PUBLIC), expected_kid=signer().kid)
-    fields = (
-        "vault",
-        "device",
-        "epoch",
-        "boot",
-        "task",
-        "request",
-        "nonce",
-        "refs",
-        "manifest_digest",
-    )
-    header = {name: body[name] for name in fields}
-    now = int(time.time())
-    header.update(
-        v=1,
-        type="lease_grant",
-        request_digest=schema.b64u_encode(wire.body_digest(body)),
-        lease=schema.b64u_encode(token_bytes(16)),
-        iat=now,
-        exp=min(now, body["iat"]) + body["ttl"],
-    )
-    old, new = body["refs"]
-    payload = {
-        "keys": [
-            {**old, "key": schema.b64u_encode(phone.category_keys[old["cat"], old["ver"]])},
-            {**new, "key": schema.b64u_encode(new_key)},
-        ]
-    }
-    box = wire.hpke_seal(
-        schema.b64u_decode(body["epk"], field="epk"),
-        "grant",
-        header,
-        schema.canonical_bytes(payload),
-    )
-    return signed(phone, {**header, "box": box})
+@pytest.fixture
+async def rotation_delegate(pairing, delegate_installation):
+    runtime, _, phone, _ = pairing
+    pins, owner, server, install, recipient, tls, _ = delegate_installation
+    async with httpx.AsyncClient(verify=tls, trust_env=False) as http:
+        client = CloudflareDelegate(pins, server, http)
+        runtime.delegate.client = client
+
+        async def provision(challenge, new_key):
+            old, new = ((ref["cat"], ref["ver"]) for ref in challenge["refs"])
+            envelope = package(
+                owner,
+                install,
+                recipient,
+                permit=challenge,
+                keys={old: phone.category_keys[old], new: new_key},
+            )
+            assert (await client.activate(envelope, permit=True))["state"] == "active"
+            return envelope
+
+        yield provision
 
 
-async def test_rotation_http_requires_owner_grant_and_retries_queued_ingress(pairing, db):
+async def test_rotation_http_requires_owner_grant_and_retries_queued_ingress(
+    pairing, rotation_delegate, db
+):
     runtime, store, phone, ticket = pairing
     device = (await pair(runtime, phone, ticket)).json()
     await until(lambda: runtime._leader)
     manifest, key = rotation_manifest(phone, "ingress")
     await store.reserve_queue(queue_id=b"q" * 16, vault_id=phone.vault_id, ingress_ver=1)
     async with client(runtime) as http:
-        path = schema.vault_path("rotation")
+        path = "/api/v1/vault/delegate/rotation"
         data = {"manifest": manifest}
         assert (await http.post(path, json=data)).status_code == 401
         prepared = await http.post(path, json=data, headers=bearer(device))
         assert prepared.status_code == 200, prepared.text
-        grant = rotation_grant(phone, prepared.json()["request"], key)
-        forged = await http.post(path, json={**data, "grant": manifest}, headers=bearer(device))
+        grant = await rotation_delegate(prepared.json()["challenge"], key)
+        forged = await http.post(
+            path, json={**data, "authorization": manifest}, headers=bearer(device)
+        )
         assert forged.status_code == 400
-        blocked = await http.post(path, json={**data, "grant": grant}, headers=bearer(device))
+        blocked = await http.post(
+            path, json={**data, "authorization": grant}, headers=bearer(device)
+        )
         assert blocked.status_code == 409
         assert (await store.installation())["revision"] == 1
         assert await db.fetchval("SELECT state FROM vault_rotation") == "prepared"
         await db.execute("DELETE FROM vault_ingress_queue")
-        old_grant = await http.post(path, json={**data, "grant": grant}, headers=bearer(device))
+        old_grant = await http.post(
+            path, json={**data, "authorization": grant}, headers=bearer(device)
+        )
         assert old_grant.status_code == 410
         retry = await http.post(path, json=data, headers=bearer(device))
-        grant = rotation_grant(phone, retry.json()["request"], key)
-        committed = await http.post(path, json={**data, "grant": grant}, headers=bearer(device))
+        grant = await rotation_delegate(retry.json()["challenge"], key)
+        committed = await http.post(
+            path, json={**data, "authorization": grant}, headers=bearer(device)
+        )
         assert committed.status_code == 200, committed.text
         assert committed.json()["state"] == "committed"
         recovered = await http.post(path, json=data, headers=bearer(device))
@@ -1116,7 +1113,9 @@ async def test_rotation_http_requires_owner_grant_and_retries_queued_ingress(pai
         assert await db.fetchval("SELECT state FROM vault_rotation") == "committed"
 
 
-async def test_rotation_http_installs_native_handles_and_rewrites_media(pairing, db):
+async def test_rotation_http_installs_native_handles_and_rewrites_media(
+    pairing, rotation_delegate, db
+):
     from fake_vault import FakeVault
 
     from aether.config import MediaConfig
@@ -1136,11 +1135,13 @@ async def test_rotation_http_installs_native_handles_and_rewrites_media(pairing,
         old_tag = scope.dedup("media.content", content)
     async with client(runtime) as http:
         data = {"manifest": manifest}
-        path = schema.vault_path("rotation")
+        path = "/api/v1/vault/delegate/rotation"
         prepared = await http.post(path, json=data, headers=bearer(device))
         assert prepared.status_code == 200, prepared.text
-        grant = rotation_grant(phone, prepared.json()["request"], key)
-        committed = await http.post(path, json={**data, "grant": grant}, headers=bearer(device))
+        grant = await rotation_delegate(prepared.json()["challenge"], key)
+        committed = await http.post(
+            path, json={**data, "authorization": grant}, headers=bearer(device)
+        )
         assert committed.status_code == 200, committed.text
     assert not await db.fetchval("SELECT 1 FROM media_blobs WHERE dedup_mac = $1", old_tag)
     async with fake.acquire(task, "panel_read", [old, new]) as scope:
@@ -1149,7 +1150,9 @@ async def test_rotation_http_installs_native_handles_and_rewrites_media(pairing,
         assert (await media.put(content, origin="telegram")).media_id == ref.media_id
 
 
-async def test_operations_rotation_preserves_and_opens_audit_history(pairing, db):
+async def test_operations_rotation_preserves_and_opens_audit_history(
+    pairing, rotation_delegate, db
+):
     from fake_vault import FakeVault
 
     from aether.authz.audit import AuditLog, audit_page_versions
@@ -1167,11 +1170,13 @@ async def test_operations_rotation_preserves_and_opens_audit_history(pairing, db
         original_head = (await audit.verify_chain()).head_hash
     async with client(runtime) as http:
         data = {"manifest": manifest}
-        path = schema.vault_path("rotation")
+        path = "/api/v1/vault/delegate/rotation"
         prepared = await http.post(path, json=data, headers=bearer(device))
         assert prepared.status_code == 200, prepared.text
-        grant = rotation_grant(phone, prepared.json()["request"], key)
-        committed = await http.post(path, json={**data, "grant": grant}, headers=bearer(device))
+        grant = await rotation_delegate(prepared.json()["challenge"], key)
+        committed = await http.post(
+            path, json={**data, "authorization": grant}, headers=bearer(device)
+        )
         assert committed.status_code == 200, committed.text
     async with fake.acquire(task, "panel_read", [old, new]) as scope:
         audit = AuditLog.scoped(db, scope, ver=2)
@@ -1187,7 +1192,7 @@ async def test_operations_rotation_preserves_and_opens_audit_history(pairing, db
         assert await audit_page_versions(db, 1, 1) == {1}
 
 
-async def test_rotation_preserves_opaque_forgotten_event(pairing, db):
+async def test_rotation_preserves_opaque_forgotten_event(pairing, rotation_delegate, db):
     from fake_vault import FakeVault
 
     from aether.config import ContactsConfig
@@ -1209,12 +1214,14 @@ async def test_rotation_preserves_opaque_forgotten_event(pairing, db):
         b"s" * 32,
     )
     async with client(runtime) as http:
-        path = schema.vault_path("rotation")
+        path = "/api/v1/vault/delegate/rotation"
         data = {"manifest": manifest}
         prepare = await http.post(path, json=data, headers=bearer(device))
         assert prepare.status_code == 200, prepare.text
-        grant = rotation_grant(phone, prepare.json()["request"], key)
-        committed = await http.post(path, json={**data, "grant": grant}, headers=bearer(device))
+        grant = await rotation_delegate(prepare.json()["challenge"], key)
+        committed = await http.post(
+            path, json={**data, "authorization": grant}, headers=bearer(device)
+        )
         assert committed.status_code == 200, committed.text
         assert (await store.installation())["revision"] == 2
         assert await db.fetchval("SELECT dedup_mac FROM forgotten_events") == tombstone
@@ -1233,7 +1240,9 @@ async def test_rotation_preserves_opaque_forgotten_event(pairing, db):
         assert not replay.stored and replay.reason == "forgotten"
 
 
-async def test_lock_fences_a_rotation_before_its_shadow_can_commit(pairing, db, monkeypatch):
+async def test_lock_fences_a_rotation_before_its_shadow_can_commit(
+    pairing, rotation_delegate, db, monkeypatch
+):
     from aether.vault.rotation import Rotation
 
     runtime, store, phone, ticket = pairing
@@ -1257,13 +1266,13 @@ async def test_lock_fences_a_rotation_before_its_shadow_can_commit(pairing, db, 
     monkeypatch.setattr(Rotation, "rewrite", paused)
     monkeypatch.setattr(runtime.rotation, "fence", fence_and_continue)
     async with client(runtime) as http:
-        path = schema.vault_path("rotation")
+        path = "/api/v1/vault/delegate/rotation"
         data = {"manifest": manifest}
         prepare = await http.post(path, json=data, headers=bearer(device))
         assert prepare.status_code == 200, prepare.text
-        grant = rotation_grant(phone, prepare.json()["request"], key)
+        grant = await rotation_delegate(prepare.json()["challenge"], key)
         commit = asyncio.create_task(
-            http.post(path, json={**data, "grant": grant}, headers=bearer(device))
+            http.post(path, json={**data, "authorization": grant}, headers=bearer(device))
         )
         await asyncio.wait_for(ready.wait(), 3)
         challenge = await http.post(
@@ -1284,12 +1293,14 @@ async def test_lock_fences_a_rotation_before_its_shadow_can_commit(pairing, db, 
         )
         lock = await http.post(schema.vault_path("control"), json=signed(phone, proof))
         assert lock.status_code == 200, lock.text
-        assert (await commit).json() == {"code": "category_unavailable"}
+        assert (await commit).json() == {"code": "expired_request"}
         assert (await store.installation())["revision"] == 1
         assert await db.fetchval("SELECT state FROM vault_rotation") == "prepared"
 
 
-async def test_maintenance_expiry_after_rewrite_rolls_back_publication(pairing, db, monkeypatch):
+async def test_maintenance_expiry_after_rewrite_rolls_back_publication(
+    pairing, rotation_delegate, db, monkeypatch
+):
     from aether.vault.rotation import Rotation
 
     runtime, store, phone, ticket = pairing
@@ -1305,40 +1316,46 @@ async def test_maintenance_expiry_after_rewrite_rolls_back_publication(pairing, 
 
     monkeypatch.setattr(Rotation, "rewrite", expire)
     async with client(runtime) as http:
-        path = schema.vault_path("rotation")
+        path = "/api/v1/vault/delegate/rotation"
         data = {"manifest": manifest}
         prepare = await http.post(path, json=data, headers=bearer(device))
-        grant = rotation_grant(phone, prepare.json()["request"], key)
-        response = await http.post(path, json={**data, "grant": grant}, headers=bearer(device))
-        assert response.json() == {"code": "category_unavailable"}
+        grant = await rotation_delegate(prepare.json()["challenge"], key)
+        response = await http.post(
+            path, json={**data, "authorization": grant}, headers=bearer(device)
+        )
+        assert response.json() == {"code": "expired_request"}
         assert (await store.installation())["revision"] == 1
         assert await db.fetchval("SELECT state FROM vault_rotation") == "prepared"
 
 
-async def test_maintenance_authorization_is_retired_on_leadership_loss(pairing):
+async def test_maintenance_authorization_is_retired_on_leadership_loss(pairing, rotation_delegate):
     runtime, store, phone, ticket = pairing
     device = (await pair(runtime, phone, ticket)).json()
     boot = await until(lambda: runtime._leader)
     manifest, key = rotation_manifest(phone, "workspace")
     async with client(runtime) as http:
-        path = schema.vault_path("rotation")
+        path = "/api/v1/vault/delegate/rotation"
         data = {"manifest": manifest}
         prepare = await http.post(path, json=data, headers=bearer(device))
-        retired = rotation_grant(phone, prepare.json()["request"], key)
+        retired = await rotation_delegate(prepare.json()["challenge"], key)
         boot.lost.set()
         await until(lambda: runtime._leader if runtime._leader is not boot else None)
         assert runtime.rotation._pending is None
-        stale = await http.post(path, json={**data, "grant": retired}, headers=bearer(device))
+        stale = await http.post(
+            path, json={**data, "authorization": retired}, headers=bearer(device)
+        )
         assert stale.status_code == 410
         assert (await store.installation())["revision"] == 1
         prepare = await http.post(path, json=data, headers=bearer(device))
-        fresh = rotation_grant(phone, prepare.json()["request"], key)
+        fresh = await rotation_delegate(prepare.json()["challenge"], key)
         assert (
-            await http.post(path, json={**data, "grant": fresh}, headers=bearer(device))
+            await http.post(path, json={**data, "authorization": fresh}, headers=bearer(device))
         ).status_code == 200
 
 
-async def test_rotation_resumes_verified_rows_under_a_fresh_grant(pairing, db, monkeypatch):
+async def test_rotation_resumes_verified_rows_under_a_fresh_grant(
+    pairing, rotation_delegate, db, monkeypatch
+):
     from fake_vault import FakeVault
 
     from aether.vault import rotation
@@ -1358,14 +1375,16 @@ async def test_rotation_resumes_verified_rows_under_a_fresh_grant(pairing, db, m
         await workspace.write_raw("identity", "second canary")
 
     async with client(runtime) as http:
-        path = schema.vault_path("rotation")
+        path = "/api/v1/vault/delegate/rotation"
         data = {"manifest": manifest}
 
         async def advance():
             prepare = await http.post(path, json=data, headers=bearer(device))
             assert prepare.status_code == 200, prepare.text
-            grant = rotation_grant(phone, prepare.json()["request"], key)
-            result = await http.post(path, json={**data, "grant": grant}, headers=bearer(device))
+            grant = await rotation_delegate(prepare.json()["challenge"], key)
+            result = await http.post(
+                path, json={**data, "authorization": grant}, headers=bearer(device)
+            )
             assert result.status_code == 200, result.text
             return result.json()["state"]
 
@@ -1384,7 +1403,7 @@ async def test_rotation_resumes_verified_rows_under_a_fresh_grant(pairing, db, m
 
 
 async def test_operations_rotation_preserves_opaque_and_rekeys_reconstructible_receipts(
-    pairing, db
+    pairing, rotation_delegate, db
 ):
     from fake_vault import FakeVault
 
@@ -1407,11 +1426,13 @@ async def test_operations_rotation_preserves_opaque_and_rekeys_reconstructible_r
         )
         old_active = scope.token("processed.update", "telegram:42")
     async with client(runtime) as http:
-        path = schema.vault_path("rotation")
+        path = "/api/v1/vault/delegate/rotation"
         data = {"manifest": manifest}
         prepare = await http.post(path, json=data, headers=bearer(device))
-        grant = rotation_grant(phone, prepare.json()["request"], key)
-        committed = await http.post(path, json={**data, "grant": grant}, headers=bearer(device))
+        grant = await rotation_delegate(prepare.json()["challenge"], key)
+        committed = await http.post(
+            path, json={**data, "authorization": grant}, headers=bearer(device)
+        )
         assert committed.status_code == 200, committed.text
     assert not await db.fetchval(
         "SELECT 1 FROM processed_updates WHERE dedup_token = $1", old_active

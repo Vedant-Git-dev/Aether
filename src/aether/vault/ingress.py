@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
 from secrets import token_bytes
+from time import monotonic
 from typing import Any, Literal
 
 import asyncpg
@@ -23,10 +24,12 @@ from ..alerts.store import AlertStore
 from ..authz.audit import AuditLog
 from ..db_resilience import DatabaseUnavailable
 from ..media.store import MediaStore
+from ..memory.deliveries import SENT, Deliveries
 from ..memory.entities import Sender
 from ..memory.events import EventStore, is_allowlisted
 from ..memory.inbound import DbInboundStates
 from .errors import VaultProtocolError
+from .jobs import enqueue
 from .lease_work import LeaseWork
 from .runtime import VaultRuntime, verified_manifest
 from .schema import (
@@ -67,6 +70,7 @@ Apply = Callable[
     [asyncpg.Connection, KeyScope, dict[str, Any], AsyncIterable[bytes]], Awaitable[None]
 ]
 DrainResult = Literal["absent", "waiting", "drained", "quarantined"]
+Reply = Callable[[LeaseService, LeaseWork, dict[str, Any]], Awaitable[bool]]
 _INGRESS_SOURCES = frozenset({"telegram", "discord", "web"})
 
 # How a listener asks for its surface's live toggle and token: the answer is
@@ -273,6 +277,7 @@ class Ingress:
         quota_bytes: int,
         accept_seconds: float = 60,
         apply: Apply | None = None,
+        reply: Reply | None = None,
     ) -> None:
         if quota_bytes <= 0 or accept_seconds <= 0:
             raise ValueError("ingress quota and timeout must be positive")
@@ -280,6 +285,7 @@ class Ingress:
         self._quota_bytes = quota_bytes
         self._accept_seconds = accept_seconds
         self._apply = apply
+        self._reply = reply
 
     async def accept(
         self,
@@ -380,11 +386,68 @@ class Ingress:
         if not await self._store.ingress_manifest_is_current(conn, vault, row["digest"]):
             raise VaultProtocolError("transient")
         await self._store.complete_ingress(conn, vault, token, queue, stored)
+        await enqueue(
+            conn,
+            vault=vault,
+            job=queue,
+            fingerprint=token,
+            epoch=row["epoch"],
+            manifest=row["digest"],
+            generation=row["generation"],
+        )
         return queue
 
     async def drain(
-        self, task: LeaseWork, queue_id: bytes, apply: Apply | None = None
+        self,
+        task: LeaseWork,
+        queue_id: bytes,
+        apply: Apply | None = None,
+        *,
+        service: LeaseService | None = None,
     ) -> DrainResult:
+        captured = await self._capture(task, queue_id, apply, reply=service is not None)
+        if not isinstance(captured, dict):
+            return captured
+        job = task.job
+        if self._reply is None or job is None or service is None:
+            raise VaultProtocolError("bad_scope")
+        if job.checkpoint >= 2:
+            from .keyed_work import TransactionPool
+
+            async with task.transaction() as conn:
+                deliveries = Deliveries.scoped(
+                    TransactionPool(conn),
+                    task.scope,
+                    ver=dict(task.scope.refs)["operations"],
+                )
+                receipt = await deliveries.for_vault_job(job.job)
+                await self._store.settle_ingress(conn, queue_id, poison=False)
+                if receipt is not None and receipt.status == SENT and receipt.message_id:
+                    await job.advance(conn, job.checkpoint, finished=True)
+                else:
+                    if receipt is not None:
+                        await deliveries.mark_abandoned(
+                            receipt.id, "Delivery could not be confirmed."
+                        )
+                    await job.review(conn)
+            return "drained"
+        delivered = await self._reply(service, task, captured)
+        async with task.transaction() as conn:
+            await self._store.settle_ingress(conn, queue_id, poison=False)
+            if delivered or job.checkpoint == 1:
+                await job.advance(conn, job.checkpoint, finished=True)
+            else:
+                await job.review(conn)
+        return "drained"
+
+    async def _capture(
+        self,
+        task: LeaseWork,
+        queue_id: bytes,
+        apply: Apply | None,
+        *,
+        reply: bool,
+    ) -> DrainResult | dict[str, Any]:
         scope = task.scope
         destination = apply or self._apply
         if scope.operation != "drain" or destination is None:
@@ -446,7 +509,12 @@ class Ingress:
                     raise _Poison()
             except _Poison:
                 await self._store.settle_ingress(conn, queue_id, poison=True)
+                if task.job is not None:
+                    await task.job.advance(conn, task.job.checkpoint, finished=True)
                 return "quarantined"
+
+            if reply and task.job is not None and task.job.checkpoint:
+                return end["event"]
 
             async def stream() -> AsyncIterator[bytes]:
                 for part in range(count - 1):
@@ -459,9 +527,26 @@ class Ingress:
                         raise VaultProtocolError("bad_scope")
             except _Poison:
                 await self._store.settle_ingress(conn, queue_id, poison=True)
+                if task.job is not None:
+                    await task.job.advance(conn, task.job.checkpoint, finished=True)
                 return "quarantined"
-            await self._store.settle_ingress(conn, queue_id, poison=False)
-            return "drained"
+            if (
+                reply
+                and task.job is not None
+                and end["event"].get("source") in {"telegram", "discord"}
+                and isinstance(end["event"].get("text"), str)
+                and end["event"]["text"].strip()
+            ):
+                await task.job.advance(conn, 0)
+                # The caller receives this event only after the capture transaction commits.
+                result = end["event"]
+            else:
+                await self._store.settle_ingress(conn, queue_id, poison=False)
+                if task.job is not None:
+                    await task.job.advance(conn, task.job.checkpoint, finished=True)
+                return "drained"
+        task.job.checkpoint = 1
+        return result
 
     async def drain_pending(self, service: LeaseService) -> DrainResult:
         from .keyed_work import active_refs, optional_workspace_work
@@ -472,7 +557,16 @@ class Ingress:
         categories = (
             ("memory", "operations", "media") if row["has_media"] else ("memory", "operations")
         )
-        versions = active_refs(service, categories)
+        authorization = service.authorization
+        reply_needed = row["checkpoint"] > 0
+        if reply_needed and self._reply is None:
+            raise VaultProtocolError("category_unavailable")
+        reply = reply_needed or (
+            self._reply is not None
+            and authorization is not None
+            and "ingress.reply" in authorization["use_cases"]
+        )
+        versions = active_refs(service, (*categories, "credentials") if reply else categories)
         ingress_version = row["ingress_ver"]
         if ingress_version is None:
             ingress_version = active_refs(service, ("ingress",))["ingress"]
@@ -480,19 +574,26 @@ class Ingress:
         async with optional_workspace_work(
             service,
             operation="drain",
-            use_case="ingress.drain",
+            use_case="ingress.reply" if reply else "ingress.drain",
             refs=[("ingress", ingress_version), *versions.items(), *historical],
-            writes=dict.fromkeys(versions.items(), 32),
+            writes={ref: 64 for ref in versions.items() if ref[0] != "credentials"},
             workspace_writes=32,
             ttl=30,
+            job_id=row["queue_id"],
+            job_fingerprint=row["receipt_token"],
         ) as task:
-            return await self.drain(task, row["queue_id"])
+            return await self.drain(task, row["queue_id"], service=service if reply else None)
 
 
 async def watch_ingress(runtime: VaultRuntime, ingress: Ingress) -> None:
+    prune_at = 0.0
     while True:
         await asyncio.sleep(1)
         try:
+            now = monotonic()
+            if now >= prune_at:
+                prune_at = now + 60
+                await ingress._store.prune_waiting_ingress()
             service = runtime.serving()
             await asyncio.create_task(ingress.drain_pending(service))
         except asyncio.CancelledError:

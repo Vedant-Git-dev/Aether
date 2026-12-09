@@ -95,12 +95,14 @@ class OAuthEngine:
         http: httpx.AsyncClient,
         audit: AuditLog,
         vault_epoch: int | None = None,
+        owner_session_hash: bytes | None = None,
     ) -> None:
         self._store = store
         self._resolver = resolver
         self._http = http
         self._audit = audit
         self._vault_epoch = vault_epoch
+        self._owner_session_hash = owner_session_hash
 
     async def client(self, provider: ProviderDefinition) -> tuple[str, str] | None:
         if not provider.client_id_name or not provider.client_secret_name:
@@ -160,6 +162,7 @@ class OAuthEngine:
             expires_at=datetime.now(UTC) + _STATE_TTL,
             return_mode=return_mode,
             vault_epoch=self._vault_epoch,
+            owner_session_hash=self._owner_session_hash,
         )
         return f"{provider.authorization_endpoint}?{urlencode(params)}"
 

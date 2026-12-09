@@ -11,6 +11,7 @@ const NAV_ITEMS = [
   ["policy", "Authorization & Policies"],
   ["apps", "Apps & Permissions"],
   ["contacts", "Contacts"],
+  ["vault", "Vault access", "lock"],
   ["settings", "Settings"],
 ];
 
@@ -51,7 +52,7 @@ export default function Sidebar({ page, collapsed, navOpen, onCollapse, onNaviga
       </div>
 
       <nav className="settings-scroll flex-1 overflow-y-auto px-2.5 pb-2">
-        {NAV_ITEMS.map(([id, label]) => {
+        {NAV_ITEMS.map(([id, label, icon = id]) => {
           const active = page === id;
           return (
             <a
@@ -64,7 +65,7 @@ export default function Sidebar({ page, collapsed, navOpen, onCollapse, onNaviga
                 ${collapsed ? "min-[901px]:justify-center min-[901px]:px-0" : ""}
                 ${active ? "aether-nav-active font-medium text-ink" : "text-ink-2 hover:bg-subtle hover:text-ink"}`}
             >
-              <Icon name={id} className="h-4.5 w-4.5 shrink-0 opacity-75" />
+              <Icon name={icon} className="h-4.5 w-4.5 shrink-0 opacity-75" />
               <span className={`min-w-0 truncate ${collapsed ? "min-[901px]:hidden" : ""}`}>{label}</span>
             </a>
           );

@@ -14,12 +14,14 @@ schema never offers them again.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, time, timedelta
 from typing import Any
 
 from ..memory.enrich import enrichment_text
 from ..memory.entities import normalize_handle
 from ..memory.mail import MAIL_KIND, parse_addresses
+from ..memory.timewindow import zone
 
 ACTIVE = "active"
 PAUSED = "paused"
@@ -118,6 +120,9 @@ class AlertSpec:
     needs_reply: bool = False
     channel: str = ""
     quiet_hours: str = ""
+    repeat: str = ""
+    repeat_zone: str = ""
+    repeat_time: str = ""
 
     def to_payload(self) -> dict[str, Any]:
         return {
@@ -135,6 +140,15 @@ class AlertSpec:
             "needs_reply": self.needs_reply,
             "channel": self.channel,
             "quiet_hours": self.quiet_hours,
+            **(
+                {
+                    "repeat": self.repeat,
+                    "repeat_zone": self.repeat_zone,
+                    "repeat_time": self.repeat_time,
+                }
+                if self.repeat
+                else {}
+            ),
         }
 
     @classmethod
@@ -171,6 +185,9 @@ class AlertSpec:
             needs_reply=bool(data.get("needs_reply", False)),
             channel=_clean(data.get("channel"), 40),
             quiet_hours=_clean(data.get("quiet_hours"), 40),
+            repeat=_clean(data.get("repeat"), 8),
+            repeat_zone=_clean(data.get("repeat_zone"), 64),
+            repeat_time=_clean(data.get("repeat_time"), 16),
         )
 
     @property
@@ -187,6 +204,9 @@ class AlertSpec:
             "contains": self.contains.lower(),
             "remind_at": self.remind_at,
             "action": dict(self.action) if self.action else None,
+            "repeat": self.repeat,
+            "repeat_zone": self.repeat_zone,
+            "channel": self.channel,
         }
 
     def equivalent(self, other: AlertSpec) -> bool:
@@ -210,7 +230,33 @@ def normalize_spec(spec: AlertSpec) -> AlertSpec:
         needs_reply=bool(spec.needs_reply),
         channel=_clean(spec.channel, 40),
         quiet_hours=_clean(spec.quiet_hours, 40),
+        repeat=_clean(spec.repeat, 8).lower() if spec.is_reminder else "",
+        repeat_zone=_clean(spec.repeat_zone, 64) if spec.is_reminder else "",
+        repeat_time=_clean(spec.repeat_time, 16) if spec.is_reminder else "",
     )
+
+
+def next_reminder(spec: AlertSpec, now: datetime) -> AlertSpec | None:
+    """Coalesce missed occurrences and keep the chosen wall time across clock changes."""
+    if spec.repeat not in {"daily", "weekly"}:
+        return None
+    timezone = zone(spec.repeat_zone)
+    try:
+        previous = datetime.fromisoformat(spec.remind_at).astimezone(timezone)
+        at = time.fromisoformat(spec.repeat_time)
+    except ValueError:
+        return None
+    stride = 1 if spec.repeat == "daily" else 7
+    days = max(
+        stride, ((now.astimezone(timezone).date() - previous.date()).days // stride) * stride
+    )
+    date = previous.date() + timedelta(days=days)
+    candidate = datetime.combine(date, at, tzinfo=timezone).astimezone(UTC)
+    if candidate <= now:
+        candidate = datetime.combine(date + timedelta(days=stride), at, tzinfo=timezone).astimezone(
+            UTC
+        )
+    return replace(spec, remind_at=candidate.isoformat())
 
 
 def has_criteria(spec: AlertSpec) -> bool:

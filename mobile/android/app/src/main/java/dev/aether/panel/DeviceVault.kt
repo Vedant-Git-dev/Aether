@@ -1,94 +1,161 @@
 package dev.aether.panel
 
-import android.os.SystemClock
 import java.io.IOException
-import java.security.GeneralSecurityException
 import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONObject
 
-/** The phone's native enrollment, controls and local key issuance boundary. */
+/** The phone's native enrollment, controls and Cloudflare key provisioning. */
 class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto = store.crypto) {
     private val api = VaultApi({ store.origin }, { store.token })
-    private var batchedPending = false
-    private val ledger by lazy { store.leaseLedger() }
-    private val exchange by lazy {
-        LeaseExchange(
-            policy = store.policy,
-            consume = { marker, stamp ->
-                issuanceCall.get()?.whileLive {
-                    store.whileIssuing(marker.epoch) { ledger.consume(marker, stamp) }
-                }
-            },
-            clock = ::leaseTime,
-            active = ::issuing,
-            fetch = ::fetchPending,
-            verify = ::verifyPending,
-            record = { request, decision ->
-                store.record(request.refs.map(VaultKeyRef::category).distinct(), decision, request.ttl)
-            },
-            prepare = ::prepareGrant,
-            deny = { request, reason, at -> crypto.signedBytes(request.denial(at, reason)) },
-            post = { epoch, path, bytes, live ->
-                val call = issuanceCall.get()
-                val reply = call?.let { api.callback(path, bytes, it) { issuing(epoch) && live() } }
-                if (reply?.code == 204 && path.endsWith("/grant")) runCatching { store.rememberGrant() }
-                reply?.leaseCallbackSettled() == true
-            },
-            postBatch = { epoch, bodies, live ->
-                val call = checkNotNull(issuanceCall.get())
-                val reply = api.callbacks(bodies, call) { issuing(epoch) && live() }
-                val settled = reply.body?.optJSONArray("settled")
-                if (reply.code == 200 && settled?.length() == bodies.size) {
-                    if (reply.body.optBoolean("granted")) runCatching { store.rememberGrant() }
-                    List(bodies.size) { settled.getBoolean(it) }
-                } else List(bodies.size) { false }
-            },
-        )
+    private fun issuing(epoch: Long): Boolean = store.whileIssuing(epoch) { true } == true
+
+    internal fun delegateSetup(): JSONObject {
+        check(renew())
+        val reply = api.get("/api/v1/vault/delegate/setup", bearer = true)
+        require(reply.code == 200)
+        return checkNotNull(reply.body)
     }
 
-    /** One native fetch. Wake delivery and scheduling are independent of the request contents. */
-    internal fun processPending(call: VaultApi.Call = VaultApi.Call()): LeaseExchange.Poll {
-        if (!issuanceCall.compareAndSet(null, call)) return LeaseExchange.Poll.BUSY
-        return try {
-            val epoch = store.issuanceEpoch()
-            when {
-                !call.live() || !issuing(epoch) -> LeaseExchange.Poll.IDLE
-                !renew(call) -> LeaseExchange.Poll.RETRY
-                else -> exchange.poll(epoch, call::live)
-            }
+    internal fun pendingCredentialPermit(): JSONObject {
+        check(renew())
+        val reply = api.get("/api/v1/vault/delegate/permit", bearer = true)
+        require(reply.code == 200)
+        return checkNotNull(reply.body)
+    }
+
+    internal fun confirmCredentialPermit(setup: JSONObject, fingerprint: String, call: VaultApi.Call) {
+        val origin = setup.getString("origin")
+        require(ShellPolicy.normalizedOrigin(origin) == origin)
+        val signing = VaultWire.bytes(setup.getString("signer"), 65)
+        val recipient = VaultWire.bytes(setup.getString("recipient"), 32)
+        require(VaultWire.digest(listOf(origin, b64u(signing), b64u(recipient))) == fingerprint)
+        val challenge = setup.getJSONObject("challenge")
+        VaultWire.exact(challenge, setOf(
+            "v", "vault", "device", "epoch", "manifest_digest", "grant", "sequence", "exp",
+            "use_cases", "fingerprint",
+        ))
+        val selection = challenge.getJSONArray("use_cases")
+        require(selection.length() == 1 && selection.getString(0) in
+            setOf("panel.credential_set", "panel.credential_remove", "provider.oauth_callback"))
+        val epoch = store.issuanceEpoch()
+        val pin = checkNotNull(store.manifestPin())
+        val vaultId = checkNotNull(store.vaultId)
+        require(challenge.getLong("epoch") == epoch && challenge.getString("vault") == vaultId &&
+            challenge.getString("device") == store.deviceId && challenge.getString("manifest_digest") == pin.digest)
+        val issued = now()
+        require(challenge.getLong("exp") - issued in 1..90)
+        val entries = pin.signed.getJSONObject("body").getJSONArray("entries")
+        val categories = setOf("credentials", "operations")
+        val refs = (0 until entries.length()).map(entries::getJSONObject)
+            .filter { it.getString("cat") in categories && it.getString("status") == "active" }
+            .map { VaultKeyRef(it.getString("cat"), it.getLong("ver")) }.sortedBy { it.category }
+        require(refs.map { it.category }.toSet() == categories)
+        val header = challenge.keys().asSequence().associateWith(challenge::get) + mapOf(
+            "type" to "delegate_permit", "audience" to origin, "server" to checkNotNull(store.serverKid()),
+            "delegate_signer" to crypto.signerId(signing), "delegate_recipient" to crypto.signerId(recipient),
+            "iat" to issued, "task_limit" to 1,
+            "refs" to refs.map { mapOf("cat" to it.category, "ver" to it.version) },
+        )
+        check(delegateCall.compareAndSet(null, call))
+        try {
+            fun live() = call.live() && issuing(epoch) && now() < challenge.getLong("exp")
+            val bytes = checkNotNull(prepareIssuance(epoch, pin.digest, refs, 30, live = ::live) { keys ->
+                VaultDelegation.provision(header, recipient, refs, keys, crypto::signedBytes)
+            })
+            val envelope = VaultWire.parse(bytes.decodeToString())
+            val reply = api.provision(origin, vaultId, bytes, call, permit = true, live = ::live)
+            require(reply.code == 200)
+            val receipt = VaultWire.verify(checkNotNull(reply.body), signing, crypto.signerId(signing))
+            require(receipt.optString("grant") == challenge.getString("grant") &&
+                receipt.optString("request_digest") == VaultWire.digest(envelope.getJSONObject("body")))
+            check(live() && renew(call))
+            val confirmation = api.post("/api/v1/vault/delegate/permit", envelope, bearer = true, call = call)
+            require(confirmation.code == 204)
         } finally {
-            issuanceCall.compareAndSet(call, null)
+            delegateCall.compareAndSet(call, null)
         }
     }
 
-    private fun issuing(epoch: Long): Boolean = store.whileIssuing(epoch) { true } == true
-
-    private fun leaseTime(): LeaseExchange.Time {
-        val millis = System.currentTimeMillis()
-        return LeaseExchange.Time(
-            millis / 1000, LeaseLedger.Stamp(store.bootCount(), SystemClock.elapsedRealtime()),
-            SystemClock.uptimeMillis(), millis,
-        )
+    internal fun delegateStatus(): JSONObject {
+        check(renew())
+        val reply = api.get("/api/v1/vault/delegate/status", bearer = true)
+        require(reply.code == 200)
+        return checkNotNull(reply.body)
     }
 
-    private fun fetchPending(epoch: Long, skip: String?): List<JSONObject> {
-        val call = issuanceCall.get() ?: return emptyList()
-        val reply = api.pending(call, skip, warm = batchedPending && call.followUpPoll) { issuing(epoch) }
-        return when (reply.code) {
-            204 -> emptyList()
-            200 -> {
-                val body = checkNotNull(reply.body)
-                val requests = body.optJSONArray("requests")
-                batchedPending = requests != null
-                if (requests == null) listOf(body) else {
-                    require(requests.length() in 1..6)
-                    List(requests.length()) { requests.getJSONObject(it) }
-                }
-            }
-            else -> {
-                if (reply.code == 401) store.expireSession(epoch)
-                throw trouble(reply)
-            }
+    internal fun stopDelegate(call: VaultApi.Call): JSONObject {
+        check(renew(call))
+        val reply = api.post("/api/v1/vault/delegate/revoke", JSONObject(), bearer = true, call = call)
+        require(reply.code == 200)
+        return checkNotNull(reply.body)
+    }
+
+    internal fun cancelWaiting(call: VaultApi.Call) {
+        check(renew(call))
+        val reply = api.post("/api/v1/vault/delegate/cancel-waiting", JSONObject(), bearer = true, call = call)
+        require(reply.code == 200)
+    }
+
+    internal fun provisionDelegate(
+        setup: JSONObject, fingerprint: String, activities: Set<Int>, hours: Int, limit: Int?,
+        call: VaultApi.Call,
+    ): String {
+        require(hours in 1..168 && (limit == null || limit in 1..100_000))
+        val origin = setup.getString("origin")
+        require(ShellPolicy.normalizedOrigin(origin) == origin)
+        val signing = VaultWire.bytes(setup.getString("signer"), 65)
+        val recipient = VaultWire.bytes(setup.getString("recipient"), 32)
+        require(VaultWire.digest(listOf(origin, b64u(signing), b64u(recipient))) == fingerprint)
+        val epoch = store.issuanceEpoch()
+        val pin = checkNotNull(store.manifestPin())
+        val selection = store.useCases.delegated(activities)
+        val refs = pin.signed.getJSONObject("body").getJSONArray("entries").let { entries ->
+            (0 until entries.length()).map(entries::getJSONObject)
+                .filter { it.getString("cat") in selection.second }
+                .map { VaultKeyRef(it.getString("cat"), it.getLong("ver")) }
+                .sortedWith(compareBy(VaultKeyRef::category, VaultKeyRef::version))
+        }
+        val vaultId = checkNotNull(store.vaultId)
+        val issued = now()
+        val header = mapOf(
+            "v" to 1, "type" to "delegate_authorization", "vault" to vaultId,
+            "device" to checkNotNull(store.deviceId), "epoch" to epoch, "manifest_digest" to pin.digest,
+            "grant" to b64u(crypto.randomBytes(16)), "sequence" to setup.getLong("sequence"),
+            "audience" to origin, "server" to checkNotNull(store.serverKid()),
+            "delegate_signer" to crypto.signerId(signing), "delegate_recipient" to crypto.signerId(recipient),
+            "iat" to issued, "exp" to issued + hours * 3600L, "task_limit" to limit,
+            "use_cases" to selection.first,
+            "refs" to refs.map { mapOf("cat" to it.category, "ver" to it.version) },
+        )
+        check(delegateCall.compareAndSet(null, call))
+        try {
+            fun live() = call.live() && issuing(epoch)
+            val bytes = checkNotNull(prepareIssuance(epoch, pin.digest, refs, 30, live = ::live) { keys ->
+                VaultDelegation.provision(header, recipient, refs, keys, crypto::signedBytes)
+            })
+            check(live() && renew(call))
+            val code = crypto.randomBytes(32)
+            val prepared = api.post(
+                "/api/v1/vault/delegate/prepare", JSONObject()
+                    .put("authorization", VaultWire.parse(bytes.decodeToString()))
+                    .put("revoke_digest", b64u(VaultCrypto.sha256(code))),
+                bearer = true, call = call,
+            )
+            require(prepared.code == 200 && live())
+            val response = api.provision(origin, vaultId, bytes, call, live = ::live)
+            require(response.code == 200)
+            val receipt = VaultWire.verify(checkNotNull(response.body), signing, crypto.signerId(signing))
+            require(receipt.getString("grant") == header["grant"] &&
+                receipt.getLong("sequence") == header["sequence"] &&
+                receipt.getString("request_digest") == VaultWire.digest(
+                    VaultWire.parse(bytes.decodeToString()).getJSONObject("body"),
+                ) && receipt.getString("state") in setOf("active", "exhausted"))
+            check(live())
+            val confirmed = api.post("/api/v1/vault/delegate/confirm", JSONObject(), bearer = true, call = call)
+            require(confirmed.code == 200 && confirmed.body?.optString("state") in setOf("active", "exhausted"))
+            return b64u(code)
+        } finally {
+            delegateCall.compareAndSet(call, null)
         }
     }
 
@@ -117,132 +184,78 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
         return if (code == 400) publish("fcm") else code
     }
 
-    private fun verifyPending(envelope: JSONObject): LeaseRequest {
-        val kid = checkNotNull(store.serverKid())
-        val public = VaultWire.bytes(checkNotNull(store.serverPublic()), 65)
-        val request = VaultWire.request(VaultWire.verify(envelope, public, kid))
-        require(request.matches(store.vaultId, store.deviceId, store.epoch))
-        return request
-    }
-
-    private fun prepareGrant(request: LeaseRequest, at: Long): ByteArray? {
-        if (request.operation == "maintenance" || !store.useCases.permits(request.operation, request.useCase, request.refs)) {
-            throw LeaseExchange.Denied("bad_scope")
-        }
-        val call = issuanceCall.get() ?: return null
-        if (!call.live()) return null
-        val pin = store.whileIssuing(request.epoch, store::manifestPin) ?: return null
-        if (pin.digest != request.manifest) throw LeaseExchange.Denied("manifest")
-        if (request.operation == "credential_write") {
-            val consent = credentialConsent.getAndSet(null)
-            if (consent == null || consent.first != request.epoch ||
-                SystemClock.elapsedRealtime() >= consent.second
-            ) throw LeaseExchange.Denied("user_required")
-        }
-        val header = request.grantHeader(b64u(crypto.randomBytes(VaultCrypto.ID_BYTES)), at)
-        return try {
-            val context = VaultCrypto.grantContext(request.recipient)
-            val grant = prepareIssuance(
-                request.epoch, request.manifest, request.refs, request.ttl, request.operation, call::live,
-            ) { keys ->
-                val box = VaultCrypto.grantBox(context, header, request.refs, keys)
-                crypto.signedBytes(header + ("box" to box))
-            }
-            if (grant == null && issuing(request.epoch)) throw LeaseExchange.Denied("unavailable")
-            grant
-        } catch (error: GeneralSecurityException) {
-            throw LeaseExchange.Denied("unavailable")
-        } catch (error: IllegalArgumentException) {
-            throw LeaseExchange.Denied("unavailable")
-        } catch (error: IllegalStateException) {
-            throw LeaseExchange.Denied("unavailable")
-        }
-    }
-
-    /**
-     * Arm one credential save. Every credential write — a bot token, a
-     * provider key, the first model — is a raw secret being stored, so each
-     * one is opened by the owner here and not by the server asking twice.
-     * The window is short by design: the save has to follow the tap.
-     */
-    internal fun approveCredentialSave(epoch: Long): Boolean =
-        store.whileIssuing(epoch) {
-            credentialConsent.set(epoch to SystemClock.elapsedRealtime() + 60_000)
-            audit("credential save", "approved")
-            true
-        } == true
-
-    internal data class MigrationPin(val origin: String, val kid: String, val task: String)
-
-    private fun migrationLive(epoch: Long): Boolean =
-        store.whileMaintaining(epoch) { store.locked && store.rotation() == null } == true
+    internal data class MigrationPin(
+        val origin: String, val kid: String, val task: String, val cloudflare: String,
+    )
 
     internal fun approveMigration(pin: MigrationPin, call: VaultApi.Call) {
         val epoch = store.epoch
-        fun live() = call.live() && migrationLive(epoch)
-        require(live() && pin.origin != store.origin)
-        val reply = api.migrationRequest(pin.origin, pin.task, call, ::live)
-        require(reply.code == 200)
-        val grant = migrationGrant(pin, checkNotNull(reply.body), call)
-        require(api.migrationGrant(pin.origin, grant, call, ::live).code == 204)
-        audit("migration", "accepted")
-    }
-
-    internal fun migrationGrant(pin: MigrationPin, wire: JSONObject, call: VaultApi.Call): ByteArray {
-        require(ShellPolicy.normalizedOrigin(pin.origin) == pin.origin && pin.origin != store.origin)
-        require(pin.kid != store.serverKid())
+        fun live() = call.live() && store.whileMaintaining(epoch) {
+            store.locked && store.rotation() == null
+        } == true
+        require(live() && ShellPolicy.normalizedOrigin(pin.origin) == pin.origin &&
+            pin.origin != store.origin && pin.kid != store.serverKid())
         VaultWire.bytes(pin.task, 16)
-        VaultWire.exact(wire, setOf("signer", "request"))
-        val signer = VaultWire.bytes(wire.getString("signer"), 65)
-        val request = VaultWire.request(VaultWire.verify(wire.getJSONObject("request"), signer, pin.kid))
-        require(request.operation == "maintenance" && request.useCase == "vault.migration")
-        require(request.identity["task"] == pin.task)
-        require(request.identity["nonce"] == VaultWire.digest(listOf(pin.origin, request.identity["boot"], pin.task)))
-        require(request.refs.all { it.category != "ingress" })
-        val pinManifest = checkNotNull(store.manifestPin())
-        require(request.manifest == pinManifest.digest && request.matches(store.vaultId, store.deviceId, store.epoch))
-        val deviceSigner = crypto.signerPublic()
-        val body = VaultWire.verify(pinManifest.signed, deviceSigner, crypto.signerId(deviceSigner))
-        require(VaultWire.digest(body) == pinManifest.digest && body.getLong("revision") == 1L)
-        val entries = body.getJSONArray("entries")
+        val reply = api.migrationRequest(pin.origin, pin.task, call, ::live)
+        if (reply.code != 200 || reply.body == null) throw trouble(reply)
+        val signer = VaultWire.bytes(reply.body.getString("signer"), 65)
+        val challenge = VaultWire.verify(reply.body.getJSONObject("request"), signer, pin.kid)
+        VaultWire.exact(challenge, setOf(
+            "v", "type", "vault", "device", "epoch", "manifest_digest", "grant", "sequence", "exp",
+            "use_cases", "fingerprint", "refs", "audience", "server", "delegate_signer",
+            "delegate_recipient", "task",
+        ))
+        val vaultId = checkNotNull(store.vaultId)
+        val manifest = checkNotNull(store.manifestPin())
+        val origin = challenge.getString("audience")
+        val signing = VaultWire.bytes(challenge.getString("delegate_signer"), 65)
+        val recipient = VaultWire.bytes(challenge.getString("delegate_recipient"), 32)
+        require(ShellPolicy.normalizedOrigin(origin) == origin &&
+            VaultWire.digest(listOf(origin, b64u(signing), b64u(recipient))) == pin.cloudflare)
+        val issued = now()
+        require(challenge.getInt("v") == 1 && challenge.getString("type") == "delegate_migration_request" &&
+            challenge.getString("task") == pin.task && challenge.getString("server") == store.serverKid() &&
+            challenge.getString("vault") == vaultId && challenge.getString("device") == store.deviceId &&
+            challenge.getLong("epoch") == epoch && challenge.getString("manifest_digest") == manifest.digest &&
+            challenge.getString("fingerprint") == VaultWire.digest(listOf(pin.origin, pin.task)) &&
+            challenge.getLong("exp") - issued in 1..300 &&
+            VaultWire.digest(challenge.getJSONArray("use_cases")) == VaultWire.digest(listOf("vault.migration")))
+        val entries = manifest.signed.getJSONObject("body").getJSONArray("entries")
+        require(manifest.signed.getJSONObject("body").getLong("revision") == 1L)
         val wraps = (0 until entries.length()).map(entries::getJSONObject)
-            .filter { it.getString("status") == "active" }
+            .filter { it.getString("status") == "active" && it.getString("cat") != "ingress" }
             .associate { VaultKeyRef(it.getString("cat"), it.getLong("ver")) to it.getJSONObject("wrap") }
-        require(wraps.keys.containsAll(request.refs))
-        val received = leaseTime()
-        fun live(): Boolean {
-            val current = leaseTime()
-            return call.live() && migrationLive(request.epoch) && current.continuesFrom(received) &&
-                request.fresh(current.wall, store.policy) && current.wall < request.expires(received.wall)
-        }
-        store.policy.checkTtl(request.ttl)
-        require(call.whileLive {
-            store.whileMaintaining(request.epoch) {
-                check(live())
-                ledger.consume(request.marker, received.stamp)
-            }
-        } == LeaseLedger.Result.ACCEPTED)
+        val refs = wraps.keys.sortedWith(compareBy(VaultKeyRef::category, VaultKeyRef::version))
+        require(VaultWire.digest(challenge.getJSONArray("refs")) ==
+            VaultWire.digest(refs.map { mapOf("cat" to it.category, "ver" to it.version) }))
+        val header = challenge.keys().asSequence().associateWith(challenge::get).minus("task") + mapOf(
+            "type" to "delegate_permit", "delegate_signer" to crypto.signerId(signing),
+            "delegate_recipient" to crypto.signerId(recipient), "iat" to issued, "task_limit" to 1,
+        )
+        fun authorized() = live() && now() < challenge.getLong("exp")
         val keys = mutableListOf<ByteArray>()
-        try {
-            for (ref in request.refs) {
+        val bytes = try {
+            crypto.requireCustody()
+            for (ref in refs) {
                 keys.add(checkNotNull(call.whileLive {
-                    store.whileMaintaining(request.epoch) {
-                        check(live())
-                        crypto.openWrap(wrapHeader(checkNotNull(store.vaultId), ref), wraps.getValue(ref))
+                    store.whileMaintaining(epoch) {
+                        check(authorized())
+                        crypto.openWrap(wrapHeader(vaultId, ref), wraps.getValue(ref))
                     }
                 }))
             }
-            val header = request.grantHeader(b64u(crypto.randomBytes(VaultCrypto.ID_BYTES)), received.wall)
-            val box = VaultCrypto.grantBox(VaultCrypto.grantContext(request.recipient), header, request.refs, keys)
-            return checkNotNull(call.whileLive {
-                store.whileMaintaining(request.epoch) {
-                    check(live())
-                    crypto.signedBytes(header + ("box" to box))
-                }
-            })
+            VaultDelegation.provision(header, recipient, refs, keys, crypto::signedBytes)
         } finally {
             keys.forEach { it.fill(0) }
         }
+        val envelope = VaultWire.parse(bytes.decodeToString())
+        val provisioned = api.provision(origin, vaultId, bytes, call, permit = true, live = ::authorized)
+        if (provisioned.code != 200 || provisioned.body == null) throw trouble(provisioned)
+        val receipt = VaultWire.verify(provisioned.body, signing, crypto.signerId(signing))
+        require(receipt.optString("grant") == challenge.getString("grant") &&
+            receipt.optString("request_digest") == VaultWire.digest(envelope.getJSONObject("body")))
+        val confirmed = api.migrationConfirm(pin.origin, bytes, call, ::authorized)
+        if (confirmed.code != 204) throw trouble(confirmed)
     }
 
     data class Enrollment(
@@ -680,7 +693,7 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
             crypto.signerPublic(), draft.getJSONObject("manifest"))
     }
 
-    internal fun submitRotation(call: VaultApi.Call): Boolean {
+    internal fun submitRotation(call: VaultApi.Call, fingerprint: String? = null): Boolean {
         val draft = checkNotNull(store.rotation())
         val manifest = draft.getJSONObject("manifest")
         val body = manifest.getJSONObject("body")
@@ -715,58 +728,63 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
             store.finishRotation(digest)
             return true
         }
-        val requestBody = JSONObject().put("manifest", manifest)
-        val started = leaseTime()
-        val first = api.rotate(requestBody, session, call, ::live)
+        val request = JSONObject().put("manifest", manifest)
+        val first = api.rotate(request, session, call, ::live)
         if (first.code != 200 || first.body == null) throw trouble(first)
         if (first.body.optString("state") == "committed") {
-            check(first.body.getString("digest") == digest)
+            require(first.body.getString("digest") == digest)
             store.finishRotation(digest)
             return true
         }
-        VaultWire.exact(first.body, setOf("state", "request"))
         require(first.body.getString("state") == "prepared")
-        val server = VaultWire.bytes(checkNotNull(store.serverPublic()), 65)
-        val request = VaultWire.request(VaultWire.verify(first.body.getJSONObject("request"), server, checkNotNull(store.serverKid())))
+        val origin = first.body.getString("origin")
+        require(ShellPolicy.normalizedOrigin(origin) == origin)
+        val signing = VaultWire.bytes(first.body.getString("signer"), 65)
+        val recipient = VaultWire.bytes(first.body.getString("recipient"), 32)
+        require(VaultWire.digest(listOf(origin, b64u(signing), b64u(recipient))) == fingerprint)
+        val challenge = first.body.getJSONObject("challenge")
+        val vaultId = checkNotNull(store.vaultId)
         val category = draft.getString("category")
         val entries = body.getJSONArray("entries")
         val versions = (0 until entries.length()).map(entries::getJSONObject)
             .filter { it.getString("cat") == category }.takeLast(2)
         val refs = versions.map { VaultKeyRef(category, it.getLong("ver")) }
-        val received = leaseTime()
-        val now = received.wall
-        require(received.continuesFrom(started))
-        require(request.matches(store.vaultId, store.deviceId, epoch) && request.operation == "maintenance" &&
-            request.useCase == "vault.rotation" && request.manifest == digest && request.refs == refs)
-        require(request.fresh(now, store.policy) && request.expires(now) > now)
-        store.policy.checkTtl(request.ttl)
-        require(call.whileLive {
-            store.whileMaintaining(epoch) { ledger.consume(request.marker, received.stamp) }
-        } == LeaseLedger.Result.ACCEPTED)
+        val issued = now()
+        require(challenge.getString("vault") == vaultId && challenge.getString("device") == store.deviceId &&
+            challenge.getLong("epoch") == epoch && challenge.getString("manifest_digest") == current &&
+            challenge.getString("fingerprint") == digest && challenge.getLong("exp") - issued in 1..90 &&
+            VaultWire.digest(challenge.getJSONArray("use_cases")) == VaultWire.digest(listOf("vault.rotation")) &&
+            VaultWire.digest(challenge.getJSONArray("refs")) ==
+                VaultWire.digest(refs.map { mapOf("cat" to it.category, "ver" to it.version) }))
+        val header = challenge.keys().asSequence().associateWith(challenge::get) + mapOf(
+            "type" to "delegate_permit", "audience" to origin, "server" to checkNotNull(store.serverKid()),
+            "delegate_signer" to crypto.signerId(signing), "delegate_recipient" to crypto.signerId(recipient),
+            "iat" to issued, "task_limit" to 1,
+        )
+        fun authorized() = live() && now() < challenge.getLong("exp")
         val keys = mutableListOf<ByteArray>()
-        try {
+        val bytes = try {
+            crypto.requireCustody()
             for ((index, entry) in versions.withIndex()) {
-                val header = wrapHeader(body.getString("vault"), refs[index])
                 keys.add(checkNotNull(call.whileLive {
-                    check(live())
-                    crypto.openWrap(header, entry.getJSONObject("wrap"))
+                    store.whileMaintaining(epoch) {
+                        check(authorized())
+                        crypto.openWrap(wrapHeader(vaultId, refs[index]), entry.getJSONObject("wrap"))
+                    }
                 }))
             }
-            val header = request.grantHeader(b64u(crypto.randomBytes(VaultCrypto.ID_BYTES)), now)
-            val box = VaultCrypto.grantBox(VaultCrypto.grantContext(request.recipient), header, refs, keys)
-            requestBody.put("grant", crypto.envelopeJson(header + ("box" to box)))
+            VaultDelegation.provision(header, recipient, refs, keys, crypto::signedBytes)
         } finally {
             keys.forEach { it.fill(0) }
         }
-        fun authorized(): Boolean {
-            val current = leaseTime()
-            return live() && current.continuesFrom(received) && request.fresh(current.wall, store.policy) &&
-                current.wall < request.expires(now)
-        }
-        check(authorized())
-        val result = api.rotate(requestBody, session, call, ::live)
+        val envelope = VaultWire.parse(bytes.decodeToString())
+        val provisioned = api.provision(origin, vaultId, bytes, call, permit = true, live = ::authorized)
+        if (provisioned.code != 200 || provisioned.body == null) throw trouble(provisioned)
+        val receipt = VaultWire.verify(provisioned.body, signing, crypto.signerId(signing))
+        require(receipt.optString("grant") == challenge.getString("grant") &&
+            receipt.optString("request_digest") == VaultWire.digest(envelope.getJSONObject("body")))
+        val result = api.rotate(request.put("authorization", envelope), session, call, ::authorized)
         if (result.code != 200 || result.body == null) throw trouble(result)
-        VaultWire.exact(result.body, setOf("state", "digest"))
         require(result.body.getString("digest") == digest)
         if (result.body.getString("state") == "progress") return false
         require(result.body.getString("state") == "committed")
@@ -779,8 +797,20 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
         val digest = VaultWire.digest(manifest.getJSONObject("body"))
         val epoch = store.epoch
         val session = controlSession(epoch)
-        val reply = api.rotate(JSONObject().put("manifest", manifest).put("cancel", true),
-            session, call) { store.epoch == epoch && !store.remoteLockPending }
+        val live = { store.epoch == epoch && !store.remoteLockPending }
+        val reply = if (store.rotation()?.optString("category") == "recovery") {
+            val current = api.manifest(session, call)
+            if (current.code != 200 || current.body == null) throw trouble(current)
+            val signer = crypto.signerPublic()
+            val head = VaultWire.verify(current.body, signer, crypto.signerId(signer))
+            check(live())
+            if (VaultWire.digest(head) == digest) {
+                store.finishRotation(digest)
+                return true
+            }
+            store.discardRotation(digest)
+            return false
+        } else api.rotate(JSONObject().put("manifest", manifest).put("cancel", true), session, call, live)
         if (reply.code != 200 || reply.body == null) throw trouble(reply)
         return when (reply.body.getString("state")) {
             "committed" -> {
@@ -854,10 +884,9 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
             store.beginLock()
         } finally {
             if (store.locked) {
-                runCatching { issuanceCall.get()?.cancel() }
+                runCatching { delegateCall.get()?.cancel() }
                 runCatching { enableCall.get()?.cancel() }
                 runCatching { consentCall.get()?.cancel() }
-                exchange.cancel()
             }
         }
     }
@@ -974,10 +1003,9 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
 
     internal companion object {
         private val controls = Any()
-        private val issuanceCall = AtomicReference<VaultApi.Call?>()
+        private val delegateCall = AtomicReference<VaultApi.Call?>()
         private val enableCall = AtomicReference<VaultApi.Call?>()
         private val consentCall = AtomicReference<VaultApi.Call?>()
-        private val credentialConsent = AtomicReference<Pair<Long, Long>?>()
 
         fun transitionLock(base: Long, possibleEnable: Boolean, transition: (Long) -> Boolean): Boolean =
             transition(base) || possibleEnable && transition(base + 1)

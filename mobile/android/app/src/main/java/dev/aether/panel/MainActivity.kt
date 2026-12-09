@@ -53,7 +53,6 @@ class MainActivity : Activity() {
     private lateinit var webView: WebView
     private val worker = Executors.newSingleThreadExecutor()
     private val lockWorker = Executors.newSingleThreadExecutor()
-    private val pollLoop = VaultPollLoop()
     private val main = Handler(Looper.getMainLooper())
     private var vaultDialog: AlertDialog? = null
     private var pendingOwner: (() -> Unit)? = null
@@ -94,6 +93,7 @@ class MainActivity : Activity() {
         ContextCompat.registerReceiver(this, screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF),
             ContextCompat.RECEIVER_NOT_EXPORTED)
         load()
+        if (intent.getBooleanExtra("vault_access", false)) showVaultDialog("")
         worker.execute {
             runCatching { store.migrateAccessLog() }
             if (runCatching { vault.reconcile() }.getOrDefault(false)) ui {
@@ -185,8 +185,6 @@ class MainActivity : Activity() {
         webView.evaluateJavascript("window.dispatchEvent(new Event('aether-panel-resume'))", null)
         prepareWakeNotifications()
         background.schedule()
-        background.startConnection()
-        pollLoop.start(background, keepRunning = { true }, canPoll = { !background.connectionRunning })
         worker.execute {
             if (store.remoteLockPending) vault.retryPendingLock()
         }
@@ -207,7 +205,6 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         webView.evaluateJavascript("window.dispatchEvent(new Event('aether-panel-pause'))", null)
-        pollLoop.stop()
         cancelRecoveryWork()
         super.onPause()
     }
@@ -227,7 +224,6 @@ class MainActivity : Activity() {
         vaultDialog?.dismiss()
         worker.shutdown()
         lockWorker.shutdown()
-        pollLoop.close()
         webView.destroy()
         super.onDestroy()
     }
@@ -473,6 +469,132 @@ class MainActivity : Activity() {
         setOnClickListener { action() }
     }
 
+    private fun showCredentialPermit() {
+        recoveryWork(R.string.vault_credential_pending_missing, block = { vault.pendingCredentialPermit() }) { setup ->
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(48, 24, 48, 0)
+            }
+            val fingerprint = field(box, getString(R.string.vault_delegate_fingerprint), "")
+            AlertDialog.Builder(this)
+                .setTitle(R.string.vault_credential_approve)
+                .setMessage(getString(R.string.vault_credential_scope,
+                    setup.getString("label"), setup.getString("origin")))
+                .setView(box)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.vault_credential_approve) { _, _ ->
+                    val pin = fingerprint.text.toString().trim()
+                    requireOwner(getString(R.string.vault_credential_approve)) {
+                        recoveryWork(R.string.vault_delegate_unavailable, block = {
+                            vault.confirmCredentialPermit(setup, pin, it)
+                        }) {
+                            Toast.makeText(this, R.string.vault_credential_repeat, Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }.show()
+        }
+    }
+
+    private fun showDelegateConsent() {
+        recoveryWork(R.string.vault_delegate_unavailable, block = { vault.delegateSetup() }) { setup ->
+            val body = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(48, 24, 48, 0)
+            }
+            val fingerprint = field(body, getString(R.string.vault_delegate_fingerprint), "")
+            val duration = field(body, getString(R.string.vault_delegate_duration), "8")
+            val tasks = field(body, getString(R.string.vault_delegate_tasks), "")
+            val labels = listOf(
+                R.string.vault_delegate_panel, R.string.vault_delegate_messages,
+                R.string.vault_delegate_schedules, R.string.vault_delegate_connections,
+            )
+            val choices = labels.map { label ->
+                CheckBox(this).apply { setText(label); body.addView(this) }
+            }
+            val origin = setup.getString("origin")
+            AlertDialog.Builder(this)
+                .setTitle(R.string.vault_delegate_authorize)
+                .setMessage(getString(R.string.vault_delegate_custody, origin))
+                .setView(body)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.vault_delegate_authorize) { _, _ ->
+                    val chosen = choices.indices.filter { choices[it].isChecked }.toSet()
+                    val hours = duration.text.toString().toIntOrNull()
+                    val cap = tasks.text.toString().trim()
+                    val count = cap.toIntOrNull()
+                    if (chosen.isEmpty() || hours == null || hours !in 1..168 ||
+                        (cap.isNotEmpty() && (count == null || count !in 1..100_000))
+                    ) {
+                        Toast.makeText(this, R.string.vault_delegate_invalid, Toast.LENGTH_LONG).show()
+                    } else {
+                        val pin = fingerprint.text.toString().trim()
+                        requireOwner(getString(R.string.vault_delegate_authorize)) {
+                            recoveryWork(R.string.vault_delegate_unavailable, block = {
+                                vault.provisionDelegate(setup, pin, chosen, hours, count, it)
+                            }) { code ->
+                                showVaultDialog("")
+                                AlertDialog.Builder(this).setTitle(R.string.vault_delegate_revoke_code)
+                                    .setMessage(getString(R.string.vault_delegate_code_help, code))
+                                    .setPositiveButton(android.R.string.ok, null)
+                                    .create().apply {
+                                        window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                                        show()
+                                        findViewById<TextView>(android.R.id.message)?.setTextIsSelectable(true)
+                                    }
+                            }
+                        }
+                    }
+                }.show()
+        }
+    }
+
+    private fun delegateSummary(status: org.json.JSONObject): String {
+        val state = when (status.optString("state")) {
+            "active" -> R.string.vault_delegate_active
+            "exhausted" -> R.string.vault_delegate_exhausted
+            "expired" -> R.string.vault_delegate_expired
+            "revoked" -> R.string.vault_delegate_revoked
+            "revoking" -> R.string.vault_delegate_revoking
+            "pending" -> R.string.vault_delegate_pending
+            "setup_required" -> R.string.vault_delegate_setup
+            else -> R.string.vault_delegate_unavailable
+        }
+        val date = java.text.DateFormat.getDateTimeInstance()
+        return buildList {
+            add(getString(state))
+            if (!status.isNull("expires_at")) add(getString(
+                R.string.vault_delegate_end, date.format(java.util.Date(status.getLong("expires_at") * 1000)),
+            ))
+            if (!status.isNull("remaining")) add(getString(R.string.vault_delegate_remaining, status.getLong("remaining")))
+            else if (!status.isNull("used")) add(getString(R.string.vault_delegate_no_limit))
+            if (!status.isNull("used")) add(getString(R.string.vault_delegate_used, status.getLong("used")))
+            if (!status.isNull("last_verified")) add(getString(
+                R.string.vault_delegate_verified, date.format(java.util.Date(status.getLong("last_verified") * 1000)),
+            ))
+            add(getString(R.string.vault_delegate_waiting, status.optLong("waiting")))
+            val reasons = status.optJSONArray("waiting_reasons")
+            if (reasons != null) {
+                for (index in 0 until reasons.length()) {
+                    val entry = reasons.getJSONArray(index)
+                    add(getString(R.string.vault_delegate_waiting_detail, entry.getString(0), entry.getLong(1)))
+                }
+            }
+            val covered = status.optJSONArray("covered")
+            if (covered != null) {
+                add((0 until covered.length()).joinToString(", ") { covered.getString(it) })
+            }
+            if (!background.noticesEnabled()) add(getString(R.string.vault_delegate_notifications_off))
+            val inbox = status.optJSONArray("inbox")
+            if (inbox != null && inbox.length() > 0) {
+                val recent = inbox.getJSONObject(0)
+                val text = if (recent.optString("transition") == "expired") R.string.vault_delegate_expired
+                    else R.string.vault_delegate_exhausted
+                add(getString(R.string.vault_delegate_notice, getString(text),
+                    date.format(java.util.Date(recent.getLong("received") * 1000))))
+            }
+        }.joinToString("\n")
+    }
+
     private fun showMigrationConsent() {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -481,6 +603,7 @@ class MainActivity : Activity() {
         val origin = field(box, getString(R.string.migration_origin), "")
         val signer = field(box, getString(R.string.migration_signer), "")
         val task = field(box, getString(R.string.migration_job), "")
+        val cloudflare = field(box, getString(R.string.vault_delegate_fingerprint), "")
         AlertDialog.Builder(this)
             .setTitle(R.string.migration_approve)
             .setIconAttribute(android.R.attr.alertDialogIcon)
@@ -490,6 +613,7 @@ class MainActivity : Activity() {
             .setPositiveButton(R.string.migration_approve) { _, _ ->
                 val pin = DeviceVault.MigrationPin(
                     origin.text.toString().trim(), signer.text.toString().trim(), task.text.toString().trim(),
+                    cloudflare.text.toString().trim(),
                 )
                 requireOwner(getString(R.string.migration_confirm, pin.origin)) {
                     recoveryWork(R.string.migration_failed, block = { vault.approveMigration(pin, it) }) {
@@ -502,6 +626,7 @@ class MainActivity : Activity() {
                 show()
             }
     }
+
 
     private fun addRotationControls(box: LinearLayout) {
         val draft = store.rotation()
@@ -542,15 +667,30 @@ class MainActivity : Activity() {
         }
         val authority = category == "recovery"
         val applyLabel = if (authority) R.string.recovery_authority_apply else R.string.vault_rotation_apply
-        box.addView(recoveryButton(applyLabel) {
+        fun apply(fingerprint: String? = null) {
             requireOwner(getString(applyLabel)) {
-                recoveryWork(R.string.vault_rotation_failed, block = { vault.submitRotation(it) }) { committed ->
+                recoveryWork(R.string.vault_rotation_failed, block = { vault.submitRotation(it, fingerprint) }) { committed ->
                     showVaultDialog("")
                     if (committed) background.schedule()
                     val message = if (!committed) R.string.vault_rotation_pending
                         else if (authority) R.string.recovery_authority_done else R.string.vault_rotation_done
                     Toast.makeText(this, message, Toast.LENGTH_LONG).show()
                 }
+            }
+        }
+        box.addView(recoveryButton(applyLabel) {
+            if (authority) {
+                apply()
+            } else {
+                val fields = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(48, 24, 48, 0)
+                }
+                val fingerprint = field(fields, getString(R.string.vault_delegate_fingerprint), "")
+                AlertDialog.Builder(this).setTitle(applyLabel).setView(fields)
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(applyLabel) { _, _ -> apply(fingerprint.text.toString().trim()) }
+                    .show()
             }
         }.apply { isEnabled = VaultRecovery.exported(draft, digest) })
         box.addView(recoveryButton(R.string.vault_rotation_discard) {
@@ -667,7 +807,6 @@ class MainActivity : Activity() {
         pendingOwner = null
         endRecoveryInteraction()
         val saved = runCatching { vault.lockLocal() }
-        background.stopConnection()
         background.schedule()
         load()
         refresh()
@@ -694,22 +833,6 @@ class MainActivity : Activity() {
         val status = TextView(this)
         box.addView(status)
 
-        val connection = CheckBox(this).apply {
-            setText(R.string.vault_connection_option)
-            isChecked = store.foregroundConnection
-        }
-        connection.setOnCheckedChangeListener { _, checked ->
-            store.foregroundConnection = checked
-            if (checked) {
-                if (Build.VERSION.SDK_INT >= 33 &&
-                    checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                ) requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 2)
-                background.startConnection()
-            } else {
-                background.stopConnection()
-            }
-        }
-
         var visible = false
         var revision = 0
         fun refresh() {
@@ -721,21 +844,13 @@ class MainActivity : Activity() {
                 !store.recoveryConfirmed -> R.string.recovery_setup_unavailable
                 store.locked -> R.string.vault_enable_needed
                 !background.online() -> R.string.vault_offline
-                background.serverDelayed -> R.string.vault_waiting
-                store.foregroundConnection && !background.connectionRunning -> R.string.vault_background_retry
                 else -> R.string.vault_available
             }
             status.setText(state)
             if (vault.enrolled()) worker.execute {
-                val last = runCatching { store.lastGrant() }.getOrNull()
-                val grant = if (last == null) getString(R.string.vault_no_grant) else getString(
-                    R.string.vault_last_grant, java.text.DateFormat.getDateTimeInstance().format(java.util.Date(last)),
-                )
-                ui {
-                    if (visible && current == revision) {
-                        status.text = listOf(getString(state), grant).joinToString("\n")
-                    }
-                }
+                val access = runCatching { delegateSummary(vault.delegateStatus()) }
+                    .getOrDefault(getString(R.string.vault_delegate_unavailable))
+                ui { if (visible && current == revision) status.text = access }
             }
         }
         worker.execute {
@@ -790,28 +905,31 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = style.dp(8) })
             if (!store.locked && store.rotation() == null) {
-                box.addView(recoveryButton(R.string.vault_credential_approve) {
-                    val epoch = store.issuanceEpoch()
-                    requireOwner(getString(R.string.vault_credential_confirm)) {
-                        val approved = vault.approveCredentialSave(epoch)
-                        val message = if (approved) {
-                            R.string.vault_credential_approved
-                        } else {
-                            R.string.vault_enable_needed
-                        }
-                        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
-                    }
-                })
+                box.addView(recoveryButton(R.string.vault_delegate_authorize) { showDelegateConsent() })
+                box.addView(recoveryButton(R.string.vault_credential_approve) { showCredentialPermit() })
             }
+            box.addView(recoveryButton(R.string.vault_delegate_stop) {
+                requireOwner(getString(R.string.vault_delegate_stop)) {
+                    recoveryWork(R.string.vault_delegate_unavailable, block = { vault.stopDelegate(it) }) {
+                        refresh()
+                    }
+                }
+            })
+            box.addView(recoveryButton(R.string.vault_delegate_cancel_waiting) {
+                requireOwner(getString(R.string.vault_delegate_cancel_waiting)) {
+                    recoveryWork(R.string.vault_delegate_unavailable, block = { vault.cancelWaiting(it) }) {
+                        refresh()
+                    }
+                }
+            })
             if (store.rotation() == null) {
                 box.addView(recoveryButton(R.string.recovery_save_kit) { selectRecoveryExport(receiptOnly = false) })
                 box.addView(recoveryButton(R.string.recovery_save_receipt) { selectRecoveryExport(receiptOnly = true) })
             }
             addRotationControls(box)
-            box.addView(recoveryButton(R.string.migration_approve) { showMigrationConsent() })
+            if (store.locked) box.addView(recoveryButton(R.string.migration_approve) { showMigrationConsent() })
             val enable = style.affirmative(Button(this).apply { text = "Enable the vault" })
             val lock = Button(this).apply { text = "Lock the vault" }
-            box.addView(connection)
             box.addView(enable)
             box.addView(lock)
             enable.setOnClickListener {
@@ -819,8 +937,7 @@ class MainActivity : Activity() {
                     work({ vault.enable() }) {
                         prepareWakeNotifications()
                         background.schedule()
-                        background.startConnection()
-                        refresh()
+                                        refresh()
                     }
                 }
             }

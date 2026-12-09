@@ -72,33 +72,22 @@ async def test_fcm_sends_only_an_opaque_wake_and_reuses_the_scoped_access_token(
     assert len(set(wake_ids)) == 2
 
 
-async def test_independent_server_can_relay_only_fixed_wakes_and_relay_is_opt_in():
+async def test_production_router_cannot_relay_phone_lease_wakes():
     app = FastAPI()
     app.include_router(router)
     topic = b64u_encode(bytes(32))
-    headers = {"Authorization": f"Bearer {topic}"}
     wakes = []
 
     async def send(capability):
         wakes.append(capability)
 
+    app.state.wake_relay = WakeRelay(send, clock=lambda: 0)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="https://wake.example.test"
     ) as http:
-        assert (await http.post(WAKE_RELAY_PATH, headers=headers)).status_code == 503
-        app.state.wake_relay = WakeRelay(send, clock=lambda: 0)
-        assert (
-            await http.post(WAKE_RELAY_PATH, headers={"Authorization": "Bearer x"})
-        ).status_code == 401
-        assert (await http.post(WAKE_RELAY_PATH, params={"token": topic})).status_code == 401
-        assert not wakes
-
-        caller = RelayWakeSender("https://wake.example.test", http)
-        for _ in range(12):
-            await caller(topic)
-        response = await http.post(WAKE_RELAY_PATH, headers=headers)
-        assert response.status_code == 429
-        assert wakes == [topic] * 12
+        response = await http.post(WAKE_RELAY_PATH, headers={"Authorization": f"Bearer {topic}"})
+        assert response.status_code == 404
+    assert not wakes
 
 
 async def test_wake_relay_caller_never_follows_redirects_with_a_capability():

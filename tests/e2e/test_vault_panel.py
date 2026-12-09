@@ -623,7 +623,7 @@ def test_stalled_foreground_status_clears_private_rows(page, live_server, token)
     assert page.get_by_test_id("event-row").count() == 0
 
 
-def test_tasks_revisit_paints_cached_rows_then_background_clears_them(page, live_server):
+def test_tasks_revisit_waits_for_fresh_rows_and_discards_hidden_response(page, live_server):
     sign_in(page, live_server)
     page.goto(f"{live_server}/#/tasks")
     row = page.get_by_text("follow up with sam re: thursday", exact=True).first
@@ -635,7 +635,7 @@ def test_tasks_revisit_paints_cached_rows_then_background_clears_them(page, live
     page.route("**/api/tasks", lambda route: held.append(route))
     with page.expect_request("**/api/tasks"):
         page.goto(f"{live_server}/#/tasks")
-    row.wait_for()
+    assert row.count() == 0
     page.evaluate(
         """() => {
             Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
@@ -760,8 +760,7 @@ def test_alerts_revalidation_discards_read_started_before_a_mutation(page, live_
     )
     with page.expect_request("**/api/alerts"):
         page.go_back()
-    first.wait_for()
-    assert first.is_disabled()
+    assert first.count() == 0
     old = reads[0].fetch()
     response = writes[0].fetch()
     assert response.ok
@@ -864,3 +863,42 @@ def test_fresh_browser_recovers_cookie_then_loads_alerts_once(page, live_server)
         ("POST", "/api/v1/vault/status"),
         ("GET", "/api/alerts"),
     ]
+
+
+def test_vault_access_is_reachable_from_the_shell_and_can_cancel_waiting_work(page, live_server):
+    sign_in(page, live_server)
+    state = {"waiting": 2, "state": "exhausted"}
+    requests = []
+
+    def status(route):
+        requests.append(route.request.method)
+        route.fulfill(
+            json={
+                **state,
+                "server_time": 1800,
+                "expires_at": 2400,
+                "last_verified": 1800,
+                "remaining": 0,
+                "used": 4,
+                "covered": ["Private panel work"],
+                "waiting_reasons": [["Waiting for more tasks", 2]] if state["waiting"] else [],
+            }
+        )
+
+    def cancel(route):
+        requests.append(route.request.method)
+        assert route.request.headers.get("authorization", "").startswith("Bearer ")
+        state["waiting"] = 0
+        route.fulfill(json={"cancelled": 2})
+
+    page.route("**/api/v1/vault/delegate/status", status)
+    page.route("**/api/v1/vault/delegate/cancel-waiting", cancel)
+    page.goto(f"{live_server}/#/tasks")
+    page.get_by_role("link", name="Vault access").click()
+    page.get_by_role("heading", name="Vault access").wait_for()
+    page.get_by_text("Cloudflare vault access has no tasks left for new work.").wait_for()
+    page.get_by_text("Waiting for more tasks (2)").wait_for()
+    page.get_by_role("button", name="Cancel waiting jobs").click()
+    page.get_by_text("Waiting jobs cancelled.").wait_for()
+    page.get_by_role("button", name="Cancel waiting jobs").wait_for(state="detached")
+    assert requests == ["GET", "POST", "GET"]

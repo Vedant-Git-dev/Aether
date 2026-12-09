@@ -1,23 +1,63 @@
 from __future__ import annotations
 
 import asyncio
-import time
 from contextlib import asynccontextmanager
+from hashlib import sha256
 
+import httpx
 import pytest
-from test_lease_http import GRANT, http, pending, until
+from test_cloudflare_delegate import delegate_installation as delegate_installation
+from test_cloudflare_delegate import package
 from test_lease_http import paired as paired_fixture
+from test_lease_http import until
 
 from aether.config import ContactsConfig
 from aether.db_resilience import DatabaseUnavailable
 from aether.memory.events import EventStore
+from aether.vault.delegate import CloudflareDelegate
 from aether.vault.errors import VaultProtocolError
 from aether.vault.ingress import Ingress, TransportDelivery
 from aether.vault.keyed_work import TransactionPool
 from aether.vault.runtime import VaultRuntime
+from aether.vault.schema import b64u_encode
 
 pytestmark = pytest.mark.integration
 paired = paired_fixture
+
+
+@pytest.fixture
+def serving_delegate(paired, delegate_installation):
+    store, _, phone = paired
+    pins, owner, signer, install, recipient, tls, _ = delegate_installation
+
+    @asynccontextmanager
+    async def start():
+        row = await store.installation()
+        envelope = package(
+            owner,
+            install,
+            recipient,
+            epoch=row["epoch"],
+            manifest_digest=b64u_encode(row["digest"]),
+            limit=None,
+            refs=[
+                {"cat": cat, "ver": 1}
+                for cat in ("ingress", "media", "memory", "operations", "workspace")
+            ],
+            keys=phone.category_keys,
+            use_cases=["ingress.drain"],
+        )
+        async with httpx.AsyncClient(verify=tls, trust_env=False) as http:
+            delegate = CloudflareDelegate(pins, signer, http)
+            async with VaultRuntime(store, signer, delegate=delegate) as runtime:
+                service = await until(runtime.serving)
+                await runtime.prepare_delegate(service, envelope, sha256(b"stop").digest())
+                await delegate.activate(envelope)
+                await runtime.confirm_delegate(runtime.serving())
+                await store.revoke_session(sha256(b"d" * 32).digest())
+                yield runtime, runtime.serving()
+
+    return start
 
 
 def delivery(byte: bytes, length: int) -> TransportDelivery:
@@ -181,8 +221,7 @@ async def test_accept_rolls_back_each_uncommitted_write(db, paired, monkeypatch,
     assert await db.fetchval("SELECT count(*) FROM vault_ingress_receipt") == 1
 
 
-async def test_drain_retries_in_commit_order_and_quarantines_encrypted_poison(db, paired):
-    store, signer, phone = paired
+async def test_drain_retries_in_commit_order_and_quarantines_encrypted_poison(db, serving_delegate):
     ingress = Ingress(db, quota_bytes=65536)
 
     async def accept(byte):
@@ -218,8 +257,7 @@ async def test_drain_retries_in_commit_order_and_quarantines_encrypted_poison(db
         await apply(conn, scope, event, stream)
         raise RuntimeError("synthetic crash")
 
-    async with VaultRuntime(store, signer) as runtime, http(runtime) as client:
-        service = await until(runtime.serving)
+    async with serving_delegate() as (runtime, service):
 
         async def drain(queue_id, action):
             async def work():
@@ -232,12 +270,7 @@ async def test_drain_retries_in_commit_order_and_quarantines_encrypted_poison(db
                 ) as task:
                     return await ingress.drain(task, queue_id, action)
 
-            task = asyncio.create_task(work())
-            proof = await pending(client)
-            assert (
-                await client.post(GRANT, json=phone.issue(proof, now=int(time.time())).envelope)
-            ).status_code == 204
-            return await task
+            return await work()
 
         assert await drain(second, apply) == "waiting"
         with pytest.RaisesGroup(pytest.RaisesExc(RuntimeError, match="synthetic crash")):
@@ -291,9 +324,8 @@ async def test_drain_retries_in_commit_order_and_quarantines_encrypted_poison(db
 
 
 async def test_crash_after_drain_settlement_rolls_back_destination_and_queue(
-    db, paired, monkeypatch
+    db, serving_delegate, monkeypatch
 ):
-    store, signer, phone = paired
     ingress = Ingress(db, quota_bytes=65536)
 
     async def authenticate():
@@ -318,8 +350,7 @@ async def test_crash_after_drain_settlement_rolls_back_destination_and_queue(
             dedup_key=event["source_id"],
         )
 
-    async with VaultRuntime(store, signer) as runtime, http(runtime) as client:
-        service = await until(runtime.serving)
+    async with serving_delegate() as (_, service):
 
         async def drain():
             async def work():
@@ -332,12 +363,7 @@ async def test_crash_after_drain_settlement_rolls_back_destination_and_queue(
                 ) as task:
                     return await ingress.drain(task, receipt, write)
 
-            running = asyncio.create_task(work())
-            proof = await pending(client)
-            assert (
-                await client.post(GRANT, json=phone.issue(proof, now=int(time.time())).envelope)
-            ).status_code == 204
-            return await running
+            return await work()
 
         with monkeypatch.context() as patch:
             patch.setattr(ingress._store, "settle_ingress", crash)
@@ -356,13 +382,11 @@ async def test_crash_after_drain_settlement_rolls_back_destination_and_queue(
         assert await db.fetchval("SELECT count(*) FROM events") == 1
 
 
-async def test_production_drain_quarantines_invalid_source_and_advances(db, paired, tmp_path):
-    from test_lease_http import PENDING
-
-    from aether.vault import schema
+async def test_production_drain_quarantines_invalid_source_and_advances(
+    db, serving_delegate, tmp_path
+):
     from aether.vault.ingress import sealed_destination
 
-    store, signer, phone = paired
     config = tmp_path / "drain.yaml"
     config.write_text("{}")
     ingress = Ingress(db, quota_bytes=65536, apply=sealed_destination(str(config)))
@@ -389,29 +413,10 @@ async def test_production_drain_quarantines_invalid_source_and_advances(db, pair
     bad = await accept("mode", b"a")
     await accept("telegram", b"b")
     await accept("telegram", b"c")
-    topic = schema.b64u_encode(b"t" * 32)
-    await db.execute("UPDATE vault_state SET fcm_topic = $1", topic)
-    wakes = asyncio.Queue()
-    async with (
-        VaultRuntime(store, signer, send_wake=wakes.put) as runtime,
-        http(runtime) as client,
-        http(runtime, authenticated=False) as anonymous,
-    ):
-        service = await until(runtime.serving)
-        assert (await anonymous.get(PENDING)).status_code == 401
-        assert wakes.empty()
-
-        async def drain():
-            running = asyncio.create_task(ingress.drain_pending(service))
-            assert await asyncio.wait_for(wakes.get(), timeout=5) == topic
-            proof = await pending(client)
-            issued = phone.issue(proof, now=int(time.time())).envelope
-            assert (await client.post(GRANT, json=issued)).status_code == 204
-            return await running
-
-        assert await drain() == "quarantined"
-        assert await drain() == "drained"
-        assert await drain() == "drained"
+    async with serving_delegate() as (_, service):
+        assert await ingress.drain_pending(service) == "quarantined"
+        assert await ingress.drain_pending(service) == "drained"
+        assert await ingress.drain_pending(service) == "drained"
 
     assert await db.fetchval("SELECT count(*) FROM events") == 1
     assert await db.fetchval("SELECT count(*) FROM inbound_messages") == 1
@@ -423,9 +428,8 @@ async def test_production_drain_quarantines_invalid_source_and_advances(db, pair
 
 @pytest.mark.parametrize("source", ["telegram", "discord"])
 async def test_provider_backlog_survives_an_interrupted_drain(
-    db, paired, tmp_path, monkeypatch, source
+    db, serving_delegate, tmp_path, monkeypatch, source
 ):
-    from hashlib import sha256
     from types import SimpleNamespace
 
     from aether.config import MediaConfig
@@ -434,7 +438,6 @@ async def test_provider_backlog_survives_an_interrupted_drain(
     from aether.vault.ingress import sealed_destination
     from aether.vault.telegram_ingress import capture_page
 
-    store, signer, phone = paired
     config = tmp_path / "capture.yaml"
     config.write_text(
         f"contacts:\n  mode: enforce\n  {source}:\n    allowlist:\n"
@@ -516,31 +519,17 @@ async def test_provider_backlog_survives_an_interrupted_drain(
     async def crash(*args, **kwargs):
         raise RuntimeError("interrupted drain")
 
-    async with VaultRuntime(store, signer) as runtime, http(runtime) as client:
-        service = await until(runtime.serving)
-
-        async def granted(coro):
-            running = asyncio.create_task(coro)
-            try:
-                proof = await pending(client)
-                issued = phone.issue(proof, now=int(time.time())).envelope
-                assert (await client.post(GRANT, json=issued)).status_code == 204
-                return await running
-            finally:
-                if not running.done():
-                    running.cancel()
-                await asyncio.gather(running, return_exceptions=True)
-
+    async with serving_delegate() as (_, service):
         with monkeypatch.context() as patch:
             patch.setattr(ingress._store, "settle_ingress", crash)
             with pytest.RaisesGroup(pytest.RaisesExc(RuntimeError, match="interrupted drain")):
-                await granted(ingress.drain_pending(service))
+                await ingress.drain_pending(service)
         assert await db.fetchval("SELECT count(*) FROM events") == 0
         assert await db.fetchval("SELECT count(*) FROM media_blobs") == 0
 
         restarted = new_ingress()
         for _ in ledger:
-            assert await granted(restarted.drain_pending(service)) == "drained"
+            assert await restarted.drain_pending(service) == "drained"
         assert await restarted.drain_pending(service) == "absent"
 
         async def read_effects():
@@ -561,7 +550,39 @@ async def test_provider_backlog_survives_an_interrupted_drain(
                 ]
 
         prefix = "100:" if source == "telegram" else "discord:42:"
-        assert await granted(read_effects()) == [
+        assert await read_effects() == [
             (f"{prefix}{number}", sha256(data).digest()) for number, data in ledger.items()
         ]
     assert await db.fetchval("SELECT count(*) FROM inbound_messages") == len(ledger)
+
+
+async def test_retention_keeps_the_receipt_without_reopening_expired_content(db, paired):
+    store, _, _ = paired
+    ingress = Ingress(db, quota_bytes=4096)
+
+    async def authenticate():
+        return delivery(b"x", 4)
+
+    async def body():
+        yield b"test"
+
+    queue = await ingress.accept(body(), authenticate)
+    await db.execute(
+        "UPDATE vault_ingress_queue SET created_at = now() - interval '8 days' WHERE queue_id = $1",
+        queue,
+    )
+    assert await store.prune_waiting_ingress() == 1
+    assert await store.prune_waiting_ingress() == 0
+    assert not await db.fetchval("SELECT 1 FROM vault_ingress_part WHERE queue_id = $1", queue)
+    assert (
+        await db.fetchval(
+            "SELECT reason FROM vault_job WHERE job_id = $1 AND phase = 'cancelled'", queue
+        )
+        == "retention_expired"
+    )
+
+    async def unopened():
+        pytest.fail("the replay reopened expired content")
+        yield b""
+
+    assert await ingress.accept(unopened(), authenticate) == queue

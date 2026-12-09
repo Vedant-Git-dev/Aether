@@ -49,6 +49,25 @@ class RequestSigner:
 
     def sign_request(self, body: dict[str, Any]) -> dict[str, Any]:
         validate_body(body, expected_type="lease_request")
+        return self._sign(body)
+
+    def sign_delegate(self, body: dict[str, Any]) -> dict[str, Any]:
+        if body.get("v") != 1 or body.get("type") not in {
+            "delegate_issue",
+            "delegate_renew",
+            "delegate_status",
+            "delegate_finish",
+            "delegate_revoke",
+            "delegate_register",
+            "delegate_permit_issue",
+            "delegate_permit_status",
+            "delegate_permit_finish",
+            "delegate_migration_request",
+        }:
+            raise VaultProtocolError("bad_field")
+        return self._sign(body)
+
+    def _sign(self, body: dict[str, Any]) -> dict[str, Any]:
         signature = _SIGNATURE.sign(_signing_input(self._protected, body), self._key)
         return {"body": body, "protected": self._protected, "signature": b64u_encode(signature)}
 
@@ -61,6 +80,12 @@ class RequestSigner:
 
 
 def verify_es256(envelope: Any, *, pinned_public: bytes, expected_type: str) -> dict[str, Any]:
+    return validate_body(
+        verify_pinned_es256(envelope, pinned_public=pinned_public), expected_type=expected_type
+    )
+
+
+def verify_pinned_es256(envelope: Any, *, pinned_public: bytes) -> dict[str, Any]:
     """Verify the pinned signer before interpreting any signed body fields."""
     body, header, signature = validate_envelope(envelope)
     if header["alg"] != _ALGORITHM or header["kid"] != _signer_id(pinned_public):
@@ -75,7 +100,7 @@ def verify_es256(envelope: Any, *, pinned_public: bytes, expected_type: str) -> 
         _signing_input(envelope["protected"], body), signature, ECKey.import_key(key)
     ):
         raise VaultProtocolError("bad_signature")
-    return validate_body(body, expected_type=expected_type)
+    return body
 
 
 def verify_recovery(envelope: Any, *, pinned_public: bytes) -> dict[str, Any]:

@@ -4,6 +4,8 @@ All notable changes to Aether are documented here.
 
 ## [Unreleased]
 
+- Add Cloudflare-backed vault authorization, short execution leases, durable task claims, and owner access controls. See [Cloudflare vault access](docs/concepts/cloudflare-vault-access.md) for setup and release coverage.
+
 - Apply current workspace preferences on the first model request in owner 
   Message. Report explicit saves from committed workspace results
   and keep replaced preferences available in the panel history.

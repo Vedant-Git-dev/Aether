@@ -740,6 +740,7 @@ export default function SettingsPage() {
               <PanelSignIn onSignedIn={retryVault} />
             )}
           </div>
+          <a href="#/vault" className="text-sm font-medium text-accent hover:underline">Manage vault access</a>
         </SettingsSection>
       );
     }

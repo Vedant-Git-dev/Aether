@@ -10,7 +10,6 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.UserManager
-import android.os.SystemClock
 import android.os.Build
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
@@ -23,11 +22,8 @@ import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 import androidx.work.OneTimeWorkRequest
-import androidx.work.OutOfQuotaPolicy
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
-import java.util.concurrent.Future
-import java.util.concurrent.atomic.AtomicReference
 import com.google.android.gms.tasks.Tasks
 import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
@@ -53,65 +49,6 @@ internal class DefaultNetworkStatus<N : Any> {
     }
 }
 
-internal class VaultPollLoop {
-    private val executor = Executors.newSingleThreadExecutor()
-    private val activeCall = AtomicReference<VaultApi.Call?>()
-    private var loop: Future<*>? = null
-
-    fun start(
-        background: VaultBackground,
-        keepRunning: () -> Boolean,
-        canPoll: () -> Boolean,
-        onExit: () -> Unit = {},
-    ) {
-        if (loop?.isDone == false) return
-        loop = executor.submit {
-            var failures = 0
-            try {
-                while (!Thread.currentThread().isInterrupted && keepRunning()) {
-                    if (!canPoll() || !background.eligible() || background.store.locked) {
-                        failures = 0
-                        Thread.sleep(1_000)
-                        continue
-                    }
-                    val started = SystemClock.elapsedRealtime()
-                    val call = VaultApi.Call(longPoll = true)
-                    activeCall.set(call)
-                    if (Thread.currentThread().isInterrupted) break
-                    val result = if (background.online()) background.poll(call) else LeaseExchange.Poll.RETRY
-                    activeCall.compareAndSet(call, null)
-                    val delay = when (result) {
-                        LeaseExchange.Poll.RETRY -> VaultBackground.retryDelay(failures).also {
-                            failures = (failures + 1).coerceAtMost(5)
-                        }
-                        LeaseExchange.Poll.IDLE, LeaseExchange.Poll.FOLLOW_UP ->
-                            (1_000 - (SystemClock.elapsedRealtime() - started)).coerceAtLeast(0)
-                        LeaseExchange.Poll.BUSY -> 1_000L
-                        LeaseExchange.Poll.MORE -> 0L
-                    }
-                    if (result != LeaseExchange.Poll.RETRY) failures = 0
-                    Thread.sleep(delay)
-                }
-            } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
-            } finally {
-                activeCall.getAndSet(null)?.cancel()
-                onExit()
-            }
-        }
-    }
-
-    fun stop() {
-        loop?.cancel(true)
-        activeCall.getAndSet(null)?.cancel()
-    }
-
-    fun close() {
-        stop()
-        executor.shutdownNow()
-    }
-}
-
 internal class VaultBackground(context: Context) {
     private val app = context.applicationContext
     val store = ShellStore(app)
@@ -119,7 +56,6 @@ internal class VaultBackground(context: Context) {
 
     fun eligible(): Boolean = unlocked(app) && store.paired && (!store.locked || store.remoteLockPending)
 
-    val grantJob = VaultWakeJob { expedited -> enqueue("vault-wake", VaultWakeWorker::class.java, expedited) }
     val lockJob = VaultWakeJob { enqueue("vault-lock", VaultLockWorker::class.java) }
     private val listeners = CopyOnWriteArraySet<() -> Unit>()
 
@@ -130,18 +66,8 @@ internal class VaultBackground(context: Context) {
 
     private fun statusChanged() = listeners.forEach { it() }
 
-    @Volatile var connectionRunning = false
-        private set
-
-    fun connectionChanged(running: Boolean) {
-        connectionRunning = running
-        statusChanged()
-    }
-
     private val connectivity = app.getSystemService(ConnectivityManager::class.java)
     private val networkStatus = DefaultNetworkStatus<Network>()
-    @Volatile var serverDelayed = false
-        private set
 
     init {
         store.observeStatus(::statusChanged)
@@ -159,19 +85,9 @@ internal class VaultBackground(context: Context) {
 
     fun online(): Boolean = networkStatus.online
 
-    fun poll(call: VaultApi.Call): LeaseExchange.Poll {
-        val result = vault.processPending(call)
-        if (call.live() && result != LeaseExchange.Poll.BUSY) {
-            val delayed = result == LeaseExchange.Poll.RETRY
-            if (serverDelayed != delayed) {
-                serverDelayed = delayed
-                statusChanged()
-            }
-        }
-        return result
-    }
-
     fun schedule() {
+        WorkManager.getInstance(app).cancelUniqueWork("vault-wake")
+        register()
         if (!eligible()) return
         wake(app)
         WorkManager.getInstance(app).enqueueUniquePeriodicWork(
@@ -198,23 +114,10 @@ internal class VaultBackground(context: Context) {
         )
     }
 
-    fun startConnection() {
-        if (!eligible() || store.locked || !store.foregroundConnection) return
-        runCatching { app.startForegroundService(Intent(app, VaultConnectionService::class.java)) }
-    }
-
-    fun stopConnection() {
-        app.stopService(Intent(app, VaultConnectionService::class.java))
-    }
-
-    private fun enqueue(name: String, worker: Class<out Worker>, expedited: Boolean = false) {
-        val builder = OneTimeWorkRequest.Builder(worker)
-            .setConstraints(network)
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
-        if (expedited && Build.VERSION.SDK_INT >= 31) {
-            builder.setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-        }
-        WorkManager.getInstance(app).enqueueUniqueWork(name, ExistingWorkPolicy.REPLACE, builder.build())
+    private fun enqueue(name: String, worker: Class<out Worker>) {
+        val job = OneTimeWorkRequest.Builder(worker).setConstraints(network)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS).build()
+        WorkManager.getInstance(app).enqueueUniqueWork(name, ExistingWorkPolicy.REPLACE, job)
     }
 
     fun noticesEnabled(): Boolean {
@@ -223,29 +126,28 @@ internal class VaultBackground(context: Context) {
             manager.getNotificationChannel(WAKE_CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
     }
 
-    private fun showWakeNotice() {
+    fun showAccessNotice(id: String) {
         if (!noticesEnabled()) return
         val manager = app.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
-            NotificationChannel(WAKE_CHANNEL, app.getString(R.string.vault_wake_channel), NotificationManager.IMPORTANCE_LOW)
+            NotificationChannel(WAKE_CHANNEL, app.getString(R.string.vault_delegate_channel), NotificationManager.IMPORTANCE_LOW)
         )
         val notice = Notification.Builder(app, WAKE_CHANNEL)
             .setSmallIcon(R.drawable.ic_vault_notice)
             .setColor(app.getColor(R.color.aether_notification_accent))
-            .setContentTitle(app.getString(R.string.vault_wake_notice))
+            .setContentTitle(app.getString(R.string.vault_delegate_push))
             .setContentIntent(PendingIntent.getActivity(
-                app, 0, Intent(app, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
+                app, 0, Intent(app, MainActivity::class.java).putExtra("vault_access", true), PendingIntent.FLAG_IMMUTABLE,
             ))
-            .setVisibility(Notification.VISIBILITY_SECRET)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
-            .setTimeoutAfter(20_000)
             .build()
-        runCatching { manager.notify(2, notice) }
+        runCatching { manager.notify(id, 2, notice) }
     }
 
     companion object {
-        private const val WAKE_CHANNEL = "vault_wake_notice"
+        private const val WAKE_CHANNEL = "vault_access"
         @Volatile private var instance: VaultBackground? = null
         private val network = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
@@ -255,14 +157,13 @@ internal class VaultBackground(context: Context) {
             instance ?: VaultBackground(context).also { instance = it }
         }
 
-        fun wake(context: Context, urgent: Boolean = false) {
+        fun wake(context: Context) {
             if (!unlocked(context)) return
             val background = get(context)
             if (background.store.remoteLockPending) {
                 background.lockJob.signal()
             } else if (background.eligible()) {
-                if (urgent) background.showWakeNotice()
-                background.grantJob.signal(urgent)
+                background.register()
             }
         }
 
@@ -271,33 +172,6 @@ internal class VaultBackground(context: Context) {
             return Random.nextLong(bound / 2, bound)
         }
     }
-}
-
-class VaultWakeWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
-    private val call = VaultApi.Call(backgroundWake = true)
-
-    override fun doWork(): Result {
-        if (!VaultBackground.unlocked(applicationContext)) return Result.success()
-        val background = VaultBackground.get(applicationContext)
-        val retry = background.grantJob.run(live = { !isStopped && call.live() }) {
-            poll(background)
-        }
-        return if (retry) Result.retry() else Result.success()
-    }
-
-    private fun poll(background: VaultBackground): Boolean {
-        if (!background.eligible() || background.store.locked) return false
-        background.register()
-        return drainVaultWake(
-            live = { !isStopped && call.live() },
-            poll = {
-                background.poll(call).also { if (it == LeaseExchange.Poll.MORE) call.followUpPoll = true }
-            },
-            pause = Thread::sleep,
-        )
-    }
-
-    override fun onStopped() { call.cancel() }
 }
 
 class VaultLockWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
@@ -362,7 +236,16 @@ class VaultRegistrationWorker(context: Context, params: WorkerParameters) : Work
 
 class VaultMessagingService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
-        VaultBackground.wake(applicationContext, urgent = message.data["notice"] == "1")
+        if (message.data["kind"] != "vault_access_expired" ||
+            !VaultBackground.unlocked(applicationContext)
+        ) return
+        val id = message.data["notice_id"] ?: return
+        if (!Regex("[A-Za-z0-9_-]{43}").matches(id)) return
+        val background = VaultBackground.get(applicationContext)
+        val status = runCatching { background.vault.delegateStatus() }.getOrNull() ?: return
+        if (status.optString("state") == "expired" && status.optString("notice_id") == id) {
+            background.showAccessNotice(id)
+        }
     }
 
     override fun onNewToken(token: String) {

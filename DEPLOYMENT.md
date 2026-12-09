@@ -1,5 +1,7 @@
 # Deploying Aether
 
+See [Cloudflare vault access](docs/concepts/cloudflare-vault-access.md) for delegate setup and local verification.
+
 For a fresh installation, start with the [Quickstart](docs/quickstart.md).
 The steps here cover manual hosting and operator procedures.
 

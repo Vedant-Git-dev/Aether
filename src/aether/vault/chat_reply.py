@@ -16,6 +16,7 @@ import json
 import logging
 import re
 from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 
 from ..agent.traces import TURN, Traces, model_step, ordered_steps
@@ -195,8 +196,12 @@ async def reply_to_bot_dm(
     send: Callable[[str], Awaitable[None]],
     *,
     surface: str = "",
+    lease_work=None,
+    dispatch: Callable[[str], Awaitable[None]] | None = None,
+    before_mutation=None,
 ) -> None:
     from .keyed_work import (
+        ALERT_ACTION_TOOLS,
         LOCAL_ACTION_TOOLS,
         TransactionPool,
         _StoredSecrets,
@@ -215,17 +220,21 @@ async def reply_to_bot_dm(
         refs = active_refs(service, ("credentials", "operations"))
         ver = refs["credentials"]
         operations = refs["operations"]
-        async with optional_workspace_work(
-            service,
-            operation="approved_dispatch",
-            use_case="chat.reply",
-            refs=tuple(refs.items()),
-            ttl=_LEASE_TTL,
-            grant_wait=_GRANT_WAIT,
-            wake_notice=True,
-            writes={("operations", operations): 32},
-            workspace_writes=16,
-        ) as work:
+        manager = (
+            nullcontext(lease_work)
+            if lease_work is not None
+            else optional_workspace_work(
+                service,
+                operation="approved_dispatch",
+                use_case="chat.reply",
+                refs=tuple(refs.items()),
+                ttl=_LEASE_TTL,
+                grant_wait=_GRANT_WAIT,
+                writes={("operations", operations): 32},
+                workspace_writes=16,
+            )
+        )
+        async with manager as work:
             refs = dict(work.scope.refs)
             workspace_ver = None
             needs_scaffold = False
@@ -241,16 +250,30 @@ async def reply_to_bot_dm(
                     Settings.without_env_file(), _StoredSecrets(store)
                 )
                 schemas = []
-                if "workspace" in refs and config.workspace.enabled:
-                    _, registry = local_action_agent(tx, work.scope, refs, config)
-                    schemas = registry.schemas(set(LOCAL_ACTION_TOOLS))
+                workspace_available = "workspace" in refs and config.workspace.enabled
+                if workspace_available or lease_work is not None:
+                    _, registry = local_action_agent(
+                        tx, work.scope, refs, config, alert_tools=lease_work is not None
+                    )
+                    offered_tools = LOCAL_ACTION_TOOLS if workspace_available else set()
+                    if lease_work is not None:
+                        offered_tools = offered_tools | ALERT_ACTION_TOOLS
+                    schemas = registry.schemas(offered_tools)
+                if workspace_available:
                     workspace_ver = refs["workspace"]
                     workspace = Workspace.scoped(tx, work.scope, ver=workspace_ver)
                     needs_scaffold = await workspace.scaffold_pending()
                     if not needs_scaffold:
                         context = await workspace.context_block()
             if needs_scaffold:
-                await work.step(lambda: scaffold_workspace(service))
+                if lease_work is None:
+                    await work.step(lambda: scaffold_workspace(service))
+                else:
+                    async with work.transaction() as conn:
+                        await lock_workspace(conn)
+                        await Workspace.scoped(
+                            TransactionPool(conn), work.scope, ver=workspace_ver
+                        ).ensure_scaffold()
                 async with work.transaction() as conn:
                     context = await Workspace.scoped(
                         TransactionPool(conn), work.scope, ver=workspace_ver
@@ -343,10 +366,19 @@ async def reply_to_bot_dm(
                                         "refused",
                                     )
                             agent, _ = local_action_agent(
-                                TransactionPool(conn), work.scope, refs, config
+                                TransactionPool(conn),
+                                work.scope,
+                                refs,
+                                config,
+                                alert_tools=lease_work is not None,
                             )
+                            mutate = before_mutation is not None and call.name not in _LOOKUP
+                            if mutate and work.job.checkpoint == 1:
+                                await before_mutation(conn)
                             with use_origin(owner_message()):
                                 result = await agent._execute(call, trace=records)
+                        if mutate and work.job.checkpoint == 1:
+                            work.job.checkpoint = 2
                     except (Exception, asyncio.CancelledError):
                         trace["calls"].append(
                             {
@@ -425,7 +457,10 @@ async def reply_to_bot_dm(
                 work.scope.require("credentials", ver)
                 try:
                     async with asyncio.timeout(_SEND_TIMEOUT):
-                        await work.dispatch(lambda: send(answer))
+                        if dispatch is None:
+                            await work.dispatch(lambda: send(answer))
+                        else:
+                            await dispatch(answer)
                 except TimeoutError:
                     log.warning("Bot reply timed out sending the response.")
                     trace["error"] = "Chat delivery could not be confirmed."
@@ -444,4 +479,6 @@ async def reply_to_bot_dm(
                 except Exception as exc:
                     log.warning("Could not save the chat trace (%s).", type(exc).__name__)
     except* (VaultProtocolError, VaultError, *STORAGE_ERRORS):
-        log.info("Bot reply is waiting for the phone vault.")
+        if lease_work is not None:
+            raise
+        log.info("Bot reply is waiting for vault access.")

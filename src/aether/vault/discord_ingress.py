@@ -172,7 +172,7 @@ async def watch_discord(
         try:
             enabled, fresh = await setting()
         except (VaultProtocolError, VaultError, *STORAGE_ERRORS):
-            log.info("Discord is waiting for the phone vault to hand over its token.")
+            log.info("Discord is waiting for vault access to its transport token.")
             enabled, fresh = False, ""
         if not enabled:
             fresh = ""

@@ -74,6 +74,21 @@ internal class VaultUseCases(text: String) {
             refs.all { it.category in entry.categories }
     }
 
+    fun delegated(activities: Set<Int>): Pair<List<String>, Set<String>> {
+        require(activities.isNotEmpty() && activities.all { it in 0..3 })
+        val chosen = useCases.filter { (id, entry) ->
+            entry.operation !in setOf("maintenance", "credential_write") && id != "provider.oauth_callback" && (
+                (0 in activities && (id.startsWith("panel.") || id.startsWith("provider.panel") ||
+                    id == "memory.search_index")) ||
+                (1 in activities && (id.startsWith("ingress.") || id.startsWith("chat.") ||
+                    id.startsWith("workspace."))) ||
+                (2 in activities && id.startsWith("scheduler.")) ||
+                (3 in activities && id in setOf("provider.refresh", "provider.poll"))
+            )
+        }
+        return chosen.keys.sorted() to chosen.values.flatMap { it.categories }.toSet()
+    }
+
     private fun categories(array: JSONArray): Set<String> =
         (0 until array.length()).map(array::getString).toSet().also {
             require(it.isNotEmpty() && it.size == array.length() && VaultCrypto.CATEGORIES.containsAll(it))

@@ -184,7 +184,7 @@ async def watch_telegram(
         try:
             enabled, token = await setting()
         except (VaultProtocolError, VaultError, *STORAGE_ERRORS):
-            log.info("Telegram is waiting for the phone vault to hand over its token.")
+            log.info("Telegram is waiting for vault access to its transport token.")
             await asyncio.sleep(_IDLE_SECONDS)
             continue
         if not enabled or not token:

@@ -1664,14 +1664,28 @@ def register_native_tools(
             contains=str(params.get("contains") or "").strip(),
             style=str(params.get("style") or manifest().style_for(scope)).strip().lower(),
             remind_at=str(params.get("remind_at") or "").strip(),
+            repeat=str(params.get("repeat") or "").strip(),
+            channel=str(params.get("channel") or "").strip(),
             action=params.get("action") if isinstance(params.get("action"), dict) else None,
         )
 
     def _merged_spec(existing: AlertSpec, params: dict[str, Any]) -> AlertSpec:
         fields: dict[str, Any] = {}
-        for key in ("title", "scope", "event", "sender", "contains", "style", "remind_at"):
+        for key in (
+            "title",
+            "scope",
+            "event",
+            "sender",
+            "contains",
+            "style",
+            "remind_at",
+            "repeat",
+            "channel",
+        ):
             if key in params and params[key] is not None:
                 fields[key] = str(params[key]).strip()
+        if "remind_at" in fields:
+            fields["repeat_time"] = ""
         if "kind" in params and params["kind"] is not None:
             kind = str(params["kind"]).strip().lower()
             if kind in ("alert", "reminder"):
@@ -2152,6 +2166,16 @@ def register_native_tools(
             "remind_at": {
                 "type": "string",
                 "description": "for a reminder: when, ISO 8601 with timezone",
+            },
+            "repeat": {
+                "type": "string",
+                "enum": ["", "daily", "weekly"],
+                "description": "repeat in the owner's timezone, or leave blank for one delivery",
+            },
+            "channel": {
+                "type": "string",
+                "enum": ["panel", "telegram", "discord"],
+                "description": "where to deliver the reminder",
             },
             "action": {
                 "type": "object",

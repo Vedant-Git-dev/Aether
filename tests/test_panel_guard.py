@@ -47,6 +47,7 @@ def _runtime(session, epoch: int = 3):
     store = SimpleNamespace(active_session=_active(session), installation=_no_installation)
     return SimpleNamespace(
         store=store,
+        delegate=SimpleNamespace(access_revision=_no_delegate),
         serving=lambda: SimpleNamespace(installation=installation),
     )
 
@@ -60,6 +61,10 @@ def _active(session):
 
 async def _no_installation():
     return None
+
+
+async def _no_delegate(_vault):
+    return "0-setup"
 
 
 def _client(app) -> httpx.AsyncClient:
@@ -146,6 +151,7 @@ async def test_status_answers_a_bearer_session_and_ignores_the_legacy_header() -
         )
         assert response.status_code == 200
         assert response.json() == {"state": "available", "epoch": 3}
+        assert response.headers["X-Aether-Vault-Access"] == "0-setup"
 
         legacy = await client.get("/api/v1/vault/status", headers={"x-aether-token": SESSION})
         assert legacy.status_code == 200

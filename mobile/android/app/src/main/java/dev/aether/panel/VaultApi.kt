@@ -16,20 +16,12 @@ internal class VaultApi(
         it.openConnection(Proxy.NO_PROXY) as HttpsURLConnection
     },
 ) {
-    data class Reply(val code: Int, val body: JSONObject?) {
-        fun leaseCallbackSettled(): Boolean = when (code) {
-            204 -> true
-            409 -> body?.optString("code") in setOf("conflict", "stale_generation")
-            410 -> body?.optString("code") == "expired_request"
-            else -> false
-        }
-    }
+    data class Reply(val code: Int, val body: JSONObject?)
 
-    internal class Call(val longPoll: Boolean = false, val backgroundWake: Boolean = false) {
+    internal class Call {
         private val lock = Any()
         @Volatile private var cancelled = false
         private var connection: HttpsURLConnection? = null
-        var followUpPoll = false
 
         fun attach(connection: HttpsURLConnection) = synchronized(lock) {
             check(!cancelled && this.connection == null)
@@ -68,24 +60,13 @@ internal class VaultApi(
         return send("POST", path, Jcs.encode(body), false, origin, call)
     }
 
-    internal fun migrationRequest(origin: String, task: String, call: Call, live: () -> Boolean): Reply =
-        send("POST", "$PREFIX/migration-request", Jcs.encode(mapOf("task" to task)), false, origin, call, live)
-
-    internal fun migrationGrant(origin: String, bytes: ByteArray, call: Call, live: () -> Boolean): Reply =
-        send("POST", "$PREFIX/migration-grant", bytes, false, origin, call, live)
-
-    internal fun pending(call: Call, skip: String? = null, warm: Boolean = false, live: () -> Boolean): Reply =
-        send("GET", "$PREFIX/pending", null, true, null, call, live, skipPending = skip,
-            warmPending = warm)
-
-    internal fun callback(path: String, body: ByteArray, call: Call, live: () -> Boolean): Reply {
-        require(path == "$PREFIX/grant" || path == "$PREFIX/deny")
-        return send("POST", path, body, true, null, call, live)
-    }
-
-    internal fun callbacks(bodies: List<ByteArray>, call: Call, live: () -> Boolean): Reply {
-        val body = bodies.joinToString(",", "{\"callbacks\":[", "]}") { it.decodeToString() }
-        return send("POST", "$PREFIX/lease-callbacks", body.encodeToByteArray(), true, null, call, live)
+    internal fun provision(
+        origin: String, vault: String, body: ByteArray, call: Call, permit: Boolean = false,
+        live: () -> Boolean,
+    ): Reply {
+        VaultWire.bytes(vault, 16)
+        val endpoint = if (permit) "permit" else "activate"
+        return send("POST", "/v1/$vault/$endpoint", body, false, origin, call, live)
     }
 
     internal fun registerPush(body: ByteArray, call: Call, live: () -> Boolean): Reply =
@@ -97,8 +78,14 @@ internal class VaultApi(
     internal fun control(body: ByteArray, session: String?, call: Call?, live: () -> Boolean): Reply =
         send("POST", "$PREFIX/control", body, session != null, null, call, live, session)
 
+    internal fun migrationRequest(origin: String, task: String, call: Call, live: () -> Boolean): Reply =
+        send("POST", "$PREFIX/delegate/migration-request", Jcs.encode(mapOf("task" to task)), false, origin, call, live)
+
+    internal fun migrationConfirm(origin: String, packageBytes: ByteArray, call: Call, live: () -> Boolean): Reply =
+        send("POST", "$PREFIX/delegate/migration-confirm", packageBytes, false, origin, call, live)
+
     internal fun rotate(body: JSONObject, session: String, call: Call, live: () -> Boolean): Reply =
-        send("POST", "$PREFIX/rotation", Jcs.encode(body), true, null, call, live, session)
+        send("POST", "$PREFIX/delegate/rotation", Jcs.encode(body), true, null, call, live, session)
 
     internal fun replaceRecoveryAuthority(body: JSONObject, session: String, call: Call, live: () -> Boolean): Reply =
         send("POST", "$PREFIX/recovery-authority", Jcs.encode(body), true, null, call, live, session)
@@ -115,8 +102,6 @@ internal class VaultApi(
         call: Call? = null,
         live: () -> Boolean = { true },
         requestToken: String? = null,
-        skipPending: String? = null,
-        warmPending: Boolean = false,
     ): Reply {
         fun requireLive() {
             if (call?.live() == false || !live()) throw IOException("The vault request ended.")
@@ -128,23 +113,11 @@ internal class VaultApi(
             call?.attach(connection)
             connection.requestMethod = method
             connection.instanceFollowRedirects = false
-            connection.connectTimeout = if (call?.backgroundWake == true) 5_000 else 10_000
-            connection.readTimeout = when {
-                call?.backgroundWake == true -> 5_000
-                path == "$PREFIX/grant" || path == "$PREFIX/deny" || path == "$PREFIX/lease-callbacks" -> 5_000
-                path == "$PREFIX/pending" && call?.longPoll == false -> 5_000
-                else -> 35_000
-            }
+            connection.connectTimeout = 10_000
+            connection.readTimeout = 15_000
             connection.useCaches = false
             connection.setRequestProperty("Cache-Control", "no-store")
             connection.setRequestProperty("Accept", "application/json")
-            if (path == "$PREFIX/pending") {
-                connection.setRequestProperty("X-Aether-Lease-Batch", "1")
-                if (call?.longPoll == false) {
-                    connection.setRequestProperty("Prefer", if (warmPending) "wait=3" else "wait=0")
-                }
-            }
-            if (skipPending != null) connection.setRequestProperty("X-Aether-Skip-Request", skipPending)
             if (bearer) {
                 val value = requestToken ?: token() ?: throw IOException("The device session ended.")
                 connection.setRequestProperty("Authorization", "Bearer $value")
@@ -197,14 +170,17 @@ internal class VaultApi(
         private const val PREFIX = "/api/v1/vault"
         private val PRE_PAIR_POSTS = setOf("$PREFIX/pair", "$PREFIX/challenge", "$PREFIX/device-session", "$PREFIX/restore")
         private val PATHS = PRE_PAIR_POSTS + listOf(
-            "$PREFIX/status", "$PREFIX/manifest", "$PREFIX/pending", "$PREFIX/grant", "$PREFIX/deny",
-            "$PREFIX/lease-callbacks",
-            "$PREFIX/migration-request", "$PREFIX/migration-grant",
-            "$PREFIX/control", "$PREFIX/panel-consent", "$PREFIX/push-registration", "$PREFIX/rotation", "$PREFIX/recovery-authority",
+            "$PREFIX/status", "$PREFIX/manifest",
+            "$PREFIX/delegate/migration-request", "$PREFIX/delegate/migration-confirm",
+            "$PREFIX/delegate/setup", "$PREFIX/delegate/status", "$PREFIX/delegate/prepare",
+            "$PREFIX/delegate/confirm", "$PREFIX/delegate/revoke", "$PREFIX/delegate/permit",
+            "$PREFIX/delegate/cancel-waiting",
+            "$PREFIX/control", "$PREFIX/panel-consent", "$PREFIX/push-registration", "$PREFIX/delegate/rotation", "$PREFIX/recovery-authority",
         )
 
         fun url(origin: String, path: String): URL {
-            require(ShellPolicy.normalizedOrigin(origin) == origin && path in PATHS)
+            require(ShellPolicy.normalizedOrigin(origin) == origin &&
+                (path in PATHS || Regex("/v1/[A-Za-z0-9_-]{22}/(activate|permit)").matches(path)))
             return URL(origin + path)
         }
     }

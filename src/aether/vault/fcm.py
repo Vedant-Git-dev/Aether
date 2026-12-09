@@ -166,6 +166,30 @@ class FcmWakeSender:
             self._expires = time.monotonic() + max(0, min(3600, int(token["expires_in"])) - 60)
             return self._token
 
+    async def send_access_expired(self, target: str, notice_id: str) -> None:
+        validate_fcm_device_token(target)
+        b64u_decode(notice_id, field="notice identifier", length=32)
+        token = await self._access_token()
+        response = await self._http.post(
+            self._endpoint,
+            headers={"Authorization": f"Bearer {token}"},
+            json={
+                "message": {
+                    "token": target,
+                    "data": {"kind": "vault_access_expired", "notice_id": notice_id},
+                    "android": {
+                        "ttl": "86400s",
+                        "priority": "high",
+                        "collapse_key": "vault_access",
+                    },
+                }
+            },
+            follow_redirects=False,
+        )
+        if response.status_code == 401 and self._token == token:
+            self._expires = 0.0
+        response.raise_for_status()
+
     async def __call__(self, target: str, *, notice: bool = False, direct: bool = False) -> None:
         if direct:
             validate_fcm_device_token(target)

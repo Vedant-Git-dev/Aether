@@ -323,7 +323,7 @@ class VaultCrypto(private val context: Context) {
 
         internal fun grantBox(
             context: HPKEContextWithEncapsulation,
-            header: Map<String, Any>,
+            header: Map<String, Any?>,
             refs: List<VaultKeyRef>,
             keys: List<ByteArray>,
         ): Map<String, String> {

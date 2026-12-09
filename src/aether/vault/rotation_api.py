@@ -1,13 +1,15 @@
-"""Single-use, boot-local maintenance grants for owner-signed rotations."""
+"""Purpose-bound Cloudflare leases for owner-signed vault rotations."""
 
 from __future__ import annotations
 
 import asyncio
 import time
+from contextlib import suppress
 from hashlib import sha256
 from secrets import token_bytes
 from typing import TYPE_CHECKING, Any
 
+from .delegate import fingerprint, validate_authorization
 from .errors import VaultProtocolError
 from .native import NativeKeyHandle
 from .native_grant import NativeBootKey, NativeIngressKey
@@ -16,7 +18,7 @@ from .policy import policy
 from .rotation import Rotation
 from .schema import b64u_decode, b64u_encode, canonical_bytes
 from .scope import KeyScope, ReservedWrites, VaultClosed
-from .signing import RequestSigner, verify_es256
+from .signing import RequestSigner, verify_es256, verify_pinned_es256
 
 if TYPE_CHECKING:
     from .runtime import VaultRuntime
@@ -24,85 +26,97 @@ if TYPE_CHECKING:
 
 
 class Maintenance:
-    """The recipient for one explicit owner interaction. Never serves background polls."""
-
-    def __init__(self, rotation: Rotation, signer: RequestSigner, boot: ServingBoot) -> None:
+    def __init__(self, rotation: Rotation, boot: ServingBoot) -> None:
         self.rotation = rotation
         self.boot = boot
         self.revoked = False
         self.recipient = NativeBootKey()
-        now = int(time.time())
-        rules = policy()
-        self.accept = time.monotonic() + rules.accept_window_seconds
-        self.expires = time.monotonic() + rules.grant_ceiling_seconds
+        self.key_scope: KeyScope | None = None
+        self.expires = time.monotonic() + 90
+        self.wall_expires = int(time.time()) + 90
         row = rotation.snapshot
         self.task = token_bytes(16)
-        self.refs = [(rotation.category, rotation.old), (rotation.category, rotation.new)]
-        self.body = {
+        self.refs = [
+            {"cat": rotation.category, "ver": version} for version in (rotation.old, rotation.new)
+        ]
+        self.challenge = {
             "v": 1,
-            "type": "lease_request",
             "vault": b64u_encode(row["vault_id"]),
             "device": b64u_encode(row["device_id"]),
             "epoch": row["epoch"],
-            "boot": b64u_encode(token_bytes(16)),
-            "task": b64u_encode(self.task),
-            "request": b64u_encode(token_bytes(16)),
-            "nonce": b64u_encode(token_bytes(32)),
-            "iat": now,
-            "accept_until": now + rules.accept_window_seconds,
-            "operation": "maintenance",
-            "use_case": "vault.rotation",
-            "refs": [{"cat": cat, "ver": ver} for cat, ver in self.refs],
-            "ttl": rules.grant_ceiling_seconds,
-            "epk": b64u_encode(self.recipient.public),
-            "manifest_digest": b64u_encode(rotation.digest),
+            "manifest_digest": b64u_encode(row["digest"]),
+            "grant": b64u_encode(self.task),
+            "sequence": 1,
+            "exp": self.wall_expires,
+            "use_cases": ["vault.rotation"],
+            "fingerprint": b64u_encode(rotation.digest),
+            "refs": self.refs,
         }
-        self.envelope = signer.sign_request(self.body)
-        self.timeout = asyncio.get_running_loop().call_later(
-            rules.accept_window_seconds, self.recipient.close
-        )
+        self.timeout = asyncio.get_running_loop().call_at(self.expires, self.close)
 
     def close(self):
+        self.revoked = True
         self.timeout.cancel()
         self.recipient.close()
-
-    def authenticate(self, envelope, phone: bytes) -> dict:
-        if time.monotonic() >= self.accept:
-            raise VaultProtocolError("expired_request")
-        grant = verify_es256(envelope, pinned_public=phone, expected_type="lease_grant")
-        if any(
-            grant[key] != self.body[key]
-            for key in (
-                "vault",
-                "device",
-                "epoch",
-                "boot",
-                "task",
-                "request",
-                "nonce",
-                "manifest_digest",
-                "refs",
-            )
-        ) or grant["request_digest"] != b64u_encode(sha256(canonical_bytes(self.body)).digest()):
-            raise VaultProtocolError("bad_scope")
-        if (
-            not self.body["iat"] - policy().clock_skew_seconds
-            <= grant["iat"]
-            <= int(time.time()) + policy().clock_skew_seconds
-            or grant["exp"] != min(grant["iat"], self.body["iat"]) + self.body["ttl"]
-            or grant["exp"] <= int(time.time())
-        ):
-            raise VaultProtocolError("expired_request")
-        self.expires = min(self.expires, time.monotonic() + grant["exp"] - time.time())
-        return grant
+        if self.key_scope is not None:
+            self.key_scope.close()
 
     def live(self) -> None:
-        if self.revoked or self.boot.lost.is_set() or time.monotonic() >= self.expires:
-            raise VaultClosed("the maintenance grant expired")
+        if (
+            self.revoked
+            or self.boot.lost.is_set()
+            or time.monotonic() >= self.expires
+            or time.time() >= self.wall_expires
+        ):
+            raise VaultClosed("the maintenance lease expired")
+
+    def verify_authorization(self, client, envelope, phone: bytes) -> None:
+        self.live()
+        document = validate_authorization(
+            verify_pinned_es256(envelope, pinned_public=phone), permit=True
+        )
+        if (
+            any(document[key] != value for key, value in self.challenge.items())
+            or document["audience"] != client.pins.origin
+            or document["server"] != client.signer.kid
+            or document["delegate_signer"] != fingerprint(client.pins.signer)
+            or document["delegate_recipient"] != fingerprint(client.pins.recipient)
+        ):
+            raise VaultProtocolError("bad_scope")
+
+    async def issue(self, client) -> tuple[dict, dict]:
+        self.live()
+        now = int(time.time())
+        authorization = self.challenge | {"permit": True}
+        grant = await client.issue(
+            {
+                "boot": b64u_encode(token_bytes(16)),
+                "task": b64u_encode(self.task),
+                "request": b64u_encode(token_bytes(16)),
+                "nonce": b64u_encode(token_bytes(32)),
+                "epk": b64u_encode(self.recipient.public),
+                "iat": now,
+                "accept_until": now + 30,
+                "ttl": min(30, policy().grant_ttl_max_seconds),
+                "refs": self.refs,
+                "use_case": "vault.rotation",
+                "operation": "maintenance",
+            },
+            authorization,
+            job=self.challenge["grant"],
+            job_fingerprint=self.challenge["fingerprint"],
+            renew=False,
+        )
+        self.expires = min(self.expires, time.monotonic() + grant["exp"] - time.time())
+        self.wall_expires = min(self.wall_expires, grant["exp"])
+        self.live()
+        self.timeout.cancel()
+        self.timeout = asyncio.get_running_loop().call_at(self.expires, self.close)
+        return grant, authorization
 
     async def scope(self, grant: dict, writes: ReservedWrites | None) -> KeyScope:
         self.live()
-        slots = self.recipient.open_grant_slots(grant)
+        slots = self.recipient.open_delegate_slots(grant)
         try:
             handles = {}
             if self.rotation.category == "ingress":
@@ -126,13 +140,14 @@ class Maintenance:
                     )
                     for ref, slot in slots.items()
                 }
-            return KeyScope(
+            self.key_scope = KeyScope(
                 vault_id=self.rotation.vault,
                 task=self.task,
                 operation="maintenance",
                 handles=handles,
                 guard=self.live,
             )
+            return self.key_scope
         except BaseException:
             for slot in slots.values():
                 slot.close()
@@ -156,18 +171,18 @@ class RotationApi:
             self.close()
         for item in self._active:
             if item.boot is boot:
-                item.revoked = True
+                item.close()
 
     def fence(self, vault: bytes, epoch: int) -> None:
         pending = self._pending
-        if pending is not None and (pending.rotation.vault, pending.body["epoch"]) == (
+        if pending is not None and (pending.rotation.vault, pending.challenge["epoch"]) == (
             vault,
             epoch,
         ):
             self.close()
         for item in self._active:
-            if (item.rotation.vault, item.body["epoch"]) == (vault, epoch):
-                item.revoked = True
+            if (item.rotation.vault, item.challenge["epoch"]) == (vault, epoch):
+                item.close()
 
     async def _owner(self, token: bytes, origins: list[str]):
         runtime = self._runtime
@@ -240,7 +255,7 @@ class RotationApi:
     async def request(self, data: Any, token: bytes, origins: list[str]) -> dict:
         if not isinstance(data, dict) or set(data) not in (
             {"manifest"},
-            {"manifest", "grant"},
+            {"manifest", "authorization"},
             {"manifest", "cancel"},
         ):
             raise VaultProtocolError("bad_field")
@@ -265,15 +280,17 @@ class RotationApi:
                     self.close()
             return {"state": "discarded"}
         rotation = Rotation.verify(row, data["manifest"])
-        if "grant" not in data:
+        client = runtime.delegate.client
+        setup = runtime.delegate.setup()
+        if "authorization" not in data:
             async with runtime._updates:
                 boot = runtime._leader
                 if boot is None or runtime._stopping:
                     raise VaultProtocolError("unavailable")
                 await rotation.stage(store, boot)
                 self.close()
-                self._pending = Maintenance(rotation, self._signer, boot)
-                return {"state": "prepared", "request": self._pending.envelope}
+                self._pending = Maintenance(rotation, boot)
+                return setup | {"state": "prepared", "challenge": self._pending.challenge}
 
         pending = self._pending
         if (
@@ -284,21 +301,40 @@ class RotationApi:
             or pending.rotation.digest != digest
         ):
             raise VaultProtocolError("expired_request")
-        grant = pending.authenticate(data["grant"], phone)
+        assert client is not None
+        pending.verify_authorization(client, data["authorization"], phone)
         self._pending = None
-
         self._active.add(pending)
+        try:
+            grant, authorization = await pending.issue(client)
+        except BaseException:
+            self._active.discard(pending)
+            pending.close()
+            raise
 
         async def persist(boot) -> bool:
             if boot is not pending.boot:
                 raise VaultProtocolError("stale_generation")
             pending.live()
+            status = await client.control("permit_status", authorization)
+            if (
+                status["state"] not in {"active", "exhausted"}
+                or status["grant"] != authorization["grant"]
+            ):
+                raise VaultProtocolError("authorization_revoked")
             return await rotation.commit(
                 store,
                 boot,
                 authorize=lambda writes: pending.scope(grant, writes),
                 guard=pending.live,
             )
+
+        async def persist_and_finish(boot) -> bool:
+            try:
+                return await persist(boot)
+            finally:
+                with suppress(VaultProtocolError):
+                    await client.control("permit_finish", authorization)
 
         def cleanup() -> None:
             self._active.discard(pending)
@@ -308,7 +344,7 @@ class RotationApi:
             row["vault_id"],
             row["epoch"],
             row["generation"],
-            persist,
+            persist_and_finish,
             cleanup=cleanup,
         )
         if not committed:

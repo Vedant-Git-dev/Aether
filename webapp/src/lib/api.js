@@ -31,7 +31,13 @@ const FAILURE_TEXT = {
   unpaired: "This server is not paired with your phone yet.",
   unavailable: "The vault is not reachable right now.",
   transient: "The vault is not reachable right now.",
-  expired_request: "Your phone took too long to respond. Open Phone vault and try again.",
+  expired_request: "The vault lease expired. Try again.",
+  delegate_setup_required: "Set up Cloudflare vault access to continue.",
+  delegate_unavailable: "Unable to confirm Cloudflare vault access.",
+  authorization_expired: "Cloudflare vault access expired.",
+  authorization_exhausted: "Cloudflare vault access has no tasks left.",
+  authorization_revoked: "Cloudflare vault access was stopped.",
+  credential_confirmation: "Confirm this change in Android Vault access, then submit it again.",
   rate_limited: "Too many requests. Try again in a moment.",
   // the phone is the one that decides a credential save, so its refusal has
   // to say what to do next rather than reading as a flat "not allowed"
@@ -196,7 +202,7 @@ async function failure(res, startedAt, pageRead) {
   }
   if (pageRead && (
     (res.status === 410 && code === "expired_request") ||
-    [502, 503, 504].includes(res.status)
+    ([502, 503, 504].includes(res.status) && !code.startsWith("delegate_"))
   )) throw new RetryableRead();
   const detail = FAILURE_TEXT[code] || (payload && payload.detail) || res.statusText;
   throw new Error(detail || `request failed (${res.status})`);
@@ -213,6 +219,7 @@ export function cachedPage(path) {
 function rememberPage(path, etag, body) {
   PAGE_CACHE.delete(path);
   if (body === null) return;
+  if (!etag) return;
   PAGE_CACHE.set(path, { etag, body: structuredClone(body) });
   if (PAGE_CACHE.size > MAX_CACHED_READS) PAGE_CACHE.delete(PAGE_CACHE.keys().next().value);
 }
@@ -221,6 +228,7 @@ async function request(path, opts, { blob = false } = {}) {
   const { headers, signal: consumer, ...rest } = opts || {};
   const method = String(rest.method || "GET").toUpperCase();
   const pageRead = method === "GET" && !blob;
+  const admissionId = pageRead ? crypto.randomUUID() : null;
   if (!isReady() || !hasToken()) throw new StaleResponse();
   const startedAt = generation;
   const controller = new AbortController();
@@ -243,7 +251,7 @@ async function request(path, opts, { blob = false } = {}) {
           credentials: "omit",
           signal,
           headers: authHeaders({
-            ...(pageRead ? { "if-none-match": known?.etag ?? PAGE_CACHE_PROBE } : {}),
+            ...(pageRead ? { "if-none-match": known?.etag ?? PAGE_CACHE_PROBE, "idempotency-key": admissionId } : {}),
             ...headers,
           }),
         });
@@ -318,7 +326,7 @@ export async function readResumePage(path, signal, token) {
     const epoch = res.headers.get("x-aether-vault-epoch");
     if (!res.ok || !epoch || !/^\d+$/.test(epoch)) return null;
     const body = await res.json();
-    return { state: "available", epoch: Number(epoch), pageResume: true, token,
+    return { state: "available", epoch: Number(epoch), access: res.headers.get("x-aether-vault-access"), pageResume: true, token,
       page: { path, etag: res.headers.get("etag"), body } };
   } catch {
     return { state: "delayed", epoch: null };

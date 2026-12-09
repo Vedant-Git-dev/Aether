@@ -179,13 +179,31 @@ class ProviderStore:
         return self._to_connection(row)
 
     @staticmethod
+    async def mail_poll_ready(pool: asyncpg.Pool) -> bool:
+        return bool(
+            await pool.fetchval(
+                "SELECT true FROM provider_connections WHERE provider = 'google' AND status = 'active'"
+                " AND (expires_at IS NULL OR expires_at > now() + interval '2 minutes')"
+            )
+        )
+
+    @staticmethod
     async def refresh_due(pool: asyncpg.Pool) -> list[str]:
         rows = await pool.fetch(
             "SELECT provider FROM provider_connections"
-            " WHERE auth_mode = 'oauth' AND status = 'active' AND expires_at <= now()"
+            " WHERE auth_mode = 'oauth' AND status = 'active' AND refresh_enc IS NOT NULL"
+            " AND expires_at <= now()"
             " ORDER BY provider"
         )
         return [row["provider"] for row in rows]
+
+    @staticmethod
+    async def next_refresh(pool) -> int | None:
+        return await pool.fetchval(
+            "SELECT ceil(extract(epoch FROM min(expires_at)) / 60)::bigint * 60"
+            " FROM provider_connections WHERE auth_mode = 'oauth' AND status = 'active'"
+            " AND refresh_enc IS NOT NULL"
+        )
 
     async def claim_refresh(self, provider: str) -> bool:
         self._preflight()
@@ -363,6 +381,7 @@ class ProviderStore:
         expires_at: datetime,
         return_mode: str = "panel",
         vault_epoch: int | None = None,
+        owner_session_hash: bytes | None = None,
     ) -> None:
         if return_mode not in ("panel", "app"):
             raise ValueError(f"unknown return mode {return_mode!r}")
@@ -382,8 +401,8 @@ class ProviderStore:
         await self._pool.execute(
             "INSERT INTO provider_oauth_states"
             " (state_hash, provider, app, scopes, code_verifier_enc, key_id,"
-            "  redirect_uri, expires_at, return_mode, vault_epoch)"
-            " VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+            "  redirect_uri, expires_at, return_mode, vault_epoch, owner_session_hash)"
+            " VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
             state_hash,
             provider,
             app,
@@ -394,6 +413,7 @@ class ProviderStore:
             expires_at,
             return_mode,
             vault_epoch,
+            owner_session_hash,
         )
 
     @staticmethod
@@ -407,6 +427,17 @@ class ProviderStore:
                 provider,
                 epoch,
             )
+        )
+
+    @staticmethod
+    async def callback_owner(pool, state_hash: str, provider: str, epoch: int) -> bytes | None:
+        return await pool.fetchval(
+            "SELECT owner_session_hash FROM provider_oauth_states WHERE state_hash = $1"
+            " AND provider = $2 AND vault_epoch = $3 AND consumed_at IS NULL"
+            " AND exchange_started_at IS NULL AND expires_at > clock_timestamp()",
+            state_hash,
+            provider,
+            epoch,
         )
 
     @staticmethod

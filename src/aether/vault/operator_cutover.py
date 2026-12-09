@@ -7,7 +7,7 @@ import asyncio
 import json
 import os
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict
 from hashlib import sha256
 from pathlib import Path
@@ -15,6 +15,7 @@ from secrets import token_bytes
 from urllib.parse import urlsplit
 
 import asyncpg
+import httpx
 import uvicorn
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -24,6 +25,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from ..authz.audit import verify_entries
+from .delegate import CloudflareDelegate, DelegatePins, fingerprint, validate_authorization
 from .errors import VaultProtocolError
 from .native import NativeKeyHandle
 from .native_grant import NativeBootKey
@@ -37,17 +39,19 @@ from .pairing import pins_of, verified_manifest
 from .policy import policy
 from .schema import b64u_decode, b64u_encode, canonical_bytes, loads_strict, normalize_origin
 from .scope import KeyScope, VaultError
-from .signing import RequestSigner, verify_es256
+from .signing import RequestSigner, verify_pinned_es256
 from .storage_layout import SPECS
 from .store import VaultStore
 
-_REQUEST = "/api/v1/vault/migration-request"
-_GRANT = "/api/v1/vault/migration-grant"
+_REQUEST = "/api/v1/vault/delegate/migration-request"
+_CONFIRM = "/api/v1/vault/delegate/migration-confirm"
 _HEADERS = {"Cache-Control": "no-store"}
 
 
 class CutoverGrant:
-    def __init__(self, store, snapshot, origin: str, task: bytes, *, boot=None):
+    def __init__(
+        self, store, snapshot, origin: str, task: bytes, *, delegate: CloudflareDelegate, boot=None
+    ):
         if snapshot is None or snapshot["state"] != "locked":
             raise MaintenanceRefused("the shadow must be enrolled and locked")
         manifest = verified_manifest(snapshot)
@@ -61,6 +65,9 @@ class CutoverGrant:
         pins = pins_of(snapshot)
         if self.origin == pins["origin"]:
             raise MaintenanceRefused("the maintenance origin must be separate")
+        if delegate.signer.kid != pins["server_kid"]:
+            raise MaintenanceRefused("the enrolled Aether signer is required")
+        self.delegate = delegate
         self.phone_public = b64u_decode(pins["phone_pub"], field="phone_pub", length=65)
         self.signer = RequestSigner(ec.generate_private_key(ec.SECP256R1()))
         self.refs = sorted({(spec.cat, spec.ver) for spec in SPECS.values()} | {("operations", 1)})
@@ -72,6 +79,7 @@ class CutoverGrant:
         self.body = None
         self.grant = None
         self.installed = False
+        self._issuing = False
         self.ready = asyncio.Event()
         self.recipient = NativeBootKey()
         self.deadline = time.monotonic() + policy().grant_ceiling_seconds
@@ -85,6 +93,9 @@ class CutoverGrant:
         self.timer.cancel()
         self.recipient.close()
         self.deadline = 0
+        if self.body is not None:
+            with suppress(VaultProtocolError):
+                await self.delegate.control("permit_finish", self.body)
 
     def live(self):
         if (
@@ -99,67 +110,82 @@ class CutoverGrant:
         if self.body is not None:
             raise MaintenanceRefused("this migration request has already been issued")
         now = int(time.time())
-        boot_id = b64u_encode(token_bytes(16))
-        task_id = b64u_encode(self.task)
         self.body = {
             "v": 1,
-            "type": "lease_request",
             "vault": b64u_encode(self.snapshot["vault_id"]),
             "device": b64u_encode(self.snapshot["device_id"]),
             "epoch": self.snapshot["epoch"],
-            "boot": boot_id,
-            "task": task_id,
-            "operation": "maintenance",
-            "use_case": "vault.migration",
-            "request": b64u_encode(token_bytes(16)),
-            "nonce": b64u_encode(sha256(canonical_bytes([self.origin, boot_id, task_id])).digest()),
-            "iat": now,
-            "accept_until": now + policy().accept_window_seconds,
-            "ttl": policy().grant_ceiling_seconds,
-            "epk": b64u_encode(self.recipient.public),
-            "refs": [{"cat": cat, "ver": ver} for cat, ver in self.refs],
             "manifest_digest": b64u_encode(self.snapshot["digest"]),
+            "grant": b64u_encode(token_bytes(16)),
+            "sequence": 1,
+            "exp": min(now + 300, int(self.wall_deadline)),
+            "use_cases": ["vault.migration"],
+            "fingerprint": b64u_encode(
+                sha256(canonical_bytes([self.origin, b64u_encode(self.task)])).digest()
+            ),
+            "refs": [{"cat": cat, "ver": ver} for cat, ver in self.refs],
         }
-        self.accept_until = time.monotonic() + policy().accept_window_seconds
-        self.timer.cancel()
-        self.timer = asyncio.get_running_loop().call_at(self.accept_until, self.recipient.close)
-        return self.signer.sign_request(self.body)
+        pins = self.delegate.pins
+        return self.signer.sign_delegate(
+            self.body
+            | {
+                "type": "delegate_migration_request",
+                "audience": pins.origin,
+                "server": self.delegate.signer.kid,
+                "delegate_signer": b64u_encode(pins.signer),
+                "delegate_recipient": b64u_encode(pins.recipient),
+                "task": b64u_encode(self.task),
+            }
+        )
 
-    def accept(self, envelope):
+    async def accept(self, envelope):
         self.live()
         body = self.body
-        if body is None or self.grant is not None or time.monotonic() >= self.accept_until:
+        if body is None or self.grant is not None or self._issuing:
             raise MaintenanceRefused("there is no pending maintenance request")
-        grant = verify_es256(envelope, pinned_public=self.phone_public, expected_type="lease_grant")
-        bound = (
-            "vault",
-            "device",
-            "epoch",
-            "boot",
-            "task",
-            "request",
-            "nonce",
-            "refs",
-            "manifest_digest",
+        document = validate_authorization(
+            verify_pinned_es256(envelope, pinned_public=self.phone_public), permit=True
         )
-        now = time.time()
+        pins = self.delegate.pins
         if (
-            now >= body["accept_until"]
-            or any(grant[key] != body[key] for key in bound)
-            or grant["request_digest"] != b64u_encode(sha256(canonical_bytes(body)).digest())
-            or not body["iat"] - policy().clock_skew_seconds
-            <= grant["iat"]
-            <= now + policy().clock_skew_seconds
-            or grant["exp"] != min(grant["iat"], body["iat"]) + body["ttl"]
-            or grant["exp"] <= now
+            any(document[name] != value for name, value in body.items())
+            or document["audience"] != pins.origin
+            or document["server"] != self.delegate.signer.kid
+            or document["delegate_signer"] != fingerprint(pins.signer)
+            or document["delegate_recipient"] != fingerprint(pins.recipient)
         ):
-            raise MaintenanceRefused("the phone grant did not match the pending request")
-        self.deadline = min(self.deadline, time.monotonic() + grant["exp"] - now)
-        self.wall_deadline = min(self.wall_deadline, grant["exp"])
-        self.timer.cancel()
-        self.timer = asyncio.get_running_loop().call_at(self.deadline, self.recipient.close)
-        self.grant = grant
-        self.ready.set()
+            raise MaintenanceRefused("the owner authorization did not match the migration")
+        now = int(time.time())
+        self._issuing = True
+        try:
+            grant = await self.delegate.issue(
+                {
+                    "boot": b64u_encode(token_bytes(16)),
+                    "task": b64u_encode(self.task),
+                    "request": b64u_encode(token_bytes(16)),
+                    "nonce": b64u_encode(token_bytes(32)),
+                    "epk": b64u_encode(self.recipient.public),
+                    "iat": now,
+                    "accept_until": now + policy().accept_window_seconds,
+                    "ttl": policy().grant_ceiling_seconds,
+                    "refs": body["refs"],
+                    "use_case": "vault.migration",
+                    "operation": "maintenance",
+                },
+                body | {"permit": True},
+                job=body["grant"],
+                job_fingerprint=body["fingerprint"],
+                renew=False,
+            )
+            self.live()
+            self.deadline = min(self.deadline, time.monotonic() + grant["exp"] - time.time())
+            self.wall_deadline = min(self.wall_deadline, grant["exp"])
+            self.timer.cancel()
+            self.timer = asyncio.get_running_loop().call_at(self.deadline, self.recipient.close)
+            self.grant = grant
+            self.ready.set()
+        finally:
+            self._issuing = False
 
     async def _fence(self, connection):
         self.live()
@@ -173,7 +199,7 @@ class CutoverGrant:
     async def scope(self, target, *, write_limit: int):
         self.live()
         if self.grant is None or self.installed:
-            raise MaintenanceRefused("a fresh phone grant is required")
+            raise MaintenanceRefused("a fresh Cloudflare lease is required")
         self.installed = True
         vault = self.snapshot["vault_id"]
         async with target.acquire() as connection, connection.transaction():
@@ -190,7 +216,7 @@ class CutoverGrant:
             }
             await self._fence(connection)
         self.live()
-        slots = self.recipient.open_grant_slots(self.grant)
+        slots = self.recipient.open_delegate_slots(self.grant)
         self.recipient.close()
         scope = None
         expiry = None
@@ -248,13 +274,13 @@ class CutoverGrant:
                         {"signer": b64u_encode(self.signer.public), "request": self.request()},
                         headers=_HEADERS,
                     )
-                self.accept(payload)
+                await self.accept(payload)
                 return Response(status_code=204, headers=_HEADERS)
             except (VaultProtocolError, MaintenanceRefused, ValueError):
                 return Response(status_code=409, headers=_HEADERS)
 
         return Starlette(
-            routes=[Route(path, exchange, methods=["POST"]) for path in (_REQUEST, _GRANT)]
+            routes=[Route(path, exchange, methods=["POST"]) for path in (_REQUEST, _CONFIRM)]
         )
 
 
@@ -278,15 +304,25 @@ async def _run(args):
     )
     audit_signature = args.audit_signature.read_bytes() if args.audit_signature else None
     async with (
+        httpx.AsyncClient(timeout=2, trust_env=False, follow_redirects=False) as http,
         asyncpg.create_pool(source_dsn, min_size=1, max_size=2) as source,
         asyncpg.create_pool(target_dsn, min_size=1, max_size=3) as target,
     ):
         store = VaultStore(target)
         if await store.installation() is None:
             raise MaintenanceRefused("enroll the disposable shadow before migration")
+        pins = DelegatePins.parse(
+            os.environ.get("AETHER_VAULT_DELEGATE_ORIGIN", ""),
+            os.environ.get("AETHER_VAULT_DELEGATE_SIGNER", ""),
+            os.environ.get("AETHER_VAULT_DELEGATE_RECIPIENT", ""),
+        )
+        signer = RequestSigner.from_scalar(os.environ.get("AETHER_VAULT_REQUEST_SIGNING_KEY", ""))
+        delegate = CloudflareDelegate(pins, signer, http)
         async with (
             store.serving_boot() as boot,
-            CutoverGrant(store, await store.installation(), args.origin, task, boot=boot) as job,
+            CutoverGrant(
+                store, await store.installation(), args.origin, task, delegate=delegate, boot=boot
+            ) as job,
         ):
             server = uvicorn.Server(
                 uvicorn.Config(
@@ -303,7 +339,8 @@ async def _run(args):
             consent = asyncio.create_task(job.ready.wait())
             try:
                 print(
-                    f"Maintenance origin {job.origin}\nSigner fingerprint {job.signer.kid}\nJob {args.job}",
+                    f"Maintenance origin {job.origin}\nSigner fingerprint {job.signer.kid}\nJob {args.job}\n"
+                    f"Cloudflare fingerprint {fingerprint(canonical_bytes([pins.origin, b64u_encode(pins.signer), b64u_encode(pins.recipient)]))}",
                     flush=True,
                 )
                 done, _ = await asyncio.wait(

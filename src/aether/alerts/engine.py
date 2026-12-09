@@ -255,9 +255,11 @@ class AlertEngine:
             ids = [row.id for row in group]
             if refs:
                 await self._notifications.mark_sent(ids)
-                await self._store.mark_notified([alert.id])
                 if alert.spec.is_reminder:
-                    await self._store.complete(alert.id)
+                    await self._store.settle_reminder(alert, now)
+                    self._loaded = False
+                else:
+                    await self._store.mark_notified([alert.id])
                 used += len(group)
                 sent += 1
                 continue
@@ -424,7 +426,8 @@ class AlertEngine:
         moment = self._coerce_moment(spec.remind_at)
         if moment is None:
             return spec.remind_at
-        return local_stamp(moment, self._timezone)
+        at = local_stamp(moment, spec.repeat_zone or self._timezone)
+        return f"{at} · repeats {spec.repeat}" if spec.repeat else at
 
     def confirmation(self, action: str, alert: Alert) -> str:
         """The sentence the stored record earns — never a claim about a
@@ -534,8 +537,19 @@ class AlertEngine:
             moment = self._coerce_moment(spec.remind_at)
             if moment is None:
                 return ToolOutcome.refused(self.refusal("alerts.reminder_needs_time"))
-            spec = replace(spec, remind_at=moment.isoformat())
-            return spec
+            if spec.repeat and spec.repeat not in {"daily", "weekly"}:
+                return ToolOutcome.refused(self.refusal("alerts.reminder_repeat_invalid"))
+            if spec.repeat:
+                timezone = zone(spec.repeat_zone or self._timezone)
+                local = moment.astimezone(timezone)
+                spec = replace(
+                    spec,
+                    repeat_zone=timezone.key,
+                    repeat_time=spec.repeat_time or local.time().isoformat(),
+                )
+            else:
+                spec = replace(spec, repeat_zone="", repeat_time="")
+            return replace(spec, remind_at=moment.isoformat())
         if spec.scope:
             scope = manifest().by_key(spec.scope)
             if scope is None:

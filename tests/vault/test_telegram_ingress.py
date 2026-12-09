@@ -421,7 +421,7 @@ async def test_capture_page_replies_once_to_text_and_captioned_messages():
     assert sent == ["re: hello", "re: what is this?"]
 
 
-async def test_bot_reply_uses_priority_wake_and_logs_model_errors_without_holding_tx(
+async def test_bot_reply_uses_cloudflare_scope_and_logs_model_errors_without_holding_tx(
     monkeypatch, caplog
 ):
     from contextlib import asynccontextmanager
@@ -490,8 +490,8 @@ async def test_bot_reply_uses_priority_wake_and_logs_model_errors_without_holdin
         await chat_reply.reply_to_bot_dm(lambda: _FakeService(), None, "hi", send)
 
     assert len(calls) == 1
-    assert calls[0]["wake_notice"] is True
-    assert calls[0]["grant_wait"] >= 45
+    assert calls[0]["use_case"] == "chat.reply"
+    assert "wake_notice" not in calls[0]
     assert calls[0]["writes"] == {("operations", 1): 32}
     assert "Bot reply model call failed (ProviderError)." in caplog.text
 

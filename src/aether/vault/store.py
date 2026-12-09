@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
+from secrets import token_bytes
 from typing import Any
 
 import asyncpg
@@ -55,6 +56,10 @@ def _bytes(value: Any, name: str) -> bytes:
 class VaultStore:
     def __init__(self, pool: asyncpg.Pool) -> None:
         self._pool = pool
+
+    @property
+    def pool(self) -> asyncpg.Pool:
+        return self._pool
 
     @asynccontextmanager
     async def serving_boot(self) -> AsyncIterator[ServingBoot]:
@@ -882,18 +887,27 @@ class VaultStore:
         return await conn.fetchrow(
             "SELECT r.queue_id, q.ingress_ver, q.complete FROM vault_ingress_receipt r"
             " LEFT JOIN vault_ingress_queue q ON q.queue_id = r.queue_id"
-            " WHERE r.vault_id = $1 AND r.state = 'queued'"
+            " LEFT JOIN vault_job j ON j.vault_id = r.vault_id AND j.job_id = r.queue_id"
+            " JOIN vault_state v ON v.vault_id = r.vault_id"
+            " WHERE r.vault_id = $1 AND r.state = 'queued' AND (j.job_id IS NULL OR"
+            " (j.epoch = v.epoch AND j.manifest_digest = v.digest"
+            " AND j.phase NOT IN ('cancelled','complete','review')))"
             " ORDER BY r.arrival LIMIT 1 FOR UPDATE OF r",
             vault,
         )
 
     async def first_ingress(self, vault: bytes) -> asyncpg.Record | None:
         return await self._pool.fetchrow(
-            "SELECT r.queue_id, q.ingress_ver,"
+            "SELECT r.queue_id, r.receipt_token, q.ingress_ver, coalesce(j.checkpoint, 0) AS checkpoint,"
             " EXISTS(SELECT 1 FROM vault_ingress_part p WHERE p.queue_id = r.queue_id"
             " AND p.kind = 'chunk') AS has_media"
             " FROM vault_ingress_receipt r LEFT JOIN vault_ingress_queue q USING (queue_id)"
-            " WHERE r.vault_id = $1 AND r.state = 'queued' ORDER BY r.arrival LIMIT 1",
+            " LEFT JOIN vault_job j ON j.vault_id = r.vault_id AND j.job_id = r.queue_id"
+            " JOIN vault_state v ON v.vault_id = r.vault_id"
+            " WHERE r.vault_id = $1 AND r.state = 'queued' AND (j.job_id IS NULL OR"
+            " (j.epoch = v.epoch AND j.manifest_digest = v.digest"
+            " AND j.phase NOT IN ('cancelled','complete','review')))"
+            " ORDER BY r.arrival LIMIT 1",
             vault,
         )
 
@@ -963,6 +977,28 @@ class VaultStore:
             queue,
             "quarantined" if poison else "drained",
         )
+
+    async def prune_waiting_ingress(self) -> int:
+        async with self.accepting() as conn:
+            rows = await conn.fetch(
+                "SELECT j.vault_id, j.job_id, j.phase, j.checkpoint FROM vault_job j"
+                " JOIN vault_ingress_queue q ON q.vault_id = j.vault_id AND q.queue_id = j.job_id"
+                " WHERE j.phase = 'cancelled' OR (j.phase IN ('waiting','complete','review')"
+                " AND q.created_at <= clock_timestamp() - interval '7 days')"
+                " ORDER BY q.created_at LIMIT 32 FOR UPDATE OF j SKIP LOCKED"
+            )
+            for row in rows:
+                if row["phase"] == "waiting":
+                    await conn.execute(
+                        "UPDATE vault_job SET phase = $3, reason = $4, updated_at = clock_timestamp()"
+                        " WHERE vault_id = $1 AND job_id = $2",
+                        row["vault_id"],
+                        row["job_id"],
+                        "review" if row["checkpoint"] >= 2 else "cancelled",
+                        "delivery_unconfirmed" if row["checkpoint"] >= 2 else "retention_expired",
+                    )
+                await self.settle_ingress(conn, row["job_id"], poison=False)
+            return len(rows)
 
     async def reserve_queue(self, *, queue_id: bytes, vault_id: bytes, ingress_ver: int) -> None:
         await self._pool.execute(
@@ -1111,6 +1147,7 @@ class ServingBoot:
     def __init__(self, connection: asyncpg.Connection, pool: asyncpg.Pool) -> None:
         self._connection = connection
         self._pool = pool
+        self.identity = token_bytes(16)
         self._checks = asyncio.Lock()
         self.lost = asyncio.Event()
         self.publication = asyncio.Lock()
@@ -1184,6 +1221,8 @@ class ServingBoot:
         epoch: int,
         manifest_digest: bytes,
         check: Callable[[], None] | None = None,
+        delegation: tuple[bytes, int] | None = None,
+        credential_permit: bytes | None = None,
     ) -> AsyncIterator[asyncpg.Connection]:
         """Fence effects against takeover, an epoch change or a new manifest."""
         await self.check()
@@ -1198,8 +1237,41 @@ class ServingBoot:
             )
             if current is None:
                 raise VaultProtocolError("stale_generation")
+            expires = None
+            if credential_permit is not None:
+                expires = await conn.fetchval(
+                    "SELECT expires FROM vault_credential_permit WHERE vault_id = $1 AND permit_id = $2"
+                    " AND epoch = $3 AND manifest_digest = $4 AND state IN ('active','complete') FOR UPDATE",
+                    vault_id,
+                    credential_permit,
+                    epoch,
+                    manifest_digest,
+                )
+            if delegation is not None:
+                grant_id, sequence = delegation
+                expires = await conn.fetchval(
+                    "SELECT expires_at FROM vault_delegate WHERE vault_id = $1 AND grant_id = $2"
+                    " AND sequence = $3 AND epoch = $4 AND manifest_digest = $5"
+                    " AND state = 'active' FOR SHARE",
+                    vault_id,
+                    grant_id,
+                    sequence,
+                    epoch,
+                    manifest_digest,
+                )
+            if delegation is not None or credential_permit is not None:
+                if expires is None:
+                    raise VaultProtocolError("stale_generation")
+                if not await conn.fetchval(
+                    "SELECT $1 > extract(epoch FROM clock_timestamp())", float(expires)
+                ):
+                    raise VaultProtocolError("authorization_expired")
             yield conn
             await self.check()
+            if expires is not None and not await conn.fetchval(
+                "SELECT $1 > extract(epoch FROM clock_timestamp())", float(expires)
+            ):
+                raise VaultProtocolError("authorization_expired")
             if check is not None:
                 check()
 

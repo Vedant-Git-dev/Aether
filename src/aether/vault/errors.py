@@ -31,6 +31,12 @@ ERROR_STATUS: dict[str, int] = {
     "unavailable": 503,
     "transient": 503,
     "unpaired": 503,
+    "delegate_setup_required": 503,
+    "delegate_unavailable": 503,
+    "authorization_expired": 423,
+    "authorization_exhausted": 423,
+    "authorization_revoked": 423,
+    "credential_confirmation": 428,
 }
 
 ERROR_CODES = frozenset(ERROR_STATUS)
@@ -78,13 +84,16 @@ class VaultProtocolError(ValueError):
     return: the code and nothing that could identify the rejected input.
     """
 
-    def __init__(self, code: str, detail: str = "", *, denial_reason: str = "") -> None:
+    def __init__(
+        self, code: str, detail: str = "", *, denial_reason: str = "", retry_after: int = 0
+    ) -> None:
         if code not in ERROR_CODES:
             raise ValueError(f"unknown vault error code {code!r}")
         super().__init__(detail or code)
         self.code = code
         self.detail = detail
         self.denial_reason = denial_reason
+        self.retry_after = retry_after
 
     @property
     def status(self) -> int:

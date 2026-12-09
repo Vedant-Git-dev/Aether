@@ -13,6 +13,7 @@
       "operations"
     ],
     "drain": [
+      "credentials",
       "ingress",
       "media",
       "memory",
@@ -44,6 +45,7 @@
       "workspace"
     ],
     "scheduled": [
+      "credentials",
       "memory",
       "operations",
       "workspace"
@@ -87,6 +89,10 @@
         "operations",
         "workspace"
       ]
+    },
+    "ingress.reply": {
+      "operation": "drain",
+      "categories": ["credentials", "ingress", "media", "memory", "operations", "workspace"]
     },
     "ingress.drain": {
       "operation": "drain",
@@ -274,7 +280,7 @@
       "categories": ["operations", "workspace"]
     },
     "provider.oauth_callback": {
-      "operation": "approved_dispatch",
+      "operation": "credential_write",
       "categories": [
         "credentials",
         "operations"
@@ -294,11 +300,19 @@
         "operations"
       ]
     },
+    "provider.poll": {
+      "operation": "approved_dispatch",
+      "categories": ["credentials", "memory", "operations"]
+    },
     "provider.refresh": {
       "operation": "approved_dispatch",
       "categories": [
         "credentials"
       ]
+    },
+    "scheduler.reminder": {
+      "operation": "scheduled",
+      "categories": ["credentials", "operations"]
     },
     "scheduler.local": {
       "operation": "scheduled",
