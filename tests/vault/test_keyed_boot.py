@@ -64,9 +64,16 @@ async def test_shell_caches_get_preflight_without_broadening_origin():
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("path, list_key", [("/api/tasks", "tasks"), ("/api/providers", "apps")])
+@pytest.mark.parametrize(
+    "path, list_key, group, table",
+    [
+        ("/api/tasks", "tasks", "tasks", "scheduled_actions"),
+        ("/api/providers", "apps", "providers", "provider_connections"),
+        ("/api/alerts", "alerts", "alerts", "alerts"),
+    ],
+)
 async def test_panel_read_stops_waiting_for_phone_and_can_retry(
-    db, paired, monkeypatch, path, list_key
+    db, paired, monkeypatch, path, list_key, group, table
 ):
     store, _, phone = paired
     cache_probe = {"If-None-Match": '"aether-page-cache-v1"'}
@@ -93,23 +100,25 @@ async def test_panel_read_stops_waiting_for_phone_and_can_retry(
         assert response.status_code == 410
         assert response.json() == {"code": "expired_request"}
         assert (await device.get(schema.vault_path("pending"))).status_code == 204
-        feed = asyncio.create_task(panel.get(path, headers=cache_probe))
+        resume = {"_panel_resume": "1"} if path == "/api/alerts" else {}
+        feed = asyncio.create_task(panel.get(path, headers=cache_probe, params=resume))
         proof = await pending(device)
         issued = phone.issue(proof, now=int(time.time())).envelope
         assert (await device.post(GRANT, json=issued)).status_code == 204
         response = await asyncio.wait_for(feed, timeout=3)
         assert response.status_code == 200
         assert isinstance(response.json()[list_key], list)
+        if resume:
+            assert response.headers["x-aether-vault-epoch"] == str(phone.epoch)
+            assert response.headers["cache-control"] == "no-store"
 
         conditional = {"If-None-Match": response.headers["etag"]}
-        assert (await panel.get(path, headers=conditional)).status_code == 304
+        unchanged = await panel.get(path, headers=conditional)
+        assert unchanged.status_code == 304
+        assert unchanged.content == b""
+        assert unchanged.headers["cache-control"] == "no-store"
         assert (await device.get(schema.vault_path("pending"))).status_code == 204
         service = app.state.vault_runtime.serving()
-        group, table = (
-            ("tasks", "scheduled_actions")
-            if path == "/api/tasks"
-            else ("providers", "provider_connections")
-        )
         old = service.panel_etag((group,), path)
         await db.execute(f"DELETE FROM {table}")
         await until(lambda: service.panel_etag((group,), path) != old)
@@ -134,6 +143,76 @@ async def test_panel_read_stops_waiting_for_phone_and_can_retry(
         assert (
             await panel.get(path, headers={"If-None-Match": fresh.headers["etag"]})
         ).status_code == 401
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("change", "code", "status"),
+    [
+        ("lock", "stale_generation", 409),
+        ("revoke", "unauthorized", 401),
+        ("advance_epoch", "stale_generation", 409),
+    ],
+)
+async def test_alerts_resume_has_no_page_body_or_epoch_after_delivery_is_refused(
+    db, paired, monkeypatch, change, code, status
+):
+    store, _, phone = paired
+    prepare_endpoint = keyed_work.PrivateRoutes._endpoint
+
+    async def endpoint_before_delivery(self, *args):
+        endpoint = await prepare_endpoint(self, *args)
+
+        async def respond(receive, send):
+            async def change_access(message):
+                if message["type"] == "http.response.body":
+                    if change == "revoke":
+                        assert await store.revoke_session(sha256(b"p" * 32).digest())
+                    elif change == "lock":
+                        await db.execute(
+                            "UPDATE vault_state SET state = 'locked' WHERE vault_id = $1",
+                            phone.vault_id,
+                        )
+                    else:
+                        await db.execute(
+                            "UPDATE vault_state SET epoch = epoch + 1 WHERE vault_id = $1",
+                            phone.vault_id,
+                        )
+                await send(message)
+
+            await endpoint(receive, change_access)
+
+        return respond
+
+    monkeypatch.setattr(keyed_work.PrivateRoutes, "_endpoint", endpoint_before_delivery)
+    app = main.create_app(
+        settings=Settings.without_env_file(
+            database_url=os.environ["AETHER_TEST_DATABASE_URL"],
+            vault_request_signing_key=schema.b64u_encode(SERVER_PRIVATE_RAW),
+            vault_pending_wait_seconds=0,
+        )
+    )
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"p" * 32)
+        ) as panel,
+        httpx.AsyncClient(
+            transport=transport, base_url=phone.origin, headers=headers(b"d" * 32)
+        ) as device,
+    ):
+        await until(app.state.vault_runtime.serving)
+        feed = asyncio.create_task(panel.get("/api/alerts?_panel_resume=1"))
+        proof = await pending(device)
+        assert proof["body"]["use_case"] == "panel.alerts"
+        grant = phone.issue(proof, now=int(time.time())).envelope
+        assert (await device.post(GRANT, json=grant)).status_code == 204
+        response = await asyncio.wait_for(feed, timeout=3)
+        assert response.status_code == status
+        assert response.json() == {"code": code}
+        assert "x-aether-vault-epoch" not in response.headers
+        assert response.headers["cache-control"] == "no-store"
 
 
 @pytest.mark.integration

@@ -5,13 +5,13 @@ import { Button, Card, SectionLabel } from "../components/ui.jsx";
 import EmptyState, { NoToken } from "../components/EmptyState.jsx";
 import { useToast } from "../components/Toasts.jsx";
 import { useIsMobile } from "../hooks/useMediaQuery.js";
-import { api, currentGeneration, hasToken, isReady } from "../lib/api.js";
+import { api, cachedPage, currentGeneration, hasToken, isReady } from "../lib/api.js";
 import { useBusyAction } from "../lib/busy.js";
 import { fmtTime } from "../lib/format.js";
 import { statusColor } from "../lib/status.js";
 import { describeAlertStyle } from "../lib/describe.js";
 
-function AlertCard({ row, busy, onToggle, onDelete }) {
+function AlertCard({ row, actionsReady, onToggle, onDelete }) {
   return (
     <div data-testid="alert-row" className="p-4">
       <div className="flex items-start justify-between gap-3">
@@ -37,7 +37,7 @@ function AlertCard({ row, busy, onToggle, onDelete }) {
         <Button
           kind="neutral"
           data-testid={`alert-toggle-${row.id}`}
-          disabled={Boolean(busy[row.id])}
+          disabled={!actionsReady}
           onClick={() => onToggle(row)}
         >
           {row.status === "active" ? "Pause" : "Resume"}
@@ -45,7 +45,7 @@ function AlertCard({ row, busy, onToggle, onDelete }) {
         <Button
           kind="deny"
           data-testid={`alert-remove-${row.id}`}
-          disabled={Boolean(busy[row.id])}
+          disabled={!actionsReady}
           onClick={() => onDelete(row)}
         >
           Remove
@@ -55,7 +55,7 @@ function AlertCard({ row, busy, onToggle, onDelete }) {
   );
 }
 
-function Rows({ rows, busy, onToggle, onDelete }) {
+function Rows({ rows, actionsReady, onToggle, onDelete }) {
   return (
     <table className="w-full min-w-[760px] text-sm">
       <thead>
@@ -87,7 +87,7 @@ function Rows({ rows, busy, onToggle, onDelete }) {
                 <Button
                   kind="neutral"
                   data-testid={`alert-toggle-${row.id}`}
-                  disabled={Boolean(busy[row.id])}
+                  disabled={!actionsReady}
                   onClick={() => onToggle(row)}
                 >
                   {row.status === "active" ? "Pause" : "Resume"}
@@ -95,7 +95,7 @@ function Rows({ rows, busy, onToggle, onDelete }) {
                 <Button
                   kind="deny"
                   data-testid={`alert-remove-${row.id}`}
-                  disabled={Boolean(busy[row.id])}
+                  disabled={!actionsReady}
                   onClick={() => onDelete(row)}
                 >
                   Remove
@@ -112,54 +112,48 @@ function Rows({ rows, busy, onToggle, onDelete }) {
 export default function AlertsPage() {
   const toast = useToast();
   const isMobile = useIsMobile();
-  const [rows, setRows] = useState(null);
+  const [rows, setRows] = useState(() => cachedPage("/api/alerts")?.alerts ?? null);
   const [error, setError] = useState("");
+  const [fresh, setFresh] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [busy, runBusy] = useBusyAction();
-
-  const load = () => {
-    if (!isReady()) return;
-    api("/api/alerts")
-      .then((d) => {
-        setRows(d.alerts);
-        setError("");
-      })
-      .catch((e) => setError(e.message));
-  };
+  const actionsReady = fresh && !Object.values(busy).some(Boolean);
 
   useEffect(() => {
-    if (!hasToken()) return;
-    load();
-  }, []);
+    if (!isReady()) return;
+    const controller = new AbortController();
+    setError("");
+    api("/api/alerts", { signal: controller.signal })
+      .then((d) => {
+        setRows(d.alerts);
+        setFresh(true);
+      })
+      .catch((e) => { if (e.message) setError(e.message); });
+    return () => controller.abort();
+  }, [attempt]);
 
-  const toggle = (row) =>
-    runBusy(row.id, "toggle", async () => {
+  const change = (row, options) => {
+    if (!actionsReady) return;
+    setFresh(false);
+    return runBusy(row.id, options.method, async () => {
       const generation = currentGeneration();
       try {
-        const d = await api(`/api/alerts/${row.id}`, {
-          method: "PATCH",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ enabled: row.status !== "active" }),
-        });
+        const d = await api(`/api/alerts/${row.id}`, options);
         toast(d.message);
       } catch (err) {
         if (err.name !== "StaleResponse") toast(err.message, "err");
       } finally {
-        if (generation === currentGeneration()) load();
+        if (generation === currentGeneration()) setAttempt((value) => value + 1);
       }
     });
+  };
 
-  const remove = (row) =>
-    runBusy(row.id, "delete", async () => {
-      const generation = currentGeneration();
-      try {
-        const d = await api(`/api/alerts/${row.id}`, { method: "DELETE" });
-        toast(d.message);
-      } catch (err) {
-        if (err.name !== "StaleResponse") toast(err.message, "err");
-      } finally {
-        if (generation === currentGeneration()) load();
-      }
-    });
+  const toggle = (row) => change(row, {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ enabled: row.status !== "active" }),
+  });
+  const remove = (row) => change(row, { method: "DELETE" });
 
   const alerts = (rows || []).filter((row) => row.kind !== "reminder");
   const reminders = (rows || []).filter((row) => row.kind === "reminder");
@@ -171,14 +165,14 @@ export default function AlertsPage() {
           <AlertCard
             key={row.id}
             row={row}
-            busy={busy}
+            actionsReady={actionsReady}
             onToggle={toggle}
             onDelete={remove}
           />
         ))}
       </div>
     ) : (
-      <Rows rows={list} busy={busy} onToggle={toggle} onDelete={remove} />
+      <Rows rows={list} actionsReady={actionsReady} onToggle={toggle} onDelete={remove} />
     );
 
   return (
@@ -190,7 +184,7 @@ export default function AlertsPage() {
       />
       {!hasToken() ? (
         <Card><NoToken /></Card>
-      ) : error ? (
+      ) : error && rows === null ? (
         <Card><EmptyState title="Could not load alerts." sub={error} /></Card>
       ) : rows === null ? (
         <Card><div className="px-4 py-10 text-center text-[13px] text-ink-3">Loading…</div></Card>
@@ -221,6 +215,12 @@ export default function AlertsPage() {
             )}
           </Card>
         </>
+      )}
+      {error && (
+        <div className="mt-3 flex flex-wrap items-center gap-2 text-sm text-ink-2" role="status">
+          {rows !== null && "Could not check for updated alerts."}
+          <Button onClick={() => setAttempt((value) => value + 1)}>Try again</Button>
+        </div>
       )}
     </div>
   );

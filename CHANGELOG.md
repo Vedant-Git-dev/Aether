@@ -13,13 +13,16 @@ All notable changes to Aether are documented here.
 - Show model turns and tool decisions in order, followed by the context used
   and the message delivered to chat. Thinking text and summaries appear when
   the selected provider and model return them.
-- Show recently viewed Tasks and Memory results immediately on Android and
+- Show recently viewed Alerts, Tasks and Memory results immediately on Android and
   the web while the session is verified and visible. Check for changes in
   the background and clear private results when the app or tab is hidden,
   the vault locks, or access ends.
 - Fetch fresh content on supported pages in the same request that verifies
   a retained session on return. Android now clears private content when the
   app is paused, even if the embedded browser still reports it as visible.
+- Keep a single resume read in flight for the selected page and load scheduled
+  tasks ahead of background work. Recheck cached alerts before enabling edits.
+- Keep Android panel sign-in pending through the phone's screen-lock prompt.
 - Load Memory items and counts without rebuilding the event index, batch
   relationship-note lookups, and resolve names after Activity and Traces
   render. Load secondary Settings sections as needed and fetch the model

@@ -13,8 +13,10 @@ const ICONS = {
   signed_out: "user",
 };
 
-export default function VaultState({ state, onRetry }) {
-  const copy = VAULT_STATE_TEXT[state] || VAULT_STATE_TEXT.loading;
+export default function VaultState({ state, loadingTitle, onRetry }) {
+  const copy = state === "loading" && loadingTitle
+    ? { title: `Loading ${loadingTitle.toLowerCase()}` }
+    : VAULT_STATE_TEXT[state] || VAULT_STATE_TEXT.loading;
   const auto = state === "offline" || state === "delayed";
   return (
     <Card className="mx-auto mt-8 max-w-xl p-6" data-testid={`vault-state-${state}`}>

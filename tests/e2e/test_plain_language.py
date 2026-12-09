@@ -353,6 +353,7 @@ def test_plain_renderings_against_the_fixture(page, live_server, token) -> None:
     # waiting for one yes — the same flip the chat confirmation makes
     page.get_by_test_id("settings-nav-profile").click()
     page.wait_for_selector('[data-testid="profile-card"]')
+    page.get_by_text("Aether noticed", exact=False).first.wait_for()
     profile_text = page.locator("body").inner_text()
     assert "What Aether knows about you" in profile_text
     assert "Aether noticed" in profile_text

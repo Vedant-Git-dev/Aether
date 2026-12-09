@@ -65,6 +65,18 @@ authority. The backend opens only the categories granted to its current task.
 The serving process and authorized processors handle plaintext while performing
 that task. A forensic RAM erasure guarantee does not follow from lease cleanup.
 
+## Private panel lists
+
+While the panel is visible and its session is verified, returning to Alerts or
+Tasks can show the last verified list from a bounded in-memory cache. The panel
+checks for changes in the background and waits for that check before enabling
+alert actions. Private list responses use `Cache-Control: no-store`.
+
+Hiding or pausing the panel clears private lists and cancels pending reads. A
+supported resume requests a fresh page with the current vault epoch in one
+response. Fresh reads require a phone grant and a final server-side session
+check before delivery.
+
 ## Workspace files
 
 The five curated Markdown files plus daily notes are one sealed row each in

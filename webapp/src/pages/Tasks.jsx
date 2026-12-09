@@ -55,7 +55,7 @@ function TaskCard({ task, onShow }) {
   );
 }
 
-function ProactiveCard({ task, busy, note, onDecide }) {
+function ProactiveCard({ task, actionsReady, note, onDecide }) {
   return (
     <div data-testid="proactive-row" className="p-4">
       <div className="flex items-start justify-between gap-3">
@@ -84,7 +84,7 @@ function ProactiveCard({ task, busy, note, onDecide }) {
               key={v}
               kind={VERDICTS[v].kind}
               data-testid={`proactive-${v}-${task.id}`}
-              disabled={Boolean(busy[task.id])}
+              disabled={!actionsReady}
               onClick={() => onDecide(task.id, v)}
             >
               {VERDICTS[v].label}
@@ -115,8 +115,12 @@ export default function TasksPage() {
   const [proactive, setProactive] = useState(null);
   const [proactiveError, setProactiveError] = useState("");
   const [scheduledAttempt, retryScheduled] = useState(0);
+  const [proactiveAttempt, retryProactive] = useState(0);
+  const [proactiveFresh, setProactiveFresh] = useState(false);
   const [busy, runBusy] = useBusyAction();
   const [notes, setNotes] = useState({});
+  const scheduledSettled = tasks !== null || Boolean(error);
+  const actionsReady = proactiveFresh && !Object.values(busy).some(Boolean);
 
   useEffect(() => {
     if (!hasToken()) return;
@@ -129,21 +133,27 @@ export default function TasksPage() {
   }, [scheduledAttempt]);
 
   useEffect(() => {
-    if (!hasToken()) return;
-    let alive = true;
-    api("/api/proactive/tasks")
-      .then((d) => alive && setProactive(d.tasks))
-      .catch((e) => alive && setProactiveError(e.message));
-    return () => { alive = false; };
-  }, []);
+    if (!hasToken() || !scheduledSettled) return;
+    const controller = new AbortController();
+    setProactiveError("");
+    api("/api/proactive/tasks", { signal: controller.signal })
+      .then((d) => {
+        setProactive(d.tasks);
+        setProactiveFresh(true);
+      })
+      .catch((e) => { if (e.message) setProactiveError(e.message); });
+    return () => controller.abort();
+  }, [scheduledSettled, proactiveAttempt]);
 
   const count = (status) =>
     status === "all" ? (tasks || []).length : (tasks || []).filter((t) => t.status === status).length;
 
   const visible = (tasks || []).filter((t) => filter === "all" || t.status === filter);
 
-  const decideTask = (id, verdict) =>
-    runBusy(id, verdict, async () => {
+  const decideTask = (id, verdict) => {
+    if (!actionsReady) return;
+    setProactiveFresh(false);
+    return runBusy(id, verdict, async () => {
       const generation = currentGeneration();
       try {
         const d = await api(`/api/proactive/tasks/${id}/decide`, {
@@ -156,12 +166,11 @@ export default function TasksPage() {
         if (err.name !== "StaleResponse") setNotes((n) => ({ ...n, [id]: err.message }));
       } finally {
         if (generation === currentGeneration() && isReady()) {
-          api("/api/proactive/tasks")
-            .then((d) => setProactive(d.tasks))
-            .catch(() => {});
+          retryProactive((attempt) => attempt + 1);
         }
       }
     });
+  };
 
   const taskTable = () => (
     <table className="w-full min-w-[640px] text-sm">
@@ -228,7 +237,7 @@ export default function TasksPage() {
                       key={v}
                       kind={VERDICTS[v].kind}
                       data-testid={`proactive-${v}-${t.id}`}
-                      disabled={Boolean(busy[t.id])}
+                      disabled={!actionsReady}
                       onClick={() => decideTask(t.id, v)}
                     >
                       {VERDICTS[v].label}
@@ -336,7 +345,7 @@ export default function TasksPage() {
                   <ProactiveCard
                     key={t.id}
                     task={t}
-                    busy={busy}
+                    actionsReady={actionsReady}
                     note={notes[t.id]}
                     onDecide={decideTask}
                   />

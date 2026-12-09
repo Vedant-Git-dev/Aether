@@ -56,8 +56,8 @@ export const VAULT_STATE_TEXT = {
     body: "The panel will check again when it can reach the server.",
   },
   delayed: {
-    title: "Waiting for the phone",
-    body: "The vault has not answered yet. The panel will check again.",
+    title: "The connection is taking longer",
+    body: "The panel will check the vault again.",
   },
   unpaired: {
     title: "No phone is paired yet",

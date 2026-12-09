@@ -68,6 +68,17 @@ def test_initial_signed_out_status_keeps_sign_in_in_progress(page, live_server) 
     expect(page.get_by_role("button", name="Sign out")).to_be_visible()
 
 
+def test_android_owner_confirmation_keeps_sign_in_in_progress(page, live_server) -> None:
+    _control(page, live_server, auto_consent=False)
+    page.add_init_script("window.__AETHER_SHELL__ = true")
+    code = _start(page, live_server)
+    page.evaluate("window.dispatchEvent(new Event('aether-panel-pause'))")
+    expect(page.get_by_test_id("panel-intent-code")).to_have_text(code, timeout=2_000)
+    page.evaluate("window.dispatchEvent(new Event('aether-panel-resume'))")
+    _approve(page, live_server, code)
+    expect(page.get_by_role("button", name="Sign out")).to_be_visible()
+
+
 def test_sign_in_waits_for_the_phone_and_sign_out_ends_the_session(
     page, live_server, token
 ) -> None:

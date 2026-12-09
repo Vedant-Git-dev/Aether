@@ -10,7 +10,7 @@ import { forgetSession, sessionCredentials } from "./panel-session.js";
 const PAGE_CACHE = new Map();
 const PAGE_READS = new Set();
 const SHARED_READS = new Map();
-const DISPLAY_CACHE_PATHS = new Set(["/api/tasks", "/api/memory", "/api/memory/items", "/api/memory/overview", "/api/memory/claims"]);
+const DISPLAY_CACHE_PATHS = new Set(["/api/tasks", "/api/alerts", "/api/memory", "/api/memory/items", "/api/memory/overview", "/api/memory/claims"]);
 const MAX_CACHED_READS = 32;
 const PAGE_CACHE_PROBE = '"aether-page-cache-v1"';
 const ABORTERS = new Set();
@@ -307,13 +307,21 @@ export async function readResumePage(path, signal, token) {
         : authHeaders({ "if-none-match": PAGE_CACHE_PROBE }),
       signal: AbortSignal.any([signal, AbortSignal.timeout(16_000)]),
     });
+    if ([410, 423, 429].includes(res.status)) {
+      const { code } = await res.json().catch(() => ({})) ?? {};
+      if (code === "locked") return { state: "locked", epoch: null };
+      if (["expired_request", "rate_limited"].includes(code)) {
+        return { state: "delayed", epoch: null };
+      }
+    }
+    if ([502, 503, 504].includes(res.status)) return { state: "delayed", epoch: null };
     const epoch = res.headers.get("x-aether-vault-epoch");
     if (!res.ok || !epoch || !/^\d+$/.test(epoch)) return null;
     const body = await res.json();
     return { state: "available", epoch: Number(epoch), pageResume: true, token,
       page: { path, etag: res.headers.get("etag"), body } };
   } catch {
-    return null;
+    return { state: "delayed", epoch: null };
   }
 }
 
