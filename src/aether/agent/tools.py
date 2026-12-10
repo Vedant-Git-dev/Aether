@@ -1586,7 +1586,15 @@ def register_native_tools(
             return ToolOutcome.refused(f"not saved: {exc}")
         except WorkspaceWriteError as exc:
             return ToolOutcome.error(f"not saved — {exc}")
-        return f"Saved to the workspace as entry {entry_id}."
+        return ToolOutcome.ok(
+            f"Saved to the workspace as entry {entry_id}.",
+            receipt={"id": entry_id, "operation": "saved", "kind": kind},
+            confirmation=(
+                "Added to your profile for confirmation."
+                if kind == "profile" and source != "user"
+                else "Saved to your workspace."
+            ),
+        )
 
     async def workspace_promote(params: dict[str, Any]) -> str | ToolOutcome:
         date_str = str(params.get("date", "")).strip()
@@ -1654,7 +1662,9 @@ def register_native_tools(
         # schema offers both fields, and the data decides the shape
         kind = str(params.get("kind") or "").strip().lower()
         if not kind:
-            kind = REMINDER if str(params.get("remind_at") or "").strip() else ALERT
+            kind = (
+                REMINDER if params.get("remind_at") or params.get("remind_after_seconds") else ALERT
+            )
         return AlertSpec(
             title=str(params.get("title") or "").strip(),
             kind=kind,
@@ -1705,10 +1715,14 @@ def register_native_tools(
             return "alerts unavailable"
         return await alerts.sections()
 
-    async def create_alert(params: dict[str, Any]) -> str:
+    async def create_alert(params: dict[str, Any]) -> str | ToolOutcome:
         if alerts is None:
             return "alerts unavailable"
-        return await alerts.create(_new_spec(params), current_origin())
+        spec = _new_spec(params)
+        after = params.get("remind_after_seconds")
+        if after is None:
+            return await alerts.create(spec, current_origin())
+        return await alerts.create(spec, current_origin(), after_seconds=after)
 
     async def offer_alert(params: dict[str, Any]) -> str:
         """The same record, reached through a card.
@@ -1745,7 +1759,22 @@ def register_native_tools(
                 )
             ):
                 return changed
-        return await alerts.update(alert_id, _merged_spec(existing.spec, params), origin)
+        spec = _merged_spec(existing.spec, params)
+        shift = params.get("remind_shift_seconds")
+        if shift is not None:
+            if type(shift) is not int or "remind_at" in params or "remind_after_seconds" in params:
+                return ToolOutcome.refused("Please specify one new reminder time.")
+            try:
+                shifted = datetime.fromisoformat(existing.spec.remind_at) + timedelta(seconds=shift)
+            except (ValueError, OverflowError):
+                return ToolOutcome.refused("Please specify the new reminder time.")
+            spec = replace(spec, remind_at=shifted.isoformat(), repeat_time="")
+        after = params.get("remind_after_seconds")
+        if after is not None and "remind_at" not in params:
+            spec = replace(spec, remind_at="", repeat_time="")
+        if after is None:
+            return await alerts.update(alert_id, spec, origin)
+        return await alerts.update(alert_id, spec, origin, after_seconds=after)
 
     async def delete_alert(params: dict[str, Any]) -> str:
         if alerts is None:
@@ -2165,7 +2194,11 @@ def register_native_tools(
             },
             "remind_at": {
                 "type": "string",
-                "description": "for a reminder: when, ISO 8601 with timezone",
+                "description": "absolute reminder time in ISO 8601, with offset if specified",
+            },
+            "remind_after_seconds": {
+                "type": "integer",
+                "description": "relative reminder duration in seconds from the chat message time",
             },
             "repeat": {
                 "type": "string",
@@ -2191,7 +2224,7 @@ def register_native_tools(
             "Set an alert (tell me when something happens) or a reminder "
             "(tell me at a time). Use it whenever the user asks to be told "
             "about something or asks to be reminded — a sender, some words, "
-            "a source. A reminder needs remind_at; an alert needs a scope, "
+            "a source. A reminder needs remind_at or a relative duration; an alert needs a scope, "
             "sender or words. Unsupported sources are refused with a working "
             f"alternative. {examples}".strip()
         )
@@ -2235,6 +2268,10 @@ def register_native_tools(
                                 "description": "alert number from list_alerts",
                             },
                             "enabled": {"type": "boolean", "description": "false pauses it"},
+                            "remind_shift_seconds": {
+                                "type": "integer",
+                                "description": "move the existing reminder by this signed duration",
+                            },
                             **props,
                         },
                         ["alert_id"],

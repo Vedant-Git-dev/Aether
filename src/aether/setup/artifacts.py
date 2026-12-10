@@ -48,6 +48,19 @@ def render_yaml(plan: SetupPlan, *, with_vault_delegate: bool = False) -> str:
         keys += VAULT_DELEGATE_KEYS
     for key in keys:
         lines.append(f"      - key: {key}\n        sync: false")
+    if plan.effective_embedding_model:
+        lines.append(
+            "      - key: AETHER_SETUP_EMBEDDING_MODEL\n"
+            f"        value: '{plan.effective_embedding_model}'"
+        )
+    if plan.effective_embedding_model == "custom" and plan.embedding_custom_model:
+        escaped = plan.embedding_custom_model.replace("'", "''")
+        lines.append(
+            "      - key: AETHER_SETUP_EMBEDDING_CUSTOM_MODEL\n"
+            f"        value: '{escaped}'\n"
+            "      - key: AETHER_EMBEDDING_CUSTOM_URL\n"
+            "        sync: false"
+        )
     lines.append(
         "      - key: AETHER_PUBLIC_URL\n"
         "        fromService:\n"

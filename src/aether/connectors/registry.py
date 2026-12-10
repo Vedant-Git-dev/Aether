@@ -162,7 +162,7 @@ class ToolRegistry:
         self.grants = grants or ALL_GRANTED
         self.health = health or ALL_HEALTHY
         self.max_loaded = max_loaded
-        self._local_tools = local_tools
+        self._local_tools = set(local_tools)
 
     # -- registration ----------------------------------------------------------
 
@@ -182,7 +182,9 @@ class ToolRegistry:
         if owner is not None and owner != spec.id:
             raise ValueError(f"{spec.capability}.{spec.intent} is already served by {owner!r}")
 
-    def add_native(self, spec: ToolSpec | WireSpec, handler: NativeHandler) -> None:
+    def add_native(
+        self, spec: ToolSpec | WireSpec, handler: NativeHandler, *, scoped: bool = False
+    ) -> None:
         """Register one native tool.
 
         A ``ToolSpec`` carries the full identity; a bare ``WireSpec`` is
@@ -191,9 +193,11 @@ class ToolRegistry:
         """
         if isinstance(spec, WireSpec):
             spec = self._from_wire(spec)
-        if self._local_tools and spec.id not in self._local_tools:
+        if self._local_tools and spec.id not in self._local_tools and not scoped:
             return
         self._claim(spec, kind="native")
+        if scoped:
+            self._local_tools.add(spec.id)
         self._tools[spec.id] = RegisteredTool(spec, "native", handler)
         self._intents[(spec.capability, spec.intent)] = spec.id
         self._index_aliases(spec)
@@ -346,6 +350,31 @@ class ToolRegistry:
 
     def core_specs(self) -> list[WireSpec]:
         return [spec.wire() for spec in self.visible() if spec.core]
+
+    def local_schemas(self) -> list[WireSpec]:
+        return self.schemas(self._local_tools)
+
+    def local_aliases(self) -> dict[str, str]:
+        return {
+            alias: tool.spec.wire_name
+            for alias, name in self._aliases.items()
+            if name in self._local_tools
+            and (tool := self._tools.get(name)) is not None
+            and self.available(name)
+        }
+
+    def validate_arguments(self, name: str, args: dict) -> None:
+        tool = self.resolve(name)
+        if tool is None or not self.available(name):
+            raise ValueError("action is unavailable")
+        properties = tool.spec.json_schema().get("properties", {})
+        if set(args) - properties.keys() or any(
+            "enum" in properties[key] and value not in properties[key]["enum"]
+            for key, value in args.items()
+        ):
+            raise ValueError("invalid arguments")
+        if tool.spec.input_model is not None:
+            tool.spec.input_model.model_validate(args, strict=True)
 
     def schemas(self, ids: set[str]) -> list[WireSpec]:
         """The loaded ids' schemas, in registration order.

@@ -883,48 +883,71 @@ class VaultStore:
 
     @staticmethod
     async def complete_ingress(
-        conn: asyncpg.Connection, vault: bytes, token: bytes, queue: bytes, size: int
+        conn: asyncpg.Connection,
+        vault: bytes,
+        token: bytes,
+        queue: bytes,
+        size: int,
+        conversation: bytes | None = None,
     ) -> None:
         await conn.execute(
             "UPDATE vault_ingress_queue SET complete = TRUE, updated_at = now() WHERE queue_id = $1",
             queue,
         )
         await conn.execute(
-            "INSERT INTO vault_ingress_receipt (vault_id, receipt_token, queue_id, stored_bytes, state)"
-            " VALUES ($1, $2, $3, $4, 'queued')",
+            "INSERT INTO vault_ingress_receipt (vault_id, receipt_token, queue_id, stored_bytes, state, conversation_token)"
+            " VALUES ($1, $2, $3, $4, 'queued', $5)",
             vault,
             token,
             queue,
             size,
+            conversation,
         )
+
+    _READY_INGRESS = """
+        WITH pending AS (
+            SELECT r.* FROM vault_ingress_receipt r
+            LEFT JOIN vault_job j ON j.vault_id = r.vault_id AND j.job_id = r.queue_id
+            JOIN vault_state v ON v.vault_id = r.vault_id
+            WHERE r.vault_id = $1 AND r.state = 'queued' AND (j.job_id IS NULL OR
+                (j.epoch = v.epoch AND j.manifest_digest = v.digest
+                AND j.phase NOT IN ('cancelled','complete','review')))
+        ), heads AS (
+            SELECT p.* FROM pending p
+            WHERE NOT EXISTS (
+                SELECT 1 FROM pending older WHERE older.arrival < p.arrival AND (
+                    p.conversation_token = older.conversation_token
+                    OR older.conversation_token IS NULL OR p.conversation_token IS NULL
+                )
+            )
+        )
+    """
 
     @staticmethod
-    async def next_ingress(conn: asyncpg.Connection, vault: bytes) -> asyncpg.Record | None:
+    async def next_ingress(conn: asyncpg.Connection, vault: bytes, queue: bytes):
         return await conn.fetchrow(
-            "SELECT r.queue_id, q.ingress_ver, q.complete FROM vault_ingress_receipt r"
-            " LEFT JOIN vault_ingress_queue q ON q.queue_id = r.queue_id"
-            " LEFT JOIN vault_job j ON j.vault_id = r.vault_id AND j.job_id = r.queue_id"
-            " JOIN vault_state v ON v.vault_id = r.vault_id"
-            " WHERE r.vault_id = $1 AND r.state = 'queued' AND (j.job_id IS NULL OR"
-            " (j.epoch = v.epoch AND j.manifest_digest = v.digest"
-            " AND j.phase NOT IN ('cancelled','complete','review')))"
-            " ORDER BY r.arrival LIMIT 1 FOR UPDATE OF r",
+            VaultStore._READY_INGRESS
+            + """SELECT r.queue_id, q.ingress_ver, q.complete, q.created_at
+            FROM heads h JOIN vault_ingress_receipt r USING (queue_id)
+            LEFT JOIN vault_ingress_queue q USING (queue_id)
+            WHERE r.queue_id = $2 AND r.state = 'queued' FOR UPDATE OF r""",
             vault,
+            queue,
         )
 
-    async def first_ingress(self, vault: bytes) -> asyncpg.Record | None:
-        return await self._pool.fetchrow(
-            "SELECT r.queue_id, r.receipt_token, q.ingress_ver, coalesce(j.checkpoint, 0) AS checkpoint,"
-            " EXISTS(SELECT 1 FROM vault_ingress_part p WHERE p.queue_id = r.queue_id"
-            " AND p.kind = 'chunk') AS has_media"
-            " FROM vault_ingress_receipt r LEFT JOIN vault_ingress_queue q USING (queue_id)"
-            " LEFT JOIN vault_job j ON j.vault_id = r.vault_id AND j.job_id = r.queue_id"
-            " JOIN vault_state v ON v.vault_id = r.vault_id"
-            " WHERE r.vault_id = $1 AND r.state = 'queued' AND (j.job_id IS NULL OR"
-            " (j.epoch = v.epoch AND j.manifest_digest = v.digest"
-            " AND j.phase NOT IN ('cancelled','complete','review')))"
-            " ORDER BY r.arrival LIMIT 1",
+    async def ingress_heads(self, vault: bytes, limit: int, exclude=()):
+        return await self._pool.fetch(
+            self._READY_INGRESS
+            + """SELECT h.queue_id, h.receipt_token, h.conversation_token, q.ingress_ver,
+                coalesce(j.checkpoint, 0) AS checkpoint,
+                EXISTS(SELECT 1 FROM vault_ingress_part p WHERE p.queue_id = h.queue_id
+                    AND p.kind = 'chunk') AS has_media
+            FROM heads h LEFT JOIN vault_ingress_queue q USING (queue_id)
+            LEFT JOIN vault_job j ON j.vault_id = h.vault_id AND j.job_id = h.queue_id
+            WHERE h.queue_id <> ALL($3::bytea[]) ORDER BY h.arrival LIMIT $2""",
             vault,
+            limit,
+            list(exclude),
         )
 
     async def claim_ingress_notice(self, receipt: bytes, conversation: bytes):

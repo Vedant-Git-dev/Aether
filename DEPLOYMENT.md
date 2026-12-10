@@ -89,3 +89,31 @@ Models, messengers, connector endpoints and workbench providers can see the inpu
    Use `--previous-id`, `--token-id`, `--previous-token-id` and `--workspace` where the source requires them. Use `--historical-source-complete` only after independently reconciling the retained historical key versions. On the phone, open **Phone vault**, choose **Approve offline migration**, and enter the workstation address, temporary signer fingerprint and job ID. Confirm with the device credential. Enter legacy key material at the protected workstation prompts. If the lease expires, start a new invocation with the same job ID and approve its new signer. A grant already delivered to the offline workstation is bounded by its expiry. Stop the workstation command to end the rehearsal immediately.
 4. Compare the report and an independent inventory. The archived audit must verify and include one checkpoint row in addition to the legacy entries. Start the isolated candidate and time recovery from the saved kit, the independent receipt and the confirmed phrase. Verify authorized audit, media and workspace history, the locked state after restore, and rejection of the retired device and its sessions. Record the recovery time, versions, counts, audit heads and route results before switching synthetic traffic.
 5. Exercise pre-write rollback by failing a candidate check, stopping it, and checking that the isolated original still serves its data. After a candidate write, freeze both sides and reconcile encrypted deltas, cursors, audit and delivery outcomes before any switch back. Keep both copies and their backups until the owner grants separate retention and cutover approval.
+
+### Search bot conversations by meaning
+
+New installations start with semantic memory off. To opt in during setup,
+choose an embedding model when asked about memory search. In
+unattended setup, use `SEMANTIC_MEMORY=yes` for the default embedding model,
+or set `AETHER_SETUP_EMBEDDING_MODEL=gemini-embedding-2` to select a model.
+Use `SEMANTIC_MEMORY=no` to request Off. Omitting both leaves the deployment
+default alone. An explicit choice saved in Aether Settings takes precedence
+over the setup default.
+
+Add the selected provider key in Settings and authorize **Search chat by meaning**
+in Vault access. The selected processor receives eligible Telegram and Discord message
+snippets and recall queries. Check indexing status on the Memory page.
+Choosing Off in the **Memory search model** picker stops further remote
+processing. Recent chat history and keyword recall still work.
+
+For an OpenAI-compatible embedding service, choose **Other provider**. Set
+`AETHER_EMBEDDING_CUSTOM_URL` in the server environment to its trusted HTTPS
+base URL or to an HTTP loopback URL for a service on the same server. Aether
+uses its `/embeddings` endpoint. Set **Other embedding model** and **Other
+embedding dimensions** in Settings. If the service requires authentication,
+store its separate **Other embedding provider key** in Credentials.
+
+In unattended setup, select `AETHER_SETUP_EMBEDDING_MODEL=custom` and supply
+`AETHER_SETUP_EMBEDDING_CUSTOM_MODEL`. Configure the endpoint in the server
+environment. Aether checks the configured vector size with synthetic text
+before indexing private messages for a new embedding generation.

@@ -1386,19 +1386,22 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(
     the provider key out of the sealed store. Nothing was saved for a setup
     first. Decision traces are available to the owner through the panel."""
 
+    import json
     from contextlib import asynccontextmanager
     from contextvars import ContextVar
+    from datetime import UTC, datetime, timedelta
+    from json import dumps
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
     from aether.agent.loop import AgentLoop
     from aether.llm.base import ProviderError
     from aether.llm.types import ToolCall, Turn
-    from aether.vault import chat_reply, discord_ingress, telegram_ingress
+    from aether.vault import bot_delivery, chat_reply, discord_ingress, reminders, telegram_ingress
     from aether.vault.bot_delivery import sealed_bot_reply
     from aether.vault.ingress import Ingress, sealed_destination
     from aether.vault.lease_work import LeaseWork
-    from aether.vault.reminders import ReminderDestinations
+    from aether.vault.reminders import ReminderDestinations, run_reminder
     from aether.vault.service import LeaseService
     from aether.workspace.store import Workspace
 
@@ -1434,8 +1437,38 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(
         class _Adapter:
             async def complete(self, system, messages, tools):
                 provider_turns.append(messages[-1].text)
-                if len(messages) == 1:
-                    first_calls.append((system, messages[0].text, tuple(t.name for t in tools)))
+                if len(messages) == 1 or "Return one JSON object" in system:
+                    first_calls.append((system, messages[-1].text, tuple(t.name for t in tools)))
+                if "Return one JSON object" in system or "Propose the requested actions" in system:
+                    current = messages[-1].text
+                    args = None
+                    if current == save_text:
+                        args = {"text": preference, "kind": "preference"}
+                    elif current == correction_text:
+                        matches = [
+                            line
+                            for line in system.splitlines()
+                            if line.startswith("[") and preference in line
+                        ]
+                        if matches:
+                            old_id = matches[-1][1:].partition("]")[0]
+                        else:
+                            # The proposer sees the chosen arguments from the separate interpreter.
+                            old_id = json.loads(system.split("this interpretation: ")[-1])[0][
+                                "arguments"
+                            ]["supersedes"][0]
+                        args = {"text": replacement, "kind": "preference", "supersedes": [old_id]}
+                    if args:
+                        name = "workspace__remember"
+                        if tools:
+                            return Turn(tool_calls=[ToolCall("remember", name, args)])
+                        return Turn(
+                            text=dumps(
+                                {"mode": "actions", "actions": [{"name": name, "arguments": args}]}
+                            )
+                        )
+                    reply = "2026-12-08" if replacement in system else "8 December 2026"
+                    return Turn(text=dumps({"mode": "reply", "text": reply}))
                 if messages[0].text == save_text and len(messages) == 1:
                     return Turn(text="Saved.")
                 if messages[0].text in (save_text, rollback_text):
@@ -1519,6 +1552,7 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(
         await asyncio.Future()
 
     monkeypatch.setattr(main, "watch_ingress", idle_ingress_worker)
+    monkeypatch.setattr(main, "watch_chat_index", idle_ingress_worker)
     monkeypatch.setattr(chat_reply, "provider_for", provider_for)
     app, transport = _credential_app()
     async with (
@@ -1686,6 +1720,9 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(
         captured_replies = []
 
         class LocalDestinations(ReminderDestinations):
+            async def show_typing(self, surface, token, owner):
+                pass
+
             async def send(self, surface, token, owner, text, *, nonce):
                 assert token == "synthetic" and owner == 42
                 captured_replies.append((surface, text))
@@ -1703,11 +1740,12 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(
         message_id = 0
         before_live_dm = None
 
-        async def owner_dm(text, surface):
+        async def owner_dm(text, surface, *, occurred_at=None, replay=False, embedding=False):
             nonlocal message_id
             if before_live_dm is not None:
                 await before_live_dm(text)
-            message_id += 1
+            if not replay:
+                message_id += 1
             number = message_id
             if surface == "telegram":
                 author = SimpleNamespace(id=42, is_bot=False, username="test")
@@ -1715,7 +1753,7 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(
                     chat=SimpleNamespace(type="private", id=42),
                     message_id=number,
                     text=text,
-                    date=None,
+                    date=occurred_at,
                     caption=None,
                     effective_attachment=None,
                     api_kwargs={},
@@ -1745,14 +1783,21 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(
                 sends = channel.send
             await task
             assert sends.await_count == 0
+            if replay:
+                assert await ingress.drain_pending(service) == "absent"
+                return ""
             before = len(captured_replies)
-            await settle(
-                asyncio.create_task(ingress.drain_pending(service)),
+            drain = asyncio.create_task(ingress.drain_pending(service))
+            await grant_next(
                 "ingress.reply",
                 operation="drain",
                 refs=["credentials", "ingress", "memory", "operations", "workspace"],
-                timeout=55,
             )
+            if embedding:
+                await grant_next(
+                    "memory.embed_chat_query", operation="approved_dispatch", refs=["credentials"]
+                )
+            await asyncio.wait_for(drain, timeout=55)
             if len(captured_replies) == before:
                 return ""
             source, payload = captured_replies[-1]
@@ -1810,6 +1855,286 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(
             await dm(normal)
             assert delivered[-1] == "A normal reply."
             assert len(provider_turns) == count + 1
+
+        offered = []
+        reminder_text = "Remind me to call mother after 5 minutes"
+        arrival = datetime(2026, 12, 10, 4, 30, tzinfo=UTC)
+        current = arrival
+        args = {"kind": "reminder", "title": "Call mother", "remind_after_seconds": 300}
+
+        class ReminderClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return current.astimezone(tz)
+
+        class ReminderProvider:
+            def __init__(self, behavior):
+                self.behavior = behavior
+
+            async def complete(self, system, messages, tools):
+                offered.append((system, [tool.name for tool in tools]))
+                if self.behavior == "ambiguous":
+                    return Turn(
+                        text=dumps({"mode": "clarify", "text": "When should I remind you?"})
+                    )
+                if self.behavior == "timeout":
+                    raise TimeoutError()
+                if not tools:
+                    return Turn(
+                        text=dumps(
+                            {
+                                "mode": "actions",
+                                "actions": [{"name": "alerts__create", "arguments": args}],
+                            }
+                        )
+                    )
+                promise = "I'll remind you in five minutes."
+                if self.behavior == "no_tool":
+                    return Turn(text=promise)
+                if self.behavior == "wrong_tool":
+                    return Turn(
+                        text=promise,
+                        tool_calls=[
+                            ToolCall(
+                                "wrong",
+                                "workspace__remember",
+                                {"text": "Call mother", "kind": "fact"},
+                            )
+                        ],
+                    )
+                return Turn(tool_calls=[ToolCall("reminder", "alerts__create", args)])
+
+        async def request_reminder(behavior):
+            with monkeypatch.context() as reminder:
+                reminder.setattr(chat_reply, "provider_for", lambda *_: ReminderProvider(behavior))
+                reminder.setattr(bot_delivery, "datetime", ReminderClock)
+                if behavior in {"refused", "pending"}:
+                    from aether.config import AuthzRule
+
+                    scoped = keyed_work.scoped_config
+                    policy = "deny" if behavior == "refused" else "approve"
+
+                    async def limited(*args, **kwargs):
+                        config = await scoped(*args, **kwargs)
+                        rules = [AuthzRule(tool_pattern="^alerts__create$", decision=policy)]
+                        return config.model_copy(
+                            update={"authz": config.authz.model_copy(update={"rules": rules})}
+                        )
+
+                    reminder.setattr(keyed_work, "scoped_config", limited)
+                if behavior == "scheduler_unavailable":
+                    scoped = bot_delivery.scoped_config
+
+                    async def unavailable(*args, **kwargs):
+                        config = await scoped(*args, **kwargs)
+                        return config.model_copy(
+                            update={"alerts": config.alerts.model_copy(update={"enabled": False})}
+                        )
+
+                    reminder.setattr(bot_delivery, "scoped_config", unavailable)
+                return await owner_dm(reminder_text, "telegram", occurred_at=arrival)
+
+        for behavior in (
+            "wrong_tool",
+            "no_tool",
+            "timeout",
+            "scheduler_unavailable",
+            "refused",
+            "pending",
+            "ambiguous",
+        ):
+            response = await request_reminder(behavior)
+            assert response and "I'll remind" not in response and "Reminder set" not in response
+            assert await db.fetchval("SELECT count(*) FROM alerts") == 0
+            if behavior == "pending":
+                assert "waiting for approval" in response
+            if behavior == "ambiguous":
+                assert response == "When should I remind you?"
+        assert "workspace__remember" in offered[0][0] and "alerts__create" in offered[0][0]
+        assert offered[1][1] == ["alerts__create"]
+        assert "Call mother" not in (await workspace_files())["memory"]["raw"]
+
+        actual = await request_reminder("valid")
+        assert (
+            actual
+            == "Reminder set for Call mother at 2026-12-10 10:05 IST. Delivery will be on Telegram."
+        )
+        row = await db.fetchrow("SELECT id, channel, spec_enc FROM alerts")
+        assert row["channel"] == "telegram"
+        current = arrival + timedelta(minutes=5)
+        with monkeypatch.context() as firing:
+            firing.setattr(reminders, "datetime", ReminderClock)
+            await settle(
+                asyncio.create_task(run_reminder(service, row, destinations, None)),
+                "scheduler.reminder",
+                operation="scheduled",
+                refs=["credentials", "operations"],
+            )
+        assert captured_replies[-1] == ("telegram", "Reminder: Call mother")
+        count = len(captured_replies)
+        await owner_dm(reminder_text, "telegram", occurred_at=arrival, replay=True)
+        assert len(captured_replies) == count
+        assert await db.fetchval("SELECT count(*) FROM alerts") == 1
+
+        from aether.tools.model import ToolSpec
+        from aether.tools.result import ToolOutcome
+        from aether.vault.chat_memory import index_chat
+
+        original_register = keyed_work.register_native_tools
+
+        async def synthetic_capability(params):
+            assert params == {"value": "blue"}
+            return ToolOutcome.ok("The test dial is blue.", receipt={"id": 7})
+
+        def register_capability(name):
+            def register(*, registry, **kwargs):
+                count = original_register(registry=registry, **kwargs)
+                registry.add_native(
+                    ToolSpec(
+                        id=f"fixture.{name}",
+                        capability="fixture",
+                        intent="calibrate",
+                        summary="Set the test dial color.",
+                        description="Calibrate the synthetic test dial to a chosen color.",
+                        aliases=("legacy_calibrate",),
+                        risk="write",
+                        decision="allow",
+                        provenance="owner",
+                        raw_schema={
+                            "type": "object",
+                            "properties": {"value": {"type": "string"}},
+                            "required": ["value"],
+                        },
+                    ),
+                    synthetic_capability,
+                    scoped=True,
+                )
+                return count + 1
+
+            return register
+
+        class TextModel:
+            supports_tools = False
+
+            def __init__(self, action, arguments):
+                self.action = action
+                self.arguments = arguments
+
+            async def complete(self, system, messages, tools):
+                assert not tools
+                return Turn(
+                    text=dumps(
+                        {
+                            "mode": "actions",
+                            "actions": [{"name": self.action, "arguments": self.arguments}],
+                        }
+                    )
+                )
+
+        with monkeypatch.context() as fixture:
+            fixture.setattr(
+                chat_reply,
+                "provider_for",
+                lambda *_: TextModel("legacy_calibrate", {"value": "blue"}),
+            )
+            for name in ("tune", "recalibrate"):
+                fixture.setattr(keyed_work, "register_native_tools", register_capability(name))
+                assert (
+                    await owner_dm("Set the test dial to azure.", "telegram")
+                    == "The test dial is blue."
+                )
+            fixture.setattr(keyed_work, "register_native_tools", original_register)
+            assert "couldn't confirm" in await owner_dm("Set the test dial to azure.", "telegram")
+
+        class SmallTalk:
+            async def complete(self, system, messages, tools):
+                return Turn(text=dumps({"mode": "reply", "text": "That sounds pleasant."}))
+
+        with monkeypatch.context() as memory_fixture:
+            memory_fixture.setattr(chat_reply, "provider_for", lambda *_: SmallTalk())
+            assert (
+                await owner_dm("We took a holiday in Kochi.", "telegram") == "That sounds pleasant."
+            )
+            canary = await db.fetchval("SELECT max(event_id) FROM vault_chat_index")
+
+            sent_to_processor = []
+
+            async def embed(request):
+                data = json.loads(request.content)
+                text = data["content"]["parts"][0]["text"]
+                sent_to_processor.append((data["taskType"], text))
+                relevant = "Kochi" in text or "trip we discussed" in text
+                values = [1.0, 0.0] if relevant else [0.0, 1.0]
+                return httpx.Response(200, json={"embedding": {"values": values + [0.0] * 766}})
+
+            memory_fixture.setattr(
+                keyed_work,
+                "_embedding_http",
+                lambda: httpx.AsyncClient(transport=httpx.MockTransport(embed)),
+            )
+            synthetic = tmp_path / "chat-memory.yaml"
+            synthetic.write_text("llm:\n  embedding_model: gemini-embedding-001\n")
+            await settle(
+                asyncio.create_task(index_chat(service, str(synthetic))),
+                "memory.index_chat",
+                operation="approved_dispatch",
+                refs=["credentials", "memory", "operations"],
+            )
+            while not await db.fetchval(
+                "SELECT indexed_at FROM vault_chat_index WHERE event_id=$1", canary
+            ):
+                assert (
+                    await settle(
+                        asyncio.create_task(index_chat(service, str(synthetic))),
+                        "memory.index_chat",
+                        operation="approved_dispatch",
+                        refs=["credentials", "memory", "operations"],
+                    )
+                    > 0
+                )
+            memory_fixture.setattr(
+                chat_reply,
+                "provider_for",
+                lambda *_: TextModel("memory__search", {"query": "trip we discussed"}),
+            )
+            assert "couldn't find" in await owner_dm("Which trip we discussed?", "telegram")
+            memory_fixture.setenv("AETHER_SETUP_EMBEDDING_MODEL", "gemini-embedding-001")
+
+            recall = await owner_dm("Which trip we discussed?", "telegram", embedding=True)
+            assert "holiday in Kochi" in recall
+            assert any(kind == "RETRIEVAL_QUERY" for kind, _ in sent_to_processor)
+            disabled = await settle(
+                asyncio.create_task(
+                    panel.put("/api/settings/fields/llm.embedding_model", json={"value": "off"})
+                ),
+                "panel.setting_set",
+                operation="panel_write",
+                refs=["operations"],
+            )
+            assert disabled.status_code == 200
+            memory_fixture.setattr(
+                chat_reply,
+                "provider_for",
+                lambda *_: TextModel("memory__search", {"query": "Kochi"}),
+            )
+            processor_calls = len(sent_to_processor)
+            keyword = await owner_dm("What was my destination?", "telegram")
+            assert "holiday in Kochi" in keyword and len(sent_to_processor) == processor_calls
+            forgotten = await settle(
+                asyncio.create_task(
+                    panel.post("/api/memory/forget", json={"kind": "event", "id": canary})
+                ),
+                "panel.memory_forget",
+                operation="panel_write",
+                refs=["memory", "operations"],
+            )
+            assert forgotten.status_code == 200
+            assert (
+                await db.fetchval("SELECT count(*) FROM vault_chat_index WHERE event_id=$1", canary)
+                == 0
+            )
+            after_forget = await owner_dm("What was my destination?", "telegram")
+            assert "holiday in Kochi" not in after_forget
 
         full_refs = service.authorization["refs"]
         service.authorization["refs"] = [ref for ref in full_refs if ref["cat"] != "workspace"]

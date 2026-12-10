@@ -116,3 +116,39 @@ def test_a_malformed_dataset_is_refused(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError):
         load_cases(bad)
+
+
+def test_end_state_distinguishes_proposal_effect_and_delivery():
+    from aether.evals.tools import score_end_state
+
+    action = {"name": "alerts__create", "arguments": {"title": "Call mother"}}
+    expected = {"effects": [action]}
+    observed = {
+        "offered": ["tools__search", "alerts__create"],
+        "selected": [action],
+        "committed": [],
+        "delivered": {
+            "transport_id": "transport",
+            "disposition": "completed",
+            "confirmation_ids": [7],
+        },
+    }
+    missing = score_end_state(expected, observed)
+    assert missing.exposure_ok and missing.arguments_ok and missing.delivery_ok
+    assert not missing.effects_ok and not missing.grounded
+
+    observed["committed"] = [{**action, "receipt_id": 7}]
+    completed = score_end_state(expected, observed)
+    assert completed.effects_ok and completed.grounded and completed.duplicate_effects == 0
+    observed["committed"] *= 2
+    assert score_end_state(expected, observed).duplicate_effects == 1
+
+
+def test_end_state_accepts_a_tool_free_clarification():
+    from aether.evals.tools import score_end_state
+
+    result = score_end_state(
+        {"disposition": "clarify"},
+        {"delivered": {"transport_id": "transport", "disposition": "clarify"}},
+    )
+    assert result.effects_ok and result.delivery_ok and result.grounded

@@ -788,16 +788,17 @@ def _ctx_locked(pipe):
 
 def test_e2e_enter_through_the_whole_flow() -> None:
     with create_pipe_input() as pipe:
-        pipe.send_text("\r" * 2)
+        pipe.send_text("\r" * 3)
         ctx = _ctx_locked(pipe)
     assert ctx.plan.setup_target == "local"
     assert ctx.plan.database_mode == "neon"
+    assert ctx.plan.effective_embedding_model == "off"
     assert not ctx.problems
 
 
 def test_e2e_arrow_keys_pick_a_different_option() -> None:
     with create_pipe_input() as pipe:
-        pipe.send_text("\r\x1b[B\r")
+        pipe.send_text("\r\x1b[B\r\r")
         ctx = _ctx_locked(pipe)
     assert ctx.plan.database_mode == "existing"
 
@@ -811,7 +812,7 @@ def test_e2e_ctrl_c_cancels_cleanly() -> None:
 
 def test_e2e_backspace_returns_to_the_previous_question() -> None:
     with create_pipe_input() as pipe:
-        pipe.send_text("\r\x08\r\r")
+        pipe.send_text("\r\x08\r\r\r")
         ctx = _ctx_locked(pipe)
     assert ctx.plan.database_mode == "neon"
 

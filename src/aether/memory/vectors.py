@@ -711,7 +711,7 @@ class VectorMemory:
         return vectors[0] if vectors else None
 
     async def search_vector(
-        self, q: list[float], limit: int = 8, min_similarity: float = 0.35
+        self, q: list[float], limit: int = 8, min_similarity: float = 0.35, *, event_ids=None
     ) -> list[MemoryHit]:
         """The ranking half: cosine of every cached chunk of this model's
         space against an already-embedded query.
@@ -740,7 +740,10 @@ class VectorMemory:
             return []
         qnorm = float(np.linalg.norm(q_arr)) or 1.0
         scores = (self._cache_matrix @ q_arr) / (self._cache_norms * np.float32(qnorm))
-        candidates = np.flatnonzero(scores >= min_similarity)
+        relevant = scores >= min_similarity
+        if event_ids is not None:
+            relevant &= np.isin(self._cache_events, list(event_ids))
+        candidates = np.flatnonzero(relevant)
         if candidates.size == 0:
             return []
         if candidates.size > limit:

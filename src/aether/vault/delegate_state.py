@@ -15,6 +15,7 @@ def covered_work(use_cases: list[str]) -> list[str]:
     choices = (
         ("Private panel work", ("panel.", "provider.panel", "memory.search_index")),
         ("Connected messages and replies", ("ingress.", "chat.", "workspace.")),
+        ("Search chat by meaning", ("memory.index_chat", "memory.embed_chat_query")),
         ("Scheduled actions and reminders", ("scheduler.", "alerts.reminder")),
         ("Connected account refresh and mail checks", ("provider.refresh", "provider.poll")),
     )

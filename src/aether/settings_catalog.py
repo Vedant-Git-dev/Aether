@@ -66,11 +66,12 @@ _MODEL_SENTINELS: dict[str, tuple[str, ...]] = {
     "llm.audio_model": (MODEL_OFF, MODEL_DEFAULT),
     "llm.video_model": (MODEL_OFF, MODEL_DEFAULT),
     "llm.salience_model": (MODEL_DEFAULT, MODEL_OFF),
-    "llm.embedding_model": (MODEL_OFF,),
+    "llm.embedding_model": (MODEL_OFF, "custom"),
 }
 
 # the plain words the sentinels read as on the page
 _SENTINEL_LABELS = {
+    "custom": "Other provider",
     MODEL_OFF: "None (off)",
     MODEL_DEFAULT: "Use default",
 }
@@ -125,10 +126,20 @@ SETTINGS_GROUPS: tuple[GroupSpec, ...] = (
             FieldSpec(
                 path="llm.embedding_model",
                 label="Memory search model",
-                hint="The model that makes memory searchable by meaning, on your "
-                "Gemini key — none (off) leaves memory search off.",
+                hint="Choose an embedding provider for search by meaning. Off keeps "
+                "keyword search and conversation history available.",
                 model=True,
                 required=True,
+            ),
+            FieldSpec(
+                path="llm.embedding_custom_model",
+                label="Other embedding model",
+                hint="Model name for the OpenAI-compatible embedding endpoint configured by the server operator.",
+            ),
+            FieldSpec(
+                path="llm.embedding_custom_dimensions",
+                label="Other embedding dimensions",
+                hint="Number of values returned by the other provider for one embedding.",
             ),
             FieldSpec(
                 path="llm.max_tokens",
@@ -508,6 +519,11 @@ CREDENTIALS: tuple[CredentialSpec, ...] = (
         probe="gemini",
     ),
     CredentialSpec(
+        name="EMBEDDING_API_KEY",
+        label="Other embedding provider key",
+        hint="Optional. Sent only to the custom embedding endpoint configured by the server operator.",
+    ),
+    CredentialSpec(
         name="GROQ_API_KEY",
         label="Provider and voice key",
         hint="Powers Groq as a model provider, and reads the voice notes you send.",
@@ -640,6 +656,10 @@ def _field_feed(config: AppConfig, spec: FieldSpec, changed: set[str]) -> dict:
         sentinels = [
             {"value": word, "label": _SENTINEL_LABELS[word]} for word in _MODEL_SENTINELS[spec.path]
         ]
+    if spec.path == "llm.embedding_model":
+        from .llm.embedding_models import EMBEDDING_MODELS
+
+        choices = list(EMBEDDING_MODELS)
     note = spec.note or apply_note(spec.path).removeprefix(" — ")
     return {
         "path": spec.path,

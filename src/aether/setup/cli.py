@@ -93,6 +93,9 @@ def _print_plan(console: Console, plan: SetupPlan) -> None:
     console.rule("Your Aether")
     console.print(f"  run:         {escape(plan.setup_target)}")
     console.print(f"  database:    {escape(plan.database_mode)}")
+    console.print(
+        f"  memory:      {escape(plan.effective_embedding_model or 'use existing setting')}"
+    )
     if plan.setup_target == "render":
         console.print(f"  plan:        {escape(plan.plan)}")
         console.print(f"  service:     {escape(plan.service_name)} ({escape(plan.region)})")

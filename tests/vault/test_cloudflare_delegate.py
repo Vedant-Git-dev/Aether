@@ -843,6 +843,7 @@ async def test_authenticated_event_replays_from_the_sealed_queue_after_restart(
 
     monkeypatch.setattr("aether.vault.chat_reply._reply", local_model)
     monkeypatch.setattr(ReminderDestinations, "send", local_transport)
+    monkeypatch.setattr(ReminderDestinations, "show_typing", lambda *_: asyncio.sleep(0))
     destinations = ReminderDestinations(
         {"telegram": {42}, "discord": {42}},
         {"telegram": "synthetic", "discord": "synthetic"},

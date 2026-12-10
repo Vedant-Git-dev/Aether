@@ -106,7 +106,7 @@ class AlertStore:
         if not has_criteria(spec):
             return None
         for existing in await self.list_active():
-            if existing.equivalent(spec):
+            if existing.equivalent(spec) and (not spec.is_reminder or existing.title == spec.title):
                 return existing
         async with self._pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow(

@@ -29,6 +29,7 @@ from .logging_setup import configure_logging, configure_serving_logging
 from .memory.db import create_pool, run_migrations
 from .memory.storage import StorageGuardError, enforce_schema
 from .vault.bot_delivery import sealed_bot_reply
+from .vault.chat_memory import watch_chat_index
 from .vault.delegate import CloudflareDelegate, DelegatePins
 from .vault.delegate_state import push_access_notices
 from .vault.discord_ingress import watch_discord
@@ -233,7 +234,17 @@ def create_app(
                     wakes = asyncio.create_task(watch_wake_registration(runtime, pool))
                     polls = asyncio.create_task(watch_provider_polls(runtime, pool, config_path))
                     settlement = asyncio.create_task(watch_settlement(runtime, pool))
-                    workers = [schedules, refreshes, drain, reminders, wakes, polls, settlement]
+                    chat_index = asyncio.create_task(watch_chat_index(runtime, config_path))
+                    workers = [
+                        schedules,
+                        refreshes,
+                        drain,
+                        reminders,
+                        wakes,
+                        polls,
+                        settlement,
+                        chat_index,
+                    ]
                     if notifications is not None:
                         workers.append(
                             asyncio.create_task(

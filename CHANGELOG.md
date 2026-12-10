@@ -4,6 +4,10 @@ All notable changes to Aether are documented here.
 
 ## [Unreleased]
 
+- Confirm Telegram and Discord reminders from committed scheduler records. Resolve relative times from the original message and keep delivery tied to the authorized destination.
+- Preserve recent conversation history by bot conversation, show typing during active work, and separate model proposals, recorded actions and confirmed chat delivery in decision traces.
+- Make semantic search of earlier bot messages opt-in. Keep keyword recall available with embeddings off, and show indexing coverage and access status in Memory.
+
 - Provision and verify a Cloudflare vault Worker from the Local and Render setup wizard, then apply its settings to Aether.
 
 - Simplify Cloudflare vault authorization, remember the verified Worker on Android, and use Lock the vault to stop access and cancel unfinished work. Keep Vault access visible during refreshes and allow screenshots of the app and Phone vault screen.

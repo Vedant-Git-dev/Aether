@@ -28,6 +28,7 @@ from ..memory.deliveries import SENT, Deliveries
 from ..memory.entities import Sender
 from ..memory.events import EventStore, is_allowlisted
 from ..memory.inbound import DbInboundStates
+from ..memory.storage import queue_chat_index
 from .errors import VaultProtocolError
 from .jobs import enqueue
 from .lease_work import LeaseWork
@@ -62,6 +63,7 @@ class TransportDelivery:
     receipt_token: bytes
     event: dict[str, Any]
     attachment_bytes: int
+    conversation_token: bytes | None = None
 
 
 Authenticate = Callable[[], Awaitable[TransportDelivery]]
@@ -191,6 +193,14 @@ def sealed_destination(config_path: str | None) -> Apply:
                     if isinstance(chat_ref, str) and isinstance(message_id, str):
                         inbound = DbInboundStates.scoped(pool, scope, ver=versions["operations"])
                         await inbound.record(source, chat_ref, message_id, key=source_id)
+                if (
+                    event.get("admitted_at")
+                    and kind == "message"
+                    and payload.get("text")
+                    and source in {"telegram", "discord"}
+                    and (sender_data or {}).get("provider_id")
+                ):
+                    await queue_chat_index(conn, result.event_id)
                 if config.alerts.enabled and result.event_id is not None:
                     event_row = await events.get(result.event_id)
                     ver = versions["operations"]
@@ -301,6 +311,13 @@ class Ingress:
             or not isinstance(delivery.event, dict)
             or type(delivery.attachment_bytes) is not int
             or delivery.attachment_bytes < 0
+            or (
+                delivery.conversation_token is not None
+                and (
+                    not isinstance(delivery.conversation_token, bytes)
+                    or len(delivery.conversation_token) != DIGEST_BYTES
+                )
+            )
         ):
             raise VaultProtocolError("bad_field")
         try:
@@ -385,7 +402,9 @@ class Ingress:
         await write(len(hashes), "end", end)
         if not await self._store.ingress_manifest_is_current(conn, vault, row["digest"]):
             raise VaultProtocolError("transient")
-        await self._store.complete_ingress(conn, vault, token, queue, stored)
+        await self._store.complete_ingress(
+            conn, vault, token, queue, stored, delivery.conversation_token
+        )
         await enqueue(
             conn,
             vault=vault,
@@ -453,10 +472,8 @@ class Ingress:
         if scope.operation != "drain" or destination is None:
             raise VaultProtocolError("bad_scope")
         async with task.transaction() as conn:
-            row = await self._store.next_ingress(conn, scope.vault_id)
+            row = await self._store.next_ingress(conn, scope.vault_id, queue_id)
             if row is None:
-                return "absent"
-            if row["queue_id"] != queue_id:
                 return (
                     "waiting"
                     if await self._store.ingress_pending(conn, scope.vault_id, queue_id)
@@ -513,6 +530,7 @@ class Ingress:
                     await task.job.advance(conn, task.job.checkpoint, finished=True)
                 return "quarantined"
 
+            end["event"]["admitted_at"] = row["created_at"].isoformat()
             if reply and task.job is not None and task.job.checkpoint:
                 return end["event"]
 
@@ -548,12 +566,14 @@ class Ingress:
         task.job.checkpoint = 1
         return result
 
-    async def drain_pending(self, service: LeaseService) -> DrainResult:
+    async def drain_pending(self, service: LeaseService, row=None) -> DrainResult:
         from .keyed_work import active_refs, optional_workspace_work
 
-        row = await self._store.first_ingress(service.installation.vault_id)
         if row is None:
-            return "absent"
+            heads = await self._store.ingress_heads(service.installation.vault_id, 1)
+            if not heads:
+                return "absent"
+            row = heads[0]
         categories = (
             ("memory", "operations", "media") if row["has_media"] else ("memory", "operations")
         )
@@ -563,6 +583,7 @@ class Ingress:
             raise VaultProtocolError("category_unavailable")
         reply = reply_needed or (
             self._reply is not None
+            and row["conversation_token"] is not None
             and authorization is not None
             and "ingress.reply" in authorization["use_cases"]
         )
@@ -587,19 +608,40 @@ class Ingress:
 
 async def watch_ingress(runtime: VaultRuntime, ingress: Ingress) -> None:
     prune_at = 0.0
-    while True:
-        await asyncio.sleep(1)
+    active = {}
+    limit = 4
+
+    async def drain(service, row):
         try:
-            now = monotonic()
-            if now >= prune_at:
-                prune_at = now + 60
-                await ingress._store.prune_waiting_ingress()
-            service = runtime.serving()
-            await asyncio.create_task(ingress.drain_pending(service))
-        except asyncio.CancelledError:
-            if asyncio.current_task().cancelling():
-                raise
+            await ingress.drain_pending(service, row)
         except VaultProtocolError:
-            continue
+            pass
         except Exception:
             logging.getLogger(__name__).warning("An encrypted delivery remains pending.")
+
+    try:
+        while True:
+            await asyncio.sleep(1)
+            for key, task in list(active.items()):
+                if task.done():
+                    active.pop(key)
+                    if not task.cancelled():
+                        task.result()
+            try:
+                now = monotonic()
+                if now >= prune_at:
+                    prune_at = now + 60
+                    await ingress._store.prune_waiting_ingress()
+                service = runtime.serving()
+                if len(active) < limit:
+                    rows = await ingress._store.ingress_heads(
+                        service.installation.vault_id, limit - len(active), active
+                    )
+                    for row in rows:
+                        active[row["queue_id"]] = asyncio.create_task(drain(service, row))
+            except (VaultProtocolError, asyncpg.PostgresError, DatabaseUnavailable):
+                continue
+    finally:
+        for task in active.values():
+            task.cancel()
+        await asyncio.gather(*active.values(), return_exceptions=True)

@@ -201,6 +201,8 @@ class LLMConfig(BaseModel):
     # choice, and an explicit "off" is an honest off rather than a feature
     # that runs with no key and silently finds nothing.
     embedding_model: str | None = MODEL_OFF
+    embedding_custom_model: str = ""
+    embedding_custom_dimensions: int = Field(default=768, ge=1, le=4096)
     max_tokens: int = 16000
 
     @field_validator(

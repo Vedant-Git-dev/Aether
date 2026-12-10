@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config_validation import is_placeholder
+from ..llm.embedding_models import DEFAULT_EMBEDDING_MODEL, embedding_model
 
 # Only hosting settings are written to deployment artifacts.
 _DEPLOYMENT_FIELDS = {
@@ -30,6 +31,8 @@ _DEPLOYMENT_FIELDS = {
     "alert_email": "ALERT_EMAIL",
     "local_copy": "LOCAL_COPY",
     "public_origin": "PUBLIC_ORIGIN",
+    "embedding_model": "AETHER_SETUP_EMBEDDING_MODEL",
+    "embedding_custom_model": "AETHER_SETUP_EMBEDDING_CUSTOM_MODEL",
 }
 _FIELD_TO_ENV = {
     **_DEPLOYMENT_FIELDS,
@@ -111,7 +114,9 @@ class SetupPlan:
     database_mode: str = "neon"
     llm_provider: str = "anthropic"
     llm_model: str = "claude-opus-5"
-    semantic_memory: bool = True
+    semantic_memory: bool | None = None
+    embedding_model: str = ""
+    embedding_custom_model: str = ""
     setup_target: str = "local"
     services: list[str] = field(default_factory=list)
     apps: list[str] = field(default_factory=list)
@@ -128,6 +133,14 @@ class SetupPlan:
     image_provider: str = "none"
     workbench_provider: str = "none"
 
+    @property
+    def effective_embedding_model(self) -> str:
+        if self.semantic_memory is False or self.embedding_model == "off":
+            return "off"
+        if self.embedding_model:
+            return embedding_model(self.embedding_model)
+        return embedding_model(DEFAULT_EMBEDDING_MODEL) if self.semantic_memory else ""
+
     def as_dict(self) -> dict[str, Any]:
         return {item.name: getattr(self, item.name) for item in fields(self)}
 
@@ -138,7 +151,9 @@ class SetupPlan:
             "",
         ]
         for name in _DEPLOYMENT_FIELDS:
-            value = getattr(self, name)
+            value = (
+                self.effective_embedding_model if name == "embedding_model" else getattr(self, name)
+            )
             rendered = str(value).lower() if isinstance(value, bool) else _toml_string(value)
             lines.append(f"{name} = {rendered}")
         return "\n".join(lines) + "\n"
@@ -147,7 +162,9 @@ class SetupPlan:
         """Serialize to the legacy KEY=value answers the deploy engine reads."""
         lines = ["# Aether setup answers (legacy KEY=value form)."]
         for name, env_key in _DEPLOYMENT_FIELDS.items():
-            value = getattr(self, name)
+            value = (
+                self.effective_embedding_model if name == "embedding_model" else getattr(self, name)
+            )
             if isinstance(value, bool):
                 value = "yes" if value else "no"
             if "\n" in value or "\r" in value:

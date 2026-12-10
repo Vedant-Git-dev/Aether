@@ -48,9 +48,17 @@ export default function ModelPicker({
   // form — also the membership test for "is the saved value still known".
   // Providers that are not up are left out entirely: their name and an
   // error line are not a setting a person can choose from.
-  const providers = (models?.providers || []).filter(
-    (group) => !group.error && group.models.length > 0
-  );
+  const configuredModels = {};
+  if (field.kind === "model" && field.choices?.length) {
+    for (const choice of field.choices) {
+      const split = choice.indexOf("/");
+      const provider = choice.slice(0, split);
+      (configuredModels[provider] ||= []).push(choice.slice(split + 1));
+    }
+  }
+  const providers = Object.keys(configuredModels).length
+    ? Object.entries(configuredModels).map(([provider, models]) => ({ provider, models }))
+    : (models?.providers || []).filter((group) => !group.error && group.models.length > 0);
   const allModels = providers.flatMap((g) =>
     g.models.map((id) => ({ full: `${g.provider}/${id}` }))
   );

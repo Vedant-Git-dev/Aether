@@ -107,6 +107,18 @@ def required_errors(ctx: SetupContext) -> list[str]:
             if error:
                 problems.append(f"{field}: {error}")
 
+    if ctx.plan.embedding_model and not ctx.plan.effective_embedding_model:
+        problems.append("AETHER_SETUP_EMBEDDING_MODEL: choose an embedding model, custom, or off.")
+    if ctx.plan.effective_embedding_model == "custom":
+        from ..llm.embedding_models import valid_custom_embedding_model
+
+        check(
+            "AETHER_SETUP_EMBEDDING_CUSTOM_MODEL",
+            ctx.plan.embedding_custom_model,
+            lambda name: (
+                None if valid_custom_embedding_model(name) else "enter the service's model name."
+            ),
+        )
     check("DATABASE_URL", ctx.secret("DATABASE_URL"), database_error)
     check("AETHER_VAULT_REQUEST_SIGNING_KEY", ctx.secret("AETHER_VAULT_REQUEST_SIGNING_KEY"))
     if any(ctx.secret(key) for key in VAULT_DELEGATE_KEYS):

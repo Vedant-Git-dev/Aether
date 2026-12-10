@@ -29,7 +29,7 @@ class ReminderDestinations:
         self.fallback_tokens = fallback_tokens
 
     async def route(
-        self, channel: str, config, secrets: SecretStore | None
+        self, channel: str, config, secrets: SecretStore | None, *, owner: int | None = None
     ) -> tuple[str, str, int]:
         explicit = channel.lower().strip()
         enabled = [
@@ -41,13 +41,37 @@ class ReminderDestinations:
             explicit = enabled[0]
         if explicit in {"", "panel"}:
             return "panel", "", 0
-        if explicit not in enabled or len(self.owners[explicit]) != 1:
+        if explicit not in _SURFACES:
+            raise VaultProtocolError("category_unavailable")
+        owners = self.owners[explicit]
+        if (
+            (owner not in owners)
+            if owner is not None
+            else (explicit not in enabled or len(owners) != 1)
+        ):
             raise VaultProtocolError("category_unavailable")
         assert secrets is not None
-        token = await secrets.get(f"{explicit.upper()}_BOT_TOKEN") or self.fallback_tokens[explicit]
+        token = await secrets.get(f"{explicit.upper()}_BOT_TOKEN")
+        if token and explicit not in enabled:
+            raise VaultProtocolError("category_unavailable")
+        token = token or self.fallback_tokens[explicit]
         if not token:
             raise VaultProtocolError("category_unavailable")
-        return explicit, token, next(iter(self.owners[explicit]))
+        return explicit, token, owner if owner is not None else next(iter(self.owners[explicit]))
+
+    async def show_typing(self, surface: str, token: str, owner: int) -> None:
+        if surface == "telegram":
+            async with Bot(token) as bot:
+                await bot.send_chat_action(chat_id=owner, action="typing")
+        elif surface == "discord":
+            async with discord.Client(intents=discord.Intents.none()) as client:
+                await client.login(token)
+                channel = await client.create_dm(discord.Object(id=owner))
+                await channel.typing()
+
+    def typing_refresh(self, surface: str) -> int:
+        # Bot API status lasts five seconds. Discord expires it after ten seconds.
+        return {"telegram": 4, "discord": 8}[surface]
 
     async def send(
         self,
@@ -135,7 +159,7 @@ async def run_reminder(
                 else None
             )
             surface, token, owner = await destinations.route(
-                alert.channel, config, credential_store
+                alert.channel, config, credential_store, owner=alert.spec.destination_owner
             )
             text = render(
                 "alerts.reminder_note", title=alert.title or render("alerts.fallback_reminder")

@@ -123,6 +123,7 @@ class AlertSpec:
     repeat: str = ""
     repeat_zone: str = ""
     repeat_time: str = ""
+    destination_owner: int | None = None
 
     def to_payload(self) -> dict[str, Any]:
         return {
@@ -140,6 +141,7 @@ class AlertSpec:
             "needs_reply": self.needs_reply,
             "channel": self.channel,
             "quiet_hours": self.quiet_hours,
+            **({"destination_owner": self.destination_owner} if self.destination_owner else {}),
             **(
                 {
                     "repeat": self.repeat,
@@ -185,6 +187,9 @@ class AlertSpec:
             needs_reply=bool(data.get("needs_reply", False)),
             channel=_clean(data.get("channel"), 40),
             quiet_hours=_clean(data.get("quiet_hours"), 40),
+            destination_owner=(
+                data["destination_owner"] if type(data.get("destination_owner")) is int else None
+            ),
             repeat=_clean(data.get("repeat"), 8),
             repeat_zone=_clean(data.get("repeat_zone"), 64),
             repeat_time=_clean(data.get("repeat_time"), 16),
@@ -207,6 +212,7 @@ class AlertSpec:
             "repeat": self.repeat,
             "repeat_zone": self.repeat_zone,
             "channel": self.channel,
+            "destination_owner": self.destination_owner,
         }
 
     def equivalent(self, other: AlertSpec) -> bool:
@@ -230,6 +236,7 @@ def normalize_spec(spec: AlertSpec) -> AlertSpec:
         needs_reply=bool(spec.needs_reply),
         channel=_clean(spec.channel, 40),
         quiet_hours=_clean(spec.quiet_hours, 40),
+        destination_owner=spec.destination_owner,
         repeat=_clean(spec.repeat, 8).lower() if spec.is_reminder else "",
         repeat_zone=_clean(spec.repeat_zone, 64) if spec.is_reminder else "",
         repeat_time=_clean(spec.repeat_time, 16) if spec.is_reminder else "",

@@ -104,6 +104,14 @@
         "workspace"
       ]
     },
+    "memory.index_chat": {
+      "operation": "approved_dispatch",
+      "categories": ["credentials", "memory", "operations"]
+    },
+    "memory.embed_chat_query": {
+      "operation": "approved_dispatch",
+      "categories": ["credentials"]
+    },
     "memory.embed_query": {
       "operation": "approved_dispatch",
       "categories": [

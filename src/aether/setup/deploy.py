@@ -98,7 +98,18 @@ def check_existing_service(get, service_id: str, desired: Mapping[str, str]) -> 
     if not isinstance(remote, list) or len(remote) >= 100:
         raise ValueError("Could not verify all existing environment variables.")
     values = {row["envVar"]["key"]: row["envVar"]["value"] for row in remote}
-    if set(values) - set(BOOTSTRAP_KEYS) - {"PYTHON_VERSION", "NODE_VERSION", "AETHER_PUBLIC_URL"}:
+    if (
+        set(values)
+        - set(BOOTSTRAP_KEYS)
+        - {
+            "PYTHON_VERSION",
+            "NODE_VERSION",
+            "AETHER_PUBLIC_URL",
+            "AETHER_SETUP_EMBEDDING_MODEL",
+            "AETHER_SETUP_EMBEDDING_CUSTOM_MODEL",
+            "AETHER_EMBEDDING_CUSTOM_URL",
+        }
+    ):
         raise ValueError("Existing service has unreviewed environment variables.")
     for key in ("DATABASE_URL", "AETHER_VAULT_REQUEST_SIGNING_KEY"):
         if not values.get(key) or values[key] != desired.get(key):

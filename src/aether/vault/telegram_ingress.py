@@ -117,6 +117,10 @@ async def capture_page(
                         raise VaultProtocolError("transient")
                     yield data
 
+            conversation = hmac.digest(
+                secret, f"telegram:{bot.id}:chat:{message.chat.id}".encode(), "sha256"
+            )
+
             async def authenticate():
                 return TransportDelivery(
                     token,
@@ -138,14 +142,12 @@ async def capture_page(
                         "attachments": metadata,
                     },
                     sum(item["length"] for item in metadata),
+                    conversation,
                 )
 
             text = message.text or message.caption or ""
             fresh = reply is not None and bool(text) and not await ingress.received(token)
             receipt = await ingress.accept(body(), authenticate)
-            conversation = hmac.digest(
-                secret, f"telegram:{bot.id}:chat:{message.chat.id}".encode(), "sha256"
-            )
             await send_lock_notice(bot, ingress, receipt, conversation, message.chat.id)
             if reply is not None and fresh:
 

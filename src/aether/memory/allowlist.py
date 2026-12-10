@@ -46,7 +46,17 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
         {"id", "identity_id", "platform_token", "normalized_token", "created_at", "key_version"}
     ),
     "entity_notes": frozenset({"id", "identity_id", "created_at", "key_version"}),
-    "chat_messages": frozenset({"id", "direction", "surface_token", "created_at", "key_version"}),
+    "chat_messages": frozenset(
+        {
+            "id",
+            "direction",
+            "surface_token",
+            "created_at",
+            "key_version",
+            "conversation_token",
+            "vault_job_id",
+        }
+    ),
     "pending_approvals": frozenset(
         {
             "id",
@@ -426,8 +436,19 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
         }
     ),
     "vault_ingress_part": frozenset({"queue_id", "part", "kind", "created_at"}),
+    "vault_chat_index": frozenset(
+        {"event_id", "model_token", "indexed_at", "retry_at", "failures"}
+    ),
     "vault_ingress_receipt": frozenset(
-        {"vault_id", "receipt_token", "queue_id", "arrival", "stored_bytes", "state"}
+        {
+            "vault_id",
+            "receipt_token",
+            "queue_id",
+            "arrival",
+            "stored_bytes",
+            "state",
+            "conversation_token",
+        }
     ),
     "vault_ingress_notice": frozenset(
         {"vault_id", "epoch", "conversation_token", "queue_id", "state"}

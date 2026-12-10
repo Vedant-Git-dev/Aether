@@ -186,6 +186,9 @@ if /i "!_input_name!"=="SERVICE_ID" set "SERVICE_ID=!_input_value!"
 if /i "!_input_name!"=="SERVICE_URL" set "SERVICE_URL=!_input_value!"
 if /i "!_input_name!"=="MONITOR_ID" set "MONITOR_ID=!_input_value!"
 if /i "!_input_name!"=="DATABASE_URL" set "DATABASE_URL=!_input_value!"
+if /i "!_input_name!"=="AETHER_SETUP_EMBEDDING_MODEL" set "AETHER_SETUP_EMBEDDING_MODEL=!_input_value!"
+if /i "!_input_name!"=="AETHER_SETUP_EMBEDDING_CUSTOM_MODEL" set "AETHER_SETUP_EMBEDDING_CUSTOM_MODEL=!_input_value!"
+if /i "!_input_name!"=="AETHER_EMBEDDING_CUSTOM_URL" set "AETHER_EMBEDDING_CUSTOM_URL=!_input_value!"
 if /i "!_input_name!"=="AETHER_VAULT_REQUEST_SIGNING_KEY" set "AETHER_VAULT_REQUEST_SIGNING_KEY=!_input_value!"
 if /i "!_input_name!"=="AETHER_VAULT_DELEGATE_ORIGIN" set "AETHER_VAULT_DELEGATE_ORIGIN=!_input_value!"
 if /i "!_input_name!"=="AETHER_VAULT_DELEGATE_SIGNER" set "AETHER_VAULT_DELEGATE_SIGNER=!_input_value!"
@@ -425,11 +428,28 @@ function Invoke-Run {
   if (-not (G "AETHER_VAULT_REQUEST_SIGNING_KEY") -and -not $dry) { throw "AETHER_VAULT_REQUEST_SIGNING_KEY is required." }
   if (-not (G "DATABASE_URL") -and -not $dry) { throw "DATABASE_URL is required." }
   $bootstrap = @("DATABASE_URL", "AETHER_VAULT_REQUEST_SIGNING_KEY", "AETHER_VAULT_PENDING_WAIT_SECONDS", "AETHER_VAULT_FCM_SERVICE_ACCOUNT", "AETHER_VAULT_INGRESS_QUOTA_BYTES", "AETHER_VAULT_INGRESS_IDENTITY_KEY", "TELEGRAM_BOT_TOKEN", "TELEGRAM_INGRESS_OWNERS", "DISCORD_BOT_TOKEN", "DISCORD_INGRESS_OWNERS")
+  $embeddingModel = G "AETHER_SETUP_EMBEDDING_MODEL"
+  if ($embeddingModel -and $embeddingModel -notin @("off", "custom", "gemini-embedding-001", "gemini-embedding-2", "openai/text-embedding-3-small", "openai/text-embedding-3-large")) {
+    throw "Choose an embedding model, custom, or off."
+  }
   $delegatePins = @("AETHER_VAULT_DELEGATE_ORIGIN", "AETHER_VAULT_DELEGATE_SIGNER", "AETHER_VAULT_DELEGATE_RECIPIENT")
   $bootstrap += $delegatePins
   $envp = [ordered]@{}
   foreach ($key in $bootstrap) {
     if (G $key) { $envp[$key] = G $key }
+  }
+
+  if ($embeddingModel) { $envp["AETHER_SETUP_EMBEDDING_MODEL"] = $embeddingModel }
+
+  if ($embeddingModel -eq "custom") {
+    $embeddingCustomModel = G "AETHER_SETUP_EMBEDDING_CUSTOM_MODEL"
+    if ($embeddingCustomModel -notmatch '^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,159}$') {
+      throw "Enter the other embedding model name."
+    }
+    $envp["AETHER_SETUP_EMBEDDING_CUSTOM_MODEL"] = $embeddingCustomModel
+    if (G "AETHER_EMBEDDING_CUSTOM_URL") {
+      $envp["AETHER_EMBEDDING_CUSTOM_URL"] = G "AETHER_EMBEDDING_CUSTOM_URL"
+    }
   }
 
   function OpenUrl([string]$u) {
@@ -550,6 +570,16 @@ function Invoke-Run {
     $y += "    envVars:"
     foreach ($k in $required) {
       $y += "      - key: $k"
+      $y += "        sync: false"
+    }
+    if ($embeddingModel) {
+      $y += "      - key: AETHER_SETUP_EMBEDDING_MODEL"
+      $y += "        value: '$embeddingModel'"
+    }
+    if ($embeddingModel -eq "custom") {
+      $y += "      - key: AETHER_SETUP_EMBEDDING_CUSTOM_MODEL"
+      $y += "        value: '$embeddingCustomModel'"
+      $y += "      - key: AETHER_EMBEDDING_CUSTOM_URL"
       $y += "        sync: false"
     }
     $y += "      - key: AETHER_PUBLIC_URL"

@@ -586,3 +586,44 @@ async def test_retention_keeps_the_receipt_without_reopening_expired_content(db,
         yield b""
 
     assert await ingress.accept(unopened(), authenticate) == queue
+
+
+async def test_conversation_heads_keep_order_and_allow_independent_work(db, paired):
+    store, _, phone = paired
+    ingress = Ingress(db, quota_bytes=65536)
+
+    async def body():
+        yield b""
+
+    async def admit(message, conversation):
+        async def authenticate():
+            return TransportDelivery(
+                bytes([message]) * 32,
+                {"source": "telegram", "source_id": str(message)},
+                0,
+                conversation,
+            )
+
+        return await ingress.accept(body(), authenticate)
+
+    first = await admit(1, b"a" * 32)
+    next_in_thread = await admit(2, b"a" * 32)
+    another_thread = await admit(3, b"b" * 32)
+    legacy = await admit(4, None)
+    assert [row["queue_id"] for row in await store.ingress_heads(phone.vault_id, 4)] == [
+        first,
+        another_thread,
+    ]
+    assert [row["queue_id"] for row in await store.ingress_heads(phone.vault_id, 4, [first])] == [
+        another_thread
+    ]
+    async with db.acquire() as conn, conn.transaction():
+        assert await store.next_ingress(conn, phone.vault_id, next_in_thread) is None
+        await store.settle_ingress(conn, another_thread, poison=False)
+        await store.settle_ingress(conn, first, poison=False)
+    assert [row["queue_id"] for row in await store.ingress_heads(phone.vault_id, 4)] == [
+        next_in_thread
+    ]
+    async with db.acquire() as conn, conn.transaction():
+        await store.settle_ingress(conn, next_in_thread, poison=False)
+    assert [row["queue_id"] for row in await store.ingress_heads(phone.vault_id, 4)] == [legacy]

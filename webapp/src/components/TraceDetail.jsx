@@ -35,7 +35,7 @@ function CallRow({ c }) {
           {AUTHORIZATION[c.decision] || AUDIT_DECISIONS[c.decision] || humanize(c.decision)}
         </span>
       </div>
-      {EXECUTION[c.status] && <div className="mt-1 text-xs text-ink-3">{EXECUTION[c.status]}</div>}
+      {EXECUTION[c.status] && <div className="mt-1 text-xs text-ink-3">{c.effect_committed ? "Action recorded" : EXECUTION[c.status]}</div>}
       {c.matched_rule && describeRule(c.matched_rule) ? (
         <div className="mt-1 text-xs text-ink-3">{describeRule(c.matched_rule)}</div>
       ) : null}
@@ -222,8 +222,8 @@ export default function TraceDetail({ t }) {
       )}
       {hasChatOutput && (
         <>
-          <div className="surface-head mt-5">Chat output</div>
-          {p.chat_output.length === 0 && <p className="mt-1 text-sm text-ink-3">No chat message sent.</p>}
+          <div className="surface-head mt-5">{p.delivery ? "Chat delivery" : "Chat output"}</div>
+          {p.chat_output.length === 0 && <p className="mt-1 text-sm text-ink-3">{p.delivery === "unconfirmed" ? "Delivery could not be confirmed." : "No chat message sent."}</p>}
           {p.chat_output.map((message, i) => (
             <p key={i} className="mt-1 whitespace-pre-wrap break-words text-sm text-ink-2">{plainText(message)}</p>
           ))}

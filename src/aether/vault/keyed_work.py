@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import os
 import re
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
@@ -42,8 +43,8 @@ from ..connectors.registry import ToolRegistry
 from ..counters import DailyCounters
 from ..credential_probe import probe_credential
 from ..llm.base import ProviderError as ModelProviderError
-from ..llm.embeddings import GeminiEmbedder
-from ..llm.model_list import ModelCatalog, is_sentinel
+from ..llm.embedding_models import EmbeddingRoute, embedding_model, embedding_route
+from ..llm.model_list import ModelCatalog
 from ..logging_setup import PANEL_TIMING
 from ..media.store import MediaStore
 from ..memory.commitments import Commitments
@@ -57,6 +58,7 @@ from ..memory.indexes import MemoryIndex
 from ..memory.lexical import LexicalIndex
 from ..memory.pipeline import QueryPipeline, retrieval_config_from
 from ..memory.rows import ScopedRows
+from ..memory.storage import chat_index_coverage
 from ..memory.summaries import Summaries
 from ..memory.vectors import VectorMemory
 from ..memory.views import Views
@@ -249,6 +251,12 @@ class TransactionPool:
 
 async def _config_manager(pool, scope: KeyScope, ver: int, config_path: str | None):
     config = AppConfig() if config_path is None else load_config(config_path)
+    setup_model = os.environ.get("AETHER_SETUP_EMBEDDING_MODEL")
+    if config_path is None and setup_model:
+        config.llm.embedding_model = embedding_model(setup_model) or "off"
+        config.llm.embedding_custom_model = os.environ.get(
+            "AETHER_SETUP_EMBEDDING_CUSTOM_MODEL", ""
+        )
     manager = ConfigManager(
         ConfigOverrides.scoped(pool, scope, ver=ver),
         Settings.model_construct(),
@@ -278,7 +286,7 @@ async def _panel_memory(request: Request, pool, task: LeaseWork, config: AppConf
         await lexical.rebuild(pool, ScopedRows(scope, cat="memory", ver=ver))
     operations = refs.get("operations")
     audit = AuditLog.scoped(pool, scope, ver=operations) if operations is not None else None
-    return MemoryControl(
+    control = MemoryControl(
         pool=pool,
         cipher=None,
         audit=audit,
@@ -292,6 +300,57 @@ async def _panel_memory(request: Request, pool, task: LeaseWork, config: AppConf
         memory=config.memory,
         panel_rows=rows,
     )
+    if path == "/api/memory/overview":
+        from .chat_memory import _INDEX, _QUERY, configured_route, permits
+
+        selected = embedding_model(config.llm.embedding_model)
+        stats = {
+            "on": False,
+            "model": selected,
+            "status": "Off",
+            "note": "Keyword search is available.",
+        }
+        route = configured_route(config)
+        if selected and route is None:
+            stats.update(
+                status="Keyword search available",
+                note="Configure the other embedding provider endpoint and model.",
+            )
+        if route is not None:
+            connection = pool
+            model_token = scope.token("embed.model", route.generation, version=ver)
+            coverage = await chat_index_coverage(connection, model_token)
+            stats.update(dict(coverage))
+            if stats["last_indexed"] is not None:
+                stats["last_indexed"] = stats["last_indexed"].isoformat()
+            runtime = request.app.state.vault_runtime
+            service = runtime.serving()
+            if not permits(service, _INDEX) or not permits(service, _QUERY):
+                stats.update(
+                    status="Waiting for access", note="Allow search by meaning in Vault access."
+                )
+            elif route.provider != "custom" and not await SecretStore.contains_name(
+                connection, route.credential
+            ):
+                stats.update(
+                    status="Keyword search available",
+                    note="Add the selected provider key in Settings.",
+                )
+            elif stats["eligible"] > stats["indexed"]:
+                stats.update(
+                    status="Indexing",
+                    note="Keyword search is available while messages are indexed.",
+                )
+            elif stats["indexed"] == 0:
+                stats.update(
+                    status="Keyword search available", note="No bot messages have been indexed."
+                )
+            else:
+                stats.update(
+                    on=True, status="Ready", note="Search by meaning is ready for indexed messages."
+                )
+        control.semantic_status = stats
+    return control
 
 
 async def lock_workspace(conn) -> None:
@@ -338,6 +397,9 @@ def local_action_agent(
     events=None,
     filter_mail=False,
     alert_tools=False,
+    prepare_reminder=None,
+    alert_visible=None,
+    chat_recall=None,
 ):
     ver = refs["operations"]
     audit = AuditLog.scoped(pool, scope, ver=ver)
@@ -359,6 +421,9 @@ def local_action_agent(
             notifications=AlertNotifications.scoped(pool, scope, ver=ver),
             scheduler=scheduler,
             timezone=config.memory.default_timezone,
+            locale=config.agent.locale,
+            prepare_reminder=prepare_reminder,
+            alert_visible=alert_visible,
         )
     tools = ToolRegistry(local_tools=LOCAL_ACTION_TOOLS | (ALERT_ACTION_TOOLS if alerts else set()))
     register_native_tools(
@@ -374,6 +439,32 @@ def local_action_agent(
         audit=audit,
         traces=traces,
     )
+    if chat_recall is not None:
+        from ..tools.model import ToolSpec
+
+        async def recall(params):
+            return await chat_recall(params["query"])
+
+        tools.add_native(
+            ToolSpec(
+                id="memory.search",
+                capability="memory",
+                intent="search",
+                summary="Search earlier messages in this conversation.",
+                description="Find an older owner message from this conversation by topic or exact words.",
+                aliases=("memory_search",),
+                decision="allow",
+                raw_schema={
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "topic or words to look up"},
+                    },
+                    "required": ["query"],
+                },
+            ),
+            recall,
+            scoped=True,
+        )
     return AgentLoop(
         providers=None,
         tools=tools,
@@ -731,26 +822,25 @@ class _SearchEmbedder:
     """The configured processor can receive the admitted panel query only."""
 
     def __init__(
-        self, service: LeaseService, pool, model: str, panel_token_hash: bytes, query: str
+        self,
+        service: LeaseService,
+        pool,
+        route: EmbeddingRoute | str,
+        panel_token_hash: bytes,
+        query: str,
     ) -> None:
-        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", model):
+        if isinstance(route, str):
+            route = embedding_route(route)
+        if route is None:
             raise VaultProtocolError("bad_scope")
-        self.model = model
-        self.dims = GeminiEmbedder.dims
+        self.model = route.generation
+        self.dims = route.dims
+        self._route = route
         self._service = service
         self._pool = pool
         self._panel_token_hash = panel_token_hash
         self._query = query
-        self._url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:embedContent"
-        self._body = httpx.Request(
-            "POST",
-            self._url,
-            json={
-                "content": {"parts": [{"text": query}]},
-                "taskType": "RETRIEVAL_QUERY",
-                "outputDimensionality": self.dims,
-            },
-        ).content
+        self._body = route.body(query, "query")
 
     async def embed(self, texts, task="query"):
         if task != "query" or texts != [self._query]:
@@ -763,8 +853,8 @@ class _SearchEmbedder:
             ttl=_TTL,
         ) as dispatch:
             store = SecretStore.scoped(self._pool, dispatch.scope, ver=versions["credentials"])
-            key = await dispatch.step(lambda: store.get("GEMINI_API_KEY"))
-            if not key:
+            key = await dispatch.step(lambda: store.get(self._route.credential))
+            if not key and self._route.provider != "custom":
                 return []
             client = await dispatch.resources.enter_async_context(_embedding_http())
             for attempt in range(3):
@@ -773,14 +863,16 @@ class _SearchEmbedder:
                     response = await client.send(
                         httpx.Request(
                             "POST",
-                            self._url,
-                            content=self._body,
-                            headers={"Content-Type": "application/json", "x-goog-api-key": key},
+                            self._route.url,
+                            json=self._body,
+                            headers=self._route.headers(key or ""),
                         ),
                         follow_redirects=False,
                     )
                 if response.is_success:
-                    return [response.json()["embedding"]["values"]]
+                    from .chat_memory import checked_embedding
+
+                    return [checked_embedding(self._route, response.json())]
                 if response.status_code != 429 or attempt == 2:
                     raise ModelProviderError("embedding request failed")
                 await asyncio.sleep(1)
@@ -821,13 +913,14 @@ async def memory_search(
         lexical = LexicalIndex(
             hot_chunks=config.memory.hot_chunks, cold_batch=config.memory.cold_batch
         )
-        model = config.llm.embedding_model or ""
-        provider, separator, specific = model.partition("/")
-        embedder = None
-        if model and not is_sentinel(model) and (not separator or provider == "gemini"):
-            embedder = _SearchEmbedder(
-                service, pool, specific if separator else model, panel_token_hash, query.strip()
-            )
+        from .chat_memory import configured_route
+
+        route = configured_route(config)
+        embedder = (
+            _SearchEmbedder(service, pool, route, panel_token_hash, query.strip())
+            if route is not None
+            else None
+        )
         vectors = VectorMemory.scoped(pool, index_task.scope, embedder, ver=ver)
         index_task.finalizers.callback(index.clear)
         index_task.finalizers.callback(lexical.clear)

@@ -66,7 +66,10 @@ function StatusLine({ overview }) {
         </span>
       ))}
       <span aria-hidden="true">·</span>
-      <span>{semantic.on ? "search by meaning is on" : semantic.note}</span>
+      <span>{semantic.status ? `${semantic.status}. ${semantic.note}` : semantic.on ? "search by meaning is on" : semantic.note}</span>
+      {semantic.status && Number.isInteger(semantic.eligible) && (
+        <span>{semantic.indexed} of {semantic.eligible} messages indexed{semantic.failed ? ` · ${semantic.failed} waiting to retry` : ""}</span>
+      )}
     </div>
   );
 }

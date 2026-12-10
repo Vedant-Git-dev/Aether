@@ -419,3 +419,71 @@ async def held_note_rows(pool: asyncpg.Pool, limit: int) -> list[asyncpg.Record]
 
 async def delete_held_notes(pool: asyncpg.Pool, note_ids: list[int]) -> None:
     await pool.execute("DELETE FROM held_notes WHERE id = ANY($1::bigint[])", note_ids)
+
+
+async def queue_chat_index(conn, event_id: int) -> None:
+    await conn.execute(
+        "INSERT INTO vault_chat_index (event_id) VALUES ($1) ON CONFLICT DO NOTHING", event_id
+    )
+
+
+async def chat_index_coverage(pool, model_token: bytes):
+    return await pool.fetchrow(
+        "SELECT count(*) AS eligible, count(*) FILTER (WHERE model_token=$1) AS indexed,"
+        " count(*) FILTER (WHERE failures>0) AS failed,"
+        " max(indexed_at) FILTER (WHERE model_token=$1) AS last_indexed FROM vault_chat_index",
+        model_token,
+    )
+
+
+async def has_chat_index(pool) -> bool:
+    return bool(await pool.fetchval("SELECT 1 FROM vault_chat_index LIMIT 1"))
+
+
+async def due_chat_index(conn, model_token: bytes):
+    return await conn.fetch(
+        "SELECT i.event_id FROM vault_chat_index i JOIN events e ON e.id=i.event_id"
+        " WHERE i.model_token IS DISTINCT FROM $1 AND (i.retry_at IS NULL OR i.retry_at < now())"
+        " ORDER BY i.event_id LIMIT 4 FOR UPDATE OF i, e SKIP LOCKED",
+        model_token,
+    )
+
+
+async def delay_chat_index(conn, event_id: int, *, revoked: bool = False) -> None:
+    await conn.execute(
+        "UPDATE vault_chat_index SET failures=failures+$2,"
+        " retry_at=now()+make_interval(mins => $3) WHERE event_id=$1",
+        event_id,
+        0 if revoked else 1,
+        60 if revoked else 1,
+    )
+
+
+async def replace_chat_index_chunks(conn, event_id: int, model_token: bytes) -> None:
+    await conn.execute(
+        "DELETE FROM memory_chunks WHERE event_id=$1 AND embed_model_token=$2",
+        event_id,
+        model_token,
+    )
+
+
+async def complete_chat_index(conn, event_id: int, model_token: bytes) -> None:
+    await conn.execute(
+        "UPDATE vault_chat_index SET model_token=$2, indexed_at=now(),"
+        " failures=0, retry_at=NULL WHERE event_id=$1",
+        event_id,
+        model_token,
+    )
+
+
+async def recent_chat_index_events(conn, limit: int):
+    return await conn.fetch(
+        "SELECT e.id, e.payload_enc, e.meta_enc, e.created_at FROM vault_chat_index i"
+        " JOIN events e ON e.id=i.event_id ORDER BY e.id DESC LIMIT $1",
+        limit,
+    )
+
+
+async def retained_chat_event_ids(conn, ids) -> set[int]:
+    rows = await conn.fetch("SELECT id FROM events WHERE id=ANY($1::bigint[])", list(ids))
+    return {row["id"] for row in rows}
