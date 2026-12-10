@@ -39,8 +39,8 @@ installs use `TELEGRAM_BOT_TOKEN` and `TELEGRAM_INGRESS_OWNERS`, or
 array of IDs.
 
 After pairing and configuring Cloudflare, sign in and finish model setup in
-**Settings**. Paste the provider's API key under **Credentials**, approve the
-change in Android Vault access, then pick and save the model under **Model**.
+**Settings**. With Cloudflare vault access active, store the provider's API key
+under **Credentials**, then pick and save the model under **Model**.
 The installer reports completion once that model choice is saved. A scripted
 Render deployment exits with status 3 while setup is pending. Local setup
 keeps the service running.
@@ -50,7 +50,7 @@ keeps the service running.
 1. Pair the phone and enable the vault when setup prompts you. Choose **Create a Worker on Workers Free** and confirm pairing in the terminal.
 2. If Wrangler opens your browser, sign in to Cloudflare and approve access. For first-time Workers users, Wrangler may ask you to register a free `workers.dev` subdomain. Choose your Workers Free account if you have several. Setup requires Node.js 22.12 or newer and npm.
 3. Setup creates the Worker, installs its private bindings in Cloudflare, and verifies a signed reply. It restarts Local Aether or redeploys the saved Render service with the public settings.
-4. In Android, open **Vault access**, verify the fingerprint printed by setup, and choose the time and optional task limit.
+4. In Android, open **Manage vault access** from Settings and choose **Authorize Cloudflare**. Verify the fingerprint printed by setup and choose the time and optional task limit.
 
 You can defer Cloudflare and rerun the setup script in the same state directory.
 If you already have a Worker for this pairing, choose **Connect an existing

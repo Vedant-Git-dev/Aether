@@ -925,11 +925,28 @@ def test_vault_access_keeps_status_during_refresh_and_hides_stopped_grant(page, 
             }
         )
 
+    page.evaluate(
+        """window.vaultActions = [];
+        window.aether = { postMessage: (request) => window.vaultActions.push(JSON.parse(request)) };"""
+    )
     page.route("**/api/v1/vault/delegate/status", status)
     page.goto(f"{live_server}/#/vault")
     active = page.get_by_text("Cloudflare vault access is active.")
     active.wait_for()
     page.get_by_text("No task limit").wait_for()
+    for label in ("Access ends", "Tasks used", "Tasks left", "Last checked", "Jobs waiting"):
+        assert page.get_by_text(label, exact=True).is_visible()
+    for label in ("Time left", "Covered work", "Private panel work"):
+        assert not page.get_by_text(label, exact=True).is_visible()
+    page.get_by_role("button", name="Authorize Cloudflare").click()
+    assert page.get_by_role("button", name="Approve a credential save").count() == 0
+    page.get_by_role("button", name="Confirm account sign-in").click()
+    page.get_by_role("button", name="Open phone vault").click()
+    assert page.evaluate("window.vaultActions") == [
+        {"method": "authorizeCloudflare"},
+        {"method": "confirmAccountSignIn"},
+        {"method": "pair", "intent": ""},
+    ]
     state["state"] = "offline"
     check = page.get_by_role("button", name="Check vault access")
     check.click()
@@ -941,7 +958,7 @@ def test_vault_access_keeps_status_during_refresh_and_hides_stopped_grant(page, 
       window.dispatchEvent(new Event('aether-panel-resume'));
     }""")
     page.get_by_text("Cloudflare vault access was stopped.").wait_for()
-    for label in ("Access ends", "No task limit", "Tasks used", "Covered work"):
+    for label in ("Access ends", "No task limit", "Tasks used", "Tasks left"):
         assert not page.get_by_text(label, exact=True).is_visible()
     assert page.get_by_text("Last checked").is_visible()
     assert page.get_by_text("Jobs waiting").is_visible()

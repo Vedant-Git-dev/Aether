@@ -1802,10 +1802,8 @@ async def test_settings_feed_carries_groups_kinds_and_apply_notes() -> None:
     assert creds["TELEGRAM_BOT_TOKEN"]["checked"] is True
     assert creds["DISCORD_BOT_TOKEN"]["checked"] is True
     assert creds["MODAL_TOKEN_ID"]["checked"] is False
-    # the section's own note is the backend's sentence: what a save costs the
-    # owner, and the window it has to happen in
-    assert "Approve a credential save" in data["credentials_note"]
-    assert "within one minute" in data["credentials_note"]
+    assert "active Cloudflare vault grant" in data["credentials_note"]
+    assert "store or remove credentials" in data["credentials_note"]
 
 
 async def test_model_fields_render_as_pickers_with_their_sentinels() -> None:

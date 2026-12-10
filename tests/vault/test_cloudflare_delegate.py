@@ -966,7 +966,7 @@ def test_reminder_retains_local_time_and_coalesces_missed_occurrences(
 
 
 @pytest.mark.integration
-async def test_one_change_has_separate_credential_consent_and_no_phone_lease(
+async def test_existing_cloudflare_grant_saves_and_removes_credentials(
     delegate_installation, paired, monkeypatch
 ):
     pins, owner, signer, install, recipient, tls, _ = delegate_installation
@@ -1003,34 +1003,50 @@ async def test_one_change_has_separate_credential_consent_and_no_phone_lease(
         ) as device,
         http_client(verify=tls, trust_env=False) as worker_http,
     ):
-        await until(app.state.vault_runtime.serving)
-        path = "/api/settings/credentials/GEMINI_API_KEY"
-        secret = {"value": "synthetic-test-key-for-cloudflare"}
-        pending = "/api/v1/vault/delegate/permit"
-        assert (await panel.put(path, json=secret)).json() == {"code": "credential_confirmation"}
-        challenge = (await device.get(pending)).json()["challenge"]
+        runtime = app.state.vault_runtime
+        service = await until(runtime.serving)
+        row = await store.installation()
         envelope = package(
             owner,
             install,
             recipient,
-            permit=challenge,
+            epoch=row["epoch"],
+            manifest_digest=b64u_encode(row["digest"]),
             refs=[{"cat": "credentials", "ver": 1}, *REFS],
             keys=phone.category_keys,
+            use_cases=["provider.panel_write"],
+            limit=2,
         )
         delegate = CloudflareDelegate(pins, signer, worker_http)
-        receipt = await delegate.activate(envelope, permit=True)
-        assert receipt["state"] == "active"
-        assert (await device.post(pending, json=envelope)).status_code == 204
-        await store.revoke_session(sha256(b"d" * 32).digest())
-        assert (await panel.put(path, json={"value": "different-test-key"})).status_code == 428
+        await runtime.prepare_delegate(service, envelope)
+        await delegate.activate(envelope)
+        await runtime.confirm_delegate(runtime.serving())
+
+        path = "/api/settings/credentials/GEMINI_API_KEY"
+        secret = {"value": "synthetic-test-key-for-cloudflare"}
         answer = await panel.put(path, json=secret)
         assert answer.status_code == 200, answer.text
         assert secret["value"] not in answer.text
-        assert (await panel.put(path, json=secret)).status_code == 409
-        assert await store.pool.fetchval("SELECT count(*) FROM app_secrets") == 1
-        assert await store.pool.fetchval("SELECT count(*) FROM vault_delegate") == 0
-        assert (await delegate.control("permit_status", challenge))["state"] == "revoked"
-        assert (await device.post("/api/v1/vault/grant", json=envelope)).status_code == 410
+        sealed = await store.pool.fetchval(
+            "SELECT value_enc FROM app_secrets WHERE name = 'GEMINI_API_KEY'"
+        )
+        assert sealed and secret["value"].encode() not in sealed
+        assert (await device.get("/api/v1/vault/delegate/permit")).status_code == 428
+
+        await store.revoke_session(sha256(b"d" * 32).digest())
+        removed = await panel.delete(path)
+        assert removed.status_code == 200, removed.text
+        assert await store.pool.fetchval("SELECT count(*) FROM app_secrets") == 0
+
+        exhausted = await panel.put(path, json=secret)
+        assert (exhausted.status_code, exhausted.json()) == (
+            423,
+            {"code": "authorization_exhausted"},
+        )
+
+        await store.revoke_session(sha256(b"p" * 32).digest())
+        assert (await panel.put(path, json=secret)).status_code == 401
+        assert await store.pool.fetchval("SELECT count(*) FROM app_secrets") == 0
 
 
 @pytest.mark.integration

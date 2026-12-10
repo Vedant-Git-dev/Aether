@@ -89,12 +89,6 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
         return checkNotNull(reply.body)
     }
 
-    internal fun cancelWaiting(call: VaultApi.Call) {
-        check(renew(call))
-        val reply = api.post("/api/v1/vault/delegate/cancel-waiting", JSONObject(), bearer = true, call = call)
-        require(reply.code == 200)
-    }
-
     internal fun provisionDelegate(
         setup: JSONObject, fingerprint: String, hours: Int, limit: Int?,
         call: VaultApi.Call,

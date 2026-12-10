@@ -6,17 +6,10 @@ pytestmark = pytest.mark.e2e
 
 
 def test_model_setup_runs_through_the_credential_and_the_model_picker(page, live_server):
-    """The whole first-run path in one place: the provider key is pasted and
-    stored under the phone's approval, the model is picked from what that key
-    reaches, and saving it is the end of setup — no separate setup surface
-    exists, and nothing keeps the pasted value."""
     sign_in(page, live_server)
-
-    # the credential section says what a save costs the owner, and how long
-    # the window is, before the field that needs it
     note = page.locator("#settings-credentials").inner_text()
-    assert "Approve a credential save" in note
-    assert "within one minute" in note
+    assert "active Cloudflare vault grant" in note
+    assert "Approve a credential save" not in note
 
     # a provider key is pasted and stored; the value never rides back
     key = "fixture-gemini-key-7"

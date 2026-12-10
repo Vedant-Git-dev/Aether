@@ -73,8 +73,8 @@ for a database that already contains Aether data.
    there, then enter its code in the same field on your phone.
 4. Return to the setup terminal and choose **Create a Worker on Workers Free**.
    Approve Cloudflare sign-in if the browser opens. After setup applies the
-   Worker settings, verify the printed fingerprint in Android Vault access and
-   authorize access. [Cloudflare setup instructions](start/setup-wizard.md#cloudflare-vault-access)
+   Worker settings, open **Manage vault access** from Android Settings, choose
+   **Authorize Cloudflare**, and verify the printed fingerprint. [Cloudflare setup instructions](start/setup-wizard.md#cloudflare-vault-access)
 
 ## 4. Set up chat
 
@@ -88,10 +88,8 @@ In the signed-in panel, open **Settings**. Under **Credentials**, paste the API
 key for the provider you want to think with — the row is named for the service
 it belongs to. Values are never shown back, and never kept in the browser.
 
-On your phone, open **Phone Vault > Approve a credential save** and confirm your
-device credential, then press **Store** in the panel within one minute — that
-window belongs to the approval and to nothing else. The key is checked with its
-provider before anything is stored, and the rest of setup never expires.
+With Cloudflare vault access active, press **Store** in the panel. Aether
+checks the key with its provider before storing it.
 
 Then, under **Model**, open the model field. It lists the models that key
 reaches, grouped by provider; search for one and save it. Aether restarts to

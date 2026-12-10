@@ -57,7 +57,8 @@ def pending_path(state_dir: Path) -> Path:
 def print_fingerprint(console: Console, settings: dict[str, str]) -> None:
     pins = DelegatePins.parse(*(settings[key] for key in VAULT_DELEGATE_KEYS))
     code = digest([pins.origin, b64u_encode(pins.signer), b64u_encode(pins.recipient)])
-    console.print("In Android Vault access, verify the Worker fingerprint shown below.")
+    console.print("In Aether on Android, open Manage vault access and choose Authorize Cloudflare.")
+    console.print("Verify the Worker fingerprint shown below.")
     console.print(code, markup=False)
     console.print("Choose how long to authorize access and set an optional task limit.")
 

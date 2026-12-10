@@ -105,15 +105,6 @@ class SyntheticWorker:
         await self.authorize_permit(runtime, [{"cat": cat, "ver": ver} for cat, ver in refs])
         return await runtime.credential_permits.request(service, **fields)
 
-    async def submit(self, runtime, call, use_case="panel.credential_set"):
-        pending = await call()
-        assert (pending.status_code, pending.json()) == (428, {"code": "credential_confirmation"})
-        challenge = await self.authorize_permit(
-            runtime, [{"cat": "credentials", "ver": 1}, {"cat": "operations", "ver": 1}]
-        )
-        assert challenge["use_cases"] == [use_case]
-        return await call()
-
     async def respond(self, request):
         body = schema.loads_strict(request.content)["body"]
         route = request.url.path.rsplit("/", 1)[-1]

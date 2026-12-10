@@ -1483,10 +1483,8 @@ class PrivateRoutes:
         service: LeaseService,
         token: bytes,
         *,
-        use_case: str,
         cred_writes: int,
         op_writes: int,
-        label: str,
         work: Callable[[Any, LeaseWork, dict[str, int]], Awaitable[dict[str, Any]]],
         receive: Receive,
         send: Send,
@@ -1495,19 +1493,10 @@ class PrivateRoutes:
         writes: dict[tuple[str, int], int] = {("operations", refs["operations"]): op_writes}
         if cred_writes > 0:
             writes[("credentials", refs["credentials"])] = cred_writes
-        permits = request.app.state.vault_runtime.credential_permits
-        material = getattr(request.state, "credential_material", None)
-        digest = hmac_digest(
-            token, canonical_bytes([request.method, request.url.path, use_case, material]), "sha256"
-        )
-        permit = await permits.request(
-            service, session=token, digest=digest, use_case=use_case, label=label
-        )
-        committed = False
         try:
-            async with service.permitted_work(
-                permit,
-                use_case=use_case,
+            async with service.work(
+                operation="approved_dispatch",
+                use_case="provider.panel_write",
                 refs=refs.items(),
                 ttl=_TTL,
                 writes=writes,
@@ -1515,10 +1504,8 @@ class PrivateRoutes:
             ) as task:
                 async with task.transaction() as conn:
                     await _require_delivery_session(conn, token, service)
-                    await permits.complete(conn, permit)
                     payload = await work(conn, task, refs)
                     await _require_delivery_session(conn, token, service)
-                committed = True
                 response = JSONResponse(payload, headers={"Cache-Control": "no-store"})
                 async with task.transaction() as conn:
                     await _require_delivery_session(conn, token, service)
@@ -1530,8 +1517,6 @@ class PrivateRoutes:
             raise VaultProtocolError("category_unavailable") from None
         finally:
             request.scope.pop("state", None)
-            if committed:
-                await permits.finish(permit)
 
     async def _credential(
         self,
@@ -1542,14 +1527,7 @@ class PrivateRoutes:
         receive: Receive,
         send: Send,
     ) -> None:
-        """One credential pasted or removed, approved on the phone.
-
-        The order is the point: the name, the value's shape, the rate limit
-        and the live check all come before any lease, so a typo costs a
-        plain refusal and nothing else — the phone is only asked once the
-        value is worth keeping. Then the write itself runs under a granted
-        ``credential_write`` lease, which is the owner's fresh approval and
-        the only key that can open the store at all."""
+        """Validate a pasted credential before writing under the active grant."""
         from ..api.routes import apply_credential
 
         spec = credential_for(name)
@@ -1591,8 +1569,6 @@ class PrivateRoutes:
             request,
             service,
             token,
-            use_case="panel.credential_remove" if remove else "panel.credential_set",
-            label=f"{'Remove' if remove else 'Save'} {spec.name.replace('_', ' ').title()}",
             cred_writes=0 if remove else 1,
             op_writes=1 if remove else 2,
             work=apply_write,
@@ -1613,7 +1589,6 @@ class PrivateRoutes:
             raise VaultProtocolError("bad_field") from None
         if not isinstance(body, dict):
             raise VaultProtocolError("bad_field")
-        request.state.credential_material = body
         return body
 
     async def _credential_value(self, request: Request) -> str:
@@ -1633,7 +1608,7 @@ class PrivateRoutes:
         receive: Receive,
         send: Send,
     ) -> None:
-        """OAuth client ID and secret saved under owner credential_write consent."""
+        """Save an OAuth client ID and secret under the active grant."""
         provider = next((item for item in PROVIDERS if item.key == provider_key), None)
         if provider is None or not provider.client_id_name or not provider.client_secret_name:
             raise VaultProtocolError("bad_field")
@@ -1664,8 +1639,6 @@ class PrivateRoutes:
             request,
             service,
             token,
-            use_case="panel.credential_set",
-            label="Save connected account app credentials",
             cred_writes=2,
             op_writes=1,
             work=save,
@@ -1682,7 +1655,7 @@ class PrivateRoutes:
         receive: Receive,
         send: Send,
     ) -> None:
-        """Static provider token checked up front, then saved under credential_write."""
+        """Validate and save a provider token under the active grant."""
         provider = next(
             (item for item in PROVIDERS if any(app.key == app_key for app in item.apps)),
             None,
@@ -1742,8 +1715,6 @@ class PrivateRoutes:
             request,
             service,
             token,
-            use_case="panel.credential_set",
-            label="Connect an app with an access token",
             cred_writes=5,
             op_writes=1,
             work=connect,
@@ -2011,7 +1982,8 @@ class PrivateRoutes:
         except VaultProtocolError as exc:
             if exc.code == "credential_confirmation":
                 response = Response(
-                    "Confirm this sign-in in Android Vault access, then reload this page.",
+                    "In Aether on your phone, open Manage vault access and choose Confirm account "
+                    "sign-in. Then reload this page.",
                     status_code=exc.status,
                     media_type="text/plain",
                     headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},

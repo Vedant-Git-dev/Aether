@@ -90,12 +90,15 @@ class MainActivity : Activity() {
         installBridge()
         ContextCompat.registerReceiver(this, screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF),
             ContextCompat.RECEIVER_NOT_EXPORTED)
-        load()
-        if (intent.getBooleanExtra("vault_access", false)) showVaultDialog("")
+        val openVaultAccess = intent.getBooleanExtra("vault_access", false)
+        fun loadStartPage() {
+            if (openVaultAccess) webView.loadUrl(ShellPolicy.INDEX + "#/vault") else load()
+        }
+        loadStartPage()
         worker.execute {
             runCatching { store.migrateAccessLog() }
             if (runCatching { vault.reconcile() }.getOrDefault(false)) ui {
-                if (!isDestroyed) load()
+                if (!isDestroyed) loadStartPage()
             }
         }
     }
@@ -467,8 +470,13 @@ class MainActivity : Activity() {
         setOnClickListener { action() }
     }
 
-    private fun showCredentialPermit() {
-        recoveryWork(R.string.vault_credential_pending_missing, block = { vault.pendingCredentialPermit() }) { setup ->
+    private fun showAccountSignInPermit() {
+        recoveryWork(R.string.vault_credential_pending_missing, block = {
+            vault.pendingCredentialPermit().also {
+                val useCases = it.getJSONObject("challenge").getJSONArray("use_cases")
+                require(useCases.length() == 1 && useCases.getString(0) == "provider.oauth_callback")
+            }
+        }) { setup ->
             val box = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(48, 24, 48, 0)
@@ -528,56 +536,6 @@ class MainActivity : Activity() {
                     }
                 }.show()
         }
-    }
-
-    private fun delegateSummary(status: JSONObject): String {
-        val state = when (status.optString("state")) {
-            "active" -> R.string.vault_delegate_active
-            "exhausted" -> R.string.vault_delegate_exhausted
-            "expired" -> R.string.vault_delegate_expired
-            "revoked" -> R.string.vault_delegate_revoked
-            "revoking" -> R.string.vault_delegate_revoking
-            "pending" -> R.string.vault_delegate_pending
-            "setup_required" -> R.string.vault_delegate_setup
-            else -> R.string.vault_delegate_unavailable
-        }
-        val currentGrant = status.optString("state") in setOf("active", "exhausted")
-        val date = java.text.DateFormat.getDateTimeInstance()
-        return buildList {
-            add(getString(state))
-            if (currentGrant && !status.isNull("expires_at")) add(getString(
-                R.string.vault_delegate_end, date.format(java.util.Date(status.getLong("expires_at") * 1000)),
-            ))
-            if (currentGrant && !status.isNull("used")) {
-                if (!status.isNull("remaining")) add(getString(R.string.vault_delegate_remaining, status.getLong("remaining")))
-                else add(getString(R.string.vault_delegate_no_limit))
-                add(getString(R.string.vault_delegate_used, status.getLong("used")))
-            }
-            if (!status.isNull("last_verified")) add(getString(
-                R.string.vault_delegate_verified, date.format(java.util.Date(status.getLong("last_verified") * 1000)),
-            ))
-            add(getString(R.string.vault_delegate_waiting, status.optLong("waiting")))
-            val reasons = status.optJSONArray("waiting_reasons")
-            if (reasons != null) {
-                for (index in 0 until reasons.length()) {
-                    val entry = reasons.getJSONArray(index)
-                    add(getString(R.string.vault_delegate_waiting_detail, entry.getString(0), entry.getLong(1)))
-                }
-            }
-            val covered = status.optJSONArray("covered")
-            if (currentGrant && covered != null && covered.length() > 0) {
-                add((0 until covered.length()).joinToString(", ") { covered.getString(it) })
-            }
-            if (currentGrant && !background.noticesEnabled()) add(getString(R.string.vault_delegate_notifications_off))
-            val inbox = status.optJSONArray("inbox")
-            if (inbox != null && inbox.length() > 0) {
-                val recent = inbox.getJSONObject(0)
-                val text = if (recent.optString("transition") == "expired") R.string.vault_delegate_expired
-                    else R.string.vault_delegate_exhausted
-                add(getString(R.string.vault_delegate_notice, getString(text),
-                    date.format(java.util.Date(recent.getLong("received") * 1000))))
-            }
-        }.joinToString("\n")
     }
 
     private fun showMigrationConsent() {
@@ -768,6 +726,22 @@ class MainActivity : Activity() {
                     val code = request.optString("intent", "")
                     if (code.isEmpty() || ShellPolicy.validIntentCode(code)) showVaultDialog(code)
                 }
+                "authorizeCloudflare", "confirmAccountSignIn" -> {
+                    if (vault.enrolled() && !store.locked && !store.remoteLockPending && store.rotation() == null) {
+                        if (request.optString("method") == "authorizeCloudflare") {
+                            showDelegateConsent {
+                                webView.evaluateJavascript(
+                                    "window.dispatchEvent(new Event('aether-vault-access-changed'))",
+                                    null,
+                                )
+                            }
+                        } else {
+                            showAccountSignInPermit()
+                        }
+                    } else {
+                        Toast.makeText(this, R.string.vault_enable_needed, Toast.LENGTH_LONG).show()
+                    }
+                }
                 "lockEverything" -> {
                     lockEverything()
                     reply.postMessage(JSONObject().put("locked", store.locked)
@@ -817,15 +791,7 @@ class MainActivity : Activity() {
         }
         val status = TextView(this)
         box.addView(status)
-        val accessStatus = TextView(this).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
-        val refreshStatus = TextView(this)
-        var checkAccess: Button? = null
-        var authorizeAccess: Button? = null
-        var approveCredential: Button? = null
-        var cancelWaiting: Button? = null
-
         var visible = false
-        var checking = false
         fun refresh() {
             if (!visible) return
             val state = when {
@@ -837,43 +803,8 @@ class MainActivity : Activity() {
                 else -> R.string.vault_available
             }
             status.setText(state)
-            val canCheck = !store.locked && !store.remoteLockPending
-            checkAccess?.isEnabled = canCheck && !checking
-            val canAuthorize = canCheck && store.rotation() == null
-            authorizeAccess?.visibility = if (canAuthorize) View.VISIBLE else View.GONE
-            approveCredential?.visibility = if (canAuthorize) View.VISIBLE else View.GONE
-            if (!canCheck) {
-                accessStatus.setText(if (store.remoteLockPending) R.string.vault_delegate_lock_pending else R.string.vault_delegate_locked)
-                refreshStatus.visibility = View.GONE
-                cancelWaiting?.visibility = View.GONE
-                return
-            }
-            if (checkAccess == null || checking) return
-            checking = true
-            checkAccess?.isEnabled = false
-            if (accessStatus.text.isEmpty()) {
-                refreshStatus.setText(R.string.vault_delegate_checking)
-                refreshStatus.visibility = View.VISIBLE
-            }
-            worker.execute {
-                val access = runCatching { vault.delegateStatus() }.getOrNull()
-                ui {
-                    if (!visible) return@ui
-                    checking = false
-                    if (store.locked || store.remoteLockPending) {
-                        refresh()
-                        return@ui
-                    }
-                    checkAccess?.isEnabled = true
-                    refreshStatus.text = if (access == null) getString(R.string.vault_delegate_unavailable) else ""
-                    refreshStatus.visibility = if (refreshStatus.text.isEmpty()) View.GONE else View.VISIBLE
-                    if (access != null) {
-                        accessStatus.text = delegateSummary(access)
-                        cancelWaiting?.visibility = if (access.optLong("waiting") > 0) View.VISIBLE else View.GONE
-                    }
-                }
-            }
         }
+
         worker.execute {
             val reconciled = runCatching { vault.reconcile() }.getOrDefault(false)
             vault.renew()
@@ -925,19 +856,6 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = style.dp(8) })
-            box.addView(style.label(getString(R.string.vault_delegate_channel), 18f, heading = true))
-            box.addView(accessStatus)
-            box.addView(refreshStatus)
-            checkAccess = recoveryButton(R.string.vault_delegate_check) { refresh() }.also(box::addView)
-            authorizeAccess = recoveryButton(R.string.vault_delegate_authorize) { showDelegateConsent(::refresh) }.also(box::addView)
-            approveCredential = recoveryButton(R.string.vault_credential_approve) { showCredentialPermit() }.also(box::addView)
-            cancelWaiting = recoveryButton(R.string.vault_delegate_cancel_waiting) {
-                requireOwner(getString(R.string.vault_delegate_cancel_waiting)) {
-                    recoveryWork(R.string.vault_delegate_unavailable, block = { vault.cancelWaiting(it) }) {
-                        refresh()
-                    }
-                }
-            }.apply { visibility = View.GONE }.also(box::addView)
             if (store.rotation() == null) {
                 box.addView(recoveryButton(R.string.recovery_save_kit) { selectRecoveryExport(receiptOnly = false) })
                 box.addView(recoveryButton(R.string.recovery_save_receipt) { selectRecoveryExport(receiptOnly = true) })

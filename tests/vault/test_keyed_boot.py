@@ -1593,11 +1593,8 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(
         assert asked == []
 
         synthetic_worker.gate = None
-        stored = await synthetic_worker.submit(
-            runtime,
-            lambda: panel.put(
-                "/api/settings/credentials/GEMINI_API_KEY", json={"value": "fixture-key"}
-            ),
+        stored = await panel.put(
+            "/api/settings/credentials/GEMINI_API_KEY", json={"value": "fixture-key"}
         )
         requests = synthetic_worker.pause()
         assert stored.status_code == 200, stored.text
@@ -2245,9 +2242,8 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(
             if not key:
                 pytest.fail("The live check requires an authorized Gemini test key.")
             synthetic_worker.gate = None
-            stored = await synthetic_worker.submit(
-                runtime,
-                lambda: panel.put("/api/settings/credentials/GEMINI_API_KEY", json={"value": key}),
+            stored = await panel.put(
+                "/api/settings/credentials/GEMINI_API_KEY", json={"value": key}
             )
             requests = synthetic_worker.pause()
             if stored.status_code != 200:
@@ -2470,12 +2466,7 @@ async def test_the_model_catalog_lists_what_the_stored_keys_reach(
 
         synthetic_worker.gate = None
         for name, value in (("GEMINI_API_KEY", "g-key"), ("GROQ_API_KEY", "q-key")):
-            stored = await synthetic_worker.submit(
-                runtime,
-                lambda name=name, value=value: panel.put(
-                    f"/api/settings/credentials/{name}", json={"value": value}
-                ),
-            )
+            stored = await panel.put(f"/api/settings/credentials/{name}", json={"value": value})
             assert stored.status_code == 200, stored.text
 
         requests = synthetic_worker.pause()
@@ -2527,13 +2518,10 @@ def _credential_app():
 
 
 @pytest.mark.integration
-async def test_credential_paste_is_phone_approved_sealed_and_removable(
+async def test_credential_paste_is_sealed_and_removable_under_the_active_grant(
     db, paired, synthetic_worker, monkeypatch, caplog
 ):
-    """One paste: the server asks for a consented credential write, the value
-    lands sealed and never rides back, the page can say when it changed, and
-    removing it forgets it. The whole trail names the credential, not its
-    value."""
+    """The active grant seals credentials and records only names and actions."""
     _, _, phone = paired
     monkeypatch.setattr(keyed_work, "probe_credential", lambda *_: asyncio.sleep(0))
     secret = "123456:AA-credential-canary-9f2c"
@@ -2557,9 +2545,7 @@ async def test_credential_paste_is_phone_approved_sealed_and_removable(
             return response
 
         path = "/api/settings/credentials/TELEGRAM_BOT_TOKEN"
-        stored = await synthetic_worker.submit(
-            runtime, lambda: panel.put(path, json={"value": secret})
-        )
+        stored = await panel.put(path, json={"value": secret})
         assert stored.status_code == 200, stored.text
         assert secret not in stored.text
         row = {c["name"]: c for c in stored.json()["credentials"]}["TELEGRAM_BOT_TOKEN"]
@@ -2586,9 +2572,7 @@ async def test_credential_paste_is_phone_approved_sealed_and_removable(
         assert secret not in history.text
         assert [e["tool"] for e in history.json()["entries"]] == ["store_app_secret"]
 
-        removed = await synthetic_worker.submit(
-            runtime, lambda: panel.delete(path), "panel.credential_remove"
-        )
+        removed = await panel.delete(path)
         assert removed.status_code == 200, removed.text
         assert {c["name"]: c for c in removed.json()["credentials"]}["TELEGRAM_BOT_TOKEN"][
             "set"
@@ -2629,11 +2613,8 @@ async def test_a_stored_credential_survives_a_restart(db, paired, synthetic_work
             "/api/settings/fields/messaging.telegram.enabled", json={"value": True}
         )
         assert enabled.status_code == 200, enabled.text
-        stored = await synthetic_worker.submit(
-            runtime,
-            lambda: panel.put(
-                "/api/settings/credentials/TELEGRAM_BOT_TOKEN", json={"value": "111:kept"}
-            ),
+        stored = await panel.put(
+            "/api/settings/credentials/TELEGRAM_BOT_TOKEN", json={"value": "111:kept"}
         )
         assert stored.status_code == 200, stored.text
         stamp = {c["name"]: c for c in stored.json()["credentials"]}["TELEGRAM_BOT_TOKEN"][
@@ -2692,31 +2673,21 @@ async def test_a_pasted_token_and_its_toggle_are_what_the_surface_reads(
             "/api/settings/fields/messaging.telegram.enabled", json={"value": True}
         )
         assert enabled.status_code == 200, enabled.text
-        first = await synthetic_worker.submit(
-            runtime,
-            lambda: panel.put(
-                "/api/settings/credentials/TELEGRAM_BOT_TOKEN", json={"value": "111:first"}
-            ),
+        first = await panel.put(
+            "/api/settings/credentials/TELEGRAM_BOT_TOKEN", json={"value": "111:first"}
         )
         assert first.status_code == 200, first.text
         assert await setting() == (True, "111:first")
 
         # a replacement is what the next resolve sees
-        second = await synthetic_worker.submit(
-            runtime,
-            lambda: panel.put(
-                "/api/settings/credentials/TELEGRAM_BOT_TOKEN", json={"value": "111:second"}
-            ),
+        second = await panel.put(
+            "/api/settings/credentials/TELEGRAM_BOT_TOKEN", json={"value": "111:second"}
         )
         assert second.status_code == 200, second.text
         assert await setting() == (True, "111:second")
 
         # removing it leaves the surface with nothing to listen with
-        removed = await synthetic_worker.submit(
-            runtime,
-            lambda: panel.delete("/api/settings/credentials/TELEGRAM_BOT_TOKEN"),
-            "panel.credential_remove",
-        )
+        removed = await panel.delete("/api/settings/credentials/TELEGRAM_BOT_TOKEN")
         assert removed.status_code == 200, removed.text
         assert await setting() == (True, "")
 
@@ -2729,12 +2700,9 @@ async def test_a_pasted_token_and_its_toggle_are_what_the_surface_reads(
 
 
 @pytest.mark.integration
-async def test_credential_paste_stays_waiting_without_owner_consent(
-    db, paired, synthetic_worker, monkeypatch
-):
-    """A pending permit does not persist the credential or spend a task."""
+async def test_credential_paste_requires_an_active_grant(db, paired, synthetic_worker, monkeypatch):
     monkeypatch.setattr(keyed_work, "probe_credential", lambda *_: asyncio.sleep(0))
-    store, _, phone = paired
+    _, _, phone = paired
     app, transport = _credential_app()
     async with (
         app.router.lifespan_context(app),
@@ -2746,30 +2714,22 @@ async def test_credential_paste_stays_waiting_without_owner_consent(
         ) as device,
     ):
         await until(app.state.vault_runtime.serving)
-        for _ in range(2):
-            response = await panel.put(
-                "/api/settings/credentials/DISCORD_BOT_TOKEN", json={"value": "discord-1"}
-            )
-            assert (response.status_code, response.json()) == (
-                428,
-                {"code": "credential_confirmation"},
-            )
-        assert (await device.get("/api/v1/vault/delegate/permit")).json()["challenge"][
-            "use_cases"
-        ] == ["panel.credential_set"]
+        path = "/api/settings/credentials/DISCORD_BOT_TOKEN"
+        for response in (
+            await panel.put(path, json={"value": "discord-1"}),
+            await panel.delete(path),
+        ):
+            assert response.json() == {"code": "delegate_setup_required"}
+        assert (await device.get("/api/v1/vault/delegate/permit")).status_code == 428
         assert not synthetic_worker.requests
-        assert (
-            await db.fetchval("SELECT count(*) FROM app_secrets WHERE name = 'DISCORD_BOT_TOKEN'")
-            == 0
-        )
+        assert await db.fetchval("SELECT count(*) FROM app_secrets") == 0
 
 
 @pytest.mark.integration
-async def test_credential_paste_checks_the_value_before_it_asks_the_phone(
+async def test_credential_paste_checks_the_value_before_requesting_a_lease(
     db, paired, synthetic_worker, monkeypatch, caplog
 ):
-    """A value the service rejects never reaches the phone, and a run of them
-    is throttled rather than turned into lease requests."""
+    """Rejected values are rate-limited and never turn into lease requests."""
     from aether import credential_probe
 
     store, _, phone = paired
@@ -2796,8 +2756,6 @@ async def test_credential_paste_checks_the_value_before_it_asks_the_phone(
             )
             codes.append(response.status_code)
             assert "not-a-token" not in response.text
-        # the check refused every one of them, and the burst ceiling then
-        # answered for the caller instead of asking the phone again
         assert codes == [400, 400, 400, 400, 400, 400, 429]
         assert (await device.get(pending_path)).json() == {"code": "credential_confirmation"}
         assert not synthetic_worker.requests
@@ -2810,7 +2768,7 @@ async def test_credential_paste_checks_the_value_before_it_asks_the_phone(
 
 
 @pytest.mark.integration
-async def test_provider_client_and_token_setup_use_credential_write_consent(
+async def test_provider_client_and_token_setup_use_the_active_grant(
     db, paired, synthetic_worker, monkeypatch, caplog
 ):
     from dataclasses import replace
@@ -2846,7 +2804,6 @@ async def test_provider_client_and_token_setup_use_credential_write_consent(
         await synthetic_worker.activate(runtime)
         pending_path = "/api/v1/vault/delegate/permit"
 
-        # Invalid payloads and rejected tokens fail before touching the phone.
         for method, path, body in (
             ("PUT", "/api/providers/unknown/client", {"client_id": "a", "client_secret": "b"}),
             ("PUT", "/api/providers/google/client", {"client_id": "a", "extra": "x"}),
@@ -2866,19 +2823,10 @@ async def test_provider_client_and_token_setup_use_credential_write_consent(
         assert (await device.get(pending_path)).json() == {"code": "credential_confirmation"}
         assert "github_pat_rejected" not in caplog.text
 
-        def save_client():
-            return panel.put(
-                "/api/providers/google/client",
-                json={"client_id": "gid-1", "client_secret": "gsec-1"},
-            )
-
-        assert (await save_client()).status_code == 428
-        assert await db.fetchval("SELECT count(*) FROM app_secrets") == 0
-
-        await synthetic_worker.authorize_permit(
-            runtime, [{"cat": "credentials", "ver": 1}, {"cat": "operations", "ver": 1}]
+        saved_client = await panel.put(
+            "/api/providers/google/client",
+            json={"client_id": "gid-1", "client_secret": "gsec-1"},
         )
-        saved_client = await save_client()
         assert saved_client.status_code == 200, saved_client.text
         assert saved_client.json()["configured"] is True
         assert "gid-1" not in saved_client.text
@@ -2886,19 +2834,15 @@ async def test_provider_client_and_token_setup_use_credential_write_consent(
         names = {row["name"] for row in await db.fetch("SELECT name FROM app_secrets")}
         assert names == {"GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"}
 
-        saved_token = await synthetic_worker.submit(
-            runtime,
-            lambda: panel.post(
-                "/api/providers/github/token",
-                json={"token": "github_pat_valid", "expires_at": "2027-01-15"},
-            ),
+        saved_token = await panel.post(
+            "/api/providers/github/token",
+            json={"token": "github_pat_valid", "expires_at": "2027-01-15"},
         )
         assert saved_token.status_code == 200, saved_token.text
         assert saved_token.json() == {"connected": True, "app": "github", "identity": "octocat"}
         assert "github_pat_valid" not in saved_token.text
         assert probe_calls == [
             ("github", "github_pat_rejected"),
-            ("github", "github_pat_valid"),
             ("github", "github_pat_valid"),
         ]
 
@@ -2910,15 +2854,13 @@ async def test_provider_client_and_token_setup_use_credential_write_consent(
         assert apps_by_key["github"]["identity"] == "octocat"
 
         # Storing a bot token makes /api/settings/apps report has_token=True under keyed boot.
-        stored_bot = await synthetic_worker.submit(
-            runtime,
-            lambda: panel.put(
-                "/api/settings/credentials/TELEGRAM_BOT_TOKEN",
-                json={"value": "111:bot-secret"},
-            ),
+        stored_bot = await panel.put(
+            "/api/settings/credentials/TELEGRAM_BOT_TOKEN",
+            json={"value": "111:bot-secret"},
         )
         assert stored_bot.status_code == 200
         apps_res = await panel.get("/api/settings/apps")
         assert apps_res.status_code == 200, apps_res.text
         connectors = {item["name"]: item for item in apps_res.json()["connectors"]}
         assert connectors["telegram"]["has_token"] is True
+        assert (await device.get(pending_path)).status_code == 428

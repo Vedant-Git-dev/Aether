@@ -37,7 +37,7 @@ const FAILURE_TEXT = {
   authorization_expired: "Cloudflare vault access expired.",
   authorization_exhausted: "Cloudflare vault access has no tasks left.",
   authorization_revoked: "Cloudflare vault access was stopped.",
-  credential_confirmation: "Confirm this change in Android Vault access, then submit it again.",
+  credential_confirmation: "This request needs separate vault authorization.",
   rate_limited: "Too many requests. Try again in a moment.",
   // the phone is the one that decides a credential save, so its refusal has
   // to say what to do next rather than reading as a flat "not allowed"
