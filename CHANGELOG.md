@@ -4,6 +4,8 @@ All notable changes to Aether are documented here.
 
 ## [Unreleased]
 
+- Provision and verify a Cloudflare vault Worker from the Local and Render setup wizard, then apply its settings to Aether.
+
 - Simplify Cloudflare vault authorization, remember the verified Worker on Android, and use Lock the vault to stop access and cancel unfinished work. Keep Vault access visible during refreshes and allow screenshots of the app and Phone vault screen.
 
 - Add Cloudflare-backed vault authorization, short execution leases, durable task claims, and owner access controls. See [Cloudflare vault access](docs/concepts/cloudflare-vault-access.md) for setup and release coverage.

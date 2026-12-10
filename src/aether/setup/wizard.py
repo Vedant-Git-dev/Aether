@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 
 from ..config_validation import is_missing, is_placeholder
@@ -15,6 +16,7 @@ from . import artifacts, catalogs
 from .plan import (
     BOOTSTRAP_KEYS,
     SECRET_KEYS,
+    VAULT_DELEGATE_KEYS,
     SetupPlan,
     configured_bot_channels,
     load_answers,
@@ -24,7 +26,12 @@ from .plan import (
 )
 from .prompts import UI, Cancelled, GoBack
 from .stages import SetupContext, Stage, build_flow
-from .validation import database_error, render_api_key_error, render_service_name_error
+from .validation import (
+    database_error,
+    render_api_key_error,
+    render_service_name_error,
+    vault_delegate_error,
+)
 
 
 @dataclass
@@ -102,6 +109,9 @@ def required_errors(ctx: SetupContext) -> list[str]:
 
     check("DATABASE_URL", ctx.secret("DATABASE_URL"), database_error)
     check("AETHER_VAULT_REQUEST_SIGNING_KEY", ctx.secret("AETHER_VAULT_REQUEST_SIGNING_KEY"))
+    if any(ctx.secret(key) for key in VAULT_DELEGATE_KEYS):
+        for key in VAULT_DELEGATE_KEYS:
+            check(key, ctx.secret(key), partial(vault_delegate_error, key))
     if not configured_bot_channels(ctx.secrets):
         problems.append("Set up a Telegram or Discord bot with its token and numeric owner ID.")
 
@@ -150,6 +160,9 @@ def collect(
         locked_secrets=set(locked_secrets or ()),
     )
     run_flow(ctx, interactive=interactive, stages=stages)
+    for key in VAULT_DELEGATE_KEYS:
+        if key in ctx.secrets:
+            ctx.secrets[key] = ctx.secrets[key].strip()
     ctx.problems = required_errors(ctx)
     return ctx
 
@@ -175,9 +188,19 @@ def persist(ctx: SetupContext, state_dir: str | Path) -> SetupResult:
     )
     result.answers_path = write_answers(directory / "answers.toml", ctx.plan)
     result.env_answers_path = write_env_answers(directory / "answers.env", ctx.plan)
-    result.secrets_path = write_secrets(directory / "deployment.env", result.secrets)
-    result.render_path = _write_text(directory / "render.yaml", artifacts.render_yaml(ctx.plan))
+    write_deployment(result, directory)
     return result
+
+
+def write_deployment(result: SetupResult, directory: Path) -> None:
+    result.secrets_path = write_secrets(directory / "deployment.env", result.secrets)
+    result.render_path = _write_text(
+        directory / "render.yaml",
+        artifacts.render_yaml(
+            result.plan,
+            with_vault_delegate=all(result.secrets.get(key) for key in VAULT_DELEGATE_KEYS),
+        ),
+    )
 
 
 def _write_text(path: Path, text: str) -> Path:

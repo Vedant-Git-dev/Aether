@@ -46,9 +46,15 @@ _ENV_TO_FIELD = {v: k for k, v in _FIELD_TO_ENV.items()}
 
 # Secrets may live in an answers file (keep it owner-only) or in the
 # environment. They are never written to answers.toml by the wizard.
+VAULT_DELEGATE_KEYS = (
+    "AETHER_VAULT_DELEGATE_ORIGIN",
+    "AETHER_VAULT_DELEGATE_SIGNER",
+    "AETHER_VAULT_DELEGATE_RECIPIENT",
+)
 BOOTSTRAP_KEYS = (
     "DATABASE_URL",
     "AETHER_VAULT_REQUEST_SIGNING_KEY",
+    *VAULT_DELEGATE_KEYS,
     "AETHER_VAULT_PENDING_WAIT_SECONDS",
     "AETHER_VAULT_FCM_SERVICE_ACCOUNT",
     "AETHER_VAULT_INGRESS_QUOTA_BYTES",

@@ -308,6 +308,8 @@ def test_deployment_launcher_fresh_and_resume(tmp_path):
     from threading import Thread
 
     from aether.setup.deploy import windows_command
+    from aether.setup.plan import VAULT_DELEGATE_KEYS
+    from aether.vault.schema import b64u_encode
     from scripts.check_release_canaries import scan
 
     root = Path(__file__).resolve().parents[1]
@@ -329,6 +331,13 @@ def test_deployment_launcher_fresh_and_resume(tmp_path):
     )
     database = "postgresql://example.invalid/candidate"
     signer = "synthetic-request-signer"
+    pins = dict(
+        zip(
+            VAULT_DELEGATE_KEYS,
+            ("https://worker.example", b64u_encode(bytes(65)), b64u_encode(bytes(32))),
+            strict=True,
+        )
+    )
     deployed = {}
     actions = []
     legacy_host = False
@@ -448,7 +457,14 @@ def test_deployment_launcher_fresh_and_resume(tmp_path):
             assert deploy("refused") != 0
             assert actions == before
             legacy_host = False
+            (state / "deployment.env").write_text(
+                "".join(f"{key}={value}\n" for key, value in pins.items()), encoding="utf-8"
+            )
             assert deploy("resumed") == 0, (state / "resumed.log").read_text(errors="replace")
+            assert {key: deployed[key] for key in pins} == pins
+            assert deploy("with-worker") == 0, (state / "with-worker.log").read_text(
+                errors="replace"
+            )
             assert sum(path == "/services" for path, _ in actions) == 1
             assert deployed["DATABASE_URL"] == database
             assert deployed["AETHER_VAULT_REQUEST_SIGNING_KEY"] == signer

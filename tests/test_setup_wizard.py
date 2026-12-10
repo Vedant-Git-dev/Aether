@@ -24,7 +24,13 @@ from aether.setup.capabilities import Glyphs, color_enabled, glyphs, stdout_is_t
 from aether.setup.cli import main
 from aether.setup.deploy import windows_command
 from aether.setup.panel import build_panel, needs_build
-from aether.setup.plan import SetupPlan, load_answers, write_answers, write_secrets
+from aether.setup.plan import (
+    VAULT_DELEGATE_KEYS,
+    SetupPlan,
+    load_answers,
+    write_answers,
+    write_secrets,
+)
 from aether.setup.prompts import (
     UI,
     Cancelled,
@@ -38,6 +44,7 @@ from aether.setup.prompts import (
 )
 from aether.setup.stages import SetupContext, Stage, build_flow, secret_stage
 from aether.setup.wizard import collect, persist, preload_state, run_flow
+from aether.vault.schema import b64u_encode
 
 UNICODE = Glyphs(selected="●", unselected="○", pointer="❯", unicode=True)
 ASCII = Glyphs(selected="(*)", unselected="( )", pointer=">", unicode=False)
@@ -697,6 +704,65 @@ def test_retry_reuses_the_saved_render_service_and_signer(tmp_path, monkeypatch)
     ((result, state_dir, force),) = launched
     assert (state_dir, force) == (state, True)
     assert result.secrets == _LOCKED
+
+
+@pytest.mark.parametrize("target", ["local", "render"])
+def test_existing_install_accepts_worker_pins_and_reuses_them(tmp_path, monkeypatch, target):
+    if target == "local" and os.sys.platform != "linux":
+        pytest.skip("Local hosting requires Linux")
+    initial = {**_LOCKED, "RENDER_API_KEY": "synthetic-render-token"}
+    plan = SetupPlan(setup_target=target, public_origin="https://aether.example")
+    persist(ctx_for(plan, initial), tmp_path)
+    launches = []
+
+    def launch(console, result, root, state_dir, *, force, interactive):
+        launches.append((result, force))
+        return 0
+
+    monkeypatch.setattr("aether.setup.cli._launch", launch)
+    pins = dict(
+        zip(
+            VAULT_DELEGATE_KEYS,
+            ("https://worker.example", b64u_encode(bytes(65)), b64u_encode(bytes(32))),
+            strict=True,
+        )
+    )
+    worker_origin = VAULT_DELEGATE_KEYS[0]
+    monkeypatch.setenv(worker_origin, pins[worker_origin])
+    args = ["--yes", "--state-dir", str(tmp_path)]
+    buffer = io.StringIO()
+    assert main(args, stream=buffer) == 2
+    assert "both public keys together" in buffer.getvalue()
+    assert not launches
+    assert preload_state(tmp_path)[1] == initial
+
+    for key, value in pins.items():
+        monkeypatch.setenv(key, value)
+    assert main(args, stream=io.StringIO()) == 0
+    assert launches[0][0].secrets == {**initial, **pins}
+    assert launches[0][1] is True
+    answers = (tmp_path / "answers.toml").read_text()
+    blueprint = (tmp_path / "render.yaml").read_text()
+    for key, value in pins.items():
+        assert key not in answers
+        assert f"- key: {key}\n        sync: false" in blueprint
+        assert value not in blueprint
+        monkeypatch.delenv(key)
+    assert main(args, stream=io.StringIO()) == 0
+    assert launches[1][0].secrets == {**initial, **pins}
+    assert launches[1][1] is False
+
+
+def test_scripted_setup_rejects_malformed_worker_pins():
+    ctx = collect(
+        ui=record_ui(),
+        secrets={**_LOCKED, **dict.fromkeys(VAULT_DELEGATE_KEYS, "bad-value")},
+        interactive=False,
+    )
+    assert len(ctx.problems) == 3
+    assert all(
+        any(problem.startswith(key) for problem in ctx.problems) for key in VAULT_DELEGATE_KEYS
+    )
 
 
 # -- end to end: only arrows, Space and Enter ------------------------------------

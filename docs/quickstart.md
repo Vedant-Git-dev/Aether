@@ -71,6 +71,10 @@ for a database that already contains Aether data.
    your phone**. On the phone, enter the displayed code under **Approve a
    sign-in** in Phone Vault. To connect another browser, start a fresh sign-in
    there, then enter its code in the same field on your phone.
+4. Return to the setup terminal and choose **Create a Worker on Workers Free**.
+   Approve Cloudflare sign-in if the browser opens. After setup applies the
+   Worker settings, verify the printed fingerprint in Android Vault access and
+   authorize access. [Cloudflare setup instructions](start/setup-wizard.md#cloudflare-vault-access)
 
 ## 4. Set up chat
 

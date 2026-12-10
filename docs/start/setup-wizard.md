@@ -38,12 +38,36 @@ installs use `TELEGRAM_BOT_TOKEN` and `TELEGRAM_INGRESS_OWNERS`, or
 `DISCORD_BOT_TOKEN` and `DISCORD_INGRESS_OWNERS`. Supply a numeric ID or a JSON
 array of IDs.
 
-After pairing, sign in and finish the model setup in **Settings**. Paste the
-provider's API key under **Credentials** (approved on your phone, inside its
-one-minute window), then pick the model that key reaches under **Model** and
-save it. The installer reports completion once that model choice is saved. A
-scripted Render deployment exits with status 3 while setup is pending. Local
-setup keeps the service running while it waits.
+After pairing and configuring Cloudflare, sign in and finish model setup in
+**Settings**. Paste the provider's API key under **Credentials**, approve the
+change in Android Vault access, then pick and save the model under **Model**.
+The installer reports completion once that model choice is saved. A scripted
+Render deployment exits with status 3 while setup is pending. Local setup
+keeps the service running.
+
+## Cloudflare vault access
+
+1. Pair the phone and enable the vault when setup prompts you. Choose **Create a Worker on Workers Free** and confirm pairing in the terminal.
+2. If Wrangler opens your browser, sign in to Cloudflare and approve access. For first-time Workers users, Wrangler may ask you to register a free `workers.dev` subdomain. Choose your Workers Free account if you have several. Setup requires Node.js 22.12 or newer and npm.
+3. Setup creates the Worker, installs its private bindings in Cloudflare, and verifies a signed reply. It restarts Local Aether or redeploys the saved Render service with the public settings.
+4. In Android, open **Vault access**, verify the fingerprint printed by setup, and choose the time and optional task limit.
+
+You can defer Cloudflare and rerun the setup script in the same state directory.
+If you already have a Worker for this pairing, choose **Connect an existing
+Worker** and enter its HTTPS address and both public keys. For unattended
+scheduled work with Local, keep the computer awake and Aether reachable at its
+configured HTTPS address.
+
+For scripted setup, supply all three settings as environment variables or
+entries in the file passed to `--answers`.
+
+- `AETHER_VAULT_DELEGATE_ORIGIN` is the Worker's HTTPS address without a path or trailing slash.
+- `AETHER_VAULT_DELEGATE_SIGNER` is the Worker's public signing key.
+- `AETHER_VAULT_DELEGATE_RECIPIENT` is the Worker's public recipient key.
+
+Setup remembers these settings for future runs. The private Worker bindings
+stay in Cloudflare. After the restart or redeploy, authorize vault access in
+the paired Android app.
 
 ## Saved setup and retries
 

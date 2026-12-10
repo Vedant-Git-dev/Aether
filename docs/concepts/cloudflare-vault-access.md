@@ -18,6 +18,8 @@ The tests launch local Wrangler with SQLite-backed Durable Objects, a generated 
 
 ## Operator setup
 
+The interactive installer can create and configure the Worker after Android pairing. [Guided setup](../start/setup-wizard.md#cloudflare-vault-access)
+
 Use a Workers Free account with billing disabled. Check your plan in the Cloudflare dashboard and confirm that the Durable Object namespace uses SQLite. The Worker uses its included HTTPS address. Aether and PostgreSQL continue to run on their existing hosts. For continuous capture, run Aether on an always-on machine. Telegram's provider queue and Discord's retained history are bounded upstream. An outage longer than the provider replay window can cause a gap.
 
 Use the paired installation's vault ID, device ID, public phone signer, and public Aether signer from trusted provisioning. Generate the Worker bindings outside the repository:
@@ -33,7 +35,7 @@ python -m aether.vault.operator_delegate \
   --output "$AETHER_DELEGATE_SECRET_DIR"
 ```
 
-The command creates a new private directory and prints the three public Aether settings plus the Android fingerprint. Supply the public settings to Aether. Share the fingerprint with the owner through a trusted channel separate from the setup response. Keep the protected files out of source control, build output, and terminal logs.
+The command creates a new private directory and prints the three public Aether settings plus the Android fingerprint. Once the Worker is deployed, rerun setup with the same state directory and choose **Connect an existing Worker**. Paste the Worker HTTPS address and both public keys. For scripted setup or to replace saved settings, supply all three values together through the environment or `--answers`. Share the fingerprint with the owner through a trusted channel separate from the setup response. Keep the protected files out of source control, build output, and terminal logs.
 
 With separate authorization for hosting, use Wrangler from the Worker package. The `hosted-test` environment is for synthetic credentials.
 
