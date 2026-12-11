@@ -33,7 +33,12 @@ def windows_command(script: Path, args: list[str]) -> list[str]:
 
 
 def deploy_engine(
-    repo_root: Path, env_answers: Path, state_dir: Path, *, force: bool = False
+    repo_root: Path,
+    env_answers: Path,
+    state_dir: Path,
+    *,
+    force: bool = False,
+    existing_service: str = "",
 ) -> tuple[int, str]:
     """Run the platform's deploy engine. Returns (exit code, plain error)."""
     common = [
@@ -58,6 +63,7 @@ def deploy_engine(
             command,
             env={
                 **os.environ,
+                "AETHER_UPGRADE_SERVICE": existing_service,
                 "AETHER_SETUP_PYTHON": sys.executable,
                 "AETHER_SETUP_MANAGES_UPTIME_EMAIL": "1",
             },
@@ -98,7 +104,18 @@ def check_existing_service(get, service_id: str, desired: Mapping[str, str]) -> 
     if not isinstance(remote, list) or len(remote) >= 100:
         raise ValueError("Could not verify all existing environment variables.")
     values = {row["envVar"]["key"]: row["envVar"]["value"] for row in remote}
-    if set(values) - set(BOOTSTRAP_KEYS) - {"PYTHON_VERSION", "NODE_VERSION", "AETHER_PUBLIC_URL"}:
+    if (
+        set(values)
+        - set(BOOTSTRAP_KEYS)
+        - {
+            "PYTHON_VERSION",
+            "NODE_VERSION",
+            "AETHER_PUBLIC_URL",
+            "AETHER_SETUP_EMBEDDING_MODEL",
+            "AETHER_SETUP_EMBEDDING_CUSTOM_MODEL",
+            "AETHER_EMBEDDING_CUSTOM_URL",
+        }
+    ):
         raise ValueError("Existing service has unreviewed environment variables.")
     for key in ("DATABASE_URL", "AETHER_VAULT_REQUEST_SIGNING_KEY"):
         if not values.get(key) or values[key] != desired.get(key):

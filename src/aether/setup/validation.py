@@ -18,6 +18,9 @@ import importlib.util
 import re
 
 from ..config_validation import is_missing, normalize_database_url
+from ..vault.errors import VaultProtocolError
+from ..vault.schema import b64u_decode, normalize_origin
+from .plan import VAULT_DELEGATE_KEYS
 
 _NETWORK = True
 # A first call opens TLS and can be slow; the provider probes get room for it.
@@ -28,6 +31,20 @@ _RENDER_API = "https://api.render.com/v1"
 # A Render web service's name becomes its subdomain, so it must be
 # subdomain-safe: lowercase letters, numbers and hyphens.
 _RENDER_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$")
+
+
+def vault_delegate_error(key: str, value: str) -> str | None:
+    origin, signer, _ = VAULT_DELEGATE_KEYS
+    try:
+        if key == origin:
+            normalize_origin(value)
+        else:
+            b64u_decode(value, field=key, length=65 if key == signer else 32)
+    except VaultProtocolError:
+        if key == origin:
+            return "Enter the Worker's HTTPS address without a path or trailing slash."
+        return "Paste the matching public key printed by the Worker provisioning command."
+    return None
 
 
 def use_network(enabled: bool) -> None:

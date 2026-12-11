@@ -38,20 +38,43 @@ class ChatHistory:
         """Explicit scoped construction. The caller owns the task and scope."""
         return cls(pool, None, rows=ScopedRows(scope, cat="memory", ver=ver))
 
-    async def append(self, surface: str, direction: str, text: str) -> None:
+    async def append(
+        self,
+        surface: str,
+        direction: str,
+        text: str,
+        *,
+        conversation: str | None = None,
+        job: bytes | None = None,
+        message_id: str | None = None,
+        receipts: list[dict] | None = None,
+    ) -> None:
         self._rows.preflight()
         async with self._pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow(
                 "INSERT INTO chat_messages (direction, payload_enc,"
-                " surface_token, key_version)"
-                " VALUES ($1, $2, $3, $4) RETURNING id",
+                " surface_token, key_version, conversation_token, vault_job_id)"
+                " VALUES ($1, $2, $3, $4, $5, $6)"
+                " ON CONFLICT (vault_job_id, direction) DO NOTHING RETURNING id",
                 direction,
                 b"",  # placeholder until the id exists; replaced below, same transaction
                 self._rows.token("chat.surface", "source", surface),
                 self._rows.key_version,
+                self._rows.token("chat.conversation", "conversation", conversation)
+                if conversation is not None
+                else None,
+                job,
             )
+            if row is None:
+                return
             blob = self._rows.seal(
-                {"text": text, "surface": surface},
+                {
+                    "text": text,
+                    "surface": surface,
+                    "conversation": conversation,
+                    "message_id": message_id,
+                    "receipts": receipts,
+                },
                 table="chat_messages",
                 column="payload_enc",
                 row_id=row["id"],
@@ -70,6 +93,24 @@ class ChatHistory:
             " FROM chat_messages ORDER BY id DESC LIMIT $1",
             limit,
         )
+        return self._decode(rows)
+
+    async def conversation(
+        self, identity: str, limit: int = 24, *, before_job: bytes | None = None
+    ) -> list[dict[str, Any]]:
+        self._rows.preflight()
+        token = self._rows.token("chat.conversation", "conversation", identity)
+        rows = await self._pool.fetch(
+            "SELECT id, direction, created_at, payload_enc FROM chat_messages"
+            " WHERE conversation_token = $1 AND ($3::bytea IS NULL OR vault_job_id <> $3)"
+            " ORDER BY id DESC LIMIT $2",
+            token,
+            limit,
+            before_job,
+        )
+        return self._decode(rows, identity)
+
+    def _decode(self, rows, identity: str | None = None) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         for row in reversed(rows):  # oldest first for display
             try:
@@ -84,12 +125,22 @@ class ChatHistory:
                 if self._scoped:
                     raise
                 continue
+            if identity is not None and payload.get("conversation") != identity:
+                continue
             out.append(
                 {
                     "surface": str(payload.get("surface", "")),
                     "direction": row["direction"],
                     "text": payload.get("text", ""),
                     "at": row["created_at"].isoformat(),
+                    **(
+                        {
+                            "message_id": payload.get("message_id"),
+                            "receipts": payload.get("receipts") or [],
+                        }
+                        if identity is not None
+                        else {}
+                    ),
                 }
             )
         return out

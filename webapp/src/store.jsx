@@ -168,7 +168,7 @@ export function DataProvider({ children }) {
     const previous = vaultRef.current;
     if (next.state === "available" && token) restoreSessionToken(token);
     if (next.state === "available" && hasToken()) {
-      if (previous.state !== "available" || previous.epoch !== next.epoch) {
+      if (previous.state !== "available" || previous.epoch !== next.epoch || previous.access !== next.access) {
         invalidate("epoch");
       }
       supportsResumeRead.current = pageResume;

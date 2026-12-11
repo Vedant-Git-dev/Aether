@@ -15,6 +15,8 @@ import re
 import sys
 from typing import Any
 
+from .llm.failures import PROVIDER_FAILURE_KINDS
+
 # any token riding a URL — the WebSocket handshake (browsers can't set
 # headers there), a curl pasted by hand — matches this; the value never
 # reaches a handler
@@ -57,8 +59,10 @@ _SERVING_EVENTS = {
     "unhandled private request error",
     "Could not send a vault wake hint.",
     "A provider capture worker stopped unexpectedly.",
+    "Bot reply timed out waiting for the model.",
 }
 PANEL_TIMING = "Panel admission_ms=%d grant_ms=%d read_ms=%d grant_received=%s"
+BOT_MODEL_FAILURE = "Bot model request failed (reason=%s, completed_calls=%d)."
 
 
 class ServingLogFormatter(logging.Formatter):
@@ -76,6 +80,16 @@ class ServingLogFormatter(logging.Formatter):
             and len(record.args) == 4
             and all(type(value) is int for value in record.args[:3])
             and type(record.args[3]) is bool
+        ):
+            return f"{header} {record.getMessage()}"
+        if (
+            record.name == "aether.vault.chat"
+            and record.msg == BOT_MODEL_FAILURE
+            and isinstance(record.args, tuple)
+            and len(record.args) == 2
+            and type(record.args[0]) is str
+            and record.args[0] in PROVIDER_FAILURE_KINDS
+            and type(record.args[1]) is int
         ):
             return f"{header} {record.getMessage()}"
         if isinstance(record.msg, str) and record.msg in _SERVING_EVENTS:

@@ -25,7 +25,7 @@ export async function probeVault(signal, firstPage) {
         if (resumed.ok && resumed.status !== 204) {
           const body = await resumed.json().catch(() => null);
           if (body?.state === "available" && Number.isInteger(body.epoch) && typeof body.token === "string" && body.token) {
-            return { state: body.state, epoch: body.epoch, token: body.token, pageResume: resumed.headers.get("x-aether-page-resume") === "1" };
+            return { state: body.state, epoch: body.epoch, access: resumed.headers.get("x-aether-vault-access"), token: body.token, pageResume: resumed.headers.get("x-aether-page-resume") === "1" };
           }
           return { state: "delayed", epoch: null };
         }
@@ -69,7 +69,7 @@ export async function probeVault(signal, firstPage) {
     (body.state === "available" || body.state === "locked") &&
     Number.isInteger(body.epoch)
   ) {
-    return { state: body.state, epoch: body.epoch, token, pageResume: res.headers.get("x-aether-page-resume") === "1" };
+    return { state: body.state, epoch: body.epoch, access: res.headers.get("x-aether-vault-access"), token, pageResume: res.headers.get("x-aether-page-resume") === "1" };
   }
   return { state: "delayed", epoch: null };
 }

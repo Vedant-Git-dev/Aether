@@ -55,6 +55,24 @@ handles commands before ingest, calls the model, and executes proposed tools thr
 policy gate. A turn has a hard timeout (`agent.turn_timeout_seconds`). Chat commands are
 answered before any model call.
 
+Telegram and Discord direct messages enter through the sealed ingress queue. An
+admission receipt acknowledges the incoming message. A reminder confirmation
+uses the committed reminder record, including its local due time and authorized
+destination. The scheduler records a separate receipt when the transport
+acknowledges delivery. If that acknowledgment is unavailable, the delivery
+record remains unconfirmed for review.
+
+Recent history is scoped to the authenticated bot conversation and remains
+available with semantic search off. When the owner enables a supported memory
+search model and grants **Search chat by meaning** in Vault access, Aether
+sends eligible bot message snippets and recall queries to the selected embedding provider. The
+encrypted index is built separately from replying. Keyword recall remains
+available while indexing is pending. The Memory page reports indexing coverage.
+Changing the model creates a separate embedding generation. Turning the model
+off stops new semantic processing and leaves existing stored memory available
+for keyword recall.
+
+
 Native tools live in `src/aether/agent/tools.py`; each one's policy is declared in
 its own manifest under `src/aether/tools/manifests/` (risk, allow or ask, owner-only
 provenance, whether its schema always rides the prompt, and its index line). The handler,

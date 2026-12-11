@@ -111,6 +111,7 @@ class ProviderRuntime:
         port: int = 8000,
         secrets: SecretStore | None = None,
         approvals: Any = None,
+        refresh_in_request: bool = True,
     ) -> None:
         self._definitions = {provider.key: provider for provider in definitions}
         self._store = store
@@ -121,6 +122,7 @@ class ProviderRuntime:
         self._resolver = resolver
         self._secrets = secrets
         self._approvals = approvals
+        self._refresh_in_request = refresh_in_request
         self._config = config
         self._public_base_url = public_base_url.rstrip("/")
         self._port = port
@@ -773,6 +775,8 @@ class ProviderRuntime:
         if self._store is None or not app.polls:
             return ""
         locale = self._config.agent.locale
+        if app.key == "gmail" and await self._store.get_sync(provider, app.key, "history_gap"):
+            return render_message("providers.poll_gap", locale=locale)
         if await self._poll_failing(provider, app):
             return render_message("providers.poll_retrying", locale=locale)
         seen = False
@@ -798,7 +802,11 @@ class ProviderRuntime:
         provider = self._provider(connection.provider)
         await self._ensure_access(connection)
         response = await self._send(connection, method, url, **kwargs)
-        if response.status_code == 401 and connection.auth_mode == "oauth":
+        if (
+            response.status_code == 401
+            and connection.auth_mode == "oauth"
+            and self._refresh_in_request
+        ):
             await self._refresh(connection)
             response = await self._send(connection, method, url, **kwargs)
         if response.status_code == 401:
@@ -856,6 +864,8 @@ class ProviderRuntime:
         if connection.expires_at is None:
             return
         if connection.expires_at <= datetime.now(UTC) + _REFRESH_WINDOW:
+            if not self._refresh_in_request:
+                raise ProviderReauthRequired("Waiting for the saved sign-in to refresh.")
             await self._refresh(connection)
 
     async def _refresh(self, connection: ProviderConnection) -> None:

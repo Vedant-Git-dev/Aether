@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -11,6 +10,7 @@ from hashlib import sha256
 import httpx
 import pytest
 import reference_wire as wire
+from delegate_test_support import synthetic_worker as synthetic_worker
 from fastapi import FastAPI
 from test_software_vault import SERVER_PRIVATE_RAW, new_vault
 
@@ -113,121 +113,43 @@ async def pending(client: httpx.AsyncClient) -> dict:
             await asyncio.sleep(0.01)
 
 
-async def test_negotiated_batch_preserves_independent_grants_and_legacy_poll(paired, monkeypatch):
-    store, signer, phone = paired
+async def test_old_batch_and_poll_routes_are_terminal_even_for_a_paired_phone(paired):
+    store, signer, _ = paired
     async with VaultRuntime(store, signer) as runtime, http(runtime) as client:
         service = await until(runtime.serving)
-        checks = 0
-        authorize = runtime.device_service
-
-        async def count_check(token, origin):
-            nonlocal checks
-            checks += 1
-            return await authorize(token, origin)
-
-        async def begin(task):
-            return await service.begin(
-                task=task, operation="panel_read", use_case="panel.people", refs=[REF], ttl=60
-            )
-
-        monkeypatch.setattr(runtime, "device_service", count_check)
         batch = {"X-Aether-Lease-Batch": "1"}
-        first = await begin(b"t" * 16)
-        response = await client.get(PENDING, headers=batch)
-        assert response.json() == {"requests": [schema.loads_strict(first.wire)]}
-        assert checks == 1
-
-        tickets = [first, await begin(b"u" * 16)]
-        response = await client.get(PENDING, headers=batch)
-        requests = response.json()["requests"]
-        assert len(requests) == 2
-        assert (await client.get(PENDING)).json() == requests[0]
-        grants = [phone.issue(request, now=int(time.time())).envelope for request in requests]
-
-        response = await client.post(BATCH, headers=headers(b"p" * 32), json={"callbacks": grants})
-        assert response.status_code == 401
-        assert all(not ticket.ready.is_set() for ticket in tickets)
-        response = await client.post(BATCH, json={"callbacks": [grants[0], {}]})
-        assert response.json() == {"settled": [True, False], "granted": True}
-        assert tickets[0].ready.is_set() and not tickets[1].ready.is_set()
-
-        response = await client.post(BATCH, json={"callbacks": grants})
-        assert response.json() == {"settled": [True, True], "granted": True}
-        assert (await tickets[0].wait()) is not (await tickets[1].wait())
-        assert (await client.get(PENDING)).status_code == 204
+        for method, path, params in (
+            ("GET", PENDING, {}),
+            ("POST", BATCH, {"json": {"callbacks": [{}, {}]}}),
+            ("POST", GRANT, {"json": {"body": {}}}),
+            ("POST", DENY, {"json": {"body": {}}}),
+        ):
+            answer = await client.request(method, path, headers=batch, **params)
+            assert answer.status_code == 410
+            assert answer.headers["cache-control"] == "no-store"
+        assert not service._tickets
+        assert not service._renewals
 
 
-async def test_vault_http_authenticates_only_current_device_and_never_returns_grant(paired):
-    store, signer, phone = paired
+async def test_vault_delegate_setup_authenticates_only_the_current_device(paired):
+    store, signer, _ = paired
     async with VaultRuntime(store, signer) as runtime, http(runtime, authenticated=False) as client:
-        service = await until(runtime.serving)
+        await until(runtime.serving)
         token = headers(b"d" * 32)
+        path = "/api/v1/vault/delegate/setup"
         for credentials in (
             {},
             {"x-aether-token": "legacy"},
             *(headers(byte * 32) for byte in (b"p", b"e", b"s")),
+            token | {"Origin": "https://other.example"},
         ):
-            response = await client.get(PENDING, headers=credentials)
+            response = await client.get(path, headers=credentials)
             assert response.status_code == 401
             assert response.json() == {"code": "unauthorized"}
             assert response.headers["cache-control"] == "no-store"
-        response = await client.get(PENDING, headers=token | {"Origin": "https://other.example"})
-        assert response.status_code == 401
-        assert (await client.get(PENDING, headers=token)).status_code == 204
-        ticket = await service.begin(
-            task=b"t" * 16, operation="turn", use_case="turn", refs=[REF], ttl=60
-        )
-        proof = (await client.get(PENDING, headers=token)).json()
-
-        # A copied request signer can sign a different request and boot key,
-        # but the honest server has no corresponding entry in its pending map.
-        other_recipient = native_grant.NativeBootKey()
-        try:
-            forged = signer.sign_request(
-                proof["body"]
-                | {
-                    "request": schema.b64u_encode(b"F" * 16),
-                    "nonce": schema.b64u_encode(b"N" * 32),
-                    "epk": schema.b64u_encode(other_recipient.public),
-                }
-            )
-            forged_grant = phone.issue(forged, now=int(time.time())).envelope
-            response = await client.post(GRANT, headers=token, json=forged_grant)
-            assert response.status_code == 409
-            assert response.json() == {"code": "conflict"}
-        finally:
-            other_recipient.close()
-
-        response = await client.post(
-            GRANT,
-            headers=token | {"Content-Type": "application/json"},
-            content=b'{"body":1,"body":2}',
-        )
-        assert response.status_code == 400
-        assert response.json() == {"code": "duplicate_field"}
-        grant = phone.issue(proof, now=int(time.time())).envelope
-        payload = schema.canonical_bytes(grant)
-        callback_headers = token | {"Content-Type": "application/json"}
-        # The phone may lose the first acknowledgement after the scope is installed.
-        first = await client.post(GRANT, headers=callback_headers, content=payload)
-        scope = await ticket.wait()
-        retry = await client.post(GRANT, headers=callback_headers, content=payload)
-        for response in (first, retry):
-            assert response.status_code == 204
-            assert response.content == b""
-            assert response.headers["cache-control"] == "no-store"
-        assert scope.refs == (REF,)
-        assert (await ticket.wait()) is scope
-        denied = await service.begin(
-            task=b"n" * 16, operation="turn", use_case="turn", refs=[REF], ttl=60
-        )
-        body = (await client.get(PENDING, headers=token)).json()["body"]
-        response = await client.post(
-            DENY, headers=token, json=phone.deny(body, "locked", now=int(time.time()))
-        )
-        assert response.status_code == 204
-        with pytest.raises(VaultProtocolError, match="^denied$"):
-            await denied.wait()
+        assert (await client.get(path, headers=token)).json() == {"code": "delegate_setup_required"}
+        await store.revoke_session(sha256(b"d" * 32).digest())
+        assert (await client.get(path, headers=token)).status_code == 401
 
 
 async def test_application_lifespan_owns_serving_boot_and_mounts_vault_routes(paired, tmp_path):
@@ -243,7 +165,6 @@ async def test_application_lifespan_owns_serving_boot_and_mounts_vault_routes(pa
         api_token="synthetic-panel-token",
         ollama_base_url="http://127.0.0.1:1",
         vault_request_signing_key=schema.b64u_encode(SERVER_PRIVATE_RAW),
-        vault_pending_wait_seconds=0,
     )
     app = create_app(settings=settings, config_path=str(config))
     async with app.router.lifespan_context(app):
@@ -253,79 +174,32 @@ async def test_application_lifespan_owns_serving_boot_and_mounts_vault_routes(pa
             transport=httpx.ASGITransport(app=app), base_url=phone.origin
         ) as client:
             response = await client.get(PENDING, headers=headers(b"d" * 32))
-            assert response.status_code == 204
+            assert response.status_code == 410
     assert service.closed
 
 
-async def test_rolling_boot_rejects_grant_bound_to_previous_boot(paired):
-    store, signer, phone = paired
-    second = VaultRuntime(store, signer)
-    async with second:
-        # Start the first worker with leadership already reserved for this boot.
-        await asyncio.sleep(0)
-        first_service = await until(second.serving)
-        standby = VaultRuntime(store, signer)
-        async with standby, http(standby) as second_http:
-            await first_service.begin(
-                task=b"t" * 16, operation="turn", use_case="turn", refs=[REF], ttl=60
-            )
-            old_request = schema.loads_strict(await first_service.pending())
-            old = phone.issue(old_request, now=int(time.time())).envelope
-            assert (await second_http.get(PENDING)).status_code == 503
-            await second.__aexit__()
-            promoted = await until(standby.serving)
-            assert promoted.installation.generation > first_service.installation.generation
-            response = await second_http.post(GRANT, json=old)
-            assert response.status_code == 409
-            assert response.json() == {"code": "stale_generation"}
-            assert first_service.closed
-
-
-async def test_pending_wait_wakes_for_work_and_revocation(paired):
+async def test_standby_never_enables_phone_grants_after_promotion(paired):
     store, signer, _ = paired
-    async with VaultRuntime(store, signer, pending_wait=4) as runtime, http(runtime) as client:
-        service = await until(runtime.serving)
-        polling = asyncio.create_task(client.get(PENDING))
-        try:
-            await until(runtime.pending_poll.locked)
-            assert (await client.get(PENDING)).status_code == 409
-            assert (await client.get(PENDING, headers={"Prefer": "wait=0"})).status_code == 204
-            assert not polling.done()
-            ticket = await service.begin(
-                task=b"t" * 16,
-                operation="turn",
-                use_case="turn",
-                refs=[REF],
-                ttl=60,
-            )
-            response = await asyncio.wait_for(polling, 2)
-            assert response.content == ticket.wire
-            skip = {"Prefer": "wait=0", "X-Aether-Skip-Request": ticket.body["request"]}
-            assert (await client.get(PENDING, headers=skip)).status_code == 204
-            later = await service.begin(
-                task=b"u" * 16, operation="turn", use_case="turn", refs=[REF], ttl=60
-            )
-            assert (await client.get(PENDING, headers=skip)).content == later.wire
-            assert (await client.get(PENDING)).content == ticket.wire
-            service.end(b"u" * 16)
-            service.end(b"t" * 16)
-
-            polling = asyncio.create_task(client.get(PENDING))
-            await until(runtime.pending_poll.locked)
-            assert await store.revoke_session(sha256(b"d" * 32).digest())
-            response = await asyncio.wait_for(polling, 3)
-            assert response.status_code == 401
-            assert response.json() == {"code": "unauthorized"}
-        finally:
-            if not polling.done():
-                polling.cancel()
-                await asyncio.gather(polling, return_exceptions=True)
+    async with VaultRuntime(store, signer) as primary:
+        first = await until(primary.serving)
+        standby = VaultRuntime(store, signer)
+        async with standby, http(standby) as standby_http:
+            with pytest.raises(VaultProtocolError, match="unavailable"):
+                standby.serving()
+            assert (await standby_http.get(PENDING)).status_code == 410
+            await primary.__aexit__()
+            promoted = await until(standby.serving)
+            assert first.closed
+            assert promoted._boot is not first._boot
+            assert (await standby_http.post(GRANT, json={"body": {}})).status_code == 410
+            assert not promoted._tickets
 
 
-async def test_progress_renews_task_and_pending_renewal_dies_with_owner(paired):
-    store, signer, phone = paired
-    async with VaultRuntime(store, signer) as runtime, http(runtime) as client:
-        service = await until(runtime.serving)
+async def test_progress_renews_task_and_pending_renewal_dies_with_owner(paired, synthetic_worker):
+    store, signer, _ = paired
+    async with VaultRuntime(store, signer, delegate=synthetic_worker.client) as runtime:
+        service = await synthetic_worker.activate(runtime)
+        requests = synthetic_worker.pause()
         started, progress = asyncio.Event(), asyncio.Event()
         scopes = []
 
@@ -343,28 +217,24 @@ async def test_progress_renews_task_and_pending_renewal_dies_with_owner(paired):
 
         owner = asyncio.create_task(task())
         try:
-            envelope = await pending(client)
+            envelope, reply = await asyncio.wait_for(requests.get(), 5)
             for _ in range(3):
-                response = await client.post(
-                    GRANT, json=phone.issue(envelope, now=int(time.time())).envelope
-                )
-                assert response.status_code == 204
+                reply.set_result(None)
                 await asyncio.wait_for(started.wait(), 5)
                 await asyncio.sleep(0.05)
                 scopes[0].require(*REF)
                 progress.set()
-                next_envelope = await pending(client)
-                assert next_envelope["body"]["task"] == envelope["body"]["task"]
-                assert next_envelope["body"]["nonce"] != envelope["body"]["nonce"]
+                next_envelope, reply = await asyncio.wait_for(requests.get(), 5)
+                assert next_envelope["task"] == envelope["task"]
+                assert next_envelope["nonce"] != envelope["nonce"]
+                assert next_envelope["job"] == envelope["job"]
                 envelope = next_envelope
             owner.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await owner
             assert scopes[0].closed
-            response = await client.post(
-                GRANT, json=phone.issue(envelope, now=int(time.time())).envelope
-            )
-            assert response.status_code == 409
+            assert reply.cancelled()
+            assert not service._renewals
         finally:
             if not owner.done():
                 owner.cancel()
@@ -372,10 +242,15 @@ async def test_progress_renews_task_and_pending_renewal_dies_with_owner(paired):
 
 
 @pytest.mark.parametrize("cancel_caller", [False, True])
-async def test_lock_fences_stalled_children_before_acknowledgement(paired, cancel_caller):
+async def test_lock_fences_stalled_children_before_acknowledgement(
+    paired, synthetic_worker, cancel_caller
+):
     store, signer, phone = paired
-    async with VaultRuntime(store, signer) as runtime, http(runtime) as client:
-        service = await until(runtime.serving)
+    async with (
+        VaultRuntime(store, signer, delegate=synthetic_worker.client) as runtime,
+        http(runtime) as client,
+    ):
+        service = await synthetic_worker.activate(runtime)
         entered, cleaning, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
         scopes = []
         ticket_hash = sha256(b"rollback probe").digest()
@@ -405,10 +280,6 @@ async def test_lock_fences_stalled_children_before_acknowledgement(paired, cance
         owner = asyncio.create_task(task())
         control = None
         try:
-            proof = await pending(client)
-            assert (
-                await client.post(GRANT, json=phone.issue(proof, now=int(time.time())).envelope)
-            ).status_code == 204
             await asyncio.wait_for(entered.wait(), 5)
             item = service.installation
             control = asyncio.create_task(
@@ -422,7 +293,7 @@ async def test_lock_fences_stalled_children_before_acknowledgement(paired, cance
             await asyncio.wait_for(cleaning.wait(), 5)
             assert not control.done()
             assert scopes[0].closed
-            assert (await client.get(PENDING)).status_code == 503
+            assert (await client.get(PENDING)).status_code == 410
             transition = next(iter(runtime._transitions))
             if cancel_caller:
                 control.cancel()
@@ -437,7 +308,7 @@ async def test_lock_fences_stalled_children_before_acknowledgement(paired, cance
                 await owner
             row = await store.load(item.vault_id)
             assert (row["state"], row["epoch"]) == ("locked", item.epoch + 1)
-            assert (await client.get(PENDING)).status_code == 401
+            assert (await client.get(PENDING)).status_code == 410
             assert await store.consume_ticket(ticket_hash) is None
         finally:
             release.set()
@@ -449,26 +320,18 @@ async def test_lock_fences_stalled_children_before_acknowledgement(paired, cance
 
 
 @pytest.mark.parametrize("change", ["epoch", "manifest"])
-async def test_grant_cannot_publish_after_authority_changes(paired, monkeypatch, change):
+async def test_grant_cannot_publish_after_authority_changes(
+    paired, synthetic_worker, monkeypatch, change
+):
     store, signer, phone = paired
-    async with VaultRuntime(store, signer) as runtime, http(runtime) as client:
-        service = await until(runtime.serving)
+    async with VaultRuntime(store, signer, delegate=synthetic_worker.client) as runtime:
+        service = await synthetic_worker.activate(runtime)
         item = service.installation
-        ticket = await service.begin(
-            task=b"t" * 16,
-            operation="turn",
-            use_case="turn",
-            refs=[REF],
-            ttl=60,
-            writes={REF: 1},
-        )
-        proof = schema.loads_strict(ticket.wire)
-        grant = phone.issue(proof, now=int(time.time())).envelope
         pause, resume = asyncio.Event(), asyncio.Event()
         fence = service._fence
         fence_count = 0
         opened_slots = []
-        open_slots = service._recipient.open_grant_slots
+        open_slots = service._recipient.open_delegate_slots
 
         def observe_open(body):
             slots = open_slots(body)
@@ -487,10 +350,20 @@ async def test_grant_cannot_publish_after_authority_changes(paired, monkeypatch,
                 await resume.wait()
 
         monkeypatch.setattr(service, "_fence", paused_fence)
-        monkeypatch.setattr(service._recipient, "open_grant_slots", observe_open)
-        callback = asyncio.create_task(client.post(GRANT, json=grant))
+        monkeypatch.setattr(service._recipient, "open_delegate_slots", observe_open)
+        callback = asyncio.create_task(
+            service.begin(
+                task=b"t" * 16,
+                operation="turn",
+                use_case="turn",
+                refs=[REF],
+                ttl=60,
+                writes={REF: 1},
+            )
+        )
         try:
             await asyncio.wait_for(pause.wait(), 5)
+            ticket = service._tickets[b"t" * 16]
             offline_store = VaultStore(store._pool)
             with pytest.raises(VaultProtocolError, match="^unavailable$"):
                 await offline_store.set_state(
@@ -527,9 +400,8 @@ async def test_grant_cannot_publish_after_authority_changes(paired, monkeypatch,
                 )
             assert not opened_slots
             resume.set()
-            response = await asyncio.wait_for(callback, 5)
-            assert response.status_code == 409
-            assert response.json() == {"code": "stale_generation"}
+            with pytest.raises(VaultProtocolError, match="^stale_generation$"):
+                await asyncio.wait_for(callback, 5)
             assert ticket.scope is None
             assert not opened_slots
             with pytest.raises(VaultProtocolError, match="^stale_generation$"):
@@ -539,10 +411,10 @@ async def test_grant_cannot_publish_after_authority_changes(paired, monkeypatch,
             await asyncio.gather(callback, return_exceptions=True)
 
 
-async def test_lock_closes_transport_before_join_and_disposes_afterwards(paired):
-    store, signer, phone = paired
-    async with VaultRuntime(store, signer) as runtime, http(runtime) as client:
-        service = await until(runtime.serving)
+async def test_lock_closes_transport_before_join_and_disposes_afterwards(paired, synthetic_worker):
+    store, signer, _ = paired
+    async with VaultRuntime(store, signer, delegate=synthetic_worker.client) as runtime:
+        service = await synthetic_worker.activate(runtime)
         entered, transport_closed = asyncio.Event(), asyncio.Event()
         cleanup_order = []
 
@@ -563,8 +435,6 @@ async def test_lock_closes_transport_before_join_and_disposes_afterwards(paired)
 
         owner = asyncio.create_task(task())
         try:
-            grant = phone.issue(await pending(client), now=int(time.time())).envelope
-            assert (await client.post(GRANT, json=grant)).status_code == 204
             await asyncio.wait_for(entered.wait(), 5)
             item = service.installation
             assert await asyncio.wait_for(
@@ -596,10 +466,12 @@ async def test_signerless_runtime_does_not_claim_leadership(paired):
             assert service.installation.generation == row["generation"] + 1
 
 
-async def test_lock_joins_finalizer_already_running_when_owner_is_cancelled(paired):
-    store, signer, phone = paired
-    async with VaultRuntime(store, signer) as runtime, http(runtime) as client:
-        service = await until(runtime.serving)
+async def test_lock_joins_finalizer_already_running_when_owner_is_cancelled(
+    paired, synthetic_worker
+):
+    store, signer, _ = paired
+    async with VaultRuntime(store, signer, delegate=synthetic_worker.client) as runtime:
+        service = await synthetic_worker.activate(runtime)
         started, release, finished, interrupted = (asyncio.Event() for _ in range(4))
 
         async def finalizer():
@@ -618,8 +490,6 @@ async def test_lock_joins_finalizer_already_running_when_owner_is_cancelled(pair
         owner = asyncio.create_task(task())
         control = None
         try:
-            grant = phone.issue(await pending(client), now=int(time.time())).envelope
-            assert (await client.post(GRANT, json=grant)).status_code == 204
             await asyncio.wait_for(started.wait(), 5)
             item = service.installation
             control = asyncio.create_task(

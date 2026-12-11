@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from hashlib import sha256
-from secrets import token_bytes
+from secrets import randbelow, token_bytes
 from typing import Any
 
+from .delegate import CloudflareDelegate
 from .errors import VaultProtocolError
+from .jobs import JobClaim, claim, release, running
 from .lease_work import LeaseWork
 from .native import NativeKeyHandle
 from .native_grant import NativeBootKey, NativeIngressKey
@@ -25,16 +27,15 @@ from .schema import (
     b64u_decode,
     b64u_encode,
     canonical_bytes,
+    validate_lease_request,
     validate_use_case,
 )
 from .scope import KeyScope, VaultClosed, normalize_refs
-from .signing import RequestSigner, verify_es256
+from .signing import RequestSigner
 from .store import ServingBoot, VaultStore
 
 Ref = tuple[str, int]
-_BOUND_FIELDS = ("vault", "device", "epoch", "boot", "task", "request", "nonce")
 _READ_OLD = frozenset({"drain", "panel_read", "maintenance"})
-_WAKE_INTERVAL = 5
 
 
 @dataclass(frozen=True)
@@ -58,25 +59,22 @@ class LeaseTicket:
     """A single admitted task's request and eventual scoped grant."""
 
     body: dict[str, Any]
-    wire: bytes
-    digest: str
     sent: float
     accept_deadline: float
     writes: dict[Ref, int]
     ready: asyncio.Event
-    wake_notice: bool = False
     timer: asyncio.TimerHandle | None = None
     scope: KeyScope | None = None
     error: str = "expired_request"
-    denial_reason: str = ""
     previous: LeaseTicket | None = None
     renewal_at: float = 0
     expires: float = 0
+    wall_expires: int = 0
 
     async def wait(self) -> KeyScope:
         await self.ready.wait()
         if self.scope is None or self.scope.closed:
-            raise VaultProtocolError(self.error, denial_reason=self.denial_reason)
+            raise VaultProtocolError(self.error)
         return self.scope
 
 
@@ -90,7 +88,8 @@ class LeaseService:
         installation: Installation,
         signer: RequestSigner,
         *,
-        wake: Callable[[Installation, bool], Awaitable[None]] | None = None,
+        delegate: CloudflareDelegate | None = None,
+        authorization: dict | None = None,
         wall: Callable[[], float] = time.time,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -102,7 +101,14 @@ class LeaseService:
         self._boot = boot
         self._authorization_revision = boot.authorization_revision
         self._installation = installation
-        self._signer = signer
+        self._delegate = delegate
+        self._authorization = authorization
+        self._permit: ContextVar[dict | None] = ContextVar("credential_permit", default=None)
+        self._jobs: dict[bytes, tuple[bytes, bytes]] = {}
+        self._claims: dict[bytes, JobClaim] = {}
+        self._delegate_retry_at = 0.0
+        self._delegate_failure_count = 0
+        self._delegate_probe = False
         self._wall = wall
         self._monotonic = monotonic
         self._boottime = (
@@ -116,15 +122,12 @@ class LeaseService:
         self._tickets: dict[bytes, LeaseTicket] = {}
         self._renewals: dict[bytes, LeaseTicket] = {}
         self._owners: dict[bytes, tuple[asyncio.Task, asyncio.Event]] = {}
-        self._pending_changed = asyncio.Event()
-        self._wake = wake
-        self._wake_requested = False
-        self._wake_task: asyncio.Task | None = None
-        self._wake_next = 0.0
-        self._receipts: dict[str, tuple[bytes, int, float]] = {}
-        self._callbacks = asyncio.Lock()
         self._closed = False
         self._watch = asyncio.create_task(self._watch_leadership())
+
+    @property
+    def authorization(self) -> dict | None:
+        return self._authorization
 
     @property
     def installation(self) -> Installation:
@@ -134,21 +137,9 @@ class LeaseService:
     def closed(self) -> bool:
         return self._closed
 
-    @property
-    def pending_changed(self) -> asyncio.Event:
-        return self._pending_changed
-
     def panel_etag(self, dependencies: tuple[str, ...], resource: str) -> str | None:
         self._require_live()
-        changes = self._boot.panel_changes
-        if changes is None:
-            return None
-        version = (self._boot_id, resource, *(changes.get(group, 0) for group in dependencies))
-        return f'"aether-page-cache-v1-{sha256(canonical_bytes(list(version))).hexdigest()}"'
-
-    def _notify_pending(self) -> None:
-        self._pending_changed.set()
-        self._pending_changed = asyncio.Event()
+        return None
 
     async def _watch_leadership(self) -> None:
         await self._boot.lost.wait()
@@ -169,15 +160,33 @@ class LeaseService:
             raise VaultProtocolError("stale_generation")
         self._clock_offset = offsets
 
-    def _fence(self, *, check: Callable[[], None] | None = None):
+    def _fence(self, *, check: Callable[[], None] | None = None, require_delegate: bool = True):
         self._require_live()
         item = self._installation
+        delegation = None
+        permit = self._permit.get() if require_delegate else None
+        if (
+            permit is None
+            and require_delegate
+            and self._authorization is not None
+            and self._authorization["state"] == "active"
+        ):
+            delegation = (
+                b64u_decode(self._authorization["grant"], field="grant", length=ID_BYTES),
+                self._authorization["sequence"],
+            )
         return self._boot.transaction(
             vault_id=item.vault_id,
             generation=item.generation,
             epoch=item.epoch,
             manifest_digest=item.digest,
             check=check,
+            **({"delegation": delegation} if delegation is not None else {}),
+            **(
+                {"credential_permit": b64u_decode(permit["grant"], field="permit", length=ID_BYTES)}
+                if permit is not None
+                else {}
+            ),
         )
 
     async def begin(
@@ -189,8 +198,10 @@ class LeaseService:
         refs: Iterable[Ref],
         ttl: int,
         writes: Mapping[Ref, int] | None = None,
-        wake_notice: bool = False,
     ) -> LeaseTicket:
+        auth = self._require_authorization()
+        if (operation == "credential_write") != bool(auth.get("permit")):
+            raise VaultProtocolError("bad_scope")
         refs = normalize_refs(refs)
         allowed = validate_use_case(use_case, operation)
         if operation == "maintenance" or not refs or any(cat not in allowed for cat, _ in refs):
@@ -229,13 +240,11 @@ class LeaseService:
             ):
                 raise VaultProtocolError("conflict")
             return current
-        return self._new_ticket(
-            task, operation, use_case, wire_refs, ttl, writes, wake_notice=wake_notice
-        )
+        ticket = self._new_ticket(task, operation, use_case, wire_refs, ttl, writes)
+        await self._issue(task, ticket)
+        return ticket
 
-    def _new_ticket(
-        self, task, operation, use_case, wire_refs, ttl, writes, *, previous=None, wake_notice=False
-    ):
+    def _new_ticket(self, task, operation, use_case, wire_refs, ttl, writes, *, previous=None):
         item = self._installation
         sent, iat = self._monotonic(), int(self._wall())
         window = policy().accept_window_seconds
@@ -258,49 +267,35 @@ class LeaseService:
             "epk": b64u_encode(self._recipient.public),
             "manifest_digest": b64u_encode(item.digest),
         }
-        wire = canonical_bytes(self._signer.sign_request(body))
+        validate_lease_request(body)
         deadline = sent + min(window, ttl)
         ticket = LeaseTicket(
             body,
-            wire,
-            b64u_encode(sha256(canonical_bytes(body)).digest()),
             sent,
             deadline,
             writes,
             asyncio.Event(),
-            wake_notice=wake_notice,
             previous=previous,
         )
         ticket.timer = asyncio.get_running_loop().call_later(
             deadline - sent, self._expire, task, ticket
         )
         (self._tickets if previous is None else self._renewals)[task] = ticket
-        self._notify_pending()
-        if self._wake is not None:
-            self._wake_requested = True
-            if self._wake_task is None or self._wake_task.done():
-                self._wake_task = asyncio.create_task(self._send_wake(self._wake))
         return ticket
 
-    async def _send_wake(self, wake: Callable[[Installation, bool], Awaitable[None]]) -> None:
-        clock = asyncio.get_running_loop().time
-        while self._wake_requested and not self._closed:
-            delay = self._wake_next - clock()
-            if delay > 0:
-                await asyncio.sleep(delay)
-            self._wake_requested = False
-            pending = [
-                ticket
-                for ticket in (*self._tickets.values(), *self._renewals.values())
-                if not ticket.ready.is_set() and self._active(ticket)
-            ]
-            if not pending:
-                return
-            self._wake_next = clock() + _WAKE_INTERVAL
-            try:
-                await wake(self._installation, any(ticket.wake_notice for ticket in pending))
-            except Exception:
-                logging.getLogger(__name__).warning("Could not send a vault wake hint.")
+    @asynccontextmanager
+    async def permitted_work(self, auth: dict, **kwargs) -> AsyncIterator[LeaseWork]:
+        marker = self._permit.set(auth)
+        try:
+            async with self.work(
+                **kwargs,
+                operation="credential_write",
+                admission_id=b64u_decode(auth["grant"], field="permit", length=16),
+                job_fingerprint=b64u_decode(auth["fingerprint"], field="fingerprint", length=32),
+            ) as work:
+                yield work
+        finally:
+            self._permit.reset(marker)
 
     @asynccontextmanager
     async def work(
@@ -312,7 +307,9 @@ class LeaseService:
         ttl: int,
         writes: Mapping[Ref, int] | None = None,
         grant_wait: float | None = None,
-        wake_notice: bool = False,
+        job_id: bytes | None = None,
+        job_fingerprint: bytes | None = None,
+        admission_id: bytes | None = None,
     ) -> AsyncIterator[LeaseWork]:
         """Own all work and renewals under one task and one stable key scope."""
         owner = asyncio.current_task()
@@ -320,39 +317,52 @@ class LeaseService:
         task = token_bytes(ID_BYTES)
         done = asyncio.Event()
         self._owners[task] = (owner, done)
+        requested = tuple(refs)
+        if job_fingerprint is None:
+            shape = [operation, use_case, sorted(requested)]
+            job_fingerprint = sha256(canonical_bytes(shape)).digest()
+        self._jobs[task] = (job_id or admission_id or task, job_fingerprint)
+        reason = "interrupted"
+        claimed = None
         try:
-            requested = tuple(refs)
+            if job_id is not None:
+                claimed = await claim(self, job_id, job_fingerprint, task)
+                self._claims[task] = claimed
             timeout = asyncio.timeout(grant_wait)
             try:
                 async with timeout:
-                    while True:
-                        ticket = await self.begin(
-                            task=task,
-                            operation=operation,
-                            use_case=use_case,
-                            refs=requested,
-                            ttl=ttl,
-                            writes=writes,
-                            wake_notice=wake_notice,
-                        )
-                        try:
-                            scope = await ticket.wait()
-                            break
-                        except VaultProtocolError as exc:
-                            if exc.code != "expired_request":
-                                raise
+                    ticket = await self.begin(
+                        task=task,
+                        operation=operation,
+                        use_case=use_case,
+                        refs=requested,
+                        ttl=ttl,
+                        writes=writes,
+                    )
+                    scope = await ticket.wait()
             except TimeoutError:
                 if not timeout.expired():
                     raise
                 raise VaultProtocolError("expired_request") from None
-            async with LeaseWork(self, scope, ticket).running() as work:
+            async with LeaseWork(self, scope, ticket, claimed).running() as work:
                 yield work
+        except VaultProtocolError as exc:
+            reason = exc.code
+            raise
         finally:
             self.end(task)
-            self._owners.pop(task, None)
-            done.set()
+            try:
+                if claimed is not None:
+                    await release(self._store.pool, claimed, reason)
+            finally:
+                self._owners.pop(task, None)
+                self._jobs.pop(task, None)
+                self._claims.pop(task, None)
+                done.set()
 
     async def _renew(self, task: bytes, previous: LeaseTicket) -> LeaseTicket:
+        if self._permit.get() is not None:
+            raise VaultProtocolError("expired_request")
         async with self._fence():
             pass
         self._require_live()
@@ -364,7 +374,7 @@ class LeaseService:
             raise VaultProtocolError("conflict")
         self._check_scope(task, previous, previous.expires)
         body = previous.body
-        return self._new_ticket(
+        ticket = self._new_ticket(
             task,
             body["operation"],
             body["use_case"],
@@ -373,90 +383,69 @@ class LeaseService:
             previous.writes,
             previous=previous,
         )
+        await self._issue(task, ticket)
+        return ticket
 
-    async def pending(self, *, skip: str | None = None) -> bytes | None:
-        return next(iter(await self.pending_batch(skip=skip, limit=1)), None)
+    def _require_authorization(self) -> dict:
+        auth = self._permit.get() or self._authorization
+        if self._delegate is None or auth is None or auth["state"] == "pending":
+            raise VaultProtocolError("delegate_setup_required")
+        if auth["state"] != "active":
+            raise VaultProtocolError("authorization_revoked")
+        if auth["exp"] <= self._wall():
+            raise VaultProtocolError("authorization_expired")
+        return auth
 
-    async def pending_batch(self, *, skip: str | None, limit: int) -> list[bytes]:
-        async with self._fence():
-            pass
-        self._require_live()
-        pending = []
-        for task, ticket in [*self._tickets.items(), *self._renewals.items()]:
-            if ticket.scope is None:
-                if self._active(ticket):
-                    if ticket.body["request"] != skip:
-                        pending.append(ticket.wire)
-                        if len(pending) == limit:
-                            break
-                else:
-                    self._expire(task, ticket)
-        return pending
+    async def _issue(self, task: bytes, ticket: LeaseTicket) -> None:
+        try:
+            auth = self._require_authorization()
+            if self._monotonic() < self._delegate_retry_at or self._delegate_probe:
+                raise VaultProtocolError("delegate_unavailable")
+            client = self._delegate
+            assert client is not None
+            job, fingerprint = self._jobs.get(
+                task, (task, sha256(canonical_bytes(ticket.body["refs"])).digest())
+            )
+            probe = self._delegate_failure_count > 0
+            if probe:
+                self._delegate_probe = True
+            try:
+                body = await client.issue(
+                    ticket.body,
+                    auth,
+                    job=b64u_encode(job),
+                    job_fingerprint=b64u_encode(fingerprint),
+                    renew=ticket.previous is not None,
+                )
+            except VaultProtocolError as exc:
+                if exc.code == "delegate_unavailable":
+                    self._delegate_failure_count = min(6, self._delegate_failure_count + 1)
+                    base = 2**self._delegate_failure_count
+                    pause = max(base + randbelow(base), exc.retry_after)
+                    self._delegate_retry_at = self._monotonic() + pause
+                raise
+            finally:
+                if probe:
+                    self._delegate_probe = False
+            self._delegate_failure_count = 0
+            self._delegate_retry_at = 0
+            wall, mono = self._wall(), self._monotonic()
+            if wall >= body["exp"] or body["iat"] > wall + policy().clock_skew_seconds:
+                raise VaultProtocolError("expired_request")
+            ticket.wall_expires = body["exp"]
+            expires = min(mono + body["exp"] - wall, ticket.sent + ticket.body["ttl"])
+            if ticket.previous is None and task in self._claims:
+                await running(self, self._claims[task])
+            await self._install(task, ticket, body, expires)
+        except BaseException:
+            self._reject(task, ticket, "expired_request")
+            raise
 
     def _active(self, ticket: LeaseTicket) -> bool:
         return (
             self._monotonic() < ticket.accept_deadline
             and self._wall() < ticket.body["accept_until"]
         )
-
-    async def callback(self, envelope: Any, *, kind: str) -> None:
-        if kind not in ("lease_grant", "lease_denied"):
-            raise ValueError("unexpected lease callback type")
-        self._require_live()
-        body = verify_es256(
-            envelope, pinned_public=self._installation.phone_public, expected_type=kind
-        )
-        task = b64u_decode(body["task"], field="task", length=ID_BYTES)
-        async with self._callbacks:
-            async with self._fence():
-                pass
-            self._require_live()
-            if body["boot"] != self._boot_id:
-                raise VaultProtocolError("stale_generation")
-            digest = sha256(canonical_bytes(body)).digest()
-            now, monotonic = self._wall(), self._monotonic()
-            self._receipts = {
-                request: receipt
-                for request, receipt in self._receipts.items()
-                if now < receipt[1] and monotonic < receipt[2]
-            }
-            if receipt := self._receipts.get(body["request"]):
-                if digest != receipt[0]:
-                    raise VaultProtocolError("replay")
-                return
-            ticket = self._renewals.get(task) or self._tickets.get(task)
-            if ticket is None or ticket.scope is not None:
-                raise VaultProtocolError("conflict")
-            if (
-                any(body[field] != ticket.body[field] for field in _BOUND_FIELDS)
-                or body["request_digest"] != ticket.digest
-            ):
-                raise VaultProtocolError("conflict")
-            if not self._active(ticket):
-                self._expire(task, ticket)
-                raise VaultProtocolError("expired_request")
-            skew = policy().clock_skew_seconds
-            if not ticket.body["iat"] - skew <= body["iat"] <= now + skew:
-                raise VaultProtocolError("expired_request")
-            if kind == "lease_denied":
-                ticket.denial_reason = body["reason"]
-                self._reject(task, ticket, "denied")
-                return
-            if (
-                body["refs"] != ticket.body["refs"]
-                or body["manifest_digest"] != ticket.body["manifest_digest"]
-            ):
-                raise VaultProtocolError("bad_scope")
-            ttl = ticket.body["ttl"]
-            if body["exp"] != min(body["iat"], ticket.body["iat"]) + ttl or now >= body["exp"]:
-                raise VaultProtocolError("expired_request")
-            expires = min(monotonic + body["exp"] - now, ticket.sent + ttl)
-            await self._install(task, ticket, body, expires)
-            self._receipts[body["request"]] = (
-                digest,
-                ticket.body["accept_until"],
-                ticket.sent + policy().accept_window_seconds,
-            )
 
     async def _install(
         self, task: bytes, ticket: LeaseTicket, body: dict[str, Any], expires: float
@@ -477,11 +466,12 @@ class LeaseService:
                 }
                 self._check_install(task, ticket, expires)
         async with self._boot.publication:
-            async with self._fence():
-                pass
+            async with self._fence() as conn:
+                if task in self._claims:
+                    await self._claims[task].lock(conn)
             self._check_install(task, ticket, expires)
             # Revocation can see every opened slot before this coroutine yields.
-            slots = self._recipient.open_grant_slots(body)
+            slots = self._recipient.open_delegate_slots(body)
             try:
                 self._check_install(task, ticket, expires)
                 self._publish(task, ticket, slots, writes, expires)
@@ -567,7 +557,11 @@ class LeaseService:
         if ticket.previous is not None and self._monotonic() >= ticket.previous.expires:
             self._expire(task, ticket.previous)
             raise VaultProtocolError("expired_request")
-        if not self._active(ticket) or self._monotonic() >= expires:
+        if (
+            not self._active(ticket)
+            or self._monotonic() >= expires
+            or (ticket.wall_expires and self._wall() >= ticket.wall_expires)
+        ):
             raise VaultProtocolError("expired_request")
 
     def _expire(self, task: bytes, ticket: LeaseTicket) -> None:
@@ -586,7 +580,9 @@ class LeaseService:
             self._require_live()
         except VaultProtocolError as exc:
             raise VaultClosed("the serving boot lost leadership or clock continuity") from exc
-        if self._monotonic() >= expires:
+        if self._monotonic() >= expires or (
+            ticket.wall_expires and self._wall() >= ticket.wall_expires
+        ):
             self._expire(task, ticket)
             raise VaultClosed("the task grant expired")
 
@@ -617,21 +613,15 @@ class LeaseService:
         if self._closed:
             return
         self._closed = True
-        self._notify_pending()
         if asyncio.current_task() is not self._watch:
             self._watch.cancel()
         for task in list(self._tickets):
             self._finish(task, "stale_generation")
         for task in self._owners:
             self._cancel_owner(task)
-        if self._wake_task is not None:
-            self._wake_task.cancel()
-        self._receipts.clear()
         self._recipient.close()
 
     async def drain(self) -> None:
         """Fence immediately, then wait for owned tasks and their resources to settle."""
         self.close()
-        if self._wake_task is not None:
-            await asyncio.gather(self._wake_task, return_exceptions=True)
         await asyncio.gather(*(done.wait() for _, done in self._owners.values()))

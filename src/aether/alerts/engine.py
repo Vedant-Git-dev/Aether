@@ -72,6 +72,9 @@ class AlertEngine:
         timezone: str = "UTC",
         clock: Callable[[], datetime] | None = None,
         locale: str = "en",
+        prepare_reminder: Callable[[AlertSpec, int | None], Awaitable[AlertSpec | ToolOutcome]]
+        | None = None,
+        alert_visible: Callable[[Alert], bool] | None = None,
     ) -> None:
         self._config = config  # THE live object; every gate is read per call
         self._store = store
@@ -80,6 +83,8 @@ class AlertEngine:
         self._timezone = timezone
         self._clock = clock or (lambda: datetime.now(UTC))
         self._locale = locale
+        self._prepare_reminder = prepare_reminder
+        self._alert_visible = alert_visible
         self._notify: Notify | None = None
         self._run_action: ActionRunner | None = None
         self._wording: Any = None
@@ -255,9 +260,11 @@ class AlertEngine:
             ids = [row.id for row in group]
             if refs:
                 await self._notifications.mark_sent(ids)
-                await self._store.mark_notified([alert.id])
                 if alert.spec.is_reminder:
-                    await self._store.complete(alert.id)
+                    await self._store.settle_reminder(alert, now)
+                    self._loaded = False
+                else:
+                    await self._store.mark_notified([alert.id])
                 used += len(group)
                 sent += 1
                 continue
@@ -424,7 +431,8 @@ class AlertEngine:
         moment = self._coerce_moment(spec.remind_at)
         if moment is None:
             return spec.remind_at
-        return local_stamp(moment, self._timezone)
+        at = local_stamp(moment, spec.repeat_zone or self._timezone)
+        return f"{at} · repeats {spec.repeat}" if spec.repeat else at
 
     def confirmation(self, action: str, alert: Alert) -> str:
         """The sentence the stored record earns — never a claim about a
@@ -463,7 +471,10 @@ class AlertEngine:
         )
 
     async def get(self, alert_id: int) -> Alert | None:
-        return await self._store.get(alert_id)
+        alert = await self._store.get(alert_id)
+        if alert is not None and (self._alert_visible is None or self._alert_visible(alert)):
+            return alert
+        return None
 
     async def sections(self, limit: int = 30) -> str:
         """The list surface: three typed sections, ids included for the
@@ -471,7 +482,9 @@ class AlertEngine:
         alerts: list[Alert] = []
         reminders: list[Alert] = []
         for alert in await self._store.list(limit):
-            if alert.status != "active":
+            if alert.status != "active" or (
+                self._alert_visible is not None and not self._alert_visible(alert)
+            ):
                 continue
             (reminders if alert.spec.is_reminder else alerts).append(alert)
         book = catalog(self._locale)
@@ -498,7 +511,7 @@ class AlertEngine:
                 for alert in reminders
             ]
             blocks.append(book.render("alerts.list_reminders") + "\n" + "\n".join(lines))
-        scheduled = await self._scheduled_lines()
+        scheduled = await self._scheduled_lines() if self._alert_visible is None else []
         if scheduled:
             blocks.append(book.render("alerts.list_scheduled") + "\n" + "\n".join(scheduled))
         return "\n\n".join(blocks) or book.render("alerts.list_empty")
@@ -534,8 +547,19 @@ class AlertEngine:
             moment = self._coerce_moment(spec.remind_at)
             if moment is None:
                 return ToolOutcome.refused(self.refusal("alerts.reminder_needs_time"))
-            spec = replace(spec, remind_at=moment.isoformat())
-            return spec
+            if spec.repeat and spec.repeat not in {"daily", "weekly"}:
+                return ToolOutcome.refused(self.refusal("alerts.reminder_repeat_invalid"))
+            if spec.repeat:
+                timezone = zone(spec.repeat_zone or self._timezone)
+                local = moment.astimezone(timezone)
+                spec = replace(
+                    spec,
+                    repeat_zone=timezone.key,
+                    repeat_time=spec.repeat_time or local.time().isoformat(),
+                )
+            else:
+                spec = replace(spec, repeat_zone="", repeat_time="")
+            return replace(spec, remind_at=moment.isoformat())
         if spec.scope:
             scope = manifest().by_key(spec.scope)
             if scope is None:
@@ -552,7 +576,16 @@ class AlertEngine:
             return ToolOutcome.refused(self.refusal("alerts.needs_condition"))
         return spec
 
-    async def create(self, spec: AlertSpec, origin: TurnOrigin) -> ToolOutcome:
+    async def create(
+        self, spec: AlertSpec, origin: TurnOrigin, *, after_seconds: int | None = None
+    ) -> ToolOutcome:
+        if spec.is_reminder and self._prepare_reminder is not None:
+            checked = await self._prepare_reminder(spec, after_seconds)
+            if isinstance(checked, ToolOutcome):
+                return checked
+            spec = checked
+        elif after_seconds is not None:
+            return ToolOutcome.refused(self.refusal("alerts.reminder_needs_time"))
         ready = self.prepare(spec)
         if isinstance(ready, ToolOutcome):
             return ready
@@ -560,11 +593,40 @@ class AlertEngine:
         if made is None:
             return ToolOutcome.refused(self.refusal("alerts.refused"))
         await self.refresh()
-        return ToolOutcome.ok(self.confirmation("created", made))
+        confirmation = self.confirmation("created", made)
+        if ready.is_reminder and self._prepare_reminder is not None and made.spec != ready:
+            return ToolOutcome.error("The saved action could not be verified.")
+        if made.spec.is_reminder and self._prepare_reminder is not None:
+            confirmation = self.refusal(
+                "alerts.chat_reminder_set",
+                title=made.title,
+                when=self.when(made.spec),
+                destination={"telegram": "Telegram", "discord": "Discord", "panel": "the panel"}[
+                    made.spec.channel
+                ],
+            )
+        return ToolOutcome.ok(
+            confirmation, receipt={"id": made.id, "operation": "created", **made.spec.to_payload()}
+        )
 
-    async def update(self, alert_id: int, spec: AlertSpec, origin: TurnOrigin) -> ToolOutcome:
-        if await self._store.get(alert_id) is None:
+    async def update(
+        self,
+        alert_id: int,
+        spec: AlertSpec,
+        origin: TurnOrigin,
+        *,
+        after_seconds: int | None = None,
+    ) -> ToolOutcome:
+        existing = await self.get(alert_id)
+        if existing is None:
             return ToolOutcome.refused(self.refusal("alerts.not_found"))
+        if spec.is_reminder and self._prepare_reminder is not None:
+            checked = await self._prepare_reminder(spec, after_seconds)
+            if isinstance(checked, ToolOutcome):
+                return checked
+            spec = checked
+        elif after_seconds is not None:
+            return ToolOutcome.refused(self.refusal("alerts.reminder_needs_time"))
         ready = self.prepare(spec)
         if isinstance(ready, ToolOutcome):
             return ready
@@ -572,26 +634,36 @@ class AlertEngine:
         if updated is None:
             return ToolOutcome.refused(self.refusal("alerts.refused"))
         await self.refresh()
-        return ToolOutcome.ok(self.confirmation("updated", updated))
+        return ToolOutcome.ok(
+            self.confirmation("updated", updated),
+            receipt={"id": updated.id, "operation": "updated", **updated.spec.to_payload()},
+        )
 
     async def set_enabled(self, alert_id: int, enabled: bool, origin: TurnOrigin) -> ToolOutcome:
-        if await self._store.get(alert_id) is None:
+        if await self.get(alert_id) is None:
             return ToolOutcome.refused(self.refusal("alerts.not_found"))
         changed = await self._store.set_enabled(alert_id, enabled, origin=origin)
         if changed is None:
             return ToolOutcome.refused(self.refusal("alerts.refused"))
         await self.refresh()
-        return ToolOutcome.ok(self.confirmation("resumed" if enabled else "paused", changed))
+        operation = "resumed" if enabled else "paused"
+        return ToolOutcome.ok(
+            self.confirmation(operation, changed),
+            receipt={"id": changed.id, "operation": operation},
+        )
 
     async def remove(self, alert_id: int, origin: TurnOrigin) -> ToolOutcome:
-        existing = await self._store.get(alert_id)
+        existing = await self.get(alert_id)
         if existing is None:
             return ToolOutcome.refused(self.refusal("alerts.not_found"))
         removed = await self._store.delete(alert_id, origin=origin)
         if not removed:
             return ToolOutcome.refused(self.refusal("alerts.refused"))
         await self.refresh()
-        return ToolOutcome.ok(self.confirmation("removed", existing))
+        return ToolOutcome.ok(
+            self.confirmation("removed", existing),
+            receipt={"id": existing.id, "operation": "removed"},
+        )
 
     # -- clock helpers -------------------------------------------------------
 

@@ -673,6 +673,13 @@ def test_model_fields_are_pickers_over_the_live_catalog(page, live_server, token
     embedding_list = page.locator('[data-testid="settings-model-list-llm.embedding_model"]')
     assert embedding_list.locator('[data-testid="settings-model-option-off"]').count() == 1
     assert embedding_list.locator('[data-testid="settings-model-option-default"]').count() == 0
+    assert embedding_list.get_by_role("button", name="Other provider").count() == 1
+    assert (
+        embedding_list.locator(
+            '[data-testid="settings-model-option-openai/text-embedding-3-small"]'
+        ).count()
+        == 1
+    )
     assert (
         embedding_list.locator(
             '[data-testid="settings-model-option-gemini/gemini-embedding-001"]'

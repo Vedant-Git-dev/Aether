@@ -33,6 +33,7 @@ TOKEN_DOMAINS: dict[str, Domain] = {
     "identity.platform": _domain("memory", "identity_handles.platform"),
     "identity.handle": _domain("memory", "identity_handles.normalized"),
     "event.source": _domain("memory", "events.source"),
+    "chat.conversation": _domain("memory", "chat_messages.conversation"),
     "chat.surface": _domain("memory", "chat_messages.surface"),
     "fact.subject": _domain("memory", "facts.subject"),
     "summary.period": _domain("memory", "summaries.period"),

@@ -61,6 +61,12 @@ def start_local(root: Path, state_dir: Path, result: SetupResult) -> subprocess.
         name: os.environ[name] for name in ("PATH", "LANG", "LC_ALL", "TZ") if name in os.environ
     }
     env.update({key: result.secrets[key] for key in BOOTSTRAP_KEYS if key in result.secrets})
+    if result.plan.effective_embedding_model:
+        env["AETHER_SETUP_EMBEDDING_MODEL"] = result.plan.effective_embedding_model
+    if result.plan.effective_embedding_model == "custom":
+        env["AETHER_SETUP_EMBEDDING_CUSTOM_MODEL"] = result.plan.embedding_custom_model
+    if os.environ.get("AETHER_EMBEDDING_CUSTOM_URL"):
+        env["AETHER_EMBEDDING_CUSTOM_URL"] = os.environ["AETHER_EMBEDDING_CUSTOM_URL"]
     env["AETHER_LISTEN_HOST"] = "127.0.0.1"
     return subprocess.Popen(
         [sys.executable, "-I", "-c", "from aether.main import main; main()"],

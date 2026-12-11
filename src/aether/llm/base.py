@@ -12,6 +12,14 @@ class ProviderError(RuntimeError):
     (missing credentials, network, rate limit, malformed request)."""
 
 
+class ProviderResponseError(ProviderError):
+    """The provider returned a response without a usable completion."""
+
+    def __init__(self, message: str, *, blocked: bool = False) -> None:
+        super().__init__(message)
+        self.blocked = blocked
+
+
 @runtime_checkable
 class Provider(Protocol):
     """One LLM backend, normalized to a single completion method.

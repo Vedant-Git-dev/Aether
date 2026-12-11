@@ -10,7 +10,7 @@ from google import genai
 from google.genai import types as gtypes
 
 from ..vault.egress import require_model_access
-from .base import ProviderError
+from .base import ProviderError, ProviderResponseError
 from .types import (
     AudioBlock,
     ImageBlock,
@@ -156,19 +156,25 @@ def messages_to_gemini(messages: list[Message]) -> list[dict[str, Any]]:
     return out
 
 
+def _has_open_object(schema: dict[str, Any]) -> bool:
+    properties = schema.get("properties", {})
+    if schema.get("type") == "object" and not properties:
+        return True
+    subschemas = [*properties.values(), schema.get("items"), *schema.get("anyOf", ())]
+    return any(isinstance(child, dict) and _has_open_object(child) for child in subschemas)
+
+
 def tools_to_gemini(tools: list[WireSpec]) -> list[dict[str, Any]]:
-    return [
-        {
-            "function_declarations": [
-                {
-                    "name": t.name,
-                    "description": t.description,
-                    "parameters": _schema_to_gemini(t.input_schema),
-                }
-                for t in tools
-            ]
-        }
-    ]
+    declarations = []
+    for tool in tools:
+        declaration: dict[str, Any] = {"name": tool.name, "description": tool.description}
+        schema = tool.input_schema
+        if schema.get("properties") and _has_open_object(schema):
+            declaration["parameters_json_schema"] = schema
+        else:
+            declaration["parameters"] = _schema_to_gemini(schema)
+        declarations.append(declaration)
+    return [{"function_declarations": declarations}]
 
 
 def turn_from_gemini(response: Any) -> Turn:
@@ -178,7 +184,12 @@ def turn_from_gemini(response: Any) -> Turn:
     provider_extra keyed by call id, for the request mapper to echo back."""
     candidates = getattr(response, "candidates", None) or []
     if not candidates:
-        raise ProviderError("gemini: response contained no candidates")
+        feedback = getattr(response, "prompt_feedback", None)
+        reason = getattr(feedback, "block_reason", None)
+        raise ProviderResponseError(
+            "gemini: response contained no candidates",
+            blocked=bool(reason and reason != "BLOCKED_REASON_UNSPECIFIED"),
+        )
     candidate = candidates[0]
     parts = getattr(getattr(candidate, "content", None), "parts", None) or []
     text_parts: list[str] = []

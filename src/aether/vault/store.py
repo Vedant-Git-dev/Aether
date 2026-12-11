@@ -10,11 +10,13 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
+from secrets import token_bytes
 from typing import Any
 
 import asyncpg
 
 from ..memory.allowlist import PLAINTEXT_ALLOWLIST, SEALED_COLUMNS
+from .delegate_state import cancel_credential_permits
 from .errors import VaultProtocolError
 from .policy import policy
 from .schema import CATEGORIES, DIGEST_BYTES, ID_BYTES, MAX_SAFE_INTEGER
@@ -55,6 +57,10 @@ def _bytes(value: Any, name: str) -> bytes:
 class VaultStore:
     def __init__(self, pool: asyncpg.Pool) -> None:
         self._pool = pool
+
+    @property
+    def pool(self) -> asyncpg.Pool:
+        return self._pool
 
     @asynccontextmanager
     async def serving_boot(self) -> AsyncIterator[ServingBoot]:
@@ -254,9 +260,24 @@ class VaultStore:
                 expected_generation,
                 _CONTROL_FROM[state],
             )
-            if row is not None and boot is not None:
+            if row is None:
+                return False
+            if state in {"locked", "revoked"}:
+                await conn.execute(
+                    "UPDATE vault_delegate SET state = 'revoking' WHERE vault_id = $1"
+                    " AND state IN ('pending','active')",
+                    vault_id,
+                )
+                await cancel_credential_permits(conn, vault_id)
+                await conn.execute(
+                    "UPDATE vault_job SET phase = 'cancelled', reason = 'authorization_revoked',"
+                    " updated_at = clock_timestamp() WHERE vault_id = $1"
+                    " AND phase IN ('waiting','claimed','running')",
+                    vault_id,
+                )
+            if boot is not None:
                 boot.authorization_revision += 1
-            return row is not None
+            return True
 
     async def reserve_aead(
         self,
@@ -862,39 +883,71 @@ class VaultStore:
 
     @staticmethod
     async def complete_ingress(
-        conn: asyncpg.Connection, vault: bytes, token: bytes, queue: bytes, size: int
+        conn: asyncpg.Connection,
+        vault: bytes,
+        token: bytes,
+        queue: bytes,
+        size: int,
+        conversation: bytes | None = None,
     ) -> None:
         await conn.execute(
             "UPDATE vault_ingress_queue SET complete = TRUE, updated_at = now() WHERE queue_id = $1",
             queue,
         )
         await conn.execute(
-            "INSERT INTO vault_ingress_receipt (vault_id, receipt_token, queue_id, stored_bytes, state)"
-            " VALUES ($1, $2, $3, $4, 'queued')",
+            "INSERT INTO vault_ingress_receipt (vault_id, receipt_token, queue_id, stored_bytes, state, conversation_token)"
+            " VALUES ($1, $2, $3, $4, 'queued', $5)",
             vault,
             token,
             queue,
             size,
+            conversation,
         )
+
+    _READY_INGRESS = """
+        WITH pending AS (
+            SELECT r.* FROM vault_ingress_receipt r
+            LEFT JOIN vault_job j ON j.vault_id = r.vault_id AND j.job_id = r.queue_id
+            JOIN vault_state v ON v.vault_id = r.vault_id
+            WHERE r.vault_id = $1 AND r.state = 'queued' AND (j.job_id IS NULL OR
+                (j.epoch = v.epoch AND j.manifest_digest = v.digest
+                AND j.phase NOT IN ('cancelled','complete','review')))
+        ), heads AS (
+            SELECT p.* FROM pending p
+            WHERE NOT EXISTS (
+                SELECT 1 FROM pending older WHERE older.arrival < p.arrival AND (
+                    p.conversation_token = older.conversation_token
+                    OR older.conversation_token IS NULL OR p.conversation_token IS NULL
+                )
+            )
+        )
+    """
 
     @staticmethod
-    async def next_ingress(conn: asyncpg.Connection, vault: bytes) -> asyncpg.Record | None:
+    async def next_ingress(conn: asyncpg.Connection, vault: bytes, queue: bytes):
         return await conn.fetchrow(
-            "SELECT r.queue_id, q.ingress_ver, q.complete FROM vault_ingress_receipt r"
-            " LEFT JOIN vault_ingress_queue q ON q.queue_id = r.queue_id"
-            " WHERE r.vault_id = $1 AND r.state = 'queued'"
-            " ORDER BY r.arrival LIMIT 1 FOR UPDATE OF r",
+            VaultStore._READY_INGRESS
+            + """SELECT r.queue_id, q.ingress_ver, q.complete, q.created_at
+            FROM heads h JOIN vault_ingress_receipt r USING (queue_id)
+            LEFT JOIN vault_ingress_queue q USING (queue_id)
+            WHERE r.queue_id = $2 AND r.state = 'queued' FOR UPDATE OF r""",
             vault,
+            queue,
         )
 
-    async def first_ingress(self, vault: bytes) -> asyncpg.Record | None:
-        return await self._pool.fetchrow(
-            "SELECT r.queue_id, q.ingress_ver,"
-            " EXISTS(SELECT 1 FROM vault_ingress_part p WHERE p.queue_id = r.queue_id"
-            " AND p.kind = 'chunk') AS has_media"
-            " FROM vault_ingress_receipt r LEFT JOIN vault_ingress_queue q USING (queue_id)"
-            " WHERE r.vault_id = $1 AND r.state = 'queued' ORDER BY r.arrival LIMIT 1",
+    async def ingress_heads(self, vault: bytes, limit: int, exclude=()):
+        return await self._pool.fetch(
+            self._READY_INGRESS
+            + """SELECT h.queue_id, h.receipt_token, h.conversation_token, q.ingress_ver,
+                coalesce(j.checkpoint, 0) AS checkpoint,
+                EXISTS(SELECT 1 FROM vault_ingress_part p WHERE p.queue_id = h.queue_id
+                    AND p.kind = 'chunk') AS has_media
+            FROM heads h LEFT JOIN vault_ingress_queue q USING (queue_id)
+            LEFT JOIN vault_job j ON j.vault_id = h.vault_id AND j.job_id = h.queue_id
+            WHERE h.queue_id <> ALL($3::bytea[]) ORDER BY h.arrival LIMIT $2""",
             vault,
+            limit,
+            list(exclude),
         )
 
     async def claim_ingress_notice(self, receipt: bytes, conversation: bytes):
@@ -963,6 +1016,28 @@ class VaultStore:
             queue,
             "quarantined" if poison else "drained",
         )
+
+    async def prune_waiting_ingress(self) -> int:
+        async with self.accepting() as conn:
+            rows = await conn.fetch(
+                "SELECT j.vault_id, j.job_id, j.phase, j.checkpoint FROM vault_job j"
+                " JOIN vault_ingress_queue q ON q.vault_id = j.vault_id AND q.queue_id = j.job_id"
+                " WHERE j.phase = 'cancelled' OR (j.phase IN ('waiting','complete','review')"
+                " AND q.created_at <= clock_timestamp() - interval '7 days')"
+                " ORDER BY q.created_at LIMIT 32 FOR UPDATE OF j SKIP LOCKED"
+            )
+            for row in rows:
+                if row["phase"] == "waiting":
+                    await conn.execute(
+                        "UPDATE vault_job SET phase = $3, reason = $4, updated_at = clock_timestamp()"
+                        " WHERE vault_id = $1 AND job_id = $2",
+                        row["vault_id"],
+                        row["job_id"],
+                        "review" if row["checkpoint"] >= 2 else "cancelled",
+                        "delivery_unconfirmed" if row["checkpoint"] >= 2 else "retention_expired",
+                    )
+                await self.settle_ingress(conn, row["job_id"], poison=False)
+            return len(rows)
 
     async def reserve_queue(self, *, queue_id: bytes, vault_id: bytes, ingress_ver: int) -> None:
         await self._pool.execute(
@@ -1111,6 +1186,7 @@ class ServingBoot:
     def __init__(self, connection: asyncpg.Connection, pool: asyncpg.Pool) -> None:
         self._connection = connection
         self._pool = pool
+        self.identity = token_bytes(16)
         self._checks = asyncio.Lock()
         self.lost = asyncio.Event()
         self.publication = asyncio.Lock()
@@ -1184,6 +1260,8 @@ class ServingBoot:
         epoch: int,
         manifest_digest: bytes,
         check: Callable[[], None] | None = None,
+        delegation: tuple[bytes, int] | None = None,
+        credential_permit: bytes | None = None,
     ) -> AsyncIterator[asyncpg.Connection]:
         """Fence effects against takeover, an epoch change or a new manifest."""
         await self.check()
@@ -1198,8 +1276,41 @@ class ServingBoot:
             )
             if current is None:
                 raise VaultProtocolError("stale_generation")
+            expires = None
+            if credential_permit is not None:
+                expires = await conn.fetchval(
+                    "SELECT expires FROM vault_credential_permit WHERE vault_id = $1 AND permit_id = $2"
+                    " AND epoch = $3 AND manifest_digest = $4 AND state IN ('active','complete') FOR UPDATE",
+                    vault_id,
+                    credential_permit,
+                    epoch,
+                    manifest_digest,
+                )
+            if delegation is not None:
+                grant_id, sequence = delegation
+                expires = await conn.fetchval(
+                    "SELECT expires_at FROM vault_delegate WHERE vault_id = $1 AND grant_id = $2"
+                    " AND sequence = $3 AND epoch = $4 AND manifest_digest = $5"
+                    " AND state = 'active' FOR SHARE",
+                    vault_id,
+                    grant_id,
+                    sequence,
+                    epoch,
+                    manifest_digest,
+                )
+            if delegation is not None or credential_permit is not None:
+                if expires is None:
+                    raise VaultProtocolError("stale_generation")
+                if not await conn.fetchval(
+                    "SELECT $1 > extract(epoch FROM clock_timestamp())", float(expires)
+                ):
+                    raise VaultProtocolError("authorization_expired")
             yield conn
             await self.check()
+            if expires is not None and not await conn.fetchval(
+                "SELECT $1 > extract(epoch FROM clock_timestamp())", float(expires)
+            ):
+                raise VaultProtocolError("authorization_expired")
             if check is not None:
                 check()
 

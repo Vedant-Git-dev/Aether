@@ -24,7 +24,13 @@ from aether.setup.capabilities import Glyphs, color_enabled, glyphs, stdout_is_t
 from aether.setup.cli import main
 from aether.setup.deploy import windows_command
 from aether.setup.panel import build_panel, needs_build
-from aether.setup.plan import SetupPlan, load_answers, write_answers, write_secrets
+from aether.setup.plan import (
+    VAULT_DELEGATE_KEYS,
+    SetupPlan,
+    load_answers,
+    write_answers,
+    write_secrets,
+)
 from aether.setup.prompts import (
     UI,
     Cancelled,
@@ -38,6 +44,7 @@ from aether.setup.prompts import (
 )
 from aether.setup.stages import SetupContext, Stage, build_flow, secret_stage
 from aether.setup.wizard import collect, persist, preload_state, run_flow
+from aether.vault.schema import b64u_encode
 
 UNICODE = Glyphs(selected="●", unselected="○", pointer="❯", unicode=True)
 ASCII = Glyphs(selected="(*)", unselected="( )", pointer=">", unicode=False)
@@ -699,6 +706,65 @@ def test_retry_reuses_the_saved_render_service_and_signer(tmp_path, monkeypatch)
     assert result.secrets == _LOCKED
 
 
+@pytest.mark.parametrize("target", ["local", "render"])
+def test_existing_install_accepts_worker_pins_and_reuses_them(tmp_path, monkeypatch, target):
+    if target == "local" and os.sys.platform != "linux":
+        pytest.skip("Local hosting requires Linux")
+    initial = {**_LOCKED, "RENDER_API_KEY": "synthetic-render-token"}
+    plan = SetupPlan(setup_target=target, public_origin="https://aether.example")
+    persist(ctx_for(plan, initial), tmp_path)
+    launches = []
+
+    def launch(console, result, root, state_dir, *, force, interactive):
+        launches.append((result, force))
+        return 0
+
+    monkeypatch.setattr("aether.setup.cli._launch", launch)
+    pins = dict(
+        zip(
+            VAULT_DELEGATE_KEYS,
+            ("https://worker.example", b64u_encode(bytes(65)), b64u_encode(bytes(32))),
+            strict=True,
+        )
+    )
+    worker_origin = VAULT_DELEGATE_KEYS[0]
+    monkeypatch.setenv(worker_origin, pins[worker_origin])
+    args = ["--yes", "--state-dir", str(tmp_path)]
+    buffer = io.StringIO()
+    assert main(args, stream=buffer) == 2
+    assert "both public keys together" in buffer.getvalue()
+    assert not launches
+    assert preload_state(tmp_path)[1] == initial
+
+    for key, value in pins.items():
+        monkeypatch.setenv(key, value)
+    assert main(args, stream=io.StringIO()) == 0
+    assert launches[0][0].secrets == {**initial, **pins}
+    assert launches[0][1] is True
+    answers = (tmp_path / "answers.toml").read_text()
+    blueprint = (tmp_path / "render.yaml").read_text()
+    for key, value in pins.items():
+        assert key not in answers
+        assert f"- key: {key}\n        sync: false" in blueprint
+        assert value not in blueprint
+        monkeypatch.delenv(key)
+    assert main(args, stream=io.StringIO()) == 0
+    assert launches[1][0].secrets == {**initial, **pins}
+    assert launches[1][1] is False
+
+
+def test_scripted_setup_rejects_malformed_worker_pins():
+    ctx = collect(
+        ui=record_ui(),
+        secrets={**_LOCKED, **dict.fromkeys(VAULT_DELEGATE_KEYS, "bad-value")},
+        interactive=False,
+    )
+    assert len(ctx.problems) == 3
+    assert all(
+        any(problem.startswith(key) for problem in ctx.problems) for key in VAULT_DELEGATE_KEYS
+    )
+
+
 # -- end to end: only arrows, Space and Enter ------------------------------------
 
 _LOCKED = {
@@ -722,16 +788,17 @@ def _ctx_locked(pipe):
 
 def test_e2e_enter_through_the_whole_flow() -> None:
     with create_pipe_input() as pipe:
-        pipe.send_text("\r" * 2)
+        pipe.send_text("\r" * 3)
         ctx = _ctx_locked(pipe)
     assert ctx.plan.setup_target == "local"
     assert ctx.plan.database_mode == "neon"
+    assert ctx.plan.effective_embedding_model == "off"
     assert not ctx.problems
 
 
 def test_e2e_arrow_keys_pick_a_different_option() -> None:
     with create_pipe_input() as pipe:
-        pipe.send_text("\r\x1b[B\r")
+        pipe.send_text("\r\x1b[B\r\r")
         ctx = _ctx_locked(pipe)
     assert ctx.plan.database_mode == "existing"
 
@@ -745,7 +812,7 @@ def test_e2e_ctrl_c_cancels_cleanly() -> None:
 
 def test_e2e_backspace_returns_to_the_previous_question() -> None:
     with create_pipe_input() as pipe:
-        pipe.send_text("\r\x08\r\r")
+        pipe.send_text("\r\x08\r\r\r")
         ctx = _ctx_locked(pipe)
     assert ctx.plan.database_mode == "neon"
 
@@ -805,3 +872,74 @@ def test_existing_deployment_is_checked_before_update(stale):
     with pytest.raises(ValueError) as failure:
         check_existing_service(responses.__getitem__, service_id, desired)
     assert "legacy-material" not in str(failure.value)
+
+
+@pytest.mark.parametrize("target", ["render", "local"])
+def test_upgrade_of_unversioned_phone_vault_setup(tmp_path, monkeypatch, target):
+    if target == "local" and os.sys.platform != "linux":
+        pytest.skip("Local hosting requires Linux")
+    state = tmp_path / "older setup"
+    initial = {**_LOCKED, "RENDER_API_KEY": "synthetic-token"}
+    plan = SetupPlan(setup_target=target, public_origin="https://existing.example")
+    persist(ctx_for(plan, initial), state)
+    answers = state / "answers.toml"
+    original = "\n".join(
+        line
+        for line in answers.read_text().splitlines()
+        if not line.startswith(("setup_version", "embedding_"))
+    )
+    answers.write_text(original)
+    service = state / "deployment-state.env"
+    if target == "render":
+        service.write_text("SERVICE_ID=srv-original\nSERVICE_URL=https://existing.example\n")
+    args = ["--upgrade", "--state-dir", str(state), "--yes"]
+    launched = []
+
+    def launch(console, result, root, state_dir, *, force, interactive):
+        assert force and not interactive and state_dir == state
+        assert result.existing_service == ("srv-original" if target == "render" else "")
+        assert result.secrets == initial and result.plan == plan
+        launched.append(result)
+        return 1 if len(launched) == 1 else 0
+
+    monkeypatch.setattr("aether.setup.cli._launch", launch)
+    assert main([*args, "--dry-run"], stream=io.StringIO()) == 0
+    assert answers.read_text() == original
+    assert main(args, stream=io.StringIO()) == 1
+    assert 'setup_version = "0.2.1"' in answers.read_text()
+    assert main(args, stream=io.StringIO()) == 0
+    assert len(launched) == 2
+    if target == "render":
+        service.unlink()
+        assert main(args, stream=io.StringIO()) == 2
+        assert len(launched) == 2
+
+
+def test_upgrade_refuses_unknown_version_or_missing_installation(tmp_path):
+    args = ["--upgrade", "--yes", "--state-dir", str(tmp_path)]
+    assert main(args, stream=io.StringIO()) == 2
+    assert not list(tmp_path.iterdir())
+    persist(ctx_for(SetupPlan(), _LOCKED), tmp_path)
+    path = tmp_path / "answers.toml"
+    for version in ("0.1.0", "99.0.0"):
+        saved = f'setup_version = "{version}"\nsetup_target = "local"\n'
+        path.write_text(saved)
+        assert main(args, stream=io.StringIO()) == 2
+        assert path.read_text() == saved
+
+
+def test_upgrade_offers_new_options_once(tmp_path):
+    from aether.setup.upgrade import upgrade_steps
+
+    plan = SetupPlan(setup_target="local")
+    persist(ctx_for(plan, _LOCKED), tmp_path)
+    answers = tmp_path / "answers.toml"
+    answers.write_text('setup_target = "local"\n')
+    assert [stage.key for stage in upgrade_steps(tmp_path, plan, _LOCKED)] == [
+        "embedding_model",
+        "embedding_custom_model",
+    ]
+    plan.embedding_model = "off"
+    assert upgrade_steps(tmp_path, plan, _LOCKED) == []
+    persist(ctx_for(plan, _LOCKED), tmp_path)
+    assert upgrade_steps(tmp_path, plan, _LOCKED) == []

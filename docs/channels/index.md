@@ -116,6 +116,12 @@ panel upload to send a screenshot.
 
 ## Choosing a surface
 
+When a Telegram or Discord reply fails, open its entry in **Decision Traces** and
+read **What stopped it**. In the server log, the matching `Bot model request failed`
+line gives the failure category and the number of model calls that returned a usable
+turn before the error. For Gemini, `response_empty` means the response had no
+candidates, and `response_blocked` means Gemini also supplied a block reason.
+
 - Use the web panel for setup, audit review, and traces.
 - Use Telegram or Discord for approvals when you are away from the desk.
 - The panel only shows the work and the audit trail

@@ -144,6 +144,7 @@ class MemoryControl:
         self._alerts = alerts
         self._memory = memory
         self._embedding_model = embedding_model
+        self.semantic_status: dict[str, Any] | None = None
         self._panel_rows = panel_rows
 
     # -- inspection ---------------------------------------------------------
@@ -278,7 +279,8 @@ class MemoryControl:
             "active_facts": facts,
             "open_commitments": commitments,
             "active_alerts": alerts,
-            "semantic_search": {
+            "semantic_search": self.semantic_status
+            or {
                 "on": semantic,
                 "model": self._embedding_model if semantic else "",
                 "note": "" if semantic else "Search by meaning is off; keyword search still works.",

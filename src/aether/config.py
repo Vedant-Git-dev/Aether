@@ -42,6 +42,11 @@ class BootstrapSettings(BaseSettings):
     vault_request_signing_key: str = Field(
         default="", validation_alias="AETHER_VAULT_REQUEST_SIGNING_KEY", repr=False
     )
+    vault_delegate_origin: str = Field(default="", validation_alias="AETHER_VAULT_DELEGATE_ORIGIN")
+    vault_delegate_signer: str = Field(default="", validation_alias="AETHER_VAULT_DELEGATE_SIGNER")
+    vault_delegate_recipient: str = Field(
+        default="", validation_alias="AETHER_VAULT_DELEGATE_RECIPIENT"
+    )
     vault_pending_wait_seconds: int = Field(
         default=15, ge=0, le=30, validation_alias="AETHER_VAULT_PENDING_WAIT_SECONDS"
     )
@@ -196,6 +201,8 @@ class LLMConfig(BaseModel):
     # choice, and an explicit "off" is an honest off rather than a feature
     # that runs with no key and silently finds nothing.
     embedding_model: str | None = MODEL_OFF
+    embedding_custom_model: str = ""
+    embedding_custom_dimensions: int = Field(default=768, ge=1, le=4096)
     max_tokens: int = 16000
 
     @field_validator(

@@ -1776,6 +1776,7 @@ async def test_settings_feed_carries_groups_kinds_and_apply_notes() -> None:
         "ANTHROPIC_API_KEY",
         "OPENAI_API_KEY",
         "GEMINI_API_KEY",
+        "EMBEDDING_API_KEY",
         "GROQ_API_KEY",
         "NVIDIA_API_KEY",
         "TELEGRAM_BOT_TOKEN",
@@ -1801,10 +1802,8 @@ async def test_settings_feed_carries_groups_kinds_and_apply_notes() -> None:
     assert creds["TELEGRAM_BOT_TOKEN"]["checked"] is True
     assert creds["DISCORD_BOT_TOKEN"]["checked"] is True
     assert creds["MODAL_TOKEN_ID"]["checked"] is False
-    # the section's own note is the backend's sentence: what a save costs the
-    # owner, and the window it has to happen in
-    assert "Approve a credential save" in data["credentials_note"]
-    assert "within one minute" in data["credentials_note"]
+    assert "active Cloudflare vault grant" in data["credentials_note"]
+    assert "store or remove credentials" in data["credentials_note"]
 
 
 async def test_model_fields_render_as_pickers_with_their_sentinels() -> None:
@@ -1823,7 +1822,14 @@ async def test_model_fields_render_as_pickers_with_their_sentinels() -> None:
         "llm.embedding_model",
     ):
         assert by_path[path]["kind"] == "model", path
-        assert by_path[path]["choices"] == []
+        if path != "llm.embedding_model":
+            assert by_path[path]["choices"] == []
+    assert by_path["llm.embedding_model"]["choices"] == [
+        "gemini/gemini-embedding-001",
+        "gemini/gemini-embedding-2",
+        "openai/text-embedding-3-small",
+        "openai/text-embedding-3-large",
+    ]
     # the main model has no sentinel — something has to think; the senses
     # offer the honest off and the main model; the first pass both; and
     # memory search is a real on/off choice, so it offers off
@@ -1844,6 +1850,7 @@ async def test_model_fields_render_as_pickers_with_their_sentinels() -> None:
     ]
     assert by_path["llm.embedding_model"]["sentinels"] == [
         {"value": "off", "label": "None (off)"},
+        {"value": "custom", "label": "Other provider"},
     ]
     # the provider field is gone from the page feed; the key itself
     # stays for chat's bare ids

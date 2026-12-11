@@ -6,7 +6,7 @@ REM  The wizard replaced the old typed prompts: arrow keys move the highlight,
 REM  Space toggles multi-select rows, and Enter confirms. Secrets are masked.
 REM  Pass --answers FILE or --yes for a non-interactive install.
 REM
-REM  Usage: setup.bat [--answers FILE] [--yes] [--no-animation] [--help]
+REM  Usage: setup.bat [--upgrade] [--state-dir DIR] [--answers FILE] [--yes] [--no-animation] [--help]
 REM ===========================================================================
 setlocal EnableExtensions
 

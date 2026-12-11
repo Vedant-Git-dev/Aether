@@ -1,40 +1,33 @@
-"""Device-only lease endpoints. Callback ciphertext never leaves these routes."""
+"""Owner authentication, vault controls, and Cloudflare authorization setup."""
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Awaitable, Callable
-from contextlib import suppress
 from hashlib import sha256
 from uuid import UUID
 
-import httpx
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
 from ..providers.store import ProviderStore
 from .errors import VaultProtocolError
-from .fcm import WAKE_RELAY_PATH
 from .pairing import device_origin, panel_origin, pins_of, verified_manifest
 from .runtime import STORAGE_ERRORS, VaultRuntime
+from .schedule_wake import accept_wake
 from .schema import (
-    ID_BYTES,
     MEDIA_TYPE,
     NONCE_BYTES,
     b64u_decode,
     b64u_encode,
     loads_strict,
-    validate_fcm_device_token,
     vault_path,
 )
-from .scope import VaultError
+from .scope import VaultClosed
 from .store import VaultStore
 
 router = APIRouter()
 _HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 _MAX_ENVELOPE_BYTES = 128 * 1024
-_LEASE_BATCH_LIMIT = 6
-_WAKE_POLL_WAIT = 3
 _PANEL_COOKIE = "__Host-aether-panel"
 _PANEL_COOKIE_AGE = 400 * 24 * 60 * 60
 
@@ -86,43 +79,11 @@ async def _device(request: Request):
     return runtime, await runtime.device_service(token_hash, origins[0] if origins else None)
 
 
-@router.post(WAKE_RELAY_PATH)
-async def wake_relay(request: Request) -> Response:
-    relay = getattr(request.app.state, "wake_relay", None)
-    if relay is None:
-        return _error(VaultProtocolError("unavailable"))
-    direct = request.headers.get("x-aether-wake-target") == "device"
-    try:
-        if direct:
-            authorization = request.headers.getlist("authorization")
-            if len(authorization) != 1 or not authorization[0].startswith("Bearer "):
-                raise VaultProtocolError("unauthorized")
-            target = validate_fcm_device_token(authorization[0][7:])
-        else:
-            bearer_hash(request)
-            target = request.headers["authorization"].partition(" ")[2]
-    except VaultProtocolError as error:
-        return _error(error)
-    source = request.client.host if request.client else ""
-    if not relay.admit(source, target):
-        return _error(VaultProtocolError("rate_limited"))
-    try:
-        notice = request.headers.get("x-aether-wake") == "notice"
-        if direct:
-            await relay.send(target, notice=notice, direct=True)
-        elif notice:
-            await relay.send(target, notice=True)
-        else:
-            await relay.send(target)
-    except (httpx.HTTPError, ValueError, KeyError, TypeError):
-        return _error(VaultProtocolError("unavailable"))
-    return Response(status_code=204, headers=_HEADERS)
-
-
 @router.get(vault_path("status"))
 async def status(request: Request) -> Response:
     runtime: VaultRuntime = request.app.state.vault_runtime
     try:
+        response_headers = {**_HEADERS, "X-Aether-Page-Resume": "1"}
         if request.headers.getlist("authorization"):
             token = bearer_hash(request)
             session = await runtime.store.active_session(token, "device")
@@ -136,6 +97,9 @@ async def status(request: Request) -> Response:
                     raise VaultProtocolError("locked")
                 raise VaultProtocolError("unauthorized")
             body = {"state": session["state"], "epoch": session["epoch"]}
+            response_headers["X-Aether-Vault-Access"] = await runtime.delegate.access_revision(
+                session["vault_id"]
+            )
         else:
             row = await runtime.store.installation()
             body = {"pairing_required": row is None}
@@ -148,7 +112,7 @@ async def status(request: Request) -> Response:
                 if kid and key:
                     body["server_kid"] = kid
                     body["server_public"] = b64u_encode(key)
-        return JSONResponse(body, headers={**_HEADERS, "X-Aether-Page-Resume": "1"})
+        return JSONResponse(body, headers=response_headers)
     except VaultProtocolError as exc:
         return _error(exc)
     except STORAGE_ERRORS:
@@ -177,7 +141,13 @@ async def resume_panel(request: Request) -> Response:
             raise VaultProtocolError("locked")
         response = JSONResponse(
             {"token": token, "state": session["state"], "epoch": session["epoch"]},
-            headers={**_HEADERS, "X-Aether-Page-Resume": "1"},
+            headers={
+                **_HEADERS,
+                "X-Aether-Page-Resume": "1",
+                "X-Aether-Vault-Access": await runtime.delegate.access_revision(
+                    session["vault_id"]
+                ),
+            },
         )
         _panel_cookie(response, token)
         return response
@@ -195,112 +165,14 @@ async def wait_for_disconnect(request: Request) -> None:
         pass
 
 
-async def _pending_body(request: Request) -> bytes | None:
-    runtime, service = await _device(request)
-    skip = request.headers.get("x-aether-skip-request")
-    if skip is not None:
-        b64u_decode(skip, field="request", length=ID_BYTES)
-    batch = request.headers.get("x-aether-lease-batch") == "1"
-    prefer = request.headers.get("prefer")
-    wait = runtime.pending_wait
-    if prefer == "wait=0":
-        wait = 0
-    elif prefer == "wait=3":
-        wait = min(wait, _WAKE_POLL_WAIT)
-
-    async def collect() -> bytes | None:
-        if not batch:
-            return await service.pending(skip=skip)
-        items = await service.pending_batch(skip=skip, limit=_LEASE_BATCH_LIMIT)
-        return b'{"requests":[' + b",".join(items) + b"]}" if items else None
-
-    if not wait:
-        return await collect()
-    if runtime.pending_poll.locked():
-        raise VaultProtocolError("conflict")
-    async with runtime.pending_poll:
-        clock = asyncio.get_running_loop().time
-        deadline = clock() + wait
-        disconnect = asyncio.create_task(wait_for_disconnect(request))
-        try:
-            while True:
-                changed = service.pending_changed
-                body = await collect()
-                remaining = deadline - clock()
-                if body is not None or remaining <= 0 or disconnect.done():
-                    return body if not disconnect.done() else None
-                change = asyncio.create_task(changed.wait())
-                try:
-                    await asyncio.wait(
-                        (change, disconnect),
-                        timeout=min(remaining, 1),
-                        return_when=asyncio.FIRST_COMPLETED,
-                    )
-                finally:
-                    change.cancel()
-                    with suppress(asyncio.CancelledError):
-                        await change
-                if disconnect.done():
-                    return None
-                _, current = await _device(request)
-                if current is not service:
-                    raise VaultProtocolError("stale_generation")
-        finally:
-            disconnect.cancel()
-            with suppress(asyncio.CancelledError):
-                await disconnect
-
-
 @router.get(vault_path("pending"))
-async def pending(request: Request) -> Response:
-    try:
-        body = await _pending_body(request)
-        if body is None:
-            return Response(status_code=204, headers=_HEADERS)
-        return Response(body, media_type=MEDIA_TYPE, headers=_HEADERS)
-    except VaultProtocolError as exc:
-        return _error(exc)
-    except STORAGE_ERRORS:
-        return _error(VaultProtocolError("unavailable"))
-
-
-async def _callback(request: Request, kind: str) -> Response:
-    try:
-        await _device(request)
-        if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != MEDIA_TYPE:
-            raise VaultProtocolError("malformed")
-        raw = bytearray()
-        async for chunk in request.stream():
-            if len(raw) + len(chunk) > _MAX_ENVELOPE_BYTES:
-                raise VaultProtocolError("malformed")
-            raw.extend(chunk)
-        try:
-            envelope = loads_strict(raw.decode("utf-8"))
-        except VaultProtocolError:
-            raise
-        except (ValueError, RecursionError):
-            raise VaultProtocolError("malformed") from None
-        _, service = await _device(request)
-        await service.callback(envelope, kind=kind)
-        return Response(status_code=204, headers=_HEADERS)
-    except VaultProtocolError as exc:
-        return _error(exc)
-    except RecursionError:
-        return _error(VaultProtocolError("malformed"))
-    except STORAGE_ERRORS:
-        return _error(VaultProtocolError("unavailable"))
-    except VaultError:
-        return _error(VaultProtocolError("category_unavailable"))
-
-
 @router.post(vault_path("grant"))
-async def grant(request: Request) -> Response:
-    return await _callback(request, "lease_grant")
-
-
 @router.post(vault_path("deny"))
-async def deny(request: Request) -> Response:
-    return await _callback(request, "lease_denied")
+@router.post(vault_path("lease_callbacks"))
+@router.get("/api/v1/vault/migration-request")
+@router.post("/api/v1/vault/migration-grant")
+async def retired_issuance() -> Response:
+    return JSONResponse({"code": "delegate_setup_required"}, status_code=410, headers=_HEADERS)
 
 
 async def _json(request: Request) -> object:
@@ -317,39 +189,6 @@ async def _json(request: Request) -> object:
         raise
     except (ValueError, RecursionError):
         raise VaultProtocolError("malformed") from None
-
-
-@router.post(vault_path("lease_callbacks"))
-async def lease_callbacks(request: Request) -> Response:
-    try:
-        await _device(request)
-        body = await _json(request)
-        callbacks = body.get("callbacks") if isinstance(body, dict) else None
-        if not isinstance(callbacks, list) or not 1 <= len(callbacks) <= _LEASE_BATCH_LIMIT:
-            raise VaultProtocolError("malformed")
-        _, service = await _device(request)
-        settled = []
-        granted = False
-        for envelope in callbacks:
-            payload = envelope.get("body") if isinstance(envelope, dict) else None
-            kind = payload.get("type") if isinstance(payload, dict) else None
-            if kind not in ("lease_grant", "lease_denied"):
-                settled.append(False)
-                continue
-            try:
-                await service.callback(envelope, kind=kind)
-            except VaultProtocolError as exc:
-                settled.append(exc.code in {"conflict", "stale_generation", "expired_request"})
-            except (VaultError, *STORAGE_ERRORS):
-                settled.append(False)
-            else:
-                settled.append(True)
-                granted = granted or kind == "lease_grant"
-        return JSONResponse({"settled": settled, "granted": granted}, headers=_HEADERS)
-    except VaultProtocolError as exc:
-        return _error(exc)
-    except STORAGE_ERRORS:
-        return _error(VaultProtocolError("unavailable"))
 
 
 def _runtime(request: Request) -> VaultRuntime:
@@ -435,16 +274,158 @@ async def recovery_authority(request: Request) -> Response:
 
 
 @router.post(vault_path("rotation"))
-async def rotation(request: Request) -> Response:
+async def rotation() -> Response:
+    return JSONResponse({"code": "delegate_setup_required"}, status_code=410, headers=_HEADERS)
+
+
+@router.post("/api/v1/vault/delegate/rotation")
+async def delegate_rotation(request: Request) -> Response:
     async def apply(runtime, body):
         try:
             return await runtime.rotation.request(
                 body, bearer_hash(request), request.headers.getlist("origin")
             )
-        except VaultError:
-            raise VaultProtocolError("category_unavailable") from None
+        except VaultClosed as exc:
+            raise VaultProtocolError("expired_request") from exc
 
     return await _post(request, apply)
+
+
+async def _delegate_owner(request: Request):
+    runtime = _runtime(request)
+    token = bearer_hash(request)
+    session = await runtime.store.active_session(token, "panel")
+    installation = await runtime.store.installation()
+    if installation is None:
+        raise VaultProtocolError("unauthorized")
+    origin = pins_of(installation).get("origin")
+    if session is None:
+        session = await runtime.store.device_session(token)
+        device_origin(request.headers.getlist("origin"), origin)
+    elif request.method != "GET" or request.headers.getlist("origin"):
+        panel_origin(request.headers.getlist("origin"), origin)
+    if session is None or session["vault_id"] != installation["vault_id"]:
+        raise VaultProtocolError("unauthorized")
+    return runtime, session["vault_id"]
+
+
+@router.get("/api/v1/vault/delegate/setup")
+async def delegate_setup(request: Request) -> Response:
+    try:
+        runtime, service = await _device(request)
+        item = service.installation
+        current = await runtime.delegate.get(item.vault_id)
+        return JSONResponse(
+            runtime.delegate.setup()
+            | {"sequence": 1 if current is None else current["sequence"] + 1},
+            headers=_HEADERS,
+        )
+    except VaultProtocolError as exc:
+        return _error(exc)
+    except STORAGE_ERRORS:
+        return _error(VaultProtocolError("unavailable"))
+
+
+@router.post("/api/v1/vault/delegate/prepare")
+async def delegate_prepare(request: Request) -> Response:
+    try:
+        runtime, service = await _device(request)
+        body = await _json(request)
+        if not isinstance(body, dict) or set(body) not in (
+            {"authorization"},
+            {"authorization", "revoke_digest"},
+        ):
+            raise VaultProtocolError("bad_field")
+        sequence = await runtime.prepare_delegate(service, body["authorization"])
+        return JSONResponse({"sequence": sequence}, headers=_HEADERS)
+    except VaultProtocolError as exc:
+        return _error(exc)
+    except STORAGE_ERRORS:
+        return _error(VaultProtocolError("unavailable"))
+
+
+@router.post("/api/v1/vault/delegate/confirm")
+async def delegate_confirm(request: Request) -> Response:
+    try:
+        runtime, service = await _device(request)
+        return JSONResponse(await runtime.confirm_delegate(service), headers=_HEADERS)
+    except VaultProtocolError as exc:
+        return _error(exc)
+    except STORAGE_ERRORS:
+        return _error(VaultProtocolError("unavailable"))
+
+
+@router.get("/api/v1/vault/delegate/permit")
+async def credential_permit_pending(request: Request) -> Response:
+    try:
+        runtime, service = await _device(request)
+        return JSONResponse(await runtime.credential_permits.pending(service), headers=_HEADERS)
+    except VaultProtocolError as exc:
+        return _error(exc)
+    except STORAGE_ERRORS:
+        return _error(VaultProtocolError("unavailable"))
+
+
+@router.post("/api/v1/vault/delegate/permit")
+async def credential_permit_confirm(request: Request) -> Response:
+    try:
+        runtime, service = await _device(request)
+        await runtime.credential_permits.confirm(service, await _json(request))
+        return Response(status_code=204, headers=_HEADERS)
+    except VaultProtocolError as exc:
+        return _error(exc)
+    except STORAGE_ERRORS:
+        return _error(VaultProtocolError("unavailable"))
+
+
+@router.get("/api/v1/vault/delegate/status")
+async def delegate_status(request: Request) -> Response:
+    try:
+        runtime, vault = await _delegate_owner(request)
+        await runtime.delegate.reconcile_notices(vault)
+        status = await runtime.delegate.status(await runtime.delegate.get(vault), vault=vault)
+        inbox = await runtime.delegate.inbox(vault)
+        return JSONResponse(status | {"inbox": inbox}, headers=_HEADERS)
+    except VaultProtocolError as exc:
+        return _error(exc)
+    except STORAGE_ERRORS:
+        return _error(VaultProtocolError("unavailable"))
+
+
+@router.post("/api/v1/vault/delegate/cancel-waiting")
+async def delegate_cancel_waiting(request: Request) -> Response:
+    try:
+        runtime, vault = await _delegate_owner(request)
+        return JSONResponse(
+            {"cancelled": await runtime.delegate.cancel_waiting(vault)}, headers=_HEADERS
+        )
+    except VaultProtocolError as exc:
+        return _error(exc)
+    except STORAGE_ERRORS:
+        return _error(VaultProtocolError("unavailable"))
+
+
+@router.post("/api/v1/vault/delegate/wake")
+async def delegate_wake(request: Request) -> Response:
+    try:
+        accepted = await accept_wake(_runtime(request), await _json(request))
+        return Response(status_code=204 if accepted else 410, headers=_HEADERS)
+    except VaultProtocolError as exc:
+        return _error(exc)
+    except STORAGE_ERRORS:
+        return _error(VaultProtocolError("unavailable"))
+
+
+@router.post("/api/v1/vault/delegate/expiry")
+async def delegate_expiry(request: Request) -> Response:
+    try:
+        runtime = _runtime(request)
+        accepted = await runtime.delegate.accept_expiry(await _json(request))
+        return Response(status_code=204 if accepted else 410, headers=_HEADERS)
+    except VaultProtocolError as exc:
+        return _error(exc)
+    except STORAGE_ERRORS:
+        return _error(VaultProtocolError("unavailable"))
 
 
 @router.post(vault_path("device_session"))

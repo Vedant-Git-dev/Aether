@@ -1,5 +1,7 @@
 # Deploying Aether
 
+See [Cloudflare vault access](docs/concepts/cloudflare-vault-access.md) for delegate setup and local verification.
+
 For a fresh installation, start with the [Quickstart](docs/quickstart.md).
 The steps here cover manual hosting and operator procedures.
 
@@ -67,6 +69,32 @@ Models, messengers, connector endpoints and workbench providers can see the inpu
 
 ## Upgrade and rollback
 
+### Update a setup-managed installation from 0.2.0 onwards
+
+Use the checkout for the release you want to install. For Render, first make
+sure the service's configured repository and branch contain that release.
+For Local, stop the previous foreground server before launching the upgrade.
+
+On Linux or macOS, run `bash scripts/setup.sh --upgrade`. On Windows, run
+`scripts\setup.bat --upgrade` for Render. Append `--state-dir DIR` if you
+used a separate setup directory. The directory must contain the original
+answers, database and phone-pairing keys, and, for Render, the saved service ID.
+
+The same command applies to later releases. It reads the saved setup version,
+offers new settings in release order, and starts Local or redeploys the saved
+Render service. In 0.2.1 you can choose a memory search model and set up
+Cloudflare vault access or defer it. Add provider keys in Credentials. See
+[Setup wizard](docs/start/setup-wizard.md) for provider and Worker details.
+Install the matching signed Android APK over your existing app to retain pairing.
+
+Add `--dry-run` to preview the settings or `--prepare-only` to save them
+without deploying. Use `--yes` for unattended runs with saved settings.
+Rerun the same upgrade command after an interrupted deployment. The version
+in the saved answers records prepared settings, and every upgrade retries
+deployment even when the settings are already current.
+
+### Migrate legacy storage
+
 1. Work against an isolated candidate with synthetic data first. Inventory the old release, database, workspace, active and historical content and OAuth-token keys, signed audit checkpoint, writer jobs, cursor state and backups. Record effective private settings and required processor credentials on the trusted workstation. Stop writers and drain deliveries, then take an encrypted backup and verify that it restores. Keep the original isolated and recoverable. Avoid changing its runtime environment during preparation.
 2. Create a distinct shadow database with the current schema. Use the operator migration tooling on a separate trusted workstation with a phone-approved maintenance scope. The functions `aether.vault.operator_migrate.migrate` and `migrate_workspace_disk` are operator APIs. The serving command does not run them. Provide legacy keys through protected local prompts, use a stable job ID when resuming, and verify the signed audit checkpoint independently. Keep legacy material on the workstation throughout the conversion. Stop on an unclassified table, missing historical key, failed round trip, or unresolved tombstone or audit mismatch.
 3. Compare source and shadow counts, ciphertext and reference checks, provider lookups, queued deliveries, attachments and workspace data. Interrupt and resume the candidate run to verify the journal. Rehearse recovery on a replacement phone and confirm historical read access. Scan the wheel, panel, logs and artifacts for synthetic markers before release.
@@ -87,3 +115,31 @@ Models, messengers, connector endpoints and workbench providers can see the inpu
    Use `--previous-id`, `--token-id`, `--previous-token-id` and `--workspace` where the source requires them. Use `--historical-source-complete` only after independently reconciling the retained historical key versions. On the phone, open **Phone vault**, choose **Approve offline migration**, and enter the workstation address, temporary signer fingerprint and job ID. Confirm with the device credential. Enter legacy key material at the protected workstation prompts. If the lease expires, start a new invocation with the same job ID and approve its new signer. A grant already delivered to the offline workstation is bounded by its expiry. Stop the workstation command to end the rehearsal immediately.
 4. Compare the report and an independent inventory. The archived audit must verify and include one checkpoint row in addition to the legacy entries. Start the isolated candidate and time recovery from the saved kit, the independent receipt and the confirmed phrase. Verify authorized audit, media and workspace history, the locked state after restore, and rejection of the retired device and its sessions. Record the recovery time, versions, counts, audit heads and route results before switching synthetic traffic.
 5. Exercise pre-write rollback by failing a candidate check, stopping it, and checking that the isolated original still serves its data. After a candidate write, freeze both sides and reconcile encrypted deltas, cursors, audit and delivery outcomes before any switch back. Keep both copies and their backups until the owner grants separate retention and cutover approval.
+
+### Search bot conversations by meaning
+
+New installations start with semantic memory off. To opt in during setup,
+choose an embedding model when asked about memory search. In
+unattended setup, use `SEMANTIC_MEMORY=yes` for the default embedding model,
+or set `AETHER_SETUP_EMBEDDING_MODEL=gemini-embedding-2` to select a model.
+Use `SEMANTIC_MEMORY=no` to request Off. Omitting both leaves the deployment
+default alone. An explicit choice saved in Aether Settings takes precedence
+over the setup default.
+
+Add the selected provider key in Settings and authorize **Search chat by meaning**
+in Vault access. The selected processor receives eligible Telegram and Discord message
+snippets and recall queries. Check indexing status on the Memory page.
+Choosing Off in the **Memory search model** picker stops further remote
+processing. Recent chat history and keyword recall still work.
+
+For an OpenAI-compatible embedding service, choose **Other provider**. Set
+`AETHER_EMBEDDING_CUSTOM_URL` in the server environment to its trusted HTTPS
+base URL or to an HTTP loopback URL for a service on the same server. Aether
+uses its `/embeddings` endpoint. Set **Other embedding model** and **Other
+embedding dimensions** in Settings. If the service requires authentication,
+store its separate **Other embedding provider key** in Credentials.
+
+In unattended setup, select `AETHER_SETUP_EMBEDDING_MODEL=custom` and supply
+`AETHER_SETUP_EMBEDDING_CUSTOM_MODEL`. Configure the endpoint in the server
+environment. Aether checks the configured vector size with synthetic text
+before indexing private messages for a new embedding generation.

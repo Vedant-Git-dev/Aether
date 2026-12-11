@@ -614,7 +614,7 @@ class Workspace:
         """Parsed bullet entries for one file, in order."""
         return parse_entries(await self.read(file, date_str=date_str))
 
-    async def context_block(self) -> str:
+    async def context_block(self, *, include_references: bool = False) -> str:
         """Render the current curated files within the complete prompt budget."""
         prefix = "[workspace]\n"
         sections = []
@@ -637,6 +637,17 @@ class Workspace:
             if len(body) > limit:
                 body = _excerpt(lines, limit, prefer_entries=filename in {"USER.md", "MEMORY.md"})
             blocks.append(heading + body)
+        if include_references:
+            references = [
+                f"[{entry.id}] {entry.text}"
+                for file in ("user", "memory")
+                for entry in (await self.entries(file))[-8:]
+                if entry.id and entry.status in {"active", "confirmed"}
+            ]
+            if references:
+                blocks.append(
+                    "Current workspace entry references:\n" + "\n".join(references)[:1800]
+                )
         return prefix + "\n\n".join(blocks)
 
     # -- writing ------------------------------------------------------------

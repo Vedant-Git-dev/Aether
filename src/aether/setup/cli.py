@@ -15,11 +15,16 @@ from rich.markup import escape
 
 from ..vault.errors import VaultProtocolError
 from ..vault.schema import normalize_origin
-from . import brand, catalogs, installation, uptime
+from . import brand, catalogs, cloudflare, installation, upgrade, uptime
 from .capabilities import color_enabled, glyphs, stdout_is_tty
 from .deploy import deploy_engine, deploy_failure
 from .panel import build_panel
-from .plan import SetupPlan, configured_bot_channels, load_answers
+from .plan import (
+    VAULT_DELEGATE_KEYS,
+    SetupPlan,
+    configured_bot_channels,
+    load_answers,
+)
 from .prompts import UI, Cancelled, GoBack, ask_text
 from .theme import build_console
 from .wizard import (
@@ -28,6 +33,7 @@ from .wizard import (
     environment_secrets,
     persist,
     preload_state,
+    write_deployment,
 )
 
 _PROG = "aether-setup"
@@ -70,6 +76,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Where answers and deployment artifacts are written (default ~/.aether-setup).",
     )
     parser.add_argument(
+        "--upgrade",
+        action="store_true",
+        help="Upgrade the existing installation in --state-dir using this checkout.",
+    )
+    parser.add_argument(
         "--force",
         action="store_true",
         help="Run even when this machine already has setup state.",
@@ -87,6 +98,9 @@ def _print_plan(console: Console, plan: SetupPlan) -> None:
     console.rule("Your Aether")
     console.print(f"  run:         {escape(plan.setup_target)}")
     console.print(f"  database:    {escape(plan.database_mode)}")
+    console.print(
+        f"  memory:      {escape(plan.effective_embedding_model or 'use existing setting')}"
+    )
     if plan.setup_target == "render":
         console.print(f"  plan:        {escape(plan.plan)}")
         console.print(f"  service:     {escape(plan.service_name)} ({escape(plan.region)})")
@@ -117,6 +131,7 @@ def _launch(
     interactive: bool,
 ) -> int:
     process = None
+    pending_worker = cloudflare.pending_path(state_dir)
     try:
         with httpx.Client(timeout=10, trust_env=False) as client:
             if result.plan.setup_target == "local":
@@ -131,21 +146,62 @@ def _launch(
                         "The deployment settings could not be found."
                     )
                 state = state_dir / "deployment-state.env"
-                if force or not state.is_file():
+                if not state.is_file() or (force and not pending_worker.is_file()):
                     console.print("Deploying to Render...")
                     code, error = deploy_engine(
-                        root, result.env_answers_path, state_dir, force=force
+                        root,
+                        result.env_answers_path,
+                        state_dir,
+                        force=force,
+                        existing_service=result.existing_service,
                     )
                     if error or code:
                         raise installation.InstallationError(error or deploy_failure(code))
                 origin = installation.deployed_origin(state_dir)
             installation.guide_pairing(console, client, origin, result, interactive=interactive)
+            configured = all(result.secrets.get(key) for key in VAULT_DELEGATE_KEYS)
+            if pending_worker.is_file() or (interactive and not configured):
+                settings = cloudflare.configure(console, root, state_dir, origin, result.secrets)
+                if settings:
+                    result.secrets.update(settings)
+                    write_deployment(result, state_dir)
+                    if process is not None:
+                        process.terminate()
+                        process.wait()
+                        process = installation.start_local(root, state_dir, result)
+                        installation.wait_local(client, process)
+                    else:
+                        console.print("Applying the Cloudflare settings to Render...")
+                        code, error = deploy_engine(
+                            root,
+                            result.env_answers_path,
+                            state_dir,
+                            force=True,
+                            existing_service=result.existing_service,
+                        )
+                        if error or code:
+                            raise installation.InstallationError(error or deploy_failure(code))
+                    pending_worker.unlink()
+                    configured = True
             if result.plan.setup_target == "render" and result.plan.uptime_mode == "email":
                 uptime.guide_activation(console, client, origin, result.plan.alert_email)
-            if not installation.finish_model_setup(
-                console, result, process, interactive=interactive
-            ):
-                return 3
+            if configured:
+                if interactive:
+                    cloudflare.print_fingerprint(console, result.secrets)
+                if not installation.finish_model_setup(
+                    console, result, process, interactive=interactive
+                ):
+                    return 3
+            elif result.existing_service:
+                console.print(
+                    "Render upgrade deployed. Rerun setup to enable Cloudflare vault access."
+                )
+            else:
+                console.print(
+                    "Rerun setup in a terminal to configure Cloudflare and finish model setup."
+                )
+                if process is None:
+                    return 3
             if process is not None:
                 console.print(
                     "Leave this terminal open to keep Aether running. Press Ctrl+C to stop."
@@ -154,7 +210,12 @@ def _launch(
     except installation.InstallationError as exc:
         console.print(f"[aether.stop]{escape(str(exc))}[/]")
         return 1
-    except KeyboardInterrupt:
+    except OSError:
+        console.print(
+            "Could not save or apply the setup settings. Check the setup state directory."
+        )
+        return 1
+    except (Cancelled, KeyboardInterrupt):
         return 130
     finally:
         if process is not None and process.poll() is None:
@@ -198,6 +259,12 @@ def main(argv: Sequence[str] | None = None, *, stream: TextIO | None = None) -> 
     locked = set(secrets)
     plan: SetupPlan | None = None
 
+    if args.upgrade and (args.answers or args.origin):
+        console.print(
+            "Upgrade uses the original saved answers and origin. Use --yes for unattended upgrades."
+        )
+        return 2
+
     if args.answers:
         loaded_plan, loaded_secrets = load_answers(args.answers)
         plan = loaded_plan
@@ -206,14 +273,47 @@ def main(argv: Sequence[str] | None = None, *, stream: TextIO | None = None) -> 
 
     state_dir = Path(args.state_dir).expanduser().resolve()
     existing_plan, existing_secrets = preload_state(state_dir)
+    delegate_changed = any(
+        key in secrets and secrets[key] != existing_secrets.get(key) for key in VAULT_DELEGATE_KEYS
+    )
+    if delegate_changed and not all(secrets.get(key, "").strip() for key in VAULT_DELEGATE_KEYS):
+        console.print("Supply the Cloudflare Worker address and both public keys together.")
+        return 2
     for key in ("DATABASE_URL", "AETHER_VAULT_REQUEST_SIGNING_KEY"):
         if key in existing_secrets and key in secrets and existing_secrets[key] != secrets[key]:
             console.print("Use a separate --state-dir for a different database or request signer.")
             return 2
+    stages = None
+    existing_service = ""
+    if args.upgrade:
+        try:
+            stages = upgrade.upgrade_steps(state_dir, existing_plan, existing_secrets)
+            if existing_plan.setup_target == "render":
+                existing_service = upgrade.render_service_id(state_dir)
+            elif sys.platform != "linux":
+                raise ValueError("Local Aether hosting requires Linux.")
+            if existing_plan.setup_target == "local" and not existing_plan.public_origin:
+                raise ValueError("Restore the saved public origin before upgrading.")
+        except (ValueError, OSError) as exc:
+            console.print(escape(str(exc)))
+            return 2
+        if any(
+            key in existing_secrets and existing_secrets[key] != value
+            for key, value in secrets.items()
+        ):
+            console.print(
+                "Upgrade uses saved credentials. Remove conflicting environment settings."
+            )
+            return 2
+        console.print(
+            "Upgrading the saved installation. Setup will reuse its database and phone pairing."
+        )
     if existing_plan is not None:
         retry_render = existing_plan.setup_target == "render" and args.answers is None
         if (
-            (not args.force or retry_render)
+            not args.upgrade
+            and (not args.force or retry_render)
+            and not delegate_changed
             and not args.dry_run
             and not args.prepare_only
             and root is not None
@@ -257,6 +357,7 @@ def main(argv: Sequence[str] | None = None, *, stream: TextIO | None = None) -> 
             secrets=secrets,
             interactive=interactive,
             locked_secrets=locked,
+            stages=stages,
         )
     except Cancelled:
         console.print()
@@ -276,6 +377,10 @@ def main(argv: Sequence[str] | None = None, *, stream: TextIO | None = None) -> 
         console.print("Nothing was written.")
         return 2
 
+    delegate_changed = any(
+        ctx.secrets.get(key) != existing_secrets.get(key) for key in VAULT_DELEGATE_KEYS
+    )
+
     if not args.prepare_only and not args.dry_run and ctx.plan.setup_target == "local":
         try:
             origin = args.origin or ctx.plan.public_origin
@@ -294,8 +399,10 @@ def main(argv: Sequence[str] | None = None, *, stream: TextIO | None = None) -> 
         console.print("Dry run: nothing was written.")
         return 0
 
-    installation.prepare_bots(ctx.secrets)
+    if not args.upgrade:
+        installation.prepare_bots(ctx.secrets)
     result = persist(ctx, args.state_dir)
+    result.existing_service = existing_service
     _print_summary(console, result)
     if args.prepare_only:
         return 0
@@ -317,7 +424,9 @@ def main(argv: Sequence[str] | None = None, *, stream: TextIO | None = None) -> 
         result,
         root,
         state_dir,
-        force=args.force or (existing_plan is not None and bot_changed),
+        force=args.upgrade
+        or args.force
+        or (existing_plan is not None and (bot_changed or delegate_changed)),
         interactive=interactive,
     )
 

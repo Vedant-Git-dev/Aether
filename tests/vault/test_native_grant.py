@@ -11,6 +11,11 @@ from aether.vault.errors import VaultProtocolError
 from aether.vault.scope import VaultClosed, VaultLocked
 
 
+def open_historical_vector(recipient, body):
+    schema.validate_lease_grant(body)
+    return recipient._open_slots(body, b"aether/v1/grant")
+
+
 @pytest.fixture
 def boot():
     try:
@@ -30,7 +35,7 @@ def test_native_grant_opens_cross_language_vector(boot, fixture):
     vector = load(fixture)
     private = schema.b64u_decode(vector["recipient_private"], field="recipient_private")
     ctypes.memmove(boot._private.address, private, len(private))
-    slots = boot.open_grant_slots(vector["header"] | {"box": vector["box"]})
+    slots = open_historical_vector(boot, vector["header"] | {"box": vector["box"]})
     keys = schema.loads_strict(schema.b64u_decode(vector["plaintext"], field="plaintext"))
     vault = schema.b64u_decode(vector["header"]["vault"], field="vault")
     try:
@@ -52,19 +57,19 @@ def test_grant_is_bound_to_header_and_live_boot(boot):
     header = vector["header"]
     plaintext = schema.b64u_decode(vector["plaintext"], field="plaintext")
     body = header | {"box": wire.hpke_seal(boot.public, "grant", header, plaintext)}
-    for slot in boot.open_grant_slots(body).values():
+    for slot in open_historical_vector(boot, body).values():
         slot.close()
     with pytest.raises(VaultProtocolError, match="HPKE authentication failed"):
-        boot.open_grant_slots(body | {"epoch": header["epoch"] + 1})
+        open_historical_vector(boot, body | {"epoch": header["epoch"] + 1})
     other = native_grant.NativeBootKey()
     try:
         with pytest.raises(VaultProtocolError, match="HPKE authentication failed"):
-            other.open_grant_slots(body)
+            open_historical_vector(other, body)
     finally:
         other.close()
     boot.close()
     with pytest.raises(VaultClosed):
-        boot.open_grant_slots(body)
+        open_historical_vector(boot, body)
 
 
 def test_grant_rejects_noncanonical_key_and_wipes_partial_slots(boot, monkeypatch):
@@ -86,7 +91,7 @@ def test_grant_rejects_noncanonical_key_and_wipes_partial_slots(boot, monkeypatc
 
     monkeypatch.setattr(native_grant, "_KeySlot", ObservedSlot)
     with pytest.raises(VaultProtocolError, match="invalid category key"):
-        boot.open_grant_slots(header | {"box": box})
+        open_historical_vector(boot, header | {"box": box})
     assert len(ObservedSlot.instances) == 3
     for slot in ObservedSlot.instances:
         with pytest.raises(VaultClosed):

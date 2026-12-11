@@ -169,6 +169,37 @@ async def test_history_poll_sets_a_cursor_then_returns_new_mail() -> None:
     assert ctx.sync["history_id"] == "100"
 
 
+async def test_history_poll_keeps_the_same_cursor_until_the_last_page() -> None:
+    ctx = FakeCtx()
+    ctx.sync["history_id"] = "100"
+    ctx.history["nextPageToken"] = "second-page"
+    await poll_new_mail(ctx)
+    assert ctx.staged == {"history_page": "second-page"}
+    ctx.sync.update(ctx.staged)
+    ctx.staged.clear()
+    del ctx.history["nextPageToken"]
+    await poll_new_mail(ctx)
+    history = [kwargs["params"] for _, path, kwargs in ctx.calls if path.endswith("/history")]
+    assert history[-1]["startHistoryId"] == "100"
+    assert history[-1]["pageToken"] == "second-page"
+    assert ctx.staged == {"history_page": "", "history_id": "102"}
+
+
+async def test_history_poll_keeps_the_cursor_if_a_message_fetch_is_rate_limited() -> None:
+    class LimitedCtx(FakeCtx):
+        async def json(self, method, path, **kwargs):
+            if path.endswith("/messages/m2"):
+                raise ProviderHTTPError(429, "try again later")
+            return await super().json(method, path, **kwargs)
+
+    ctx = LimitedCtx()
+    ctx.sync["history_id"] = "100"
+    with pytest.raises(ProviderHTTPError, match="try again later"):
+        await poll_new_mail(ctx)
+    assert not ctx.staged
+    assert ctx.sync["history_id"] == "100"
+
+
 @pytest.mark.asyncio
 async def test_an_expired_history_cursor_resets_and_returns_recent_mail() -> None:
     class ExpiredCtx(FakeCtx):
@@ -183,6 +214,7 @@ async def test_an_expired_history_cursor_resets_and_returns_recent_mail() -> Non
     assert result["successful"] is True
     assert [m["id"] for m in result["data"]["messages"]] == ["m1"]
     assert ctx.staged["history_id"] == "100"
+    assert ctx.staged["history_gap"] == "1"
 
 
 @pytest.mark.asyncio

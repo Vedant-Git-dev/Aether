@@ -145,7 +145,7 @@ function ProviderCard({ app, onConnect, onDisconnect, onSaveClient, onSaveToken,
       {setupOpen ? (
         <form className="aether-inset flex flex-col gap-2 p-3" onSubmit={saveClient}>
           <div className="text-xs text-ink-2">
-            Finish the provider setup once, then connect. Stored encrypted — open Phone Vault and tap Approve a credential save before pressing Save client within one minute.
+            Finish the provider setup once, then connect. Stored encrypted.
           </div>
           {app.setup_url ? (
             <a className="text-xs text-accent hover:underline" href={app.setup_url} target="_blank" rel="noreferrer">
@@ -184,7 +184,7 @@ function ProviderCard({ app, onConnect, onDisconnect, onSaveClient, onSaveToken,
       {tokenOpen ? (
         <form className="aether-inset flex flex-col gap-2 p-3" onSubmit={saveToken}>
           <div className="text-xs text-ink-2">
-            Paste the token. It is stored encrypted and never shown again. Open Phone Vault and tap Approve a credential save before pressing Save token within one minute.
+            Paste the token. It is stored encrypted and never shown again.
           </div>
           {app.token_url ? (
             <a className="text-xs text-accent hover:underline" href={app.token_url} target="_blank" rel="noreferrer">

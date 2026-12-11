@@ -75,6 +75,7 @@ class ToolResult:
     # The model never sees it; the trace records it and callers branch on it
     # instead of matching prefixes of `content`.
     status: str = "ok"
+    data: dict[str, Any] = field(default_factory=dict)
 
 
 Block = TextBlock | ImageBlock | VideoBlock | AudioBlock | ToolCall | ToolResult

@@ -5,14 +5,16 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import os
 import re
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
+from hmac import digest as hmac_digest
 from pathlib import Path
-from time import monotonic
+from time import monotonic, time
 from typing import Any
 from uuid import UUID
 
@@ -36,12 +38,13 @@ from ..authz.policy import Policy
 from ..config import AppConfig, Settings, load_config
 from ..config_store import ConfigManager, ConfigOverrides
 from ..config_validation import is_missing
+from ..connectors.mail_allowlist import MailAllowlist
 from ..connectors.registry import ToolRegistry
 from ..counters import DailyCounters
 from ..credential_probe import probe_credential
 from ..llm.base import ProviderError as ModelProviderError
-from ..llm.embeddings import GeminiEmbedder
-from ..llm.model_list import ModelCatalog, is_sentinel
+from ..llm.embedding_models import EmbeddingRoute, embedding_model, embedding_route
+from ..llm.model_list import ModelCatalog
 from ..logging_setup import PANEL_TIMING
 from ..media.store import MediaStore
 from ..memory.commitments import Commitments
@@ -55,6 +58,7 @@ from ..memory.indexes import MemoryIndex
 from ..memory.lexical import LexicalIndex
 from ..memory.pipeline import QueryPipeline, retrieval_config_from
 from ..memory.rows import ScopedRows
+from ..memory.storage import chat_index_coverage
 from ..memory.summaries import Summaries
 from ..memory.vectors import VectorMemory
 from ..memory.views import Views
@@ -77,7 +81,7 @@ from .lease_work import LeaseWork
 from .limits import Buckets
 from .policy import policy
 from .runtime import STORAGE_ERRORS, VaultRuntime
-from .schema import PANEL_ORIGINS, SHELL_ORIGIN, loads_strict
+from .schema import PANEL_ORIGINS, SHELL_ORIGIN, canonical_bytes, loads_strict
 from .scope import KeyScope, VaultError
 from .service import LeaseService
 from .store import VaultStore
@@ -100,6 +104,7 @@ LOCAL_ACTION_TOOLS = frozenset(
         "workspace.search",
     }
 )
+ALERT_ACTION_TOOLS = frozenset({"alerts.list", "alerts.create", "alerts.update", "alerts.delete"})
 log = logging.getLogger("aether.vault.work")
 
 
@@ -209,7 +214,10 @@ async def optional_workspace_work(service, *, workspace_writes: int, refs, write
         None,
     )
     async with AsyncExitStack() as stack:
-        if workspace is not None:
+        if workspace is not None and (
+            not service.authorization
+            or {"cat": workspace[0], "ver": workspace[1]} in service.authorization["refs"]
+        ):
             try:
                 task = await stack.enter_async_context(
                     service.work(
@@ -243,6 +251,12 @@ class TransactionPool:
 
 async def _config_manager(pool, scope: KeyScope, ver: int, config_path: str | None):
     config = AppConfig() if config_path is None else load_config(config_path)
+    setup_model = os.environ.get("AETHER_SETUP_EMBEDDING_MODEL")
+    if config_path is None and setup_model:
+        config.llm.embedding_model = embedding_model(setup_model) or "off"
+        config.llm.embedding_custom_model = os.environ.get(
+            "AETHER_SETUP_EMBEDDING_CUSTOM_MODEL", ""
+        )
     manager = ConfigManager(
         ConfigOverrides.scoped(pool, scope, ver=ver),
         Settings.model_construct(),
@@ -272,7 +286,7 @@ async def _panel_memory(request: Request, pool, task: LeaseWork, config: AppConf
         await lexical.rebuild(pool, ScopedRows(scope, cat="memory", ver=ver))
     operations = refs.get("operations")
     audit = AuditLog.scoped(pool, scope, ver=operations) if operations is not None else None
-    return MemoryControl(
+    control = MemoryControl(
         pool=pool,
         cipher=None,
         audit=audit,
@@ -286,6 +300,57 @@ async def _panel_memory(request: Request, pool, task: LeaseWork, config: AppConf
         memory=config.memory,
         panel_rows=rows,
     )
+    if path == "/api/memory/overview":
+        from .chat_memory import _INDEX, _QUERY, configured_route, permits
+
+        selected = embedding_model(config.llm.embedding_model)
+        stats = {
+            "on": False,
+            "model": selected,
+            "status": "Off",
+            "note": "Keyword search is available.",
+        }
+        route = configured_route(config)
+        if selected and route is None:
+            stats.update(
+                status="Keyword search available",
+                note="Configure the other embedding provider endpoint and model.",
+            )
+        if route is not None:
+            connection = pool
+            model_token = scope.token("embed.model", route.generation, version=ver)
+            coverage = await chat_index_coverage(connection, model_token)
+            stats.update(dict(coverage))
+            if stats["last_indexed"] is not None:
+                stats["last_indexed"] = stats["last_indexed"].isoformat()
+            runtime = request.app.state.vault_runtime
+            service = runtime.serving()
+            if not permits(service, _INDEX) or not permits(service, _QUERY):
+                stats.update(
+                    status="Waiting for access", note="Allow search by meaning in Vault access."
+                )
+            elif route.provider != "custom" and not await SecretStore.contains_name(
+                connection, route.credential
+            ):
+                stats.update(
+                    status="Keyword search available",
+                    note="Add the selected provider key in Settings.",
+                )
+            elif stats["eligible"] > stats["indexed"]:
+                stats.update(
+                    status="Indexing",
+                    note="Keyword search is available while messages are indexed.",
+                )
+            elif stats["indexed"] == 0:
+                stats.update(
+                    status="Keyword search available", note="No bot messages have been indexed."
+                )
+            else:
+                stats.update(
+                    on=True, status="Ready", note="Search by meaning is ready for indexed messages."
+                )
+        control.semantic_status = stats
+    return control
 
 
 async def lock_workspace(conn) -> None:
@@ -323,7 +388,19 @@ class PanelOnlySurfaces(SurfaceFanout):
         return {}
 
 
-def local_action_agent(pool, scope, refs, config, *, events=None):
+def local_action_agent(
+    pool,
+    scope,
+    refs,
+    config,
+    *,
+    events=None,
+    filter_mail=False,
+    alert_tools=False,
+    prepare_reminder=None,
+    alert_visible=None,
+    chat_recall=None,
+):
     ver = refs["operations"]
     audit = AuditLog.scoped(pool, scope, ver=ver)
     approvals = Approvals.scoped(pool, scope, audit, ver=ver)
@@ -336,7 +413,19 @@ def local_action_agent(pool, scope, refs, config, *, events=None):
         if "workspace" in refs and config.workspace.enabled
         else None
     )
-    tools = ToolRegistry(local_tools=LOCAL_ACTION_TOOLS)
+    alerts = None
+    if alert_tools:
+        alerts = AlertEngine(
+            config=config,
+            store=AlertStore.scoped(pool, scope, audit, ver=ver),
+            notifications=AlertNotifications.scoped(pool, scope, ver=ver),
+            scheduler=scheduler,
+            timezone=config.memory.default_timezone,
+            locale=config.agent.locale,
+            prepare_reminder=prepare_reminder,
+            alert_visible=alert_visible,
+        )
+    tools = ToolRegistry(local_tools=LOCAL_ACTION_TOOLS | (ALERT_ACTION_TOOLS if alerts else set()))
     register_native_tools(
         registry=tools,
         events=None,
@@ -346,9 +435,36 @@ def local_action_agent(pool, scope, refs, config, *, events=None):
         surfaces=surfaces,
         capture_box=capture,
         workspace=workspace,
+        alerts=alerts,
         audit=audit,
         traces=traces,
     )
+    if chat_recall is not None:
+        from ..tools.model import ToolSpec
+
+        async def recall(params):
+            return await chat_recall(params["query"])
+
+        tools.add_native(
+            ToolSpec(
+                id="memory.search",
+                capability="memory",
+                intent="search",
+                summary="Search earlier messages in this conversation.",
+                description="Find an older owner message from this conversation by topic or exact words.",
+                aliases=("memory_search",),
+                decision="allow",
+                raw_schema={
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "topic or words to look up"},
+                    },
+                    "required": ["query"],
+                },
+            ),
+            recall,
+            scoped=True,
+        )
     return AgentLoop(
         providers=None,
         tools=tools,
@@ -356,6 +472,7 @@ def local_action_agent(pool, scope, refs, config, *, events=None):
         approvals=approvals,
         audit=audit,
         events=events,
+        mail_filter=MailAllowlist(config.contacts, audit) if filter_mail else None,
         salience=None,
         context=None,
         scheduler=scheduler,
@@ -368,6 +485,13 @@ def local_action_agent(pool, scope, refs, config, *, events=None):
 
 
 async def run_schedule(service: LeaseService, action_id: int, config_path: str | None) -> None:
+    source = await Scheduler.pending_source(service._store.pool, action_id)
+    if source is None:
+        return
+    job_id = sha256(
+        service.installation.vault_id + b"scheduled" + action_id.to_bytes(8, "big")
+    ).digest()[:16]
+    fingerprint = sha256(source).digest()
     refs = active_refs(service, ("operations", "workspace"))
     operation_ver = refs["operations"]
     workspace_ver = refs["workspace"]
@@ -377,6 +501,8 @@ async def run_schedule(service: LeaseService, action_id: int, config_path: str |
                 operation="scheduled",
                 use_case="scheduler.local",
                 refs=refs.items(),
+                job_id=job_id,
+                job_fingerprint=fingerprint,
                 ttl=_TTL,
                 writes={("operations", operation_ver): 8, ("workspace", workspace_ver): 4},
             ) as task,
@@ -389,23 +515,41 @@ async def run_schedule(service: LeaseService, action_id: int, config_path: str |
             agent, tools = local_action_agent(pool, task.scope, refs, config)
 
             async def execute(action: ScheduledAction) -> str:
-                if not config.workspace.enabled:
-                    raise _DeferredSchedule()
                 tool = tools.get(str(action.payload.get("tool", "")))
-                if tool is None or tool.spec.id not in LOCAL_ACTION_TOOLS:
+                if (
+                    action.payload.get("type") != "tool"
+                    or tool is None
+                    or tool.spec.id not in LOCAL_ACTION_TOOLS
+                ):
+                    message = "This action is unavailable for unattended execution."
+                    raise ScheduledTraceFailure(
+                        action.label,
+                        {
+                            "result": message,
+                            "is_error": True,
+                            "calls": [],
+                            "model_steps": [],
+                            "chat_output": [],
+                        },
+                        message,
+                    )
+                if not config.workspace.enabled:
                     raise _DeferredSchedule()
                 return await task.step(
                     lambda: agent.execute_scheduled(action, defer_failure_trace=True)
                 )
 
             try:
-                if await scheduler.lock_pending(action_id):
-                    await scheduler.run_pending(action_id, execute)
+                if await scheduler.lock_pending(action_id) and await scheduler.run_pending(
+                    action_id, execute
+                ):
+                    await task.job.advance(conn, task.job.checkpoint, finished=True)
             except ScheduledTraceFailure as exc:
                 await scheduler.mark(action_id, FAILED)
                 await Traces.scoped(pool, task.scope, ver=operation_ver).create(
                     kind=SCHEDULED, label=exc.label, payload=exc.payload
                 )
+                await task.job.advance(conn, task.job.checkpoint, finished=True)
     except* _DeferredSchedule:
         pass
 
@@ -416,10 +560,10 @@ def _schedule_fence_lost(error: BaseException) -> bool:
 
 async def watch_schedules(runtime: VaultRuntime, pool, config_path: str | None) -> None:
     while True:
-        await asyncio.sleep(_SCHEDULE_INTERVAL)
+        await runtime.wait_for_scheduled_work(_SCHEDULE_INTERVAL)
         try:
             service = runtime.serving()
-            for action_id in await Scheduler.pending_ids(pool):
+            for action_id in await Scheduler.due_ids(pool, service.installation.vault_id):
                 if runtime.serving() is not service:
                     break
                 work = asyncio.create_task(run_schedule(service, action_id, config_path))
@@ -507,19 +651,26 @@ def surface_setting(
             token = await task.step(lambda: secrets.get(_SURFACE_TOKENS[platform]))
             return True, token or ""
 
+    snapshot: tuple[object, tuple[int, int], tuple[bool, str]] | None = None
+
     async def setting() -> tuple[bool, str]:
+        nonlocal snapshot
         try:
+            service = serving()
+            service._require_authorization()
+            changes = service._boot.panel_changes or {}
+            revision = (changes.get("providers", 0), changes.get("config", 0))
+            if snapshot is not None and snapshot[:2] == (service, revision):
+                return snapshot[2]
             enabled, token = await stored()
+            value = (enabled, token) if token else ((True, fallback) if fallback else (enabled, ""))
+            snapshot = (service, revision, value)
+            return value
         except (VaultError, VaultProtocolError, *STORAGE_ERRORS):
+            snapshot = None
             if not fallback:
                 raise
-            log.info(
-                "%s is waiting for the phone vault; its environment token stands in.", platform
-            )
             return True, fallback
-        if token:
-            return enabled, token
-        return (True, fallback) if fallback else (enabled, "")
 
     return setting
 
@@ -564,10 +715,15 @@ async def refresh_provider(service: LeaseService, pool, provider_key: str) -> No
 
 async def watch_provider_refresh(runtime: VaultRuntime, pool) -> None:
     while True:
-        await asyncio.sleep(_REFRESH_INTERVAL)
         try:
             service = runtime.serving()
-            for provider_key in await ProviderStore.refresh_due(pool):
+            authorization = service._require_authorization()
+            due = (
+                await ProviderStore.refresh_due(pool)
+                if "provider.refresh" in authorization["use_cases"]
+                else []
+            )
+            for provider_key in due:
                 work = asyncio.create_task(refresh_provider(service, pool, provider_key))
                 try:
                     await work
@@ -576,9 +732,86 @@ async def watch_provider_refresh(runtime: VaultRuntime, pool) -> None:
                         raise
                     break
         except VaultProtocolError:
-            continue
+            pass
         except Exception:
             log.warning("a provider refresh remains pending")
+        await runtime.wait_for_scheduled_work(_REFRESH_INTERVAL)
+
+
+async def poll_mail(service: LeaseService, bucket: int, config_path: str | None) -> None:
+    refs = active_refs(service, ("credentials", "memory", "operations"))
+    fingerprint = sha256(f"mail poll:{bucket}".encode()).digest()
+    job = sha256(service.installation.vault_id + fingerprint).digest()[:16]
+    async with (
+        service.work(
+            operation="approved_dispatch",
+            use_case="provider.poll",
+            refs=refs.items(),
+            writes={
+                (cat, version): 256 if cat == "memory" else 32 for cat, version in refs.items()
+            },
+            ttl=30,
+            job_id=job,
+            job_fingerprint=fingerprint,
+        ) as work,
+        work.transaction() as conn,
+    ):
+        pool = TransactionPool(conn)
+        ops = refs["operations"]
+        cred = refs["credentials"]
+        config = await scoped_config(pool, work.scope, ops, config_path)
+        audit = AuditLog.scoped(pool, work.scope, ver=ops)
+        secrets = _StoredSecrets(SecretStore.scoped(pool, work.scope, ver=cred))
+        store = ProviderStore.scoped(pool, work.scope, ver=cred)
+        events = EventStore.scoped(pool, work.scope, audit, config.contacts, ver=refs["memory"])
+        agent, tools = local_action_agent(
+            pool, work.scope, refs, config, events=events, filter_mail=True
+        )
+        async with httpx.AsyncClient(timeout=8, follow_redirects=False, trust_env=False) as http:
+            oauth = OAuthEngine(store=store, resolver=secrets, http=http, audit=audit)
+            providers = ProviderRuntime(
+                definitions=[provider for provider in PROVIDERS if provider.key == "google"],
+                store=store,
+                oauth=oauth,
+                http=http,
+                registry=tools,
+                audit=audit,
+                resolver=secrets,
+                config=config,
+                public_base_url=service.installation.origin or "",
+                refresh_in_request=False,
+            )
+            for result in await work.step(providers.poll_due):
+                await agent._consume_poll_result(result)
+                await providers.commit_poll(result)
+        await work.job.advance(conn, work.job.checkpoint, finished=True)
+
+
+async def watch_provider_polls(runtime: VaultRuntime, pool, config_path: str | None) -> None:
+    settled_bucket = None
+    while True:
+        bucket = int(time()) // 300
+        if bucket != settled_bucket:
+            try:
+                service = runtime.serving()
+                auth = service._require_authorization()
+                if "provider.poll" in auth["use_cases"] and await ProviderStore.mail_poll_ready(
+                    pool
+                ):
+                    work = asyncio.create_task(poll_mail(service, bucket, config_path))
+                    try:
+                        await work
+                    except asyncio.CancelledError:
+                        if asyncio.current_task().cancelling():
+                            raise
+                    except VaultProtocolError as exc:
+                        if exc.code == "conflict":
+                            settled_bucket = bucket
+                    else:
+                        settled_bucket = bucket
+            except (VaultError, VaultProtocolError, *STORAGE_ERRORS):
+                pass
+        await runtime.wait_for_scheduled_work(30)
 
 
 def _embedding_http() -> httpx.AsyncClient:
@@ -589,26 +822,25 @@ class _SearchEmbedder:
     """The configured processor can receive the admitted panel query only."""
 
     def __init__(
-        self, service: LeaseService, pool, model: str, panel_token_hash: bytes, query: str
+        self,
+        service: LeaseService,
+        pool,
+        route: EmbeddingRoute | str,
+        panel_token_hash: bytes,
+        query: str,
     ) -> None:
-        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", model):
+        if isinstance(route, str):
+            route = embedding_route(route)
+        if route is None:
             raise VaultProtocolError("bad_scope")
-        self.model = model
-        self.dims = GeminiEmbedder.dims
+        self.model = route.generation
+        self.dims = route.dims
+        self._route = route
         self._service = service
         self._pool = pool
         self._panel_token_hash = panel_token_hash
         self._query = query
-        self._url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:embedContent"
-        self._body = httpx.Request(
-            "POST",
-            self._url,
-            json={
-                "content": {"parts": [{"text": query}]},
-                "taskType": "RETRIEVAL_QUERY",
-                "outputDimensionality": self.dims,
-            },
-        ).content
+        self._body = route.body(query, "query")
 
     async def embed(self, texts, task="query"):
         if task != "query" or texts != [self._query]:
@@ -621,8 +853,8 @@ class _SearchEmbedder:
             ttl=_TTL,
         ) as dispatch:
             store = SecretStore.scoped(self._pool, dispatch.scope, ver=versions["credentials"])
-            key = await dispatch.step(lambda: store.get("GEMINI_API_KEY"))
-            if not key:
+            key = await dispatch.step(lambda: store.get(self._route.credential))
+            if not key and self._route.provider != "custom":
                 return []
             client = await dispatch.resources.enter_async_context(_embedding_http())
             for attempt in range(3):
@@ -631,14 +863,16 @@ class _SearchEmbedder:
                     response = await client.send(
                         httpx.Request(
                             "POST",
-                            self._url,
-                            content=self._body,
-                            headers={"Content-Type": "application/json", "x-goog-api-key": key},
+                            self._route.url,
+                            json=self._body,
+                            headers=self._route.headers(key or ""),
                         ),
                         follow_redirects=False,
                     )
                 if response.is_success:
-                    return [response.json()["embedding"]["values"]]
+                    from .chat_memory import checked_embedding
+
+                    return [checked_embedding(self._route, response.json())]
                 if response.status_code != 429 or attempt == 2:
                     raise ModelProviderError("embedding request failed")
                 await asyncio.sleep(1)
@@ -679,13 +913,14 @@ async def memory_search(
         lexical = LexicalIndex(
             hot_chunks=config.memory.hot_chunks, cold_batch=config.memory.cold_batch
         )
-        model = config.llm.embedding_model or ""
-        provider, separator, specific = model.partition("/")
-        embedder = None
-        if model and not is_sentinel(model) and (not separator or provider == "gemini"):
-            embedder = _SearchEmbedder(
-                service, pool, specific if separator else model, panel_token_hash, query.strip()
-            )
+        from .chat_memory import configured_route
+
+        route = configured_route(config)
+        embedder = (
+            _SearchEmbedder(service, pool, route, panel_token_hash, query.strip())
+            if route is not None
+            else None
+        )
         vectors = VectorMemory.scoped(pool, index_task.scope, embedder, ver=ver)
         index_task.finalizers.callback(index.clear)
         index_task.finalizers.callback(lexical.clear)
@@ -848,6 +1083,11 @@ class PrivateRoutes:
                     message["headers"].append(
                         (b"x-aether-vault-epoch", str(service.installation.epoch).encode("ascii"))
                     )
+                    auth = service.authorization
+                    if auth is not None:
+                        message["headers"].append(
+                            (b"x-aether-vault-access", f"{auth['sequence']}-active".encode("ascii"))
+                        )
                 if etag and message["status"] == 200:
                     message["headers"] = [
                         (key, value)
@@ -1124,13 +1364,30 @@ class PrivateRoutes:
                 requested.update(
                     ("operations", ver) for ver in await audit_page_versions(pool, page, offset)
                 )
+            opaque_id = request.headers.get("idempotency-key")
+            admission_id = None
+            binding = None
+            if opaque_id is not None:
+                try:
+                    value = UUID(opaque_id)
+                except (ValueError, AttributeError):
+                    raise VaultProtocolError("bad_field") from None
+                if value.version != 4 or str(value) != opaque_id:
+                    raise VaultProtocolError("bad_field")
+                admission_id = hmac_digest(token, b"panel view" + value.bytes, "sha256")[:16]
+                binding = hmac_digest(
+                    token,
+                    canonical_bytes([request.url.path, list(request.query_params.multi_items())]),
+                    "sha256",
+                )
             async with service.work(
                 operation="panel_read",
                 use_case=read.use_case,
                 refs=requested,
                 ttl=_TTL,
                 grant_wait=_PANEL_GRANT_WAIT,
-                wake_notice=request.headers.get("origin") != SHELL_ORIGIN,
+                admission_id=admission_id,
+                job_fingerprint=binding,
             ) as task:
                 read_started = monotonic()
                 request.state.vault_owner = True
@@ -1226,7 +1483,6 @@ class PrivateRoutes:
         service: LeaseService,
         token: bytes,
         *,
-        use_case: str,
         cred_writes: int,
         op_writes: int,
         work: Callable[[Any, LeaseWork, dict[str, int]], Awaitable[dict[str, Any]]],
@@ -1239,8 +1495,8 @@ class PrivateRoutes:
             writes[("credentials", refs["credentials"])] = cred_writes
         try:
             async with service.work(
-                operation="credential_write",
-                use_case=use_case,
+                operation="approved_dispatch",
+                use_case="provider.panel_write",
                 refs=refs.items(),
                 ttl=_TTL,
                 writes=writes,
@@ -1271,14 +1527,7 @@ class PrivateRoutes:
         receive: Receive,
         send: Send,
     ) -> None:
-        """One credential pasted or removed, approved on the phone.
-
-        The order is the point: the name, the value's shape, the rate limit
-        and the live check all come before any lease, so a typo costs a
-        plain refusal and nothing else — the phone is only asked once the
-        value is worth keeping. Then the write itself runs under a granted
-        ``credential_write`` lease, which is the owner's fresh approval and
-        the only key that can open the store at all."""
+        """Validate a pasted credential before writing under the active grant."""
         from ..api.routes import apply_credential
 
         spec = credential_for(name)
@@ -1320,7 +1569,6 @@ class PrivateRoutes:
             request,
             service,
             token,
-            use_case="panel.credential_remove" if remove else "panel.credential_set",
             cred_writes=0 if remove else 1,
             op_writes=1 if remove else 2,
             work=apply_write,
@@ -1360,7 +1608,7 @@ class PrivateRoutes:
         receive: Receive,
         send: Send,
     ) -> None:
-        """OAuth client ID and secret saved under owner credential_write consent."""
+        """Save an OAuth client ID and secret under the active grant."""
         provider = next((item for item in PROVIDERS if item.key == provider_key), None)
         if provider is None or not provider.client_id_name or not provider.client_secret_name:
             raise VaultProtocolError("bad_field")
@@ -1391,7 +1639,6 @@ class PrivateRoutes:
             request,
             service,
             token,
-            use_case="panel.credential_set",
             cred_writes=2,
             op_writes=1,
             work=save,
@@ -1408,7 +1655,7 @@ class PrivateRoutes:
         receive: Receive,
         send: Send,
     ) -> None:
-        """Static provider token checked up front, then saved under credential_write."""
+        """Validate and save a provider token under the active grant."""
         provider = next(
             (item for item in PROVIDERS if any(app.key == app_key for app in item.apps)),
             None,
@@ -1468,7 +1715,6 @@ class PrivateRoutes:
             request,
             service,
             token,
-            use_case="panel.credential_set",
             cred_writes=5,
             op_writes=1,
             work=connect,
@@ -1571,7 +1817,14 @@ class PrivateRoutes:
         )
 
     async def _provider_runtime(
-        self, request: Request, conn, task: LeaseWork, service: LeaseService, refs
+        self,
+        request: Request,
+        conn,
+        task: LeaseWork,
+        service: LeaseService,
+        refs,
+        *,
+        owner_session: bytes | None = None,
     ):
         """A provider runtime over this request's fenced transaction.
 
@@ -1599,6 +1852,7 @@ class PrivateRoutes:
                 http=http,
                 audit=audit,
                 vault_epoch=service.installation.epoch,
+                owner_session_hash=owner_session,
             ),
             http=http,
             registry=ToolRegistry(),
@@ -1639,7 +1893,9 @@ class PrivateRoutes:
         async def run(task: LeaseWork) -> None:
             async with task.transaction() as conn:
                 await _require_delivery_session(conn, token, service)
-                runtime, http = await self._provider_runtime(request, conn, task, service, refs)
+                runtime, http = await self._provider_runtime(
+                    request, conn, task, service, refs, owner_session=token
+                )
                 request.state.vault_owner = True
                 request.state.provider_runtime = runtime
                 try:
@@ -1657,7 +1913,6 @@ class PrivateRoutes:
                 ttl=_TTL,
                 writes=writes,
                 grant_wait=_PANEL_GRANT_WAIT,
-                wake_notice=not write and request.headers.get("origin") != SHELL_ORIGIN,
             ) as task:
                 await run(task)
                 if buffered:
@@ -1700,12 +1955,41 @@ class PrivateRoutes:
                 response = app_return(connected=False) if mode == "app" else reject
                 await response(scope, receive, send)
                 return
-            if not request.query_params.get("code") or not await ProviderStore.callback_pending(
+            code = request.query_params.get("code", "")
+            panel_session = await ProviderStore.callback_owner(
                 pool, state_hash, provider_key, epoch
-            ):
+            )
+            if not code or len(code) > 4096 or panel_session is None:
                 await reject(scope, receive, send)
                 return
+            await _require_delivery_session(pool, panel_session, service)
+            permits = runtime.credential_permits
+            use_case = "provider.oauth_callback"
+            digest = hmac_digest(
+                panel_session, canonical_bytes([use_case, provider_key, state_hash, code]), "sha256"
+            )
+            provider_name = next(
+                (provider.name for provider in PROVIDERS if provider.key == provider_key),
+                "the connected app",
+            )
+            permit = await permits.request(
+                service,
+                session=panel_session,
+                digest=digest,
+                use_case=use_case,
+                label=f"Finish signing in to {provider_name}",
+            )
         except VaultProtocolError as exc:
+            if exc.code == "credential_confirmation":
+                response = Response(
+                    "In Aether on your phone, open Manage vault access and choose Confirm account "
+                    "sign-in. Then reload this page.",
+                    status_code=exc.status,
+                    media_type="text/plain",
+                    headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+                )
+                await response(scope, receive, send)
+                return
             await JSONResponse(
                 exc.payload(), status_code=exc.status, headers={"Cache-Control": "no-store"}
             )(scope, receive, send)
@@ -1716,30 +2000,54 @@ class PrivateRoutes:
         async def capture(message: Message) -> None:
             buffered.append(message)
 
+        async def exchange():
+            claimed = False
+            try:
+                async with service.permitted_work(
+                    permit,
+                    use_case=use_case,
+                    refs=refs.items(),
+                    ttl=_TTL,
+                    grant_wait=_PANEL_GRANT_WAIT,
+                    writes={
+                        ("credentials", refs["credentials"]): _PROVIDER_WRITES,
+                        ("operations", refs["operations"]): _PROVIDER_WRITES,
+                    },
+                ) as task:
+                    async with task.transaction() as conn:
+                        await _require_delivery_session(conn, panel_session, service)
+                        if not await ProviderStore.claim_callback(
+                            conn, state_hash, provider_key, epoch
+                        ):
+                            raise VaultProtocolError("conflict")
+                        await permits.complete(conn, permit)
+                    claimed = True
+                    async with task.transaction() as conn:
+                        await _require_delivery_session(conn, panel_session, service)
+                        provider, http = await self._provider_runtime(
+                            request, conn, task, service, refs
+                        )
+                        request.state.vault_owner = True
+                        request.state.provider_runtime = provider
+                        try:
+                            await self.app(request.scope, receive, capture)
+                        finally:
+                            await http.aclose()
+                    async with task.transaction() as conn:
+                        await _require_delivery_session(conn, panel_session, service)
+                        for message in buffered:
+                            await send(message)
+            except* (VaultError, VaultProtocolError, *STORAGE_ERRORS) as exc:
+                for error in exc.exceptions:
+                    if isinstance(error, VaultProtocolError):
+                        raise error from None
+                raise VaultProtocolError("category_unavailable") from None
+            finally:
+                if claimed:
+                    await permits.finish(permit)
+
         try:
-            async with service.work(
-                operation="approved_dispatch",
-                use_case="provider.oauth_callback",
-                refs=refs.items(),
-                ttl=_TTL,
-                writes={
-                    ("credentials", refs["credentials"]): _PROVIDER_WRITES,
-                    ("operations", refs["operations"]): _PROVIDER_WRITES,
-                },
-            ) as task:
-                if not await ProviderStore.claim_callback(pool, state_hash, provider_key, epoch):
-                    await reject(scope, receive, send)
-                    return
-                async with task.transaction() as conn:
-                    provider, http = await self._provider_runtime(
-                        request, conn, task, service, refs
-                    )
-                    request.state.vault_owner = True
-                    request.state.provider_runtime = provider
-                    try:
-                        await self.app(request.scope, receive, capture)
-                    finally:
-                        await http.aclose()
+            await _run_private(exchange())
         except VaultError:
             await JSONResponse(
                 {"code": "category_unavailable"},
@@ -1752,8 +2060,6 @@ class PrivateRoutes:
                 exc.payload(), status_code=exc.status, headers={"Cache-Control": "no-store"}
             )(scope, receive, send)
             return
-        for message in buffered:
-            await send(message)
 
     async def _endpoint(
         self,
@@ -1910,7 +2216,7 @@ class ShellCors:
                     (b"access-control-allow-origin", SHELL_ORIGIN.encode("ascii")),
                     (
                         b"access-control-expose-headers",
-                        b"etag, x-aether-vault-epoch, x-aether-page-resume, server-timing",
+                        b"etag, x-aether-vault-epoch, x-aether-vault-access, x-aether-page-resume, server-timing",
                     ),
                     (b"vary", b"Origin"),
                 ]

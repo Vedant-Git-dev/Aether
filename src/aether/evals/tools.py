@@ -143,3 +143,62 @@ def score(
 
 def score_directory(cases: list[dict[str, Any]], directory: str | Path) -> ToolEvalResult:
     return score(cases, load_transcript(directory))
+
+
+@dataclass(frozen=True)
+class EndStateScore:
+    exposure_ok: bool
+    selected_ok: bool
+    arguments_ok: bool
+    effects_ok: bool
+    delivery_ok: bool
+    duplicate_effects: int
+    grounded: bool
+    seconds: float | None
+
+
+def score_end_state(expected: dict[str, Any], observed: dict[str, Any]) -> EndStateScore:
+    """Compare effects and transport receipts separately from model proposals."""
+
+    wanted = expected.get("effects", [])
+    selected = observed.get("selected", [])
+    effects = observed.get("committed", [])
+    offered = set(observed.get("offered", []))
+    names = {effect["name"] for effect in wanted}
+
+    def same_effect(want, actual):
+        return want["name"] == actual.get("name") and _args_match(
+            want.get("arguments", {}), actual.get("arguments", {})
+        )
+
+    def match_all(expected_items, actual_items):
+        unmatched = list(actual_items)
+        for item in expected_items:
+            index = next(
+                (i for i, actual in enumerate(unmatched) if same_effect(item, actual)), None
+            )
+            if index is None:
+                return False
+            unmatched.pop(index)
+        return not unmatched
+
+    identities = [effect.get("receipt_id") for effect in effects]
+    duplicate_effects = len(identities) - len(set(identities))
+    delivered = observed.get("delivered", {})
+    confirmation_ids = delivered.get("confirmation_ids", [])
+    grounded = all(confirmation in identities for confirmation in confirmation_ids)
+    return EndStateScore(
+        exposure_ok=bool(expected.get("structured")) or names <= offered,
+        selected_ok={action.get("name") for action in selected} == names,
+        arguments_ok=match_all(wanted, selected),
+        effects_ok=match_all(wanted, effects) and None not in identities and duplicate_effects == 0,
+        delivery_ok=bool(delivered.get("transport_id"))
+        and delivered.get("disposition") == expected.get("disposition", "completed"),
+        duplicate_effects=duplicate_effects,
+        grounded=grounded
+        and all(
+            source in observed.get("authorized_sources", [])
+            for source in delivered.get("sources", [])
+        ),
+        seconds=observed.get("seconds"),
+    )

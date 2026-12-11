@@ -93,7 +93,13 @@ class Deliveries:
             except Exception:
                 log.warning("delivery change listener failed", exc_info=True)
 
-    async def record_queued(self, surface: str, text: str) -> Delivery | None:
+    async def record_queued(
+        self,
+        surface: str,
+        text: str,
+        *,
+        vault_job_id: bytes | None = None,
+    ) -> Delivery | None:
         """Open one attempt. An empty body is refused, never stored — the
         same rule the fanout enforces before it calls this."""
         self._rows.preflight()
@@ -102,12 +108,13 @@ class Deliveries:
             return None
         async with self._pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow(
-                "INSERT INTO deliveries (surface_token, status, body_enc, key_version)"
-                " VALUES ($1, $2, $3, $4) RETURNING id, created_at",
+                "INSERT INTO deliveries (surface_token, status, body_enc, key_version, vault_job_id)"
+                " VALUES ($1, $2, $3, $4, $5) RETURNING id, created_at",
                 self._rows.token("delivery.surface", "delivery", surface or ""),
                 QUEUED,
                 b"",  # placeholder until the id exists; replaced below, same transaction
                 self._rows.key_version,
+                vault_job_id,
             )
             delivery_id = row["id"]
             await conn.execute(
@@ -171,6 +178,13 @@ class Deliveries:
         )
         if status in (QUEUED, FAILED):
             self._notify_changed()
+
+    async def for_vault_job(self, job_id: bytes) -> Delivery | None:
+        self._rows.preflight()
+        row = await self._pool.fetchrow(
+            f"SELECT {_COLUMNS} FROM deliveries WHERE vault_job_id = $1", job_id
+        )
+        return self._to_delivery(row) if row else None
 
     async def get(self, delivery_id: int) -> Delivery | None:
         self._rows.preflight()

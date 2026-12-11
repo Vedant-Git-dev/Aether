@@ -41,6 +41,7 @@ def _token(secret: bytes, value: str) -> bytes:
 async def _capture(channel, ingress, message, secret, reply):
     source_id = _source_id(channel, message)
     token = _token(secret, source_id)
+    conversation = _token(secret, f"discord:chat:{channel.id}")
     attachments = [{"filename": item.filename, "length": item.size} for item in message.attachments]
     if any(type(item["length"]) is not int or item["length"] <= 0 for item in attachments):
         raise VaultProtocolError("transient")
@@ -70,6 +71,7 @@ async def _capture(channel, ingress, message, secret, reply):
                 "attachments": attachments,
             },
             sum(item["length"] for item in attachments),
+            conversation,
         )
 
     fresh = reply is not None and message.content and not await ingress.received(token)
@@ -79,7 +81,7 @@ async def _capture(channel, ingress, message, secret, reply):
         await channel.send(render("vault.status.locked"), nonce=token_hex(12), enforce_nonce=True)
 
     try:
-        await ingress.notice(receipt, _token(secret, f"discord:chat:{channel.id}"), send)
+        await ingress.notice(receipt, conversation, send)
     except (discord.HTTPException, TimeoutError):
         log.warning("Discord lock notice delivery could not be confirmed.")
 
@@ -172,7 +174,7 @@ async def watch_discord(
         try:
             enabled, fresh = await setting()
         except (VaultProtocolError, VaultError, *STORAGE_ERRORS):
-            log.info("Discord is waiting for the phone vault to hand over its token.")
+            log.info("Discord is waiting for vault access to its transport token.")
             enabled, fresh = False, ""
         if not enabled:
             fresh = ""

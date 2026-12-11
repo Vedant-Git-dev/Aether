@@ -22,6 +22,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fake_vault import FakeVault
 from software_vault import VaultDenied, open_grant
+from test_cloudflare_delegate import delegate_installation as delegate_installation
+from test_cloudflare_delegate import package
 from test_software_vault import NOW, boot_pair, make_request, new_vault, pin_operator
 
 from aether.alerts.notifications import AlertNotifications
@@ -1025,13 +1027,13 @@ async def test_audit_archive_keeps_history_and_checks_signed_heads(db, shadow) -
 
 
 async def test_bootstrap_only_install_reboots_with_migrated_attachment(
-    db, shadow, shadow_dsn, monkeypatch, tmp_path
+    db, shadow, shadow_dsn, monkeypatch, tmp_path, delegate_installation
 ):
     import time
     from hashlib import sha256
 
     import httpx
-    from test_lease_http import GRANT, pending, until
+    from test_lease_http import until
     from test_pairing_http import (
         SERVER_SEED,
         bearer,
@@ -1045,11 +1047,23 @@ async def test_bootstrap_only_install_reboots_with_migrated_attachment(
 
     from aether.main import create_app
     from aether.vault import schema
+    from aether.vault.delegate import CloudflareDelegate
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("DATABASE_URL", shadow_dsn)
     monkeypatch.setenv("AETHER_VAULT_REQUEST_SIGNING_KEY", SERVER_SEED)
-    monkeypatch.setenv("AETHER_VAULT_PENDING_WAIT_SECONDS", "0")
+    pins, owner, signer, install, recipient, tls, _ = delegate_installation
+    monkeypatch.setenv("AETHER_VAULT_DELEGATE_ORIGIN", pins.origin)
+    monkeypatch.setenv("AETHER_VAULT_DELEGATE_SIGNER", schema.b64u_encode(pins.signer))
+    monkeypatch.setenv("AETHER_VAULT_DELEGATE_RECIPIENT", schema.b64u_encode(pins.recipient))
+    http_client = httpx.AsyncClient
+
+    def with_loopback_certificate(*args, **kwargs):
+        if kwargs.get("timeout") == 2:
+            kwargs["verify"] = tls
+        return http_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", with_loopback_certificate)
     vault = phone()
     store = VaultStore(shadow)
     ticket = secrets.token_bytes(32)
@@ -1158,16 +1172,42 @@ async def test_bootstrap_only_install_reboots_with_migrated_attachment(
             schema.vault_path("panel_token"),
             json={"intent": token_id, "secret": schema.b64u_encode(secret)},
         )
-        read = asyncio.create_task(client.get(path, headers=bearer(panel.json())))
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=after),
-            base_url=vault.origin,
-            headers={"Origin": vault.origin, **bearer(session.json())},
-        ) as phone_http:
-            proof = await pending(phone_http)
-            grant = vault.issue(proof, now=int(time.time())).envelope
-            assert (await phone_http.post(GRANT, json=grant)).status_code == 204
-        response = await asyncio.wait_for(read, timeout=5)
+        row = await store.installation()
+        envelope = package(
+            owner,
+            install,
+            recipient,
+            epoch=row["epoch"],
+            manifest_digest=schema.b64u_encode(row["digest"]),
+            refs=[{"cat": category, "ver": 1} for category in ("media", "operations")],
+            use_cases=["panel.media"],
+            keys=vault.category_keys,
+        )
+        runtime = after.state.vault_runtime
+        async with (
+            httpx.AsyncClient(verify=tls, trust_env=False) as worker_http,
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=after),
+                base_url=vault.origin,
+                headers={"Origin": vault.origin, **bearer(session.json())},
+            ) as phone_http,
+        ):
+            delegate = CloudflareDelegate(pins, signer, worker_http)
+            assert (
+                await phone_http.post(
+                    "/api/v1/vault/delegate/prepare",
+                    json={
+                        "authorization": envelope,
+                        "revoke_digest": schema.b64u_encode(sha256(b"stop").digest()),
+                    },
+                )
+            ).status_code == 200
+            await delegate.activate(envelope)
+            assert (await phone_http.post("/api/v1/vault/delegate/confirm")).status_code == 200
+        assert runtime.serving().authorization["state"] == "active"
+        session_token = schema.b64u_decode(session.json()["token"], field="token", length=32)
+        await store.revoke_session(sha256(session_token).digest())
+        response = await client.get(path, headers=bearer(panel.json()))
         assert response.status_code == 200, response.text
         assert response.content == content
 
@@ -1191,16 +1231,18 @@ async def test_workspace_row_and_journal_roll_back_together(shadow, tmp_path, mo
         assert (await migrate_workspace_disk(shadow, tmp_path, **args)).resumed == 1
 
 
-async def test_cutover_grant_binds_operator_and_copies_with_native_handles(db, shadow):
-    import time
+async def test_cutover_cloudflare_lease_binds_operator_and_copies_with_native_handles(
+    db, shadow, delegate_installation
+):
     from hashlib import sha256
 
     import httpx
     from test_pairing_http import phone as test_phone
 
     from aether.vault import schema
+    from aether.vault.delegate import CloudflareDelegate
     from aether.vault.operator_cutover import CutoverGrant
-    from aether.vault.signing import verify_es256
+    from aether.vault.signing import verify_pinned_es256
 
     phone = test_phone()
     store = VaultStore(shadow)
@@ -1223,11 +1265,15 @@ async def test_cutover_grant_binds_operator_and_copies_with_native_handles(db, s
     legacy = _legacy_cipher()
     await Deliveries(db, legacy).record_queued("telegram", "cutover fixture")
     origin = "https://operator.example"
+    pins, owner, server, install, recipient, tls, _ = delegate_installation
     async with (
-        CutoverGrant(store, row, origin, TASK) as job,
+        httpx.AsyncClient(verify=tls, trust_env=False) as http,
+        CutoverGrant(
+            store, row, origin, TASK, delegate=CloudflareDelegate(pins, server, http)
+        ) as job,
         httpx.AsyncClient(transport=httpx.ASGITransport(app=job.app()), base_url=origin) as client,
     ):
-        path = "/api/v1/vault/migration-request"
+        path = "/api/v1/vault/delegate/migration-request"
         assert (await client.post(path, json={"task": "wrong"})).status_code == 404
         response = await client.post(path, json={"task": schema.b64u_encode(TASK)})
         assert response.status_code == 200
@@ -1235,23 +1281,27 @@ async def test_cutover_grant_binds_operator_and_copies_with_native_handles(db, s
         envelope = response.json()["request"]
         assert response.json()["signer"] == schema.b64u_encode(job.signer.public)
         assert job.signer.kid != phone.server_kid
-        request = verify_es256(
-            envelope, pinned_public=job.signer.public, expected_type="lease_request"
-        )
-        assert request["operation"] == "maintenance"
-        assert request["use_case"] == "vault.migration"
+        request = verify_pinned_es256(envelope, pinned_public=job.signer.public)
+        assert request["type"] == "delegate_migration_request"
+        assert request["use_cases"] == ["vault.migration"]
         assert request["task"] == schema.b64u_encode(TASK)
-        assert request["nonce"] == schema.b64u_encode(
-            sha256(schema.canonical_bytes([origin, request["boot"], request["task"]])).digest()
+        assert request["fingerprint"] == schema.b64u_encode(
+            sha256(schema.canonical_bytes([origin, request["task"]])).digest()
         )
-        phone.state = "available"
-        phone.pin_maintenance(job.signer.public, origin, TASK)
-        phone.consent(envelope, origin=origin)
-        grant = phone.issue(envelope, now=int(time.time()), origin=origin).envelope
-        path = "/api/v1/vault/migration-grant"
-        assert (await client.post(path, json={**grant, "signature": "invalid"})).status_code == 409
-        assert (await client.post(path, json=grant)).status_code == 204
-        assert (await client.post(path, json=grant)).status_code == 409
+        authorization = package(
+            owner, install, recipient, permit=job.body, keys=phone.category_keys
+        )
+        path = "/api/v1/vault/delegate/migration-confirm"
+        assert (await client.post(path, json=authorization)).status_code == 409
+        assert (await job.delegate.activate(authorization, permit=True))["state"] == "active"
+        assert (
+            await client.post("/api/v1/vault/migration-grant", json=authorization)
+        ).status_code == 404
+        assert (
+            await client.post(path, json={**authorization, "signature": "invalid"})
+        ).status_code == 409
+        assert (await client.post(path, json=authorization)).status_code == 204
+        assert (await client.post(path, json=authorization)).status_code == 409
         async with job.scope(shadow, write_limit=32) as scope:
             first = await job.copy(db, shadow, scope=scope, keys=LegacyKeys(legacy))
             second = await job.copy(db, shadow, scope=scope, keys=LegacyKeys(legacy))

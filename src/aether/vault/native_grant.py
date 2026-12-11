@@ -17,7 +17,6 @@ from .schema import (
     X25519_BYTES,
     b64u_decode,
     canonical_bytes,
-    validate_lease_grant,
     validate_refs,
 )
 from .scope import VaultClosed, VaultLocked
@@ -30,7 +29,7 @@ class _Suite(c.Structure):
 _SUITE = _Suite(0x0020, 0x0001, 0x0002)
 _BASE_MODE = 0
 _RECEIVER = 1
-_INFO = b"aether/v1/grant"
+_DELEGATE_INFO = b"aether/v1/delegate-lease"
 _INGRESS_INFO = b"aether/v1/ingress"
 _KEY_TEXT_SIZE = (KEY_BYTES * 8 + 5) // 6
 _URLSAFE_NO_PADDING = 7  # libsodium's sodium_base64_VARIANT_URLSAFE_NO_PADDING
@@ -145,9 +144,13 @@ class NativeBootKey:
     def close(self) -> None:
         self._private.close()
 
-    def open_grant_slots(self, body: dict[str, Any]) -> dict[tuple[str, int], _KeySlot]:
-        """Open a previously verified and matched grant. The installer owns returned slots."""
-        validate_lease_grant(body)
+    def open_delegate_slots(self, body: dict[str, Any]) -> dict[tuple[str, int], _KeySlot]:
+        from .delegate import validate_lease
+
+        validate_lease(body)
+        return self._open_slots(body, _DELEGATE_INFO)
+
+    def _open_slots(self, body: dict[str, Any], info: bytes) -> dict[tuple[str, int], _KeySlot]:
         refs = validate_refs(body["refs"])
         enc = b64u_decode(body["box"]["enc"], field="box.enc", length=X25519_BYTES)
         ct = b64u_decode(body["box"]["ct"], field="box.ct")
@@ -169,7 +172,7 @@ class NativeBootKey:
         clear = _KeySlot(size)
         slots: dict[tuple[str, int], _KeySlot] = {}
         try:
-            self._open(enc, ct, aad, clear, size)
+            _open_box(self._lib, self._private, info, enc, ct, aad, clear.address, size)
             offset = _match(clear, 0, prefix)
             for index, (ref, (before, after)) in enumerate(zip(refs, entries, strict=True)):
                 offset = _match(clear, offset, (b"," if index else b"") + before + b'"')
@@ -199,9 +202,6 @@ class NativeBootKey:
             raise
         finally:
             clear.close()
-
-    def _open(self, enc: bytes, ct: bytes, aad: bytes, clear: _KeySlot, size: int) -> None:
-        _open_box(self._lib, self._private, _INFO, enc, ct, aad, clear.address, size)
 
 
 class NativeIngressKey:

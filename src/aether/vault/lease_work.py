@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from .egress import private_work
 from .errors import VaultProtocolError
+from .jobs import JobClaim
 from .scope import KeyScope, VaultClosed, VaultError
 
 if TYPE_CHECKING:
@@ -23,8 +24,15 @@ ExceptionState = tuple[type[BaseException] | None, BaseException | None, Traceba
 
 
 class LeaseWork:
-    def __init__(self, service: LeaseService, scope: KeyScope, ticket: LeaseTicket) -> None:
+    def __init__(
+        self,
+        service: LeaseService,
+        scope: KeyScope,
+        ticket: LeaseTicket,
+        job: JobClaim | None = None,
+    ) -> None:
         self.scope = scope
+        self.job = job
         # Transport and subprocess shutdown may unblock a cancelling child.
         self.resources = AsyncExitStack()
         self.finalizers = AsyncExitStack()
@@ -119,6 +127,8 @@ class LeaseWork:
         self._check()
         async with self._service._fence(check=self._check) as connection:
             self._check()
+            if self.job is not None:
+                await self.job.lock(connection)
             yield connection
             self._check()
         self._progress.set()

@@ -11,7 +11,7 @@ import pytest
 from rich.console import Console
 
 from aether.setup import installation, links
-from aether.setup.plan import SetupPlan
+from aether.setup.plan import VAULT_DELEGATE_KEYS, SetupPlan
 from aether.setup.wizard import SetupResult
 from aether.vault.signing import RequestSigner
 
@@ -30,6 +30,9 @@ def test_local_setup_starts_in_a_clean_directory_with_only_bootstrap_secrets(tmp
     monkeypatch.setenv("AETHER_TOKEN", "legacy-canary")
     monkeypatch.setenv("OPENAI_API_KEY", "private-key-canary")
     monkeypatch.setenv("DATABASE_URL", "ambient-database-canary")
+    pins = {key: f"test-{key}" for key in VAULT_DELEGATE_KEYS}
+    for key, value in pins.items():
+        monkeypatch.setenv(key, value)
     monkeypatch.setattr(
         installation.subprocess,
         "run",
@@ -42,17 +45,19 @@ def test_local_setup_starts_in_a_clean_directory_with_only_bootstrap_secrets(tmp
     )
     result = SetupResult(
         plan=SetupPlan(),
-        secrets={"DATABASE_URL": "test-database", "RENDER_API_KEY": "operator-canary"},
+        secrets={"DATABASE_URL": "test-database", "RENDER_API_KEY": "operator-canary", **pins},
     )
 
     installation.start_local(tmp_path, tmp_path / "operator", result)
 
     assert calls[0][0][0][-1] == str(tmp_path)
     assert not {"AETHER_TOKEN", "OPENAI_API_KEY", "DATABASE_URL"} & calls[0][1]["env"].keys()
+    assert not pins.keys() & calls[0][1]["env"].keys()
     serving = calls[1][1]
     assert serving["cwd"] == tmp_path / "operator" / "runtime"
     assert serving["env"]["DATABASE_URL"] == "test-database"
     assert serving["env"]["AETHER_LISTEN_HOST"] == "127.0.0.1"
+    assert {key: serving["env"][key] for key in pins} == pins
     assert not {"AETHER_TOKEN", "OPENAI_API_KEY", "RENDER_API_KEY"} & serving["env"].keys()
 
 
@@ -125,7 +130,7 @@ def test_uptime_email_request_on_saved_render_deployment(tmp_path, monkeypatch):
     )
     result = SetupResult(
         SetupPlan(setup_target="render", uptime_mode="email", alert_email="owner+test@example.org"),
-        {},
+        dict.fromkeys(VAULT_DELEGATE_KEYS, "configured"),
         env_answers_path=tmp_path / "answers.env",
     )
     original_client = httpx.Client
@@ -174,6 +179,26 @@ def test_uptime_email_request_on_saved_render_deployment(tmp_path, monkeypatch):
     )
     assert requests == ["GET", "POST"]
     assert "Check your inbox for the activation link." in buffer.getvalue()
+
+
+def test_first_render_launch_returns_after_pairing_guidance_without_a_worker(tmp_path, monkeypatch):
+    from aether.setup import cli
+
+    (tmp_path / "deployment-state.env").write_text("SERVICE_URL=https://test.example\n")
+    monkeypatch.setattr(cli.installation, "guide_pairing", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cli.cloudflare, "configure", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        cli.installation, "finish_model_setup", lambda *args, **kwargs: pytest.fail("waited")
+    )
+    result = SetupResult(
+        SetupPlan(setup_target="render"), env_answers_path=tmp_path / "answers.env"
+    )
+    buffer = io.StringIO()
+    assert (
+        cli._launch(Console(file=buffer), result, tmp_path, tmp_path, force=False, interactive=True)
+        == 3
+    )
+    assert "configure Cloudflare" in buffer.getvalue()
 
 
 def test_failed_uptime_request_prints_a_prefilled_browser_link():

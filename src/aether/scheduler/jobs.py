@@ -24,6 +24,7 @@ import asyncpg
 from ..authz.audit import AuditLog
 from ..memory.crypto import Cipher
 from ..memory.rows import CipherRows, Rows, ScopedRows
+from ..vault.jobs import dispatch_bucket
 from ..vault.scope import KeyScope
 
 log = logging.getLogger("aether.scheduler")
@@ -89,10 +90,11 @@ class Scheduler:
         self._rows.preflight()
         async with self._pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow(
-                "INSERT INTO scheduled_actions (status, payload_enc, key_version)"
-                " VALUES ('pending', $1, $2) RETURNING id, created_at",
+                "INSERT INTO scheduled_actions (status, payload_enc, key_version, dispatch_bucket)"
+                " VALUES ('pending', $1, $2, $3) RETURNING id, created_at",
                 b"",  # placeholder until the id exists; replaced below, same transaction
                 self._rows.key_version,
+                dispatch_bucket(run_at),
             )
             action_id = row["id"]
             blob = self._rows.seal(
@@ -184,6 +186,28 @@ class Scheduler:
             "SELECT id FROM scheduled_actions WHERE status = 'pending' ORDER BY id"
         )
         return [row["id"] for row in rows]
+
+    @staticmethod
+    async def pending_source(pool: asyncpg.Pool, action_id: int):
+        return await pool.fetchval(
+            "SELECT payload_enc FROM scheduled_actions WHERE id = $1 AND status = 'pending'",
+            action_id,
+        )
+
+    @staticmethod
+    async def due_ids(pool: asyncpg.Pool, vault: bytes) -> list[int]:
+        return [
+            row["id"]
+            for row in await pool.fetch(
+                "SELECT a.id FROM scheduled_actions a LEFT JOIN vault_job j ON j.vault_id = $1"
+                " AND j.job_id = substring(sha256($1 || 'scheduled'::bytea || int8send(a.id)),1,16)"
+                " WHERE a.status = 'pending' AND a.dispatch_bucket <= $2"
+                " AND (j.phase IS NULL OR j.phase IN ('waiting','claimed','running'))"
+                " ORDER BY a.dispatch_bucket, a.id LIMIT 8",
+                vault,
+                int(datetime.now(UTC).timestamp()) // 60,
+            )
+        ]
 
     async def claim_due(self, limit: int = 20) -> list[ScheduledAction]:
         """Pick the due pending rows in memory, then claim them atomically.

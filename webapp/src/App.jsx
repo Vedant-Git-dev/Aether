@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useData } from "./store.jsx";
 import BottomNav from "./components/BottomNav.jsx";
 import Sidebar from "./components/Sidebar.jsx";
+import SettingsVaultAccess from "./components/SettingsVaultAccess.jsx";
 import Topbar from "./components/Topbar.jsx";
 import VaultState from "./components/VaultState.jsx";
 import { useHashRoute } from "./hooks/useHashRoute.js";
@@ -33,6 +34,7 @@ const PAGES = {
   apps: { title: "Apps & Permissions", el: AppsPage },
   contacts: { title: "Contacts", el: ContactsPage },
   settings: { title: "Settings", el: SettingsPage },
+  vault: { title: "Vault access", el: SettingsVaultAccess },
 };
 
 export default function App() {
@@ -52,7 +54,7 @@ export default function App() {
   const opener = useRef(null);
 
   const { title, el: Page } = PAGES[route];
-  const showPage = route === "settings" || vault.state === "available";
+  const showPage = route === "settings" || route === "vault" || vault.state === "available";
   const generation = currentGeneration();
   const pageKey = route === "settings" && !hasToken() ? "sign-in" : generation;
 
@@ -161,7 +163,13 @@ export default function App() {
             route === "settings" ? "max-w-none" : "max-w-[1440px]"
           }`}
         >
-          {showPage ? (
+          {route === "vault" ? (
+            <SettingsVaultAccess
+              key={hasToken() ? "signed-in" : "signed-out"}
+              signedIn={hasToken()}
+              refreshRevision={pageRevision}
+            />
+          ) : showPage ? (
             <Page key={`${pageKey}:${pageRevision}`} />
           ) : (
             <VaultState

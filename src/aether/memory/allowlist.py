@@ -46,7 +46,17 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
         {"id", "identity_id", "platform_token", "normalized_token", "created_at", "key_version"}
     ),
     "entity_notes": frozenset({"id", "identity_id", "created_at", "key_version"}),
-    "chat_messages": frozenset({"id", "direction", "surface_token", "created_at", "key_version"}),
+    "chat_messages": frozenset(
+        {
+            "id",
+            "direction",
+            "surface_token",
+            "created_at",
+            "key_version",
+            "conversation_token",
+            "vault_job_id",
+        }
+    ),
     "pending_approvals": frozenset(
         {
             "id",
@@ -60,7 +70,9 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
             "key_version",
         }
     ),
-    "scheduled_actions": frozenset({"id", "status", "result_digest", "created_at", "key_version"}),
+    "scheduled_actions": frozenset(
+        {"id", "status", "result_digest", "created_at", "key_version", "dispatch_bucket"}
+    ),
     "audit_log": frozenset(
         {
             "seq",
@@ -185,6 +197,7 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
             "redirect_uri",
             "return_mode",
             "vault_epoch",
+            "owner_session_hash",
             "exchange_started_at",
             "return_result",
             "created_at",
@@ -213,6 +226,7 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
         {
             "id",
             "scope_token",
+            "reminder_bucket",
             "channel",
             "status",
             "converted_from",
@@ -227,7 +241,9 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
     "summaries": frozenset({"id", "kind", "period_token", "created_at", "key_version"}),
     "focus": frozenset({"chat_ref_token", "updated_at", "key_version"}),
     "conclusions": frozenset({"key_token", "created_at", "key_version"}),
-    "deliveries": frozenset({"id", "surface_token", "status", "created_at", "key_version"}),
+    "deliveries": frozenset(
+        {"id", "surface_token", "vault_job_id", "status", "created_at", "key_version"}
+    ),
     "held_notes": frozenset({"id", "created_at", "key_version"}),
     "workspace_files": frozenset({"id", "name_token", "updated_at", "key_version"}),
     # a forgotten event's tombstone: two keyed blind tokens and a stamp
@@ -251,6 +267,77 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
     ),
     # vault bookkeeping: public protocol metadata, opaque hashes and sealed
     # envelopes. No private key or user-derived clear value lives here.
+    "vault_credential_permit": frozenset(
+        {
+            "vault_id",
+            "permit_id",
+            "epoch",
+            "manifest_digest",
+            "session_hash",
+            "fingerprint",
+            "use_case",
+            "label",
+            "expires",
+            "state",
+        }
+    ),
+    "vault_schedule_wake": frozenset(
+        {
+            "vault_id",
+            "sequence",
+            "revision",
+            "nonce",
+            "due",
+            "registered",
+            "received",
+        }
+    ),
+    "vault_delegate": frozenset(
+        {
+            "vault_id",
+            "device_id",
+            "grant_id",
+            "sequence",
+            "epoch",
+            "manifest_digest",
+            "certificate_digest",
+            "expires_at",
+            "task_limit",
+            "consumed",
+            "use_cases",
+            "refs",
+            "state",
+            "verified_at",
+        }
+    ),
+    "vault_job": frozenset(
+        {
+            "vault_id",
+            "job_id",
+            "fingerprint",
+            "epoch",
+            "manifest_digest",
+            "parent_sequence",
+            "owner_generation",
+            "attempt",
+            "serving_boot",
+            "delegate_settled",
+            "phase",
+            "checkpoint",
+            "reason",
+            "claim_until",
+            "updated_at",
+        }
+    ),
+    "vault_access_notice": frozenset(
+        {
+            "vault_id",
+            "grant_id",
+            "transition",
+            "created_at",
+            "pushed_at",
+        }
+    ),
     "vault_state": frozenset(
         {
             "vault_id",
@@ -349,8 +436,19 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
         }
     ),
     "vault_ingress_part": frozenset({"queue_id", "part", "kind", "created_at"}),
+    "vault_chat_index": frozenset(
+        {"event_id", "model_token", "indexed_at", "retry_at", "failures"}
+    ),
     "vault_ingress_receipt": frozenset(
-        {"vault_id", "receipt_token", "queue_id", "arrival", "stored_bytes", "state"}
+        {
+            "vault_id",
+            "receipt_token",
+            "queue_id",
+            "arrival",
+            "stored_bytes",
+            "state",
+            "conversation_token",
+        }
     ),
     "vault_ingress_notice": frozenset(
         {"vault_id", "epoch", "conversation_token", "queue_id", "state"}

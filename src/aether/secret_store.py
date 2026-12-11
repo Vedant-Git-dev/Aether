@@ -69,6 +69,10 @@ class SecretStore:
             aad=f"app_secrets:value:{name}",
         ).decode("utf-8")
 
+    @staticmethod
+    async def contains_name(pool: Any, name: str) -> bool:
+        return bool(await pool.fetchval("SELECT 1 FROM app_secrets WHERE name = $1", name))
+
     async def names(self) -> set[str]:
         """Which key names exist right now — names only, never values."""
         self._rows.preflight()

@@ -267,6 +267,12 @@ SPECS: dict[str, TableSpec] = {
             TokenColumn(
                 "surface_token", "chat.surface", "source", lambda p, _: p["payload_enc"]["surface"]
             ),
+            TokenColumn(
+                "conversation_token",
+                "chat.conversation",
+                None,
+                lambda p, _: p["payload_enc"]["conversation"],
+            ),
         ),
     ),
     "memory_chunks": TableSpec(

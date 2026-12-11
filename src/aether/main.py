@@ -28,26 +28,27 @@ from .db_resilience import CircuitBreaker
 from .logging_setup import configure_logging, configure_serving_logging
 from .memory.db import create_pool, run_migrations
 from .memory.storage import StorageGuardError, enforce_schema
-from .vault.chat_reply import reply_to_bot_dm
+from .vault.bot_delivery import sealed_bot_reply
+from .vault.chat_memory import watch_chat_index
+from .vault.delegate import CloudflareDelegate, DelegatePins
+from .vault.delegate_state import push_access_notices
 from .vault.discord_ingress import watch_discord
 from .vault.errors import VaultProtocolError
-from .vault.fcm import (
-    DEFAULT_WAKE_RELAY_URL,
-    FcmWakeSender,
-    GoogleWakeSender,
-    RelayWakeSender,
-    WakeRelay,
-)
+from .vault.fcm import FcmWakeSender
 from .vault.http import router as vault_router
 from .vault.ingress import Ingress, sealed_destination, watch_ingress
+from .vault.jobs import watch_settlement
 from .vault.keyed_work import (
     PrivateRoutes,
     ShellCors,
     surface_setting,
+    watch_provider_polls,
     watch_provider_refresh,
     watch_schedules,
 )
+from .vault.reminders import ReminderDestinations, watch_reminders
 from .vault.runtime import VaultRuntime
+from .vault.schedule_wake import watch_wake_registration
 from .vault.schema import KEY_BYTES, b64u_decode
 from .vault.signing import RequestSigner
 from .vault.store import VaultStore
@@ -88,7 +89,9 @@ def create_app(
         bootstrap = BootstrapSettings(
             database_url=settings.database_url,
             vault_request_signing_key=settings.vault_request_signing_key,
-            vault_pending_wait_seconds=settings.vault_pending_wait_seconds,
+            vault_delegate_origin=settings.vault_delegate_origin,
+            vault_delegate_signer=settings.vault_delegate_signer,
+            vault_delegate_recipient=settings.vault_delegate_recipient,
             vault_fcm_service_account=settings.vault_fcm_service_account,
             vault_wake_relay_origin=settings.vault_wake_relay_origin,
             vault_serve_wake_relay=settings.vault_serve_wake_relay,
@@ -134,14 +137,23 @@ def create_app(
         try:
             await run_migrations(pool)
             await enforce_schema(pool, "enforce")
+            destinations = ReminderDestinations(
+                {
+                    "telegram": bootstrap.telegram_ingress_owners,
+                    "discord": bootstrap.discord_ingress_owners,
+                },
+                {"telegram": bootstrap.telegram_bot_token, "discord": bootstrap.discord_bot_token},
+            )
             ingress = Ingress(
                 pool,
                 quota_bytes=bootstrap.vault_ingress_quota_bytes,
                 apply=sealed_destination(config_path),
+                reply=sealed_bot_reply(destinations, config_path)
+                if telegram_owners or discord_owners
+                else None,
             )
             provider_workers = []
             serving = lambda: runtime.serving()  # noqa: E731 — bound, not called
-            reply = partial(reply_to_bot_dm, serving, config_path)
             if telegram_owners:
                 provider_workers.append(
                     partial(
@@ -155,7 +167,6 @@ def create_app(
                             config_path,
                             fallback=bootstrap.telegram_bot_token,
                         ),
-                        reply=partial(reply, surface="telegram"),
                     )
                 )
             if discord_owners:
@@ -171,43 +182,42 @@ def create_app(
                             config_path,
                             fallback=bootstrap.discord_bot_token,
                         ),
-                        reply=partial(reply, surface="discord"),
                     )
                 )
-            async with httpx.AsyncClient(timeout=8, trust_env=False) as push_http:
-                try:
-                    direct_sender = (
-                        FcmWakeSender(bootstrap.vault_fcm_service_account, push_http)
-                        if bootstrap.vault_fcm_service_account
-                        else None
-                    )
-                except (ValueError, TypeError, KeyError, AttributeError):
-                    raise StartupError("AETHER_VAULT_FCM_SERVICE_ACCOUNT is invalid.") from None
-                if bootstrap.vault_serve_wake_relay and direct_sender is None:
-                    raise StartupError("The wake relay requires a Firebase service account.")
-                app.state.wake_relay = (
-                    WakeRelay(direct_sender) if bootstrap.vault_serve_wake_relay else None
+            async with httpx.AsyncClient(
+                timeout=2, trust_env=False, follow_redirects=False
+            ) as delegate_http:
+                delegate = None
+                pin_values = (
+                    bootstrap.vault_delegate_origin,
+                    bootstrap.vault_delegate_signer,
+                    bootstrap.vault_delegate_recipient,
                 )
-                send_wake = direct_sender
-                relay_origin = bootstrap.vault_wake_relay_origin
-                if send_wake is None and relay_origin:
+                if any(pin_values):
+                    if signer is None or not all(pin_values):
+                        raise StartupError(
+                            "Cloudflare delegate setup requires all three pins and a server signer."
+                        )
                     try:
-                        send_wake = RelayWakeSender(relay_origin, push_http)
+                        delegate = CloudflareDelegate(
+                            DelegatePins.parse(*pin_values), signer, delegate_http
+                        )
                     except VaultProtocolError:
-                        raise StartupError("AETHER_VAULT_WAKE_RELAY_ORIGIN is invalid.") from None
-                relay_url = bootstrap.vault_wake_relay_url
-                if relay_url is None and relay_origin is None:
-                    relay_url = DEFAULT_WAKE_RELAY_URL
-                if send_wake is None and relay_url:
+                        raise StartupError(
+                            "Cloudflare delegate configuration is invalid."
+                        ) from None
+                notifications = None
+                if bootstrap.vault_fcm_service_account:
                     try:
-                        send_wake = GoogleWakeSender(relay_url, push_http)
-                    except ValueError:
-                        raise StartupError("AETHER_VAULT_WAKE_RELAY_URL is invalid.") from None
+                        notifications = FcmWakeSender(
+                            bootstrap.vault_fcm_service_account, delegate_http
+                        )
+                    except (ValueError, TypeError, KeyError, AttributeError):
+                        raise StartupError("AETHER_VAULT_FCM_SERVICE_ACCOUNT is invalid.") from None
                 runtime = VaultRuntime(
                     VaultStore(pool),
                     signer,
-                    pending_wait=bootstrap.vault_pending_wait_seconds,
-                    send_wake=send_wake,
+                    delegate=delegate,
                     leader_workers=tuple(provider_workers),
                     ingress_identity_key=identity_key,
                 )
@@ -218,7 +228,29 @@ def create_app(
                     schedules = asyncio.create_task(watch_schedules(runtime, pool, config_path))
                     refreshes = asyncio.create_task(watch_provider_refresh(runtime, pool))
                     drain = asyncio.create_task(watch_ingress(runtime, ingress))
-                    workers = (schedules, refreshes, drain)
+                    reminders = asyncio.create_task(
+                        watch_reminders(runtime, pool, destinations, config_path)
+                    )
+                    wakes = asyncio.create_task(watch_wake_registration(runtime, pool))
+                    polls = asyncio.create_task(watch_provider_polls(runtime, pool, config_path))
+                    settlement = asyncio.create_task(watch_settlement(runtime, pool))
+                    chat_index = asyncio.create_task(watch_chat_index(runtime, config_path))
+                    workers = [
+                        schedules,
+                        refreshes,
+                        drain,
+                        reminders,
+                        wakes,
+                        polls,
+                        settlement,
+                        chat_index,
+                    ]
+                    if notifications is not None:
+                        workers.append(
+                            asyncio.create_task(
+                                push_access_notices(pool, notifications.send_access_expired)
+                            )
+                        )
                     try:
                         yield
                     finally:

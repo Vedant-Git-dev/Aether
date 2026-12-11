@@ -488,6 +488,18 @@ class ConfigManager:
 
     async def _write(self, resolved: _Resolved, value: Any, source: str) -> str:
         """op=set on any path — scalar, list, or item."""
+        if resolved.canonical == "llm.embedding_model":
+            from .llm.embedding_models import embedding_model
+
+            if not isinstance(value, str) or (
+                not embedding_model(value) and value.casefold() not in {"none", "off"}
+            ):
+                raise ConfigError("Choose an embedding model, Other provider, or Off.")
+        if resolved.canonical == "llm.embedding_custom_model" and value:
+            from .llm.embedding_models import valid_custom_embedding_model
+
+            if not isinstance(value, str) or not valid_custom_embedding_model(value):
+                raise ConfigError("Enter the embedding service's model name.")
         validated = self._validate_value(resolved, value)
         old_entries = (
             list(getattr(resolved.container, resolved.field)) if resolved.kind == "list" else []

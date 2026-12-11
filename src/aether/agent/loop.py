@@ -4151,6 +4151,7 @@ class AgentLoop:
                 content=outcome.message,
                 is_error=outcome.is_error,
                 status=outcome.status,
+                data=outcome.data,
             )
             self._note_call(trace, call, result, ruling=ruling, audit_seq=seq)
             return result

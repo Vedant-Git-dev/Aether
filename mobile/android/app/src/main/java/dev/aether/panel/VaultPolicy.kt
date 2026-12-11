@@ -74,6 +74,13 @@ internal class VaultUseCases(text: String) {
             refs.all { it.category in entry.categories }
     }
 
+    fun delegated(): Pair<List<String>, Set<String>> {
+        val chosen = useCases.filter { (id, entry) ->
+            entry.operation !in setOf("maintenance", "credential_write") && id != "provider.oauth_callback"
+        }
+        return chosen.keys.sorted() to chosen.values.flatMap { it.categories }.toSet()
+    }
+
     private fun categories(array: JSONArray): Set<String> =
         (0 until array.length()).map(array::getString).toSet().also {
             require(it.isNotEmpty() && it.size == array.length() && VaultCrypto.CATEGORIES.containsAll(it))

@@ -8,7 +8,9 @@ import pytest
 import reference_wire as wire
 
 from aether.vault import schema
+from aether.vault.delegate import validate_authorization
 from aether.vault.errors import VaultProtocolError
+from aether.vault.signing import verify_pinned_es256
 
 KOTLIN = Path(__file__).with_name("vectors") / "kotlin"
 
@@ -148,3 +150,10 @@ def test_kotlin_lease_exchange(name: str, kind: str) -> None:
         assert body["exp"] == min(body["iat"], request["iat"]) + request["ttl"]
     else:
         assert body["reason"] == "bad_scope"
+
+
+def test_kotlin_cloudflare_package_preserves_signed_wire() -> None:
+    vector = load("delegate_package.json")
+    public = schema.b64u_decode(vector["phone_public"], field="owner signer")
+    body = verify_pinned_es256(vector["envelope"], pinned_public=public)
+    assert validate_authorization(body) == body

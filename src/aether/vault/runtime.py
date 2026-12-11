@@ -9,9 +9,11 @@ from contextlib import suppress
 from hmac import digest
 
 import asyncpg
-import httpx
 
 from ..db_resilience import DatabaseUnavailable
+from .credential_permit import CredentialPermits
+from .delegate import CloudflareDelegate
+from .delegate_state import DelegateState, authorization
 from .errors import VaultProtocolError
 from .pairing import PairingService
 from .pairing import verified_manifest as verified_manifest
@@ -64,51 +66,23 @@ def _installation(row: asyncpg.Record) -> Installation:
 
 
 class VaultRuntime:
-    async def _wake_installation(self, item: Installation, notices: bool) -> None:
-        send = self._send_wake
-        row = await self.store.installation()
-        if (
-            send is not None
-            and row is not None
-            and row["state"] == "available"
-            and row["vault_id"] == item.vault_id
-            and row["device_id"] == item.device_id
-            and row["epoch"] == item.epoch
-            and row["generation"] == item.generation
-        ):
-            notice = notices and row["fcm_notices"]
-            device_token = row["fcm_device_token"]
-            if device_token is not None:
-                try:
-                    await send(device_token, notice=notice, direct=True)
-                    return
-                except (httpx.HTTPError, ValueError):
-                    if row["fcm_topic"] is None:
-                        raise
-            if row["fcm_topic"] is None:
-                return
-            if notice:
-                await send(row["fcm_topic"], notice=True)
-            else:
-                await send(row["fcm_topic"])
-
     def __init__(
         self,
         store: VaultStore,
         signer: RequestSigner | None,
         *,
-        pending_wait: float = 0,
-        send_wake: Callable[..., Awaitable[None]] | None = None,
+        delegate: CloudflareDelegate | None = None,
         leader_workers: tuple[Callable[[bytes], Awaitable[None]], ...] = (),
         ingress_identity_key: bytes | None = None,
     ) -> None:
         self.store = store
+        self.delegate = DelegateState(store.pool, delegate)
+        self.credential_permits = CredentialPermits(self.delegate)
+        self._delegate_probe_at = 0.0
+        self._schedule_wake = asyncio.Event()
         self.pairing = PairingService(store, signer.kid if signer is not None else None)
         self.rotation = RotationApi(self, signer)
-        self.pending_wait = pending_wait
-        self.pending_poll = asyncio.Lock()
         self._signer = signer
-        self._send_wake = send_wake
         self._leader_workers = leader_workers
         self._ingress_identity_key = ingress_identity_key
         self._service: LeaseService | None = None
@@ -127,12 +101,20 @@ class VaultRuntime:
 
     async def __aexit__(self, *exc: object) -> None:
         self._stopping = True
-        await asyncio.gather(*self._transitions, return_exceptions=True)
         self.rotation.close()
+        await asyncio.gather(*self._transitions, return_exceptions=True)
         if self._worker is not None:
             self._worker.cancel()
             with suppress(asyncio.CancelledError):
                 await self._worker
+
+    def wake_scheduled_work(self) -> None:
+        self._schedule_wake.set()
+        self._schedule_wake = asyncio.Event()
+
+    async def wait_for_scheduled_work(self, seconds: int) -> None:
+        with suppress(TimeoutError):
+            await asyncio.wait_for(self._schedule_wake.wait(), seconds)
 
     @property
     def public_signer_kid(self) -> str | None:
@@ -165,6 +147,40 @@ class VaultRuntime:
         ):
             raise VaultProtocolError("stale_generation")
         return service
+
+    async def prepare_delegate(self, service: LeaseService, envelope):
+        item = service.installation
+        body = self.delegate.check_package(envelope, item)
+        async with self._updates:
+            if service is not self.serving() or self._leader is None:
+                raise VaultProtocolError("stale_generation")
+            await self._leader.check()
+            previous = await self.delegate.get(item.vault_id)
+            if previous is None or previous["sequence"] != body["sequence"]:
+                self._start_retirement()
+            await self.delegate.prepare(item, body)
+            await self._retire()
+            await self._refresh(self._leader)
+        return body["sequence"]
+
+    async def confirm_delegate(self, service: LeaseService) -> dict:
+        item = service.installation
+        row = await self.delegate.get(item.vault_id)
+        client = self.delegate.client
+        if row is None or client is None:
+            raise VaultProtocolError("delegate_setup_required")
+        body = authorization(row)
+        if body["epoch"] != item.epoch or row["manifest_digest"] != item.digest:
+            raise VaultProtocolError("stale_generation")
+        receipt = await client.control("status", body)
+        async with self._updates:
+            if service is not self.serving() or self._leader is None:
+                raise VaultProtocolError("stale_generation")
+            if not await self.delegate.confirm(item, body, receipt):
+                raise VaultProtocolError("stale_generation")
+            await self._refresh(self._leader)
+            self.wake_scheduled_work()
+        return await self.delegate.status(await self.delegate.get(item.vault_id))
 
     async def apply_verified_control(
         self, *, vault_id: bytes, epoch: int, generation: int, state: str
@@ -206,6 +222,12 @@ class VaultRuntime:
             raise VaultProtocolError("unavailable")
         if not duplicate and state in {"locked", "revoked"}:
             self.rotation.fence(vault_id, epoch)
+            service = self._service
+            if service is not None:
+                item = service.installation
+                if (item.vault_id, item.epoch, item.generation) == (vault_id, epoch, generation):
+                    self._fenced_epoch = (vault_id, epoch)
+                    self._start_retirement()
         async with self._updates:
             boot = self._leader
             if boot is None:
@@ -226,6 +248,8 @@ class VaultRuntime:
                         expected_generation=generation,
                         boot=boot,
                     )
+                    if applied and state in {"locked", "revoked"}:
+                        self._delegate_probe_at = 0.0
                     return "applied" if applied else "stale"
                 finally:
                     await self._retire()
@@ -294,6 +318,8 @@ class VaultRuntime:
                 cleanup()
             raise VaultProtocolError("unavailable")
         service = self._service
+        if fence_epoch:
+            self.rotation.fence(vault_id, epoch)
         if fence_epoch and service is not None:
             item = service.installation
             if (item.vault_id, item.epoch, item.generation) == (vault_id, epoch, generation):
@@ -337,7 +363,10 @@ class VaultRuntime:
                 self._fenced_epoch = (vault_id, epoch)
             self._start_retirement()
             try:
-                return await persist(boot)
+                applied = await persist(boot)
+                if applied and fence_epoch:
+                    self._delegate_probe_at = 0.0
+                return applied
             finally:
                 await self._retire()
 
@@ -363,8 +392,8 @@ class VaultRuntime:
                             except TimeoutError:
                                 continue
                     finally:
-                        self._leader = None
                         self.rotation.retire_boot(boot)
+                        self._leader = None
                         self._start_retirement()
                         try:
                             await _stop_workers(workers)
@@ -395,6 +424,36 @@ class VaultRuntime:
         await boot.check()
         row = await self.store.installation()
         service = self._service
+        current = None
+        if row is not None:
+            grant = await self.delegate.get(row["vault_id"])
+            if grant is not None:
+                bound = (
+                    grant["epoch"] == row["epoch"]
+                    and grant["device_id"] == row["device_id"]
+                    and grant["manifest_digest"] == row["digest"]
+                    and row["state"] == "available"
+                )
+                if not bound and grant["state"] in {"pending", "active"}:
+                    self._start_retirement()
+                    await self.delegate.stop(row["vault_id"], grant["sequence"])
+                    grant = await self.delegate.get(row["vault_id"])
+                if bound:
+                    current = authorization(grant)
+                await self.delegate.reconcile_notices(row["vault_id"])
+                now = asyncio.get_running_loop().time()
+                if now >= self._delegate_probe_at and grant["state"] in {"revoking", "pending"}:
+                    self._delegate_probe_at = now + 30
+                    if grant["state"] == "revoking":
+                        await self.delegate.settle_stop(grant)
+                    elif bound and self.delegate.client is not None:
+                        try:
+                            item = _installation(row)
+                            receipt = await self.delegate.client.control("status", current)
+                            if await self.delegate.confirm(item, current, receipt):
+                                current = authorization(await self.delegate.get(row["vault_id"]))
+                        except VaultProtocolError:
+                            pass
         if service is not None and not service.closed:
             with suppress(VaultProtocolError):
                 service._require_live()
@@ -409,6 +468,7 @@ class VaultRuntime:
             service is None
             or service.closed
             or row["generation"] != service.installation.generation
+            or current != service.authorization
         ):
             await self._retire()
             # A paired installation with unavailable crypto or invalid pins serves no work.
@@ -420,7 +480,8 @@ class VaultRuntime:
                     boot,
                     _installation(row),
                     signer,
-                    wake=self._wake_installation if self._send_wake is not None else None,
+                    delegate=self.delegate.client,
+                    authorization=current,
                 )
         return row
 

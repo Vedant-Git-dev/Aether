@@ -24,8 +24,9 @@ from ..authz.audit import AuditLog
 from ..memory.crypto import Cipher
 from ..memory.rows import CipherRows, Rows, ScopedRows
 from ..origin import TurnOrigin
+from ..vault.jobs import dispatch_bucket
 from ..vault.scope import KeyScope
-from .spec import ACTIVE, PAUSED, Alert, AlertSpec, has_criteria, normalize_spec
+from .spec import ACTIVE, PAUSED, Alert, AlertSpec, has_criteria, next_reminder, normalize_spec
 
 log = logging.getLogger("aether.alerts")
 
@@ -43,6 +44,15 @@ _COLUMNS = (
 
 def _clean(value: Any, limit: int = 200) -> str:
     return str(value or "").strip()[:limit]
+
+
+def _reminder_bucket(spec: AlertSpec) -> int | None:
+    if spec.is_reminder and spec.remind_at:
+        try:
+            return dispatch_bucket(datetime.fromisoformat(spec.remind_at))
+        except ValueError:
+            return None
+    return None
 
 
 class AlertStore:
@@ -96,19 +106,20 @@ class AlertStore:
         if not has_criteria(spec):
             return None
         for existing in await self.list_active():
-            if existing.equivalent(spec):
+            if existing.equivalent(spec) and (not spec.is_reminder or existing.title == spec.title):
                 return existing
         async with self._pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow(
                 "INSERT INTO alerts (scope_token, channel, status, spec_enc,"
-                " converted_from, key_version)"
-                " VALUES ($1, $2, $3, $4, $5, $6) RETURNING id, created_at",
+                " converted_from, key_version, reminder_bucket)"
+                " VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, created_at",
                 self._token(spec.scope),
                 spec.channel,
                 ACTIVE,
                 b"",  # placeholder until the id exists; replaced below, same transaction
                 converted_from,
                 self._rows.key_version,
+                _reminder_bucket(spec),
             )
             alert_id = row["id"]
             await conn.execute(
@@ -166,8 +177,8 @@ class AlertStore:
         async with self._pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow(
                 "INSERT INTO alerts (scope_token, channel, status, spec_enc,"
-                " converted_from, key_version)"
-                " VALUES ($1, $2, $3, $4, $5, $6)"
+                " converted_from, key_version, reminder_bucket)"
+                " VALUES ($1, $2, $3, $4, $5, $6, $7)"
                 " ON CONFLICT (converted_from) WHERE converted_from IS NOT NULL"
                 " DO NOTHING RETURNING id, created_at",
                 self._token(spec.scope),
@@ -176,6 +187,7 @@ class AlertStore:
                 b"",
                 converted_from,
                 self._rows.key_version,
+                _reminder_bucket(spec),
             )
             if row is None:
                 return None
@@ -270,7 +282,7 @@ class AlertStore:
         spec = normalize_spec(spec)
         row = await self._pool.fetchrow(
             "UPDATE alerts SET spec_enc = $1, channel = $2, scope_token = $3,"
-            f" origin_enc = $4 WHERE id = $5 RETURNING {_COLUMNS}",
+            f" origin_enc = $4, reminder_bucket = $6 WHERE id = $5 RETURNING {_COLUMNS}",
             self._rows.seal(
                 spec.to_payload(),
                 table="alerts",
@@ -288,6 +300,7 @@ class AlertStore:
                 aad=_ORIGIN_AAD.format(alert_id),
             ),
             alert_id,
+            _reminder_bucket(spec),
         )
         if row is None:
             return None
@@ -334,6 +347,25 @@ class AlertStore:
         watermark, so a burst of matching events runs the action once."""
         self._rows.preflight()
         await self._pool.execute("UPDATE alerts SET last_run_at = now() WHERE id = $1", alert_id)
+
+    async def settle_reminder(self, alert: Alert, now: datetime) -> None:
+        following = next_reminder(alert.spec, now)
+        await self.mark_notified([alert.id])
+        if following is None:
+            await self.complete(alert.id)
+            return
+        await self._pool.execute(
+            "UPDATE alerts SET spec_enc = $1, reminder_bucket = $2 WHERE id = $3 AND status = 'active'",
+            self._rows.seal(
+                following.to_payload(),
+                table="alerts",
+                column="spec_enc",
+                row_id=alert.id,
+                aad=_SPEC_AAD.format(alert.id),
+            ),
+            _reminder_bucket(following),
+            alert.id,
+        )
 
     async def complete(self, alert_id: int) -> None:
         """A one-shot reminder that has been delivered stops being armed."""

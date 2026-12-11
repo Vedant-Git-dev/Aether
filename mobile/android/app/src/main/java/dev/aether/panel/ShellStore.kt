@@ -70,6 +70,12 @@ class ShellStore(
         persist(prefs.edit().putString("panel_session", crypto.sealText(token, "panel_session")))
     }
 
+    internal fun delegateFingerprint(): String? = readSealed("delegate_fingerprint")
+
+    internal fun rememberDelegateFingerprint(epoch: Long, fingerprint: String) = whileIssuing(epoch) {
+        persist(prefs.edit().putString("delegate_fingerprint", crypto.sealText(fingerprint, "delegate_fingerprint")))
+    }
+
     internal fun forgetPanelSession() = synchronized(state) {
         if (prefs.contains("panel_session")) persist(prefs.edit().remove("panel_session"))
     }
@@ -252,7 +258,7 @@ class ShellStore(
             .putLong("epoch", epoch).putLong("issuance_epoch", epoch).putBoolean("locked", true)
             .putBoolean("remote_lock_pending", false)
             .putString("token_sealed", crypto.sealText(token, "token_sealed")).putLong("token_expires", expires)
-            .remove("panel_session")
+            .remove("panel_session").remove("delegate_fingerprint")
             .remove("pending_sealed").remove("restoration_sealed").remove("wake_topic").remove("wake_device_registered_at").remove("last_grant"))
     }
 

@@ -16,18 +16,26 @@ import json
 import logging
 import re
 from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from time import monotonic
+from zoneinfo import ZoneInfo
 
 from ..agent.traces import TURN, Traces, model_step, ordered_steps
 from ..config import Settings
 from ..llm.agent import run_tool_loop
 from ..llm.base import ProviderError
+from ..llm.failures import classify_provider_failure
 from ..llm.registry import provider_for, settings_with_resolved_keys
 from ..llm.types import Message, ToolCall, ToolResult, Turn
+from ..logging_setup import BOT_MODEL_FAILURE
+from ..message_catalog import render
 from ..origin import owner_message, use_origin
 from ..outbound import clean_outbound
 from ..secret_store import SecretStore
 from ..workspace.store import WORKSPACE_TOOL_GUIDANCE, Workspace
+from .chat_plan import POLICY, REPLY_CHECK, BotTurn, ChatPlan, bounded_history, matches
 from .egress import bot_chat_adapter
 from .errors import VaultProtocolError
 from .runtime import STORAGE_ERRORS
@@ -124,13 +132,32 @@ def _save_requests(text: str) -> tuple[list[_SaveRequest], bool]:
 
 
 async def _reply(
-    settings, llm, text, tools, execute, record, context, requests, compound, needs_lookup
+    settings,
+    llm,
+    text,
+    tools,
+    execute,
+    record,
+    record_rejection,
+    context,
+    requests,
+    compound,
+    needs_lookup,
+    envelope=None,
+    timezone="UTC",
+    locale="en",
+    aliases=None,
+    history=(),
 ) -> Turn:
     system = _SYSTEM
     if tools:
-        system += "\n" + WORKSPACE_TOOL_GUIDANCE
+        if envelope is None or requests:
+            system += "\n" + WORKSPACE_TOOL_GUIDANCE
         if context:
-            system += "\n\n" + context
+            if envelope is None or requests:
+                system += "\n\n" + context
+            else:
+                system += "\n\nOwner preferences and notes for context only:\n" + context
     repair_used = False
 
     def repair():
@@ -172,6 +199,129 @@ async def _reply(
     async with asyncio.timeout(_TIMEOUT):
         adapter = provider_for(settings, llm)
         with bot_chat_adapter(adapter, tools):
+            if envelope is not None and not requests:
+                recent = bounded_history(history, text, llm.max_tokens)
+                messages = [*recent, Message.user(text)]
+                now = envelope.received_at.astimezone(ZoneInfo(timezone))
+                facts = f"Message time: {now.isoformat()} ({timezone}). Origin: {envelope.surface}. Locale: {locale}."
+                past_effects = [
+                    receipt for row in history[-8:] for receipt in row.get("receipts", [])
+                ]
+                if past_effects:
+                    facts += (
+                        "\nPreviously recorded action references. Check current records before relying "
+                        "on their status, and clarify if several match: " + json.dumps(past_effects)
+                    )
+
+                # The interpreter cannot execute a tool. Its output bounds what the executor can do.
+                catalog = json.dumps(
+                    [
+                        {
+                            "name": item.name,
+                            "purpose": item.description,
+                            "schema": item.input_schema,
+                        }
+                        for item in tools
+                    ],
+                    ensure_ascii=False,
+                )
+                instructions = f"{system}\n{POLICY}\n{facts}\nAvailable capabilities: {catalog}"
+
+                async def interpret(prompt):
+                    started = monotonic()
+                    interpretation = await adapter.complete(prompt, messages, [])
+                    record(interpretation, [], monotonic() - started)
+                    return ChatPlan.parse(interpretation)
+
+                plan = await interpret(instructions)
+                if plan is None:
+                    plan = await interpret(
+                        instructions
+                        + "\nThe previous response did not match the required JSON format. "
+                        "Return a fresh interpretation of the original message using the examples."
+                    )
+                if plan is None:
+                    record_rejection("The model did not return a usable plan.")
+                    return Turn(text=render("chat.action_unconfirmed", locale=locale))
+                if plan.mode in {"reply", "clarify"}:
+                    started = monotonic()
+                    draft = Message.user(json.dumps({"request": text, "draft": plan.text}))
+                    verdict = await adapter.complete(REPLY_CHECK, [*recent, draft], [])
+                    record(verdict, [], monotonic() - started)
+                    if verdict.tool_calls or verdict.text.strip() != "PASS":
+                        record_rejection(
+                            "The reply could not be verified without an action receipt."
+                        )
+                        return Turn(text=render("chat.action_unconfirmed", locale=locale))
+                    return Turn(text=plan.text)
+                if plan.mode == "unavailable":
+                    record_rejection("The model marked the request as unsupported.")
+                    return Turn(text=render("chat.action_unconfirmed", locale=locale))
+                for action in plan.actions:
+                    action.name = (aliases or {}).get(action.name, action.name)
+                plan_names = {action.name for action in plan.actions}
+                selected = [item for item in tools if item.name in plan_names]
+                if {item.name for item in selected} != plan_names:
+                    record_rejection(
+                        "The model selected a tool that was not available to this chat."
+                    )
+                    return Turn(text=render("chat.action_unconfirmed", locale=locale))
+                if getattr(adapter, "supports_tools", True):
+                    started = monotonic()
+                    proposal = await adapter.complete(
+                        f"{system}\n{facts}\nPropose the requested actions through the offered tools. "
+                        "Use the exact arguments from this interpretation: "
+                        + json.dumps([action.model_dump() for action in plan.actions]),
+                        messages,
+                        selected,
+                    )
+                    record(proposal, selected, monotonic() - started)
+                    calls = proposal.tool_calls
+                else:
+                    calls = [
+                        ToolCall(f"action-{i}", action.name, action.arguments)
+                        for i, action in enumerate(plan.actions)
+                    ]
+                for call in calls:
+                    call = replace(call, name=(aliases or {}).get(call.name, call.name))
+                    action = next((item for item in plan.actions if matches(item, call)), None)
+                    if action is not None and action._result is None:
+                        try:
+                            action._result = await execute(call, authorized=True)
+                        except (VaultError, VaultProtocolError, *STORAGE_ERRORS):
+                            raise
+                        except Exception as exc:
+                            log.warning(
+                                "Could not verify the chat action (%s).", type(exc).__name__
+                            )
+                            action._result = ToolResult(
+                                call.id,
+                                call.name,
+                                render("chat.action_unconfirmed", locale=locale),
+                                True,
+                                "error",
+                            )
+                    elif action is None:
+                        record_rejection(
+                            "The proposed action details differed from the interpreted request."
+                            if call.name in plan_names
+                            else "The model proposed a different tool from the interpreted request."
+                        )
+                        await execute(call, authorized=False)
+                answers = []
+                for action in plan.actions:
+                    result = action._result
+                    if result is None or (
+                        result.status == "ok"
+                        and not result.data.get("receipt")
+                        and not result.data.get("read_only")
+                    ):
+                        answers.append(render("chat.action_unconfirmed", locale=locale))
+                    elif result.status == "pending":
+                        answers.append(render("chat.action_pending", locale=locale))
+                    else:
+                        answers.append(result.data.get("confirmation", result.content))
+                return Turn(text="\n\n".join(answers))
             turn, _ = await run_tool_loop(
                 adapter,
                 system,
@@ -195,9 +345,16 @@ async def reply_to_bot_dm(
     send: Callable[[str], Awaitable[None]],
     *,
     surface: str = "",
+    lease_work=None,
+    dispatch: Callable[[str, list[dict]], Awaitable[bool]] | None = None,
+    turn_envelope: BotTurn | None = None,
+    history=(),
+    prepare_reminder=None,
+    alert_visible=None,
+    chat_recall=None,
+    before_mutation=None,
 ) -> None:
     from .keyed_work import (
-        LOCAL_ACTION_TOOLS,
         TransactionPool,
         _StoredSecrets,
         active_refs,
@@ -208,6 +365,7 @@ async def reply_to_bot_dm(
         scoped_config,
     )
 
+    started = monotonic()
     if not text.strip():
         return
     try:
@@ -215,17 +373,21 @@ async def reply_to_bot_dm(
         refs = active_refs(service, ("credentials", "operations"))
         ver = refs["credentials"]
         operations = refs["operations"]
-        async with optional_workspace_work(
-            service,
-            operation="approved_dispatch",
-            use_case="chat.reply",
-            refs=tuple(refs.items()),
-            ttl=_LEASE_TTL,
-            grant_wait=_GRANT_WAIT,
-            wake_notice=True,
-            writes={("operations", operations): 32},
-            workspace_writes=16,
-        ) as work:
+        manager = (
+            nullcontext(lease_work)
+            if lease_work is not None
+            else optional_workspace_work(
+                service,
+                operation="approved_dispatch",
+                use_case="chat.reply",
+                refs=tuple(refs.items()),
+                ttl=_LEASE_TTL,
+                grant_wait=_GRANT_WAIT,
+                writes={("operations", operations): 32},
+                workspace_writes=16,
+            )
+        )
+        async with manager as work:
             refs = dict(work.scope.refs)
             workspace_ver = None
             needs_scaffold = False
@@ -241,22 +403,44 @@ async def reply_to_bot_dm(
                     Settings.without_env_file(), _StoredSecrets(store)
                 )
                 schemas = []
-                if "workspace" in refs and config.workspace.enabled:
-                    _, registry = local_action_agent(tx, work.scope, refs, config)
-                    schemas = registry.schemas(set(LOCAL_ACTION_TOOLS))
+                aliases = {}
+                workspace_available = "workspace" in refs and config.workspace.enabled
+                if workspace_available or lease_work is not None:
+                    _, registry = local_action_agent(
+                        tx,
+                        work.scope,
+                        refs,
+                        config,
+                        alert_tools=lease_work is not None,
+                        chat_recall=chat_recall,
+                    )
+                    schemas = registry.local_schemas()
+                    aliases = registry.local_aliases()
+                if workspace_available:
                     workspace_ver = refs["workspace"]
                     workspace = Workspace.scoped(tx, work.scope, ver=workspace_ver)
                     needs_scaffold = await workspace.scaffold_pending()
                     if not needs_scaffold:
-                        context = await workspace.context_block()
+                        context = await workspace.context_block(
+                            include_references=turn_envelope is not None
+                        )
             if needs_scaffold:
-                await work.step(lambda: scaffold_workspace(service))
+                if lease_work is None:
+                    await work.step(lambda: scaffold_workspace(service))
+                else:
+                    async with work.transaction() as conn:
+                        await lock_workspace(conn)
+                        await Workspace.scoped(
+                            TransactionPool(conn), work.scope, ver=workspace_ver
+                        ).ensure_scaffold()
                 async with work.transaction() as conn:
                     context = await Workspace.scoped(
                         TransactionPool(conn), work.scope, ver=workspace_ver
-                    ).context_block()
-            requests, compound = _save_requests(text)
-            save_disallowed = bool(_TRANSIENT.search(text) or _NO_SAVE.search(text))
+                    ).context_block(include_references=turn_envelope is not None)
+            requests, compound = _save_requests(text) if turn_envelope is None else ([], False)
+            save_disallowed = turn_envelope is None and bool(
+                _TRANSIENT.search(text) or _NO_SAVE.search(text)
+            )
             offered_names = {schema.name for schema in schemas}
             lookup_done = False
 
@@ -267,17 +451,45 @@ async def reply_to_bot_dm(
                 "trigger": {"messages": [{"surface": surface, "handle": "user", "text": text}]},
                 "calls": [],
                 "chat_output": [],
+                "timing": {"context_seconds": monotonic() - started},
+                "provider_requests": [],
             }
+            if turn_envelope is not None:
+                trace["turn_ref"] = work.job.job.hex()
+                trace["delivery"] = "unconfirmed"
+                trace["timing"]["queue_seconds"] = max(
+                    0, (datetime.now(UTC) - turn_envelope.admitted_at).total_seconds()
+                )
+            receipts = []
             proposals = []
             lock = asyncio.Lock()
 
-            def record(turn: Turn) -> None:
+            def record(turn: Turn, offered=None, elapsed=None) -> None:
+                if offered is not None:
+                    trace["provider_requests"].append(
+                        {"offered": [item.name for item in offered], "seconds": elapsed}
+                    )
                 proposals.append(
                     (model_step(turn), len(trace["calls"]), [call.id for call in turn.tool_calls])
                 )
 
-            async def execute(call: ToolCall) -> ToolResult:
+            def record_rejection(reason: str) -> None:
+                trace["error"] = reason
+
+            async def execute(call: ToolCall, *, authorized=None) -> ToolResult:
                 nonlocal lookup_done
+                if authorized is False:
+                    trace["calls"].append(
+                        {
+                            "id": call.id,
+                            "plain": "Proposed a different action than requested",
+                            "decision": "deny",
+                            "status": "refused",
+                        }
+                    )
+                    return ToolResult(
+                        call.id, call.name, "That action was not requested.", True, "refused"
+                    )
                 if call.name not in offered_names or (needs_lookup() and call.name not in _LOOKUP):
                     result = ToolResult(
                         call.id, call.name, "That action was not offered.", True, "refused"
@@ -310,9 +522,10 @@ async def reply_to_bot_dm(
                         if request.result is not None:
                             return replace(request.result, tool_call_id=call.id)
                     records = list(trace["calls"])
+                    tool_started = monotonic()
                     try:
                         async with work.transaction() as conn:
-                            if call.name not in _LOOKUP:
+                            if request is not None:
                                 await lock_workspace(conn)
                             if request is not None and request.correction:
                                 kind = call.arguments.get("kind")
@@ -342,11 +555,73 @@ async def reply_to_bot_dm(
                                         True,
                                         "refused",
                                     )
-                            agent, _ = local_action_agent(
-                                TransactionPool(conn), work.scope, refs, config
+
+                            async def prepare(spec, after_seconds):
+                                return await prepare_reminder(conn, spec, after_seconds)
+
+                            agent, registry = local_action_agent(
+                                TransactionPool(conn),
+                                work.scope,
+                                refs,
+                                config,
+                                alert_tools=lease_work is not None,
+                                prepare_reminder=prepare if prepare_reminder is not None else None,
+                                alert_visible=alert_visible,
+                                chat_recall=(lambda query: chat_recall(conn, query))
+                                if chat_recall
+                                else None,
                             )
+                            registered = registry.get(call.name)
+                            if registered is None:
+                                return ToolResult(
+                                    call.id,
+                                    call.name,
+                                    "That action is unavailable.",
+                                    True,
+                                    "unavailable",
+                                )
+                            read_only = registered.spec.risk == "read" and registered.effect in {
+                                None,
+                                "read",
+                            }
+                            if (
+                                turn_envelope is not None
+                                and not read_only
+                                and not authorized
+                                and request is None
+                            ):
+                                return ToolResult(
+                                    call.id,
+                                    call.name,
+                                    "That action was not requested.",
+                                    True,
+                                    "refused",
+                                )
+                            if authorized:
+                                args = {
+                                    key: value
+                                    for key, value in call.arguments.items()
+                                    if key != "_plain"
+                                }
+                                try:
+                                    registry.validate_arguments(call.name, args)
+                                except ValueError:
+                                    return ToolResult(
+                                        call.id,
+                                        call.name,
+                                        "Please clarify the details of that action.",
+                                        True,
+                                        "refused",
+                                    )
+                            if not read_only and request is None:
+                                await lock_workspace(conn)
+                            mutate = before_mutation is not None and not read_only
+                            if mutate and work.job.checkpoint == 1:
+                                await before_mutation(conn)
                             with use_origin(owner_message()):
                                 result = await agent._execute(call, trace=records)
+                        if mutate and work.job.checkpoint == 1:
+                            work.job.checkpoint = 2
                     except (Exception, asyncio.CancelledError):
                         trace["calls"].append(
                             {
@@ -362,7 +637,15 @@ async def reply_to_bot_dm(
                                 call.id, call.name, _ACKS["error"], True, "error"
                             )
                         raise
+                    if records and len(records) > len(trace["calls"]):
+                        records[-1]["seconds"] = monotonic() - tool_started
+                        if result.data.get("receipt"):
+                            records[-1]["effect_committed"] = True
+                            receipt = result.data["receipt"]
+                            receipts.append({"tool": call.name, **receipt})
                     trace["calls"][:] = records
+                    if read_only:
+                        result = replace(result, data={**result.data, "read_only": True})
                     if call.name in _LOOKUP and result.status in {"ok", "empty"}:
                         lookup_done = True
                     if request is not None:
@@ -386,26 +669,31 @@ async def reply_to_bot_dm(
                             schemas,
                             execute,
                             record,
+                            record_rejection,
                             context,
                             requests,
                             compound,
                             needs_lookup,
+                            turn_envelope,
+                            config.memory.default_timezone,
+                            config.agent.locale,
+                            aliases,
+                            history,
                         )
                     )
                 except ProviderError as exc:
-                    log.warning("Bot reply model call failed (%s).", type(exc).__name__)
-                    trace["error"] = "The model could not answer."
-                    record(Turn())
-                    if not requests:
+                    failure = classify_provider_failure(exc)
+                    log.warning(BOT_MODEL_FAILURE, failure.kind, len(proposals))
+                    trace["error"] = failure.cause
+                    if not requests and turn_envelope is None:
                         return
-                    turn = Turn()
+                    turn = Turn(text=trace["error"])
                 except TimeoutError:
                     log.warning("Bot reply timed out waiting for the model.")
                     trace["error"] = "The model took too long to answer."
-                    record(Turn())
-                    if not requests:
+                    if not requests and turn_envelope is None:
                         return
-                    turn = Turn()
+                    turn = Turn(text=trace["error"])
                 answer = clean_outbound(turn.text)
                 if requests:
                     saved = [
@@ -421,11 +709,19 @@ async def reply_to_bot_dm(
                 if not answer:
                     log.info("Bot reply skipped: model returned an empty reply.")
                     trace["error"] = "The model returned an empty answer."
-                    return
+                    if turn_envelope is None:
+                        return
+                    answer = render("chat.action_unconfirmed", locale=config.agent.locale)
                 work.scope.require("credentials", ver)
+                send_started = monotonic()
                 try:
                     async with asyncio.timeout(_SEND_TIMEOUT):
-                        await work.dispatch(lambda: send(answer))
+                        if dispatch is None:
+                            await work.dispatch(lambda: send(answer))
+                        else:
+                            if not await dispatch(answer):
+                                trace["error"] = "Chat delivery could not be confirmed."
+                                return
                 except TimeoutError:
                     log.warning("Bot reply timed out sending the response.")
                     trace["error"] = "Chat delivery could not be confirmed."
@@ -433,6 +729,10 @@ async def reply_to_bot_dm(
                 except Exception:
                     trace["error"] = "Chat delivery could not be confirmed."
                     raise
+                finally:
+                    trace["timing"]["transport_seconds"] = monotonic() - send_started
+                if turn_envelope is not None:
+                    trace["delivery"] = "sent"
                 trace["chat_output"].append(answer)
             finally:
                 trace["model_steps"] = ordered_steps(proposals, trace["calls"])
@@ -444,4 +744,6 @@ async def reply_to_bot_dm(
                 except Exception as exc:
                     log.warning("Could not save the chat trace (%s).", type(exc).__name__)
     except* (VaultProtocolError, VaultError, *STORAGE_ERRORS):
-        log.info("Bot reply is waiting for the phone vault.")
+        if lease_work is not None:
+            raise
+        log.info("Bot reply is waiting for vault access.")

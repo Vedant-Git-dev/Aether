@@ -141,7 +141,9 @@ async def _get_summary(ctx: Any, message_id: str, *, full: bool = False) -> dict
     return summary
 
 
-async def _summaries(ctx: Any, ids: list[str], *, full: bool = False) -> list[dict[str, Any]]:
+async def _summaries(
+    ctx: Any, ids: list[str], *, full: bool = False, preserve_retry: bool = False
+) -> list[dict[str, Any]]:
     """Fetch envelopes for a batch, bounded and best effort: one message
     that vanished between the list and the read never sinks the batch."""
     semaphore = asyncio.Semaphore(5)
@@ -152,10 +154,16 @@ async def _summaries(ctx: Any, ids: list[str], *, full: bool = False) -> list[di
         async with semaphore:
             try:
                 return await _get_summary(ctx, message_id, full=full)
-            except ProviderHTTPError:
+            except ProviderHTTPError as error:
+                if preserve_retry and error.status != 404:
+                    raise
                 return None
 
-    return [item for item in await asyncio.gather(*(one(i) for i in ids)) if item]
+    results = await asyncio.gather(*(one(i) for i in ids), return_exceptions=True)
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result
+    return [item for item in results if item is not None]
 
 
 async def list_messages(ctx: Any, params: dict[str, Any]) -> Any:
@@ -275,10 +283,9 @@ async def poll_new_mail(ctx: Any) -> Any:
 
     The body is fetched here rather than lazily because ingest dedups on
     the message id and the first write wins: a snippet-only row could
-    never be completed afterwards. The page is bounded by maxResults, and
-    the cursor the API returns names the last record *in the page*, so a
-    burst larger than one page is picked up by the next poll instead of
-    being skipped.
+    never be completed afterwards. Gmail returns the current mailbox history
+    ID even for an intermediate page. Persist the page token until the last
+    page has been ingested.
     """
     profile = await ctx.json("GET", "/gmail/v1/users/me/profile")
     history_id = str(profile.get("historyId", ""))
@@ -287,19 +294,21 @@ async def poll_new_mail(ctx: Any) -> Any:
         if history_id:
             await ctx.set_sync("history_id", history_id)
         return None
+    page = await ctx.get_sync("history_page")
+    params = {"startHistoryId": last, "historyTypes": "messageAdded", "maxResults": 25}
+    if page:
+        params["pageToken"] = page
     try:
-        data = await ctx.json(
-            "GET",
-            "/gmail/v1/users/me/history",
-            params={
-                "startHistoryId": last,
-                "historyTypes": "messageAdded",
-                "maxResults": 25,
-            },
-        )
+        data = await ctx.json("GET", "/gmail/v1/users/me/history", params=params)
     except ProviderHTTPError as exc:
+        if exc.status == 400 and page:
+            ctx.stage_sync("history_page", "")
+            return None
         if exc.status != 404:
             raise
+        ctx.stage_sync("history_gap", "1")
+        if page:
+            ctx.stage_sync("history_page", "")
         if history_id:
             ctx.stage_sync("history_id", history_id)
         recent = await ctx.json(
@@ -308,9 +317,10 @@ async def poll_new_mail(ctx: Any) -> Any:
             params={"maxResults": 5, "q": "newer_than:1d"},
         )
         ids = [str(item.get("id", "")) for item in recent.get("messages", []) or []]
-        summaries = await _summaries(ctx, ids, full=True)
+        summaries = await _summaries(ctx, ids, full=True, preserve_retry=True)
         return _ok({"messages": summaries}) if summaries else None
     new_history = str(data.get("historyId") or last)
+    next_page = str(data.get("nextPageToken") or "")
     ids: list[str] = []
     for entry in data.get("history", []) or []:
         for added in entry.get("messagesAdded", []) or []:
@@ -318,14 +328,10 @@ async def poll_new_mail(ctx: Any) -> Any:
             message_id = str(message.get("id", ""))
             if message_id and message_id not in ids:
                 ids.append(message_id)
-    if not ids:
-        if new_history:
-            ctx.stage_sync("history_id", new_history)
-        return None
-    summaries = await _summaries(ctx, ids, full=True)
-    if new_history:
-        # staged, not written: the runtime commits it only after this
-        # payload is durably ingested, so a crash re-reads the window
+    summaries = await _summaries(ctx, ids, full=True, preserve_retry=True)
+    if next_page or page:
+        ctx.stage_sync("history_page", next_page)
+    if not next_page:
         ctx.stage_sync("history_id", new_history)
     return _ok({"messages": summaries}) if summaries else None
 
