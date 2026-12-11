@@ -371,6 +371,35 @@ def test_gemini_tools_shape() -> None:
     ]
 
 
+def test_gemini_reminder_declaration_preserves_open_arguments_in_sdk_config() -> None:
+    from google.genai.types import GenerateContentConfig
+
+    from aether.agent.tools import register_native_tools
+    from aether.connectors.registry import ToolRegistry
+    from aether.vault.keyed_work import ALERT_ACTION_TOOLS
+
+    registry = ToolRegistry(local_tools=ALERT_ACTION_TOOLS)
+    stub = object()
+    register_native_tools(
+        registry=registry,
+        events=None,
+        entities=None,
+        approvals=stub,
+        scheduler=stub,
+        surfaces=stub,
+        capture_box=stub,
+        alerts=stub,
+    )
+    tools = tools_to_gemini(registry.local_schemas())
+    config = GenerateContentConfig(tools=tools)
+    declarations = {item.name: item for item in config.tools[0].function_declarations}
+    reminder = declarations["alerts__create"]
+    action = reminder.parameters_json_schema["properties"]["action"]
+    assert action["properties"]["params"]["type"] == "object"
+    assert reminder.parameters is None
+    assert declarations["alerts__list"].parameters is not None
+
+
 def test_gemini_turn_parsing_synthesizes_ids() -> None:
     part_text = SimpleNamespace(text="hello", function_call=None)
     part_call = SimpleNamespace(

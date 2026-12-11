@@ -4,6 +4,8 @@ All notable changes to Aether are documented here.
 
 ## [Unreleased]
 
+- Send Gemini reminder tool declarations with open-ended arguments using JSON Schema. Report request size only when the provider indicates a size limit.
+
 - Report why Telegram or Discord model requests fail in chat, Decision Traces and server logs. Distinguish Gemini responses with no answer from requests Gemini blocks.
 
 - Keep Cloudflare status and controls in Manage vault access and simplify the Android Phone vault. Save and remove credentials under the active vault grant.

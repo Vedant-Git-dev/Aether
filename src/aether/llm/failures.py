@@ -100,14 +100,17 @@ _UNREACHABLE_WORDS = (
     "socket",
 )
 _REQUEST_WORDS = (
+    "invalid request",
+    "unsupported",
+    "bad request",
+)
+_SIZE_WORDS = (
     "context length",
     "context window",
     "too many tokens",
     "maximum context",
-    "invalid request",
-    "unsupported",
-    "bad request",
     "request too large",
+    "input token count exceeds",
 )
 
 
@@ -320,12 +323,16 @@ def classify_provider_failure(exc: BaseException) -> ProviderFailure:
             True,
             hint or 15.0,
         )
+    if status == 413 or _says(text, _SIZE_WORDS):
+        return ProviderFailure(
+            "request",
+            "The AI service refused the request because it was too large for the model.",
+            False,
+        )
     if status in _REQUEST_STATUSES or _says(text, _REQUEST_WORDS):
         return ProviderFailure(
             "request",
-            "The AI service refused that request — it was probably too large "
-            "for the model. Try a shorter message, or pick a different model "
-            "in Settings.",
+            "The AI service rejected the request.",
             False,
         )
     return ProviderFailure(

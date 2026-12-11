@@ -102,6 +102,13 @@ def test_a_request_the_model_refused_is_not_retried() -> None:
     assert "too large" in failure.message()
 
 
+def test_invalid_arguments_are_reported_without_guessing_the_request_size() -> None:
+    failure = classify_provider_failure(_wrapped(_HTTPError("INVALID_ARGUMENT", 400)))
+
+    assert failure.kind == "request"
+    assert failure.message() == "The AI service rejected the request."
+
+
 def test_an_unknown_failure_is_honest_and_does_not_leak_the_error() -> None:
     failure = classify_provider_failure(ProviderError("openai: response contained no choices"))
 
