@@ -4,6 +4,8 @@ All notable changes to Aether are documented here.
 
 ## [Unreleased]
 
+- Retry an invalid Telegram action plan once and show why planning stopped in Decision Traces.
+
 - Send Gemini reminder tool declarations with open-ended arguments using JSON Schema. Report request size only when the provider indicates a size limit.
 
 - Report why Telegram or Discord model requests fail in chat, Decision Traces and server logs. Distinguish Gemini responses with no answer from requests Gemini blocks.

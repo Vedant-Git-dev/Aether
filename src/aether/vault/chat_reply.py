@@ -138,6 +138,7 @@ async def _reply(
     tools,
     execute,
     record,
+    record_rejection,
     context,
     requests,
     compound,
@@ -224,23 +225,37 @@ async def _reply(
                     ],
                     ensure_ascii=False,
                 )
-                started = monotonic()
-                interpretation = await adapter.complete(
-                    f"{system}\n{POLICY}\n{facts}\nAvailable capabilities: {catalog}",
-                    messages,
-                    [],
-                )
-                record(interpretation, [], monotonic() - started)
-                plan = ChatPlan.parse(interpretation)
+                instructions = f"{system}\n{POLICY}\n{facts}\nAvailable capabilities: {catalog}"
+
+                async def interpret(prompt):
+                    started = monotonic()
+                    interpretation = await adapter.complete(prompt, messages, [])
+                    record(interpretation, [], monotonic() - started)
+                    return ChatPlan.parse(interpretation)
+
+                plan = await interpret(instructions)
+                if plan is None:
+                    plan = await interpret(
+                        instructions
+                        + "\nThe previous response did not match the required JSON format. "
+                        "Return a fresh interpretation of the original message using the examples."
+                    )
+                if plan is None:
+                    record_rejection("The model did not return a usable plan.")
+                    return Turn(text=render("chat.action_unconfirmed", locale=locale))
                 if plan.mode in {"reply", "clarify"}:
                     return Turn(text=plan.text)
                 if plan.mode == "unavailable":
+                    record_rejection("The model marked the request as unsupported.")
                     return Turn(text=render("chat.action_unconfirmed", locale=locale))
                 for action in plan.actions:
                     action.name = (aliases or {}).get(action.name, action.name)
                 plan_names = {action.name for action in plan.actions}
                 selected = [item for item in tools if item.name in plan_names]
                 if {item.name for item in selected} != plan_names:
+                    record_rejection(
+                        "The model selected a tool that was not available to this chat."
+                    )
                     return Turn(text=render("chat.action_unconfirmed", locale=locale))
                 if getattr(adapter, "supports_tools", True):
                     started = monotonic()
@@ -444,6 +459,9 @@ async def reply_to_bot_dm(
                     (model_step(turn), len(trace["calls"]), [call.id for call in turn.tool_calls])
                 )
 
+            def record_rejection(reason: str) -> None:
+                trace["error"] = reason
+
             async def execute(call: ToolCall, *, authorized=None) -> ToolResult:
                 nonlocal lookup_done
                 if authorized is False:
@@ -637,6 +655,7 @@ async def reply_to_bot_dm(
                             schemas,
                             execute,
                             record,
+                            record_rejection,
                             context,
                             requests,
                             compound,

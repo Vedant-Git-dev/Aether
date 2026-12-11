@@ -1437,9 +1437,10 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(
         class _Adapter:
             async def complete(self, system, messages, tools):
                 provider_turns.append(messages[-1].text)
-                if len(messages) == 1 or "Return one JSON object" in system:
+                interpreting = "Available capabilities: " in system
+                if len(messages) == 1 or interpreting:
                     first_calls.append((system, messages[-1].text, tuple(t.name for t in tools)))
-                if "Return one JSON object" in system or "Propose the requested actions" in system:
+                if interpreting or "Propose the requested actions" in system:
                     current = messages[-1].text
                     args = None
                     if current == save_text:
@@ -1867,6 +1868,7 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(
         class ReminderProvider:
             def __init__(self, behavior):
                 self.behavior = behavior
+                self.interpretations = 0
 
             async def complete(self, system, messages, tools):
                 offered.append((system, [tool.name for tool in tools]))
@@ -1877,6 +1879,13 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(
                 if self.behavior == "timeout":
                     raise TimeoutError()
                 if not tools:
+                    self.interpretations += 1
+                    if self.behavior == "invalid" or (
+                        self.behavior == "repair" and self.interpretations == 1
+                    ):
+                        return Turn(text="I'll remind you in five minutes.")
+                    if self.behavior == "unavailable":
+                        return Turn(text='{"mode":"unavailable"}')
                     return Turn(
                         text=dumps(
                             {
@@ -1939,6 +1948,8 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(
             "refused",
             "pending",
             "ambiguous",
+            "invalid",
+            "unavailable",
         ):
             response = await request_reminder(behavior)
             assert response and "I'll remind" not in response and "Reminder set" not in response
@@ -1947,11 +1958,26 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(
                 assert "waiting for approval" in response
             if behavior == "ambiguous":
                 assert response == "When should I remind you?"
+            if behavior in {"invalid", "unavailable"}:
+                trace_id = await db.fetchval("SELECT max(id) FROM decision_traces")
+                detail = await settle(
+                    asyncio.create_task(panel.get(f"/api/traces/{trace_id}")),
+                    "panel.traces",
+                    operation="panel_read",
+                    refs=["operations"],
+                )
+                payload = detail.json()["payload"]
+                expected = {
+                    "invalid": (2, "The model did not return a usable plan."),
+                    "unavailable": (1, "The model marked the request as unsupported."),
+                }
+                assert (len(payload["model_steps"]), payload["error"]) == expected[behavior]
+                assert not payload["calls"]
         assert "workspace__remember" in offered[0][0] and "alerts__create" in offered[0][0]
         assert offered[1][1] == ["alerts__create"]
         assert "Call mother" not in (await workspace_files())["memory"]["raw"]
 
-        actual = await request_reminder("valid")
+        actual = await request_reminder("repair")
         assert (
             actual
             == "Reminder set for Call mother at 2026-12-10 10:05 IST. Delivery will be on Telegram."
