@@ -35,7 +35,7 @@ from ..origin import owner_message, use_origin
 from ..outbound import clean_outbound
 from ..secret_store import SecretStore
 from ..workspace.store import WORKSPACE_TOOL_GUIDANCE, Workspace
-from .chat_plan import POLICY, BotTurn, ChatPlan, bounded_history, matches
+from .chat_plan import POLICY, REPLY_CHECK, BotTurn, ChatPlan, bounded_history, matches
 from .egress import bot_chat_adapter
 from .errors import VaultProtocolError
 from .runtime import STORAGE_ERRORS
@@ -244,6 +244,15 @@ async def _reply(
                     record_rejection("The model did not return a usable plan.")
                     return Turn(text=render("chat.action_unconfirmed", locale=locale))
                 if plan.mode in {"reply", "clarify"}:
+                    started = monotonic()
+                    draft = Message.user(json.dumps({"request": text, "draft": plan.text}))
+                    verdict = await adapter.complete(REPLY_CHECK, [*recent, draft], [])
+                    record(verdict, [], monotonic() - started)
+                    if verdict.tool_calls or verdict.text.strip() != "PASS":
+                        record_rejection(
+                            "The reply could not be verified without an action receipt."
+                        )
+                        return Turn(text=render("chat.action_unconfirmed", locale=locale))
                     return Turn(text=plan.text)
                 if plan.mode == "unavailable":
                     record_rejection("The model marked the request as unsupported.")

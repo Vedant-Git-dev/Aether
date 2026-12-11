@@ -1436,6 +1436,9 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(
 
         class _Adapter:
             async def complete(self, system, messages, tools):
+                if system == chat_reply.REPLY_CHECK:
+                    assert not tools
+                    return Turn(text="PASS")
                 provider_turns.append(messages[-1].text)
                 interpreting = "Available capabilities: " in system
                 if len(messages) == 1 or interpreting:
@@ -1872,6 +1875,24 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(
 
             async def complete(self, system, messages, tools):
                 offered.append((system, [tool.name for tool in tools]))
+                if system == chat_reply.REPLY_CHECK:
+                    assert not tools
+                    if self.behavior == "ambiguous":
+                        return Turn(text="PASS")
+                    if self.behavior == "reply_claim":
+                        assert (
+                            json.loads(messages[-1].text)["draft"]
+                            == "I set a reminder to call mother in five minutes."
+                        )
+                        return Turn(text="BLOCK")
+                    return Turn(text='{"mode":"reply","text":"Done!"}')
+                if self.behavior in {"reply_claim", "clarify_claim"}:
+                    mode, draft = (
+                        ("reply", "I set a reminder to call mother in five minutes.")
+                        if self.behavior == "reply_claim"
+                        else ("clarify", "I’ll remind you. Anything else?")
+                    )
+                    return Turn(text=dumps({"mode": mode, "text": draft}))
                 if self.behavior == "ambiguous":
                     return Turn(
                         text=dumps({"mode": "clarify", "text": "When should I remind you?"})
@@ -1947,6 +1968,8 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(
         for behavior in (
             "wrong_tool",
             "wrong_time",
+            "reply_claim",
+            "clarify_claim",
             "no_tool",
             "timeout",
             "scheduler_unavailable",
@@ -1959,6 +1982,8 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(
             response = await request_reminder(behavior)
             assert response and "I'll remind" not in response and "Reminder set" not in response
             assert await db.fetchval("SELECT count(*) FROM alerts") == 0
+            if behavior in {"reply_claim", "clarify_claim"}:
+                assert response == chat_reply.render("chat.action_unconfirmed")
             if behavior == "pending":
                 assert "waiting for approval" in response
             if behavior == "ambiguous":
@@ -2076,6 +2101,8 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(
 
         class SmallTalk:
             async def complete(self, system, messages, tools):
+                if system == chat_reply.REPLY_CHECK:
+                    return Turn(text="PASS")
                 return Turn(text=dumps({"mode": "reply", "text": "That sounds pleasant."}))
 
         with monkeypatch.context() as memory_fixture:
