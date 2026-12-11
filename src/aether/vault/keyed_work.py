@@ -1963,33 +1963,7 @@ class PrivateRoutes:
                 await reject(scope, receive, send)
                 return
             await _require_delivery_session(pool, panel_session, service)
-            permits = runtime.credential_permits
-            use_case = "provider.oauth_callback"
-            digest = hmac_digest(
-                panel_session, canonical_bytes([use_case, provider_key, state_hash, code]), "sha256"
-            )
-            provider_name = next(
-                (provider.name for provider in PROVIDERS if provider.key == provider_key),
-                "the connected app",
-            )
-            permit = await permits.request(
-                service,
-                session=panel_session,
-                digest=digest,
-                use_case=use_case,
-                label=f"Finish signing in to {provider_name}",
-            )
         except VaultProtocolError as exc:
-            if exc.code == "credential_confirmation":
-                response = Response(
-                    "In Aether on your phone, open Manage vault access and choose Confirm account "
-                    "sign-in. Then reload this page.",
-                    status_code=exc.status,
-                    media_type="text/plain",
-                    headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
-                )
-                await response(scope, receive, send)
-                return
             await JSONResponse(
                 exc.payload(), status_code=exc.status, headers={"Cache-Control": "no-store"}
             )(scope, receive, send)
@@ -2001,11 +1975,10 @@ class PrivateRoutes:
             buffered.append(message)
 
         async def exchange():
-            claimed = False
             try:
-                async with service.permitted_work(
-                    permit,
-                    use_case=use_case,
+                async with service.work(
+                    operation="approved_dispatch",
+                    use_case="provider.panel_write",
                     refs=refs.items(),
                     ttl=_TTL,
                     grant_wait=_PANEL_GRANT_WAIT,
@@ -2020,8 +1993,6 @@ class PrivateRoutes:
                             conn, state_hash, provider_key, epoch
                         ):
                             raise VaultProtocolError("conflict")
-                        await permits.complete(conn, permit)
-                    claimed = True
                     async with task.transaction() as conn:
                         await _require_delivery_session(conn, panel_session, service)
                         provider, http = await self._provider_runtime(
@@ -2042,9 +2013,6 @@ class PrivateRoutes:
                     if isinstance(error, VaultProtocolError):
                         raise error from None
                 raise VaultProtocolError("category_unavailable") from None
-            finally:
-                if claimed:
-                    await permits.finish(permit)
 
         try:
             await _run_private(exchange())

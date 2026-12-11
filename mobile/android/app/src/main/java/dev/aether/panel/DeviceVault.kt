@@ -21,67 +21,6 @@ class DeviceVault(private val store: ShellStore, private val crypto: VaultCrypto
             it == VaultWire.digest(listOf(setup.getString("origin"), setup.getString("signer"), setup.getString("recipient")))
         }
 
-    internal fun pendingCredentialPermit(): JSONObject {
-        check(renew())
-        val reply = api.get("/api/v1/vault/delegate/permit", bearer = true)
-        require(reply.code == 200)
-        return checkNotNull(reply.body)
-    }
-
-    internal fun confirmCredentialPermit(setup: JSONObject, fingerprint: String, call: VaultApi.Call) {
-        val origin = setup.getString("origin")
-        require(ShellPolicy.normalizedOrigin(origin) == origin)
-        val signing = VaultWire.bytes(setup.getString("signer"), 65)
-        val recipient = VaultWire.bytes(setup.getString("recipient"), 32)
-        require(VaultWire.digest(listOf(origin, b64u(signing), b64u(recipient))) == fingerprint)
-        val challenge = setup.getJSONObject("challenge")
-        VaultWire.exact(challenge, setOf(
-            "v", "vault", "device", "epoch", "manifest_digest", "grant", "sequence", "exp",
-            "use_cases", "fingerprint",
-        ))
-        val selection = challenge.getJSONArray("use_cases")
-        require(selection.length() == 1 && selection.getString(0) in
-            setOf("panel.credential_set", "panel.credential_remove", "provider.oauth_callback"))
-        val epoch = store.issuanceEpoch()
-        val pin = checkNotNull(store.manifestPin())
-        val vaultId = checkNotNull(store.vaultId)
-        require(challenge.getLong("epoch") == epoch && challenge.getString("vault") == vaultId &&
-            challenge.getString("device") == store.deviceId && challenge.getString("manifest_digest") == pin.digest)
-        val issued = now()
-        require(challenge.getLong("exp") - issued in 1..90)
-        val entries = pin.signed.getJSONObject("body").getJSONArray("entries")
-        val categories = setOf("credentials", "operations")
-        val refs = (0 until entries.length()).map(entries::getJSONObject)
-            .filter { it.getString("cat") in categories && it.getString("status") == "active" }
-            .map { VaultKeyRef(it.getString("cat"), it.getLong("ver")) }.sortedBy { it.category }
-        require(refs.map { it.category }.toSet() == categories)
-        val header = challenge.keys().asSequence().associateWith(challenge::get) + mapOf(
-            "type" to "delegate_permit", "audience" to origin, "server" to checkNotNull(store.serverKid()),
-            "delegate_signer" to crypto.signerId(signing), "delegate_recipient" to crypto.signerId(recipient),
-            "iat" to issued, "task_limit" to 1,
-            "refs" to refs.map { mapOf("cat" to it.category, "ver" to it.version) },
-        )
-        check(delegateCall.compareAndSet(null, call))
-        try {
-            fun live() = call.live() && issuing(epoch) && now() < challenge.getLong("exp")
-            val bytes = checkNotNull(prepareIssuance(epoch, pin.digest, refs, 30, live = ::live) { keys ->
-                VaultDelegation.provision(header, recipient, refs, keys, crypto::signedBytes)
-            })
-            val envelope = VaultWire.parse(bytes.decodeToString())
-            val reply = api.provision(origin, vaultId, bytes, call, permit = true, live = ::live)
-            require(reply.code == 200)
-            val receipt = VaultWire.verify(checkNotNull(reply.body), signing, crypto.signerId(signing))
-            require(receipt.optString("grant") == challenge.getString("grant") &&
-                receipt.optString("request_digest") == VaultWire.digest(envelope.getJSONObject("body")))
-            check(live() && renew(call))
-            val confirmation = api.post("/api/v1/vault/delegate/permit", envelope, bearer = true, call = call)
-            require(confirmation.code == 204)
-            store.rememberDelegateFingerprint(epoch, fingerprint)
-        } finally {
-            delegateCall.compareAndSet(call, null)
-        }
-    }
-
     internal fun delegateStatus(): JSONObject {
         check(renew())
         val reply = api.get("/api/v1/vault/delegate/status", bearer = true)

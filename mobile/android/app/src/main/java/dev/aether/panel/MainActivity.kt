@@ -470,38 +470,6 @@ class MainActivity : Activity() {
         setOnClickListener { action() }
     }
 
-    private fun showAccountSignInPermit() {
-        recoveryWork(R.string.vault_credential_pending_missing, block = {
-            vault.pendingCredentialPermit().also {
-                val useCases = it.getJSONObject("challenge").getJSONArray("use_cases")
-                require(useCases.length() == 1 && useCases.getString(0) == "provider.oauth_callback")
-            }
-        }) { setup ->
-            val box = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(48, 24, 48, 0)
-            }
-            val trusted = vault.trustedDelegateFingerprint(setup)
-            val fingerprint = if (trusted == null) field(box, getString(R.string.vault_delegate_fingerprint), "") else null
-            AlertDialog.Builder(this)
-                .setTitle(R.string.vault_credential_approve)
-                .setMessage(getString(R.string.vault_credential_scope,
-                    setup.getString("label"), setup.getString("origin")))
-                .setView(box)
-                .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(R.string.vault_credential_approve) { _, _ ->
-                    val pin = trusted ?: fingerprint?.text?.toString().orEmpty().trim()
-                    requireOwner(getString(R.string.vault_credential_approve)) {
-                        recoveryWork(R.string.vault_delegate_unavailable, block = {
-                            vault.confirmCredentialPermit(setup, pin, it)
-                        }) {
-                            Toast.makeText(this, R.string.vault_credential_repeat, Toast.LENGTH_LONG).show()
-                        }
-                    }
-                }.show()
-        }
-    }
-
     private fun showDelegateConsent(refresh: () -> Unit) {
         recoveryWork(R.string.vault_delegate_unavailable, block = { vault.delegateSetup() }) { setup ->
             val body = LinearLayout(this).apply {
@@ -726,17 +694,13 @@ class MainActivity : Activity() {
                     val code = request.optString("intent", "")
                     if (code.isEmpty() || ShellPolicy.validIntentCode(code)) showVaultDialog(code)
                 }
-                "authorizeCloudflare", "confirmAccountSignIn" -> {
+                "authorizeCloudflare" -> {
                     if (vault.enrolled() && !store.locked && !store.remoteLockPending && store.rotation() == null) {
-                        if (request.optString("method") == "authorizeCloudflare") {
-                            showDelegateConsent {
-                                webView.evaluateJavascript(
-                                    "window.dispatchEvent(new Event('aether-vault-access-changed'))",
-                                    null,
-                                )
-                            }
-                        } else {
-                            showAccountSignInPermit()
+                        showDelegateConsent {
+                            webView.evaluateJavascript(
+                                "window.dispatchEvent(new Event('aether-vault-access-changed'))",
+                                null,
+                            )
                         }
                     } else {
                         Toast.makeText(this, R.string.vault_enable_needed, Toast.LENGTH_LONG).show()

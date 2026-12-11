@@ -43,7 +43,6 @@
     <string name="recovery_choose_receipt">Choose the latest receipt from its separate location</string>
     <string name="recovery_restore_words">Enter all 24 words in order to replace the phone for %1$s. Separate them with spaces or new lines.</string>
     <string name="vault_approve_sign_in">Approve a sign-in</string>
-    <string name="vault_credential_approve">Confirm account sign-in</string>
     <string name="vault_sign_in_help">Enter the code shown in the browser you want to sign in.</string>
     <string name="vault_sign_in_code">Panel sign-in code</string>
     <string name="vault_sign_in_invalid">Enter the complete code from that browser.</string>
@@ -86,7 +85,4 @@
     <string name="vault_delegate_unavailable">Unable to confirm Cloudflare vault access.</string>
     <string name="vault_delegate_channel">Vault access</string>
     <string name="vault_delegate_push">Aether vault access has expired</string>
-    <string name="vault_credential_pending_missing">Finish signing in with the provider before confirming here.</string>
-    <string name="vault_credential_scope">%1$s. Authorize %2$s to hold the keys for this change only.</string>
-    <string name="vault_credential_repeat">Confirmed. Reload the provider sign-in return page.</string>
 </resources>
