@@ -940,11 +940,10 @@ def test_vault_access_keeps_status_during_refresh_and_hides_stopped_grant(page, 
         assert not page.get_by_text(label, exact=True).is_visible()
     page.get_by_role("button", name="Authorize Cloudflare").click()
     assert page.get_by_role("button", name="Approve a credential save").count() == 0
-    page.get_by_role("button", name="Confirm account sign-in").click()
+    assert page.get_by_role("button", name="Confirm account sign-in").count() == 0
     page.get_by_role("button", name="Open phone vault").click()
     assert page.evaluate("window.vaultActions") == [
         {"method": "authorizeCloudflare"},
-        {"method": "confirmAccountSignIn"},
         {"method": "pair", "intent": ""},
     ]
     state["state"] = "offline"

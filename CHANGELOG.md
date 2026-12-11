@@ -4,6 +4,8 @@ All notable changes to Aether are documented here.
 
 ## [Unreleased]
 
+- Connect apps through OAuth using active Cloudflare vault access. Aether finishes connecting the app after you approve access with the provider.
+
 ## [0.2.1] - 2026-12-11
 
 - **Upgrade from 0.2.0.** Run the setup script with `--upgrade` to keep your database, phone pairing, and deployment settings. [Upgrade guide](DEPLOYMENT.md#upgrade-and-rollback)

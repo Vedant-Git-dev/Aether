@@ -1126,7 +1126,7 @@ async def test_rotation_rewrites_media_with_exact_cloudflare_permit(
 
 
 @pytest.mark.integration
-async def test_oauth_return_requires_an_exact_owner_permit(
+async def test_oauth_return_uses_active_access_without_the_phone(
     delegate_installation, paired, monkeypatch
 ):
     from urllib.parse import parse_qs, urlsplit
@@ -1144,6 +1144,7 @@ async def test_oauth_return_requires_an_exact_owner_permit(
         owner,
         install,
         recipient,
+        limit=2,
         epoch=row["epoch"],
         manifest_digest=b64u_encode(row["digest"]),
         keys=phone.category_keys,
@@ -1189,9 +1190,6 @@ async def test_oauth_return_requires_an_exact_owner_permit(
         http_client(
             transport=transport, base_url=phone.origin, headers=headers(b"p" * 32)
         ) as panel,
-        http_client(
-            transport=transport, base_url=phone.origin, headers=headers(b"d" * 32)
-        ) as device,
         http_client(transport=transport, base_url=phone.origin) as callback,
         http_client(verify=tls, trust_env=False) as worker_http,
     ):
@@ -1206,27 +1204,14 @@ async def test_oauth_return_requires_an_exact_owner_permit(
         state = parse_qs(urlsplit(opened.json()["redirect_url"]).query)["state"][0]
         path = "/api/oauth/google/callback"
         provider_return = {"state": state, "code": "synthetic-code"}
-        assert (await callback.get(path, params=provider_return)).status_code == 428
-        assert not exchanges
-        route = "/api/v1/vault/delegate/permit"
-        challenge = (await device.get(route)).json()["challenge"]
-        permit = package(
-            owner, install, recipient, refs=refs, keys=phone.category_keys, permit=challenge
-        )
-        await delegate.activate(permit, permit=True)
-        assert (await device.post(route, json=permit)).status_code == 204
         await store.revoke_session(sha256(b"d" * 32).digest())
-        assert (
-            await callback.get(path, params=provider_return | {"code": "different"})
-        ).status_code == 428
-        assert not exchanges
         finished = await callback.get(path, params=provider_return)
         assert finished.status_code == 303, finished.text
         assert (await callback.get(path, params=provider_return)).status_code == 400
         assert exchanges == ["synthetic-code"]
         assert await store.pool.fetchval("SELECT count(*) FROM provider_connections") == 1
-        assert (await delegate.control("status", auth["body"]))["used"] == 1
-        assert (await delegate.control("permit_status", challenge))["state"] == "revoked"
+        assert (await delegate.control("status", auth["body"]))["used"] == 2
+        assert await store.pool.fetchval("SELECT count(*) FROM vault_credential_permit") == 0
 
 
 @pytest.mark.integration

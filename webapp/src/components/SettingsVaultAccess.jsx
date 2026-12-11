@@ -164,10 +164,7 @@ export default function SettingsVaultAccess({ signedIn, refreshRevision }) {
       <p className="text-sm text-ink-2">To stop Cloudflare access, open the vault on your paired phone and choose Lock the vault.</p>
       <div className="flex flex-wrap items-center gap-2">
         {onPhone && (
-          <>
-            <Button onClick={() => phoneAction("authorizeCloudflare")}>Authorize Cloudflare</Button>
-            <Button onClick={() => phoneAction("confirmAccountSignIn")}>Confirm account sign-in</Button>
-          </>
+          <Button onClick={() => phoneAction("authorizeCloudflare")}>Authorize Cloudflare</Button>
         )}
         <OpenPhoneVaultButton />
       </div>
