@@ -26,8 +26,10 @@ from ..agent.traces import TURN, Traces, model_step, ordered_steps
 from ..config import Settings
 from ..llm.agent import run_tool_loop
 from ..llm.base import ProviderError
+from ..llm.failures import classify_provider_failure
 from ..llm.registry import provider_for, settings_with_resolved_keys
 from ..llm.types import Message, ToolCall, ToolResult, Turn
+from ..logging_setup import BOT_MODEL_FAILURE
 from ..message_catalog import render
 from ..origin import owner_message, use_origin
 from ..outbound import clean_outbound
@@ -647,16 +649,15 @@ async def reply_to_bot_dm(
                         )
                     )
                 except ProviderError as exc:
-                    log.warning("Bot reply model call failed (%s).", type(exc).__name__)
-                    trace["error"] = "The model could not answer."
-                    record(Turn())
+                    failure = classify_provider_failure(exc)
+                    log.warning(BOT_MODEL_FAILURE, failure.kind, len(proposals))
+                    trace["error"] = failure.cause
                     if not requests and turn_envelope is None:
                         return
                     turn = Turn(text=trace["error"])
                 except TimeoutError:
                     log.warning("Bot reply timed out waiting for the model.")
                     trace["error"] = "The model took too long to answer."
-                    record(Turn())
                     if not requests and turn_envelope is None:
                         return
                     turn = Turn(text=trace["error"])

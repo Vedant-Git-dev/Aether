@@ -15,6 +15,24 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Literal, get_args
+
+from .base import ProviderResponseError
+
+ProviderFailureKind = Literal[
+    "auth_missing",
+    "auth_rejected",
+    "config",
+    "rate_limit",
+    "overloaded",
+    "unreachable",
+    "request",
+    "unknown",
+    "response_blocked",
+    "response_empty",
+    "model_unavailable",
+]
+PROVIDER_FAILURE_KINDS = frozenset(get_args(ProviderFailureKind))
 
 _HTTP_STATUS = re.compile(r"(?<!\d)([45]\d\d)(?!\d)")
 
@@ -102,7 +120,7 @@ class ProviderFailure:
     many seconds to wait before that first retry.
     """
 
-    kind: str
+    kind: ProviderFailureKind
     cause: str
     retryable: bool
     retry_after: float = 0.0
@@ -234,6 +252,15 @@ def _says(text: str, words: tuple[str, ...]) -> bool:
 def classify_provider_failure(exc: BaseException) -> ProviderFailure:
     """Turn one provider exception into the plain sentence the user reads."""
     chain = _chain(exc)
+    for item in chain:
+        if isinstance(item, ProviderResponseError):
+            if item.blocked:
+                return ProviderFailure(
+                    "response_blocked",
+                    "The AI service blocked the request before answering.",
+                    False,
+                )
+            return ProviderFailure("response_empty", "The AI service returned no answer.", False)
     text = " ".join(str(item) for item in chain).lower()
     status = next(
         (found for item in chain if (found := _status_of(item)) is not None),
@@ -261,6 +288,12 @@ def classify_provider_failure(exc: BaseException) -> ProviderFailure:
             "config",
             "My model settings point at something I can't use. Check the "
             "model settings in Settings, then ask me again.",
+            False,
+        )
+    if status == 404:
+        return ProviderFailure(
+            "model_unavailable",
+            "The AI service couldn't find the selected model. Check the model in Settings.",
             False,
         )
 

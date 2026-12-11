@@ -493,7 +493,8 @@ async def test_bot_reply_uses_cloudflare_scope_and_logs_model_errors_without_hol
     assert calls[0]["use_case"] == "chat.reply"
     assert "wake_notice" not in calls[0]
     assert calls[0]["writes"] == {("operations", 1): 32}
-    assert "Bot reply model call failed (ProviderError)." in caplog.text
+    assert "Bot model request failed (reason=unknown, completed_calls=0)." in caplog.text
+    assert "bad key" not in caplog.text
 
     caplog.clear()
 

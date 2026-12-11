@@ -15,6 +15,7 @@ from aether.llm.anthropic_provider import (
     turn_from_anthropic,
 )
 from aether.llm.base import ProviderError
+from aether.llm.failures import classify_provider_failure
 from aether.llm.gemini_provider import (
     _schema_to_gemini,
     messages_to_gemini,
@@ -465,6 +466,20 @@ def test_gemini_turn_max_tokens_and_no_candidates() -> None:
 
     with pytest.raises(ProviderError):
         turn_from_gemini(SimpleNamespace(candidates=[]))
+
+
+@pytest.mark.parametrize(
+    ("feedback", "kind"),
+    [({}, "response_empty"), ({"blockReason": "SAFETY"}, "response_blocked")],
+)
+def test_gemini_success_response_without_candidates_has_a_safe_category(feedback, kind):
+    from google.genai.types import GenerateContentResponse
+
+    response = GenerateContentResponse.model_validate({"promptFeedback": feedback})
+    with pytest.raises(ProviderError) as exc:
+        turn_from_gemini(response)
+
+    assert classify_provider_failure(exc.value).kind == kind
 
 
 # ---------------------------------------------------------------------------

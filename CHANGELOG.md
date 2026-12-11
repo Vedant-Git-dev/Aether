@@ -4,6 +4,8 @@ All notable changes to Aether are documented here.
 
 ## [Unreleased]
 
+- Report why Telegram or Discord model requests fail in chat, Decision Traces and server logs. Distinguish Gemini responses with no answer from requests Gemini blocks.
+
 - Keep Cloudflare status and controls in Manage vault access and simplify the Android Phone vault. Save and remove credentials under the active vault grant.
 
 - Confirm Telegram and Discord reminders from committed scheduler records. Resolve relative times from the original message and keep delivery tied to the authorized destination.

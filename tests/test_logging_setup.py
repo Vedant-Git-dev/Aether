@@ -268,6 +268,20 @@ def test_serving_formatter_only_prints_numeric_panel_timings():
     assert "private-text" not in render(("private-text", 20, 30, True))
 
 
+def test_serving_formatter_only_prints_safe_model_failure_categories():
+    from aether.logging_setup import BOT_MODEL_FAILURE, ServingLogFormatter
+
+    def render(args):
+        record = logging.LogRecord(
+            "aether.vault.chat", logging.WARNING, "", 1, BOT_MODEL_FAILURE, args, None
+        )
+        return ServingLogFormatter().format(record)
+
+    assert "reason=response_empty, completed_calls=0" in render(("response_empty", 0))
+    assert "private-text" not in render(("private-text", 0))
+    assert "private-text" not in render(("response_empty", "private-text"))
+
+
 def test_invalid_serving_config_never_prints_rejected_value(tmp_path):
     import os
     import subprocess
