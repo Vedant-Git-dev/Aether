@@ -69,6 +69,32 @@ Models, messengers, connector endpoints and workbench providers can see the inpu
 
 ## Upgrade and rollback
 
+### Update a setup-managed installation from 0.2.0 onwards
+
+Use the checkout for the release you want to install. For Render, first make
+sure the service's configured repository and branch contain that release.
+For Local, stop the previous foreground server before launching the upgrade.
+
+On Linux or macOS, run `bash scripts/setup.sh --upgrade`. On Windows, run
+`scripts\setup.bat --upgrade` for Render. Append `--state-dir DIR` if you
+used a separate setup directory. The directory must contain the original
+answers, database and phone-pairing keys, and, for Render, the saved service ID.
+
+The same command applies to later releases. It reads the saved setup version,
+offers new settings in release order, and starts Local or redeploys the saved
+Render service. In 0.2.1 you can choose a memory search model and set up
+Cloudflare vault access or defer it. Add provider keys in Credentials. See
+[Setup wizard](docs/start/setup-wizard.md) for provider and Worker details.
+Install the matching signed Android APK over your existing app to retain pairing.
+
+Add `--dry-run` to preview the settings or `--prepare-only` to save them
+without deploying. Use `--yes` for unattended runs with saved settings.
+Rerun the same upgrade command after an interrupted deployment. The version
+in the saved answers records prepared settings, and every upgrade retries
+deployment even when the settings are already current.
+
+### Migrate legacy storage
+
 1. Work against an isolated candidate with synthetic data first. Inventory the old release, database, workspace, active and historical content and OAuth-token keys, signed audit checkpoint, writer jobs, cursor state and backups. Record effective private settings and required processor credentials on the trusted workstation. Stop writers and drain deliveries, then take an encrypted backup and verify that it restores. Keep the original isolated and recoverable. Avoid changing its runtime environment during preparation.
 2. Create a distinct shadow database with the current schema. Use the operator migration tooling on a separate trusted workstation with a phone-approved maintenance scope. The functions `aether.vault.operator_migrate.migrate` and `migrate_workspace_disk` are operator APIs. The serving command does not run them. Provide legacy keys through protected local prompts, use a stable job ID when resuming, and verify the signed audit checkpoint independently. Keep legacy material on the workstation throughout the conversion. Stop on an unclassified table, missing historical key, failed round trip, or unresolved tombstone or audit mismatch.
 3. Compare source and shadow counts, ciphertext and reference checks, provider lookups, queued deliveries, attachments and workspace data. Interrupt and resume the candidate run to verify the journal. Rehearse recovery on a replacement phone and confirm historical read access. Scan the wheel, panel, logs and artifacts for synthetic markers before release.

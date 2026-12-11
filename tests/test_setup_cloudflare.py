@@ -161,7 +161,8 @@ def test_launch_applies_verified_worker_and_displays_fingerprint(tmp_path, monke
         assert result.secrets == settings
         return restarted
 
-    def deploy(root, path, state_dir, *, force):
+    def deploy(root, path, state_dir, *, force, existing_service):
+        assert not existing_service
         calls.append("deploy")
         assert force
         assert load_answers(state_dir / "deployment.env")[1] == settings

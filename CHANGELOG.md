@@ -4,49 +4,13 @@ All notable changes to Aether are documented here.
 
 ## [Unreleased]
 
-- Compare bot action plans and calls using their execution arguments. An optional activity description could cause Aether to reject an otherwise identical reminder.
+## [0.2.1] - 2026-12-11
 
-- Retry an invalid Telegram action plan once and show why planning stopped in Decision Traces.
-
-- Send Gemini reminder tool declarations with open-ended arguments using JSON Schema. Report request size only when the provider indicates a size limit.
-
-- Report why Telegram or Discord model requests fail in chat, Decision Traces and server logs. Distinguish Gemini responses with no answer from requests Gemini blocks.
-
-- Keep Cloudflare status and controls in Manage vault access and simplify the Android Phone vault. Save and remove credentials under the active vault grant.
-
-- Confirm Telegram and Discord reminders from committed scheduler records. Resolve relative times from the original message and keep delivery tied to the authorized destination.
-- Preserve recent conversation history by bot conversation, show typing during active work, and separate model proposals, recorded actions and confirmed chat delivery in decision traces.
-- Make semantic search of earlier bot messages opt-in. Keep keyword recall available with embeddings off, and show indexing coverage and access status in Memory.
-
-- Provision and verify a Cloudflare vault Worker from the Local and Render setup wizard, then apply its settings to Aether.
-
-- Simplify Cloudflare vault authorization, remember the verified Worker on Android, and use Lock the vault to stop access and cancel unfinished work. Keep Vault access visible during refreshes and allow screenshots of the app and Phone vault screen.
-
-- Add Cloudflare-backed vault authorization, short execution leases, durable task claims, and owner access controls. See [Cloudflare vault access](docs/concepts/cloudflare-vault-access.md) for setup and release coverage.
-
-- Apply current workspace preferences on the first model request in owner 
-  Message. Report explicit saves from committed workspace results
-  and keep replaced preferences available in the panel history.
-
-- Record encrypted decision traces for bot conversations, alert matches and
-  actions, local scheduled actions, and panel approval decisions.
-- Show model turns and tool decisions in order, followed by the context used
-  and the message delivered to chat. Thinking text and summaries appear when
-  the selected provider and model return them.
-- Show recently viewed Alerts, Tasks and Memory results immediately on Android and
-  the web while the session is verified and visible. Check for changes in
-  the background and clear private results when the app or tab is hidden,
-  the vault locks, or access ends.
-- Fetch fresh content on supported pages in the same request that verifies
-  a retained session on return. Android now clears private content when the
-  app is paused, even if the embedded browser still reports it as visible.
-- Keep a single resume read in flight for the selected page and load scheduled
-  tasks ahead of background work. Recheck cached alerts before enabling edits.
-- Keep Android panel sign-in pending through the phone's screen-lock prompt.
-- Load Memory items and counts without rebuilding the event index, batch
-  relationship-note lookups, and resolve names after Activity and Traces
-  render. Load secondary Settings sections as needed and fetch the model
-  catalog when a picker is used.
+- **Upgrade from 0.2.0.** Run the setup script with `--upgrade` to keep your database, phone pairing, and deployment settings. [Upgrade guide](DEPLOYMENT.md#upgrade-and-rollback)
+- **Telegram and Discord reminders.** Aether confirms a reminder once the scheduler saves it for the requested time and destination. If the same message arrives twice, it creates one reminder.
+- **Conversation memory.** Bots use recent messages from the same conversation. Keyword search works by default. For older messages, you can turn on search by meaning and choose an embedding provider.
+- **Phone Vault.** The setup wizard can connect Cloudflare for background work. On Android, use **Manage vault access** to review or revoke access. An active grant lets you save or remove credentials without a separate approval each time.
+- **Decision Traces.** See what Aether proposed, whether the action ran, and whether the reply was delivered. Failed requests include a reason when one is available.
 
 ## [0.2.0] - 2026-12-06
 
@@ -222,6 +186,7 @@ one tap, and records the decision in a hash-chained audit log.
   after the turn and retries up to three times before giving up.
 - Groq sends no token cap, so its per-minute admission works as intended.
 
-[Unreleased]: https://github.com/Vedant-Git-dev/Aether/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Vedant-Git-dev/Aether/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/Vedant-Git-dev/Aether/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Vedant-Git-dev/Aether/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Vedant-Git-dev/Aether/releases/tag/v0.1.0

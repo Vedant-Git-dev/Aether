@@ -424,6 +424,9 @@ function Invoke-Run {
   $dry = $DryRun
   $renderKey = G "RENDER_API_KEY"
   $savedSid = G "SERVICE_ID"
+  if ($env:AETHER_UPGRADE_SERVICE -and ($savedSid -ne $env:AETHER_UPGRADE_SERVICE -or -not $renderKey)) {
+    throw "Could not identify the saved Render service for upgrade."
+  }
   $urKey = G "UPTIME_API_KEY"
   if (-not (G "AETHER_VAULT_REQUEST_SIGNING_KEY") -and -not $dry) { throw "AETHER_VAULT_REQUEST_SIGNING_KEY is required." }
   if (-not (G "DATABASE_URL") -and -not $dry) { throw "DATABASE_URL is required." }
@@ -480,6 +483,9 @@ function Invoke-Run {
       if (-not $owner) { $owner = $owners[0].id }
       if ($savedSid) {
         try { $e0 = Api "GET" "/services/$savedSid"; if ($e0.id) { $sid = $e0.id } } catch { }
+      }
+      if ($env:AETHER_UPGRADE_SERVICE -and $sid -ne $env:AETHER_UPGRADE_SERVICE) {
+        throw "Could not access the saved Render service."
       }
       if (-not $sid) {
         $list = @(Api "GET" ("/services?name=" + [uri]::EscapeDataString($name) + "&limit=20"))

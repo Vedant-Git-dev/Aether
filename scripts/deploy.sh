@@ -1098,6 +1098,9 @@ main() {
 
   say ""
   hr
+  if [ -n "${AETHER_UPGRADE_SERVICE:-}" ] && { [ "$SERVICE_ID" != "$AETHER_UPGRADE_SERVICE" ] || [ -z "$RENDER_API_KEY" ]; }; then
+    die "Could not identify the saved Render service for upgrade."
+  fi
   say "Deploying to Render"
   hr
   if [ -n "$RENDER_API_KEY" ]; then
@@ -1106,6 +1109,7 @@ main() {
     # a suffix to the onrender.com subdomain, so name lookup can miss it.
     if [ -n "$SERVICE_ID" ] && [ "$DRY_RUN" -eq 0 ]; then
       if ! render_api GET "/services/$SERVICE_ID" | grep -q '"id"'; then
+        [ -z "${AETHER_UPGRADE_SERVICE:-}" ] || die "Could not access the saved Render service."
         SERVICE_ID=""
       fi
     fi

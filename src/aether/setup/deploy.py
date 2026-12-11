@@ -33,7 +33,12 @@ def windows_command(script: Path, args: list[str]) -> list[str]:
 
 
 def deploy_engine(
-    repo_root: Path, env_answers: Path, state_dir: Path, *, force: bool = False
+    repo_root: Path,
+    env_answers: Path,
+    state_dir: Path,
+    *,
+    force: bool = False,
+    existing_service: str = "",
 ) -> tuple[int, str]:
     """Run the platform's deploy engine. Returns (exit code, plain error)."""
     common = [
@@ -58,6 +63,7 @@ def deploy_engine(
             command,
             env={
                 **os.environ,
+                "AETHER_UPGRADE_SERVICE": existing_service,
                 "AETHER_SETUP_PYTHON": sys.executable,
                 "AETHER_SETUP_MANAGES_UPTIME_EMAIL": "1",
             },

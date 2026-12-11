@@ -7,7 +7,7 @@
 # Pass --answers FILE or --yes for a non-interactive install.
 #
 # Usage:
-#   ./scripts/setup.sh [--answers FILE] [--yes] [--no-animation] [--help]
+#   ./scripts/setup.sh [--upgrade] [--state-dir DIR] [--answers FILE] [--yes] [--no-animation] [--help]
 
 set -euo pipefail
 

@@ -15,7 +15,7 @@ from rich.markup import escape
 
 from ..vault.errors import VaultProtocolError
 from ..vault.schema import normalize_origin
-from . import brand, catalogs, cloudflare, installation, uptime
+from . import brand, catalogs, cloudflare, installation, upgrade, uptime
 from .capabilities import color_enabled, glyphs, stdout_is_tty
 from .deploy import deploy_engine, deploy_failure
 from .panel import build_panel
@@ -74,6 +74,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--state-dir",
         default=os.path.expanduser("~/.aether-setup"),
         help="Where answers and deployment artifacts are written (default ~/.aether-setup).",
+    )
+    parser.add_argument(
+        "--upgrade",
+        action="store_true",
+        help="Upgrade the existing installation in --state-dir using this checkout.",
     )
     parser.add_argument(
         "--force",
@@ -144,7 +149,11 @@ def _launch(
                 if not state.is_file() or (force and not pending_worker.is_file()):
                     console.print("Deploying to Render...")
                     code, error = deploy_engine(
-                        root, result.env_answers_path, state_dir, force=force
+                        root,
+                        result.env_answers_path,
+                        state_dir,
+                        force=force,
+                        existing_service=result.existing_service,
                     )
                     if error or code:
                         raise installation.InstallationError(error or deploy_failure(code))
@@ -164,7 +173,11 @@ def _launch(
                     else:
                         console.print("Applying the Cloudflare settings to Render...")
                         code, error = deploy_engine(
-                            root, result.env_answers_path, state_dir, force=True
+                            root,
+                            result.env_answers_path,
+                            state_dir,
+                            force=True,
+                            existing_service=result.existing_service,
                         )
                         if error or code:
                             raise installation.InstallationError(error or deploy_failure(code))
@@ -179,6 +192,10 @@ def _launch(
                     console, result, process, interactive=interactive
                 ):
                     return 3
+            elif result.existing_service:
+                console.print(
+                    "Render upgrade deployed. Rerun setup to enable Cloudflare vault access."
+                )
             else:
                 console.print(
                     "Rerun setup in a terminal to configure Cloudflare and finish model setup."
@@ -242,6 +259,12 @@ def main(argv: Sequence[str] | None = None, *, stream: TextIO | None = None) -> 
     locked = set(secrets)
     plan: SetupPlan | None = None
 
+    if args.upgrade and (args.answers or args.origin):
+        console.print(
+            "Upgrade uses the original saved answers and origin. Use --yes for unattended upgrades."
+        )
+        return 2
+
     if args.answers:
         loaded_plan, loaded_secrets = load_answers(args.answers)
         plan = loaded_plan
@@ -260,10 +283,36 @@ def main(argv: Sequence[str] | None = None, *, stream: TextIO | None = None) -> 
         if key in existing_secrets and key in secrets and existing_secrets[key] != secrets[key]:
             console.print("Use a separate --state-dir for a different database or request signer.")
             return 2
+    stages = None
+    existing_service = ""
+    if args.upgrade:
+        try:
+            stages = upgrade.upgrade_steps(state_dir, existing_plan, existing_secrets)
+            if existing_plan.setup_target == "render":
+                existing_service = upgrade.render_service_id(state_dir)
+            elif sys.platform != "linux":
+                raise ValueError("Local Aether hosting requires Linux.")
+            if existing_plan.setup_target == "local" and not existing_plan.public_origin:
+                raise ValueError("Restore the saved public origin before upgrading.")
+        except (ValueError, OSError) as exc:
+            console.print(escape(str(exc)))
+            return 2
+        if any(
+            key in existing_secrets and existing_secrets[key] != value
+            for key, value in secrets.items()
+        ):
+            console.print(
+                "Upgrade uses saved credentials. Remove conflicting environment settings."
+            )
+            return 2
+        console.print(
+            "Upgrading the saved installation. Setup will reuse its database and phone pairing."
+        )
     if existing_plan is not None:
         retry_render = existing_plan.setup_target == "render" and args.answers is None
         if (
-            (not args.force or retry_render)
+            not args.upgrade
+            and (not args.force or retry_render)
             and not delegate_changed
             and not args.dry_run
             and not args.prepare_only
@@ -308,6 +357,7 @@ def main(argv: Sequence[str] | None = None, *, stream: TextIO | None = None) -> 
             secrets=secrets,
             interactive=interactive,
             locked_secrets=locked,
+            stages=stages,
         )
     except Cancelled:
         console.print()
@@ -349,8 +399,10 @@ def main(argv: Sequence[str] | None = None, *, stream: TextIO | None = None) -> 
         console.print("Dry run: nothing was written.")
         return 0
 
-    installation.prepare_bots(ctx.secrets)
+    if not args.upgrade:
+        installation.prepare_bots(ctx.secrets)
     result = persist(ctx, args.state_dir)
+    result.existing_service = existing_service
     _print_summary(console, result)
     if args.prepare_only:
         return 0
@@ -372,7 +424,9 @@ def main(argv: Sequence[str] | None = None, *, stream: TextIO | None = None) -> 
         result,
         root,
         state_dir,
-        force=args.force or (existing_plan is not None and (bot_changed or delegate_changed)),
+        force=args.upgrade
+        or args.force
+        or (existing_plan is not None and (bot_changed or delegate_changed)),
         interactive=interactive,
     )
 

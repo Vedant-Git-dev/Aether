@@ -42,6 +42,7 @@ class SetupResult:
     env_answers_path: Path | None = None
     secrets_path: Path | None = None
     render_path: Path | None = None
+    existing_service: str = ""
 
 
 def environment_secrets(environ: dict[str, str] | None = None) -> dict[str, str]:

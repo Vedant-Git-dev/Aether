@@ -88,6 +88,7 @@ request a fresh ticket while the service is unpaired.
 | `--state-dir DIR` | Uses a separate operator directory for an independent installation. |
 | `--dry-run` | Shows the proposed deployment without writing setup state or starting Aether. |
 | `--prepare-only` | Saves the settings without starting a local service or deploying to Render. |
+| `--upgrade` | Applies new setup options to the saved installation and redeploys it. See the [upgrade procedure](../../DEPLOYMENT.md#upgrade-and-rollback). |
 | `--force` | Redeploys the saved Render service or revisits local deployment choices. Use the upgrade procedure to change an existing database or signer. |
 
 See the [deployment guide](../../DEPLOYMENT.md) for manual hosting and upgrades.

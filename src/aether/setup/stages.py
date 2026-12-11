@@ -415,6 +415,10 @@ def build_flow(ctx: SetupContext) -> list[Stage]:
         ),
         *_bot_stages(),
     ]
+    return flow + memory_stages()
+
+
+def memory_stages() -> list[Stage]:
     from ..llm.embedding_models import EMBEDDING_MODELS, embedding_model
 
     def choose_memory(context):
@@ -430,14 +434,13 @@ def build_flow(ctx: SetupContext) -> list[Stage]:
         context.plan.embedding_model = models[index]
         context.plan.semantic_memory = index != 0
 
-    flow.append(Stage("embedding_model", choose_memory, _noop))
-    flow.append(
+    return [
+        Stage("embedding_model", choose_memory, _noop),
         text_stage(
             "embedding_custom_model",
             "Other embedding model name",
             attribute="embedding_custom_model",
             required=True,
             visible=lambda context: context.plan.effective_embedding_model == "custom",
-        )
-    )
-    return flow
+        ),
+    ]

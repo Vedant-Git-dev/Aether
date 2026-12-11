@@ -872,3 +872,74 @@ def test_existing_deployment_is_checked_before_update(stale):
     with pytest.raises(ValueError) as failure:
         check_existing_service(responses.__getitem__, service_id, desired)
     assert "legacy-material" not in str(failure.value)
+
+
+@pytest.mark.parametrize("target", ["render", "local"])
+def test_upgrade_of_unversioned_phone_vault_setup(tmp_path, monkeypatch, target):
+    if target == "local" and os.sys.platform != "linux":
+        pytest.skip("Local hosting requires Linux")
+    state = tmp_path / "older setup"
+    initial = {**_LOCKED, "RENDER_API_KEY": "synthetic-token"}
+    plan = SetupPlan(setup_target=target, public_origin="https://existing.example")
+    persist(ctx_for(plan, initial), state)
+    answers = state / "answers.toml"
+    original = "\n".join(
+        line
+        for line in answers.read_text().splitlines()
+        if not line.startswith(("setup_version", "embedding_"))
+    )
+    answers.write_text(original)
+    service = state / "deployment-state.env"
+    if target == "render":
+        service.write_text("SERVICE_ID=srv-original\nSERVICE_URL=https://existing.example\n")
+    args = ["--upgrade", "--state-dir", str(state), "--yes"]
+    launched = []
+
+    def launch(console, result, root, state_dir, *, force, interactive):
+        assert force and not interactive and state_dir == state
+        assert result.existing_service == ("srv-original" if target == "render" else "")
+        assert result.secrets == initial and result.plan == plan
+        launched.append(result)
+        return 1 if len(launched) == 1 else 0
+
+    monkeypatch.setattr("aether.setup.cli._launch", launch)
+    assert main([*args, "--dry-run"], stream=io.StringIO()) == 0
+    assert answers.read_text() == original
+    assert main(args, stream=io.StringIO()) == 1
+    assert 'setup_version = "0.2.1"' in answers.read_text()
+    assert main(args, stream=io.StringIO()) == 0
+    assert len(launched) == 2
+    if target == "render":
+        service.unlink()
+        assert main(args, stream=io.StringIO()) == 2
+        assert len(launched) == 2
+
+
+def test_upgrade_refuses_unknown_version_or_missing_installation(tmp_path):
+    args = ["--upgrade", "--yes", "--state-dir", str(tmp_path)]
+    assert main(args, stream=io.StringIO()) == 2
+    assert not list(tmp_path.iterdir())
+    persist(ctx_for(SetupPlan(), _LOCKED), tmp_path)
+    path = tmp_path / "answers.toml"
+    for version in ("0.1.0", "99.0.0"):
+        saved = f'setup_version = "{version}"\nsetup_target = "local"\n'
+        path.write_text(saved)
+        assert main(args, stream=io.StringIO()) == 2
+        assert path.read_text() == saved
+
+
+def test_upgrade_offers_new_options_once(tmp_path):
+    from aether.setup.upgrade import upgrade_steps
+
+    plan = SetupPlan(setup_target="local")
+    persist(ctx_for(plan, _LOCKED), tmp_path)
+    answers = tmp_path / "answers.toml"
+    answers.write_text('setup_target = "local"\n')
+    assert [stage.key for stage in upgrade_steps(tmp_path, plan, _LOCKED)] == [
+        "embedding_model",
+        "embedding_custom_model",
+    ]
+    plan.embedding_model = "off"
+    assert upgrade_steps(tmp_path, plan, _LOCKED) == []
+    persist(ctx_for(plan, _LOCKED), tmp_path)
+    assert upgrade_steps(tmp_path, plan, _LOCKED) == []
