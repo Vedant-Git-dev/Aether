@@ -1886,11 +1886,12 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(
                         return Turn(text="I'll remind you in five minutes.")
                     if self.behavior == "unavailable":
                         return Turn(text='{"mode":"unavailable"}')
+                    planned = {**args, "_plain": "Schedule a call reminder."}
                     return Turn(
                         text=dumps(
                             {
                                 "mode": "actions",
-                                "actions": [{"name": "alerts__create", "arguments": args}],
+                                "actions": [{"name": "alerts__create", "arguments": planned}],
                             }
                         )
                     )
@@ -1908,7 +1909,10 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(
                             )
                         ],
                     )
-                return Turn(tool_calls=[ToolCall("reminder", "alerts__create", args)])
+                proposed = {**args, "_plain": "Remind the owner to call mother."}
+                if self.behavior == "wrong_time":
+                    proposed["remind_after_seconds"] = 600
+                return Turn(tool_calls=[ToolCall("reminder", "alerts__create", proposed)])
 
         async def request_reminder(behavior):
             with monkeypatch.context() as reminder:
@@ -1942,6 +1946,7 @@ async def test_bot_reply_reads_the_live_model_and_the_stored_key(
 
         for behavior in (
             "wrong_tool",
+            "wrong_time",
             "no_tool",
             "timeout",
             "scheduler_unavailable",

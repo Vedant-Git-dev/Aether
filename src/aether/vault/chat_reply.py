@@ -293,6 +293,11 @@ async def _reply(
                                 "error",
                             )
                     elif action is None:
+                        record_rejection(
+                            "The proposed action details differed from the interpreted request."
+                            if call.name in plan_names
+                            else "The model proposed a different tool from the interpreted request."
+                        )
                         await execute(call, authorized=False)
                 answers = []
                 for action in plan.actions:

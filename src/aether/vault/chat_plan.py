@@ -7,7 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 
-from ..llm.types import Message, ToolCall, ToolResult, Turn
+from ..llm.types import PLAIN_PARAM, Message, ToolCall, ToolResult, Turn
 
 POLICY = (
     "Interpret the current owner's actual request using the available capabilities. "
@@ -69,9 +69,13 @@ class ChatPlan(BaseModel):
 
 
 def matches(action: RequestedAction, call: ToolCall) -> bool:
-    args = {key: value for key, value in call.arguments.items() if key != "_plain"}
-    return action.name == call.name and json.dumps(action.arguments, sort_keys=True) == json.dumps(
-        args, sort_keys=True
+    def effect_arguments(arguments):
+        return json.dumps(
+            {key: value for key, value in arguments.items() if key != PLAIN_PARAM}, sort_keys=True
+        )
+
+    return action.name == call.name and effect_arguments(action.arguments) == effect_arguments(
+        call.arguments
     )
 
 

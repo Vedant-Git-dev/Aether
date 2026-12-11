@@ -4,6 +4,8 @@ All notable changes to Aether are documented here.
 
 ## [Unreleased]
 
+- Compare bot action plans and calls using their execution arguments. An optional activity description could cause Aether to reject an otherwise identical reminder.
+
 - Retry an invalid Telegram action plan once and show why planning stopped in Decision Traces.
 
 - Send Gemini reminder tool declarations with open-ended arguments using JSON Schema. Report request size only when the provider indicates a size limit.
