@@ -1,22 +1,34 @@
-<div align="center">
+<p align="center">
+  <img src="webapp/public/aether-mark.svg" width="112" height="112" alt="">
+</p>
 
-<img src="webapp/public/aether-mark.svg" alt="" width="80">
+<h1 align="center">Aether</h1>
 
-# Aether
+<p align="center">
+  <strong>A self-hosted AI assistant for email, scheduling, and follow-ups.</strong>
+  <br>
+  Connect your apps, decide what needs approval, and see what happened.
+</p>
 
-**A self-hosted personal AI agent for your day to day work**
+<p align="center">
+  <a href="https://github.com/Vedant-Git-dev/Aether/actions/workflows/ci.yml"><img src="https://github.com/Vedant-Git-dev/Aether/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.12%2B-blue.svg" alt="Python 3.12+"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license"></a>
+</p>
 
-[![CI](https://github.com/Vedant-Git-dev/Aether/actions/workflows/ci.yml/badge.svg)](https://github.com/Vedant-Git-dev/Aether/actions/workflows/ci.yml)
-[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](pyproject.toml)
-[![MIT license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+<p align="center">
+  <a href="#installupdate"><strong>Install or update</strong></a> &nbsp;·&nbsp;
+  <a href="docs/index.md">Documentation</a> &nbsp;·&nbsp;
+  <a href="https://github.com/Vedant-Git-dev/Aether/releases">Releases</a>
+</p>
 
-  [**Install**](#installupdate) · [**Documentation**](docs/index.md) · [**Releases**](https://github.com/Vedant-Git-dev/Aether/releases)
+<p align="center">
+  <a href="docs/assets/tasks.png"><img src="docs/assets/tasks.png" width="100%" alt="Tasks showing a scheduled follow-up and a draft reply to Sam"></a>
+  <br>
+  <sub><strong>Tasks</strong> · Review a draft, request a revision, or discard it. Sample data.</sub>
+</p>
 
-</div>
-
-![Aether’s Tasks page showing a scheduled follow-up and a draft reply you can approve, revise, or discard](docs/assets/tasks.png)
-
-## What you can do
+## What you can do with Aether
 
 - **Pick up a conversation across apps.** Search past messages and attachments, link
   accounts to the same person, and ask what you promised to follow up on.
@@ -45,16 +57,18 @@ curl -fsSL https://raw.githubusercontent.com/Vedant-Git-dev/Aether/main/scripts/
 irm https://raw.githubusercontent.com/Vedant-Git-dev/Aether/main/scripts/install.ps1 | iex
 ```
 
-## Integrations
+## Apps and models
 
-| Connection | What it brings to Aether |
+### Connected apps
+
+| Connection | What you can do |
 | --- | --- |
-| Telegram and Discord | Chat, attachments, approval cards, and background results |
-| Gmail and Google Calendar | Email threads, availability, and meeting coordination |
-| Google Drive and Docs | Files and documents for research and writing |
-| GitHub | Repository context and issue creation |
-| LinkedIn | Profile lookup and post creation |
-| MCP servers | Additional tools and scheduled checks over stdio or HTTP |
+| Telegram and Discord | Chat, share files, and approve proposed actions |
+| Gmail and Google Calendar | Find a time that works and draft a reply |
+| Google Drive and Docs | Find files and use documents as context for a draft |
+| GitHub | Look up repository details and open issues |
+| LinkedIn | Look up a profile and publish a post |
+| MCP servers | Add tools and schedule checks over stdio or HTTP |
 
 Direct integrations require provider credentials and permission to access the
 account. Open **Apps & Permissions** to review connections. Use **Contacts** to
@@ -78,35 +92,33 @@ and [sandbox routing](docs/tools/workbench.md) for credentials and limits.
 
 ## How approvals work
 
-Aether evaluates each proposed tool call separately. A request to check a
-calendar and email someone can therefore produce two different decisions.
+> Check my calendar for Thursday afternoon and email Sam two times that work.
 
-```mermaid
-flowchart LR
-    A[Proposed action] --> B{Policy}
-    B -->|Allow| C[Execute]
-    B -->|Ask| D{Your decision}
-    B -->|Deny| E[Stop]
-    D -->|Approve| C
-    D -->|Deny or expire| E
-    C --> F[Audit log]
-    E --> F
-```
+Aether checks each action separately. Under the default rules, it can read your
+calendar right away. Before sending the email, it asks you to review the recipient
+and message in Telegram or Discord.
 
-Approval applies to the stored request. It grants no permission for future
-messages. Requests expire after 24 hours by default. While a request waits,
-Aether can continue handling other work.
+<p align="center">
+  <a href="docs/assets/approval-flow.png"><img src="docs/assets/approval-flow.png" width="100%" alt="Allowed actions run. Denied actions stop. When asked, you can approve or deny. Expired requests stop. The audit log records each outcome."></a>
+</p>
 
-### Inspect the result
+Approval covers only the request you reviewed. Requests expire after **24 hours**
+by default. Aether can continue other work while it waits.
 
-**Decision Traces** explains how a request unfolded. **Audit Log** records the
-decision and outcome, including whether you approved the action. Each entry
-incorporates the previous entry’s hash. The verification check recomputes that
-chain and reports the first inconsistency.
+### Verify a decision
 
-![Sample audit log showing an allowed mail check, a message held for approval, and a verified chain](docs/assets/audit.png)
+Open **Decision Traces** to see what triggered a request. In **Audit Log** you
+can check which rule applied, whether you approved the action, and how it ended.
+Each entry includes the previous entry’s hash. Send `/verify` in chat to check
+the chain for inconsistencies.
 
-## Before you connect an account
+<p align="center">
+  <a href="docs/assets/audit.png"><img src="docs/assets/audit.png" width="100%" alt="Audit log with an allowed email check, a message held for approval, and a verified chain"></a>
+  <br>
+  <sub><strong>Audit Log</strong> · See why an action ran or waited for approval. Sample data.</sub>
+</p>
+
+## Permissions and privacy
 
 Aether runs as a single-owner service. Its authorization code checks proposed actions
 against your rules first. The built-in policy allows direct app reads and holds writes
@@ -136,34 +148,41 @@ built React panel. A basic deployment needs no separate queue or cache service.
 For startup order, persistence, and failure handling, read the
 [architecture walkthrough](docs/concepts/architecture.md).
 
-## FAQ
+## Frequently asked questions
 
-**Can I run Aether on a laptop?**
+### Can I run Aether on a laptop?
 
 Yes. Run Postgres locally or use a hosted database. Aether can use a local
 Ollama model if the machine has enough resources for the model you choose.
 Scheduled work pauses while the machine sleeps.
 
-**What happens after a restart?**
+### What happens after a restart?
 
 Aether reloads the saved schedules and pending approvals from Postgres. Approval
-deadlines continue to count down while the server is offline. An interrupted
-model conversation turn may need to be sent again.
+deadlines continue to count down while the server is offline. If the server stopped mid-reply, you may need to resend your message.
 
-**What does it cost?**
+### What does it cost?
 
 Aether is MIT-licensed. Your hosting, model inference, search, and sandbox usage
 may incur charges.
 
 ## Contributing
 
-Bug reports, documentation improvements, and pull requests are welcome. 
+Bug reports, documentation improvements, and pull requests are welcome.
+To test changes in your checkout, use developer mode.
 
-Setup Environment using:
+**Linux/macOS**
 
 ```bash
 bash scripts/install.sh --dev
 source .venv/bin/activate
+```
+
+**Windows PowerShell**
+
+```powershell
+.\scripts\install.ps1 --dev
+.\.venv\Scripts\Activate.ps1
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the scratch database setup and
@@ -179,3 +198,10 @@ Chromium tests. Please report sensitive issues through [SECURITY.md](SECURITY.md
 | Contribute a change | [Development and tests](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) |
 
 Aether is available under the [MIT License](LICENSE).
+
+---
+
+<p align="center">
+  <strong>One approval Aether can’t give itself.</strong><br>
+  If Aether saves you time, <a href="https://github.com/Vedant-Git-dev/Aether"><strong>star the repo on GitHub</strong></a> to help others find it.
+</p>

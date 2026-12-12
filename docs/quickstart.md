@@ -2,58 +2,26 @@
 
 | Goal | What you need |
 | --- | --- |
-| [Try the panel](#try-the-panel) with sample data | Git, Python 3.12+, Node.js 22.12+ and npm |
-| [Run the setup wizard](#guided-install) | For local use, add Postgres and a model provider or Ollama |
+| [Install the latest release](../README.md#installupdate) | Git, Python 3.12+, Node.js 22.12+ with npm, Postgres, and a model provider or Ollama |
+| [Run the wizard from source](#guided-install) | The same prerequisites and a checkout of `main` |
 | [Install manually](#manual-setup) | A local checkout and your own configuration |
 | [Deploy to Render](../DEPLOYMENT.md) | A Render account and a hosted Postgres database |
 
-These instructions follow the development branch. For a [tagged release](https://github.com/Vedant-Git-dev/Aether/releases),
-use the instructions in that version of the repository.
-
-## Try the panel
-
-Explore a scheduled follow-up, review a draft, and inspect an audit record without
-connecting any accounts. The demo uses the real panel and in-memory sample data.
-It cannot send mail or call a model. Restarting the demo resets the sample records.
-
-**Linux and macOS**
-
-```bash
-git clone --branch dev https://github.com/Vedant-Git-dev/Aether.git
-cd Aether
-bash scripts/install.sh --dev
-.venv/bin/python tests/e2e/dev_server.py
-```
-
-**Windows PowerShell**
-
-```powershell
-git clone --branch dev https://github.com/Vedant-Git-dev/Aether.git
-cd Aether
-.\scripts\install.ps1 --dev
-.\.venv\Scripts\python.exe tests\e2e\dev_server.py
-```
-
-The developer installer builds the panel and downloads Chromium if needed.
-
-1. Open [the demo](http://127.0.0.1:8731) and save the sample token `secret` under **Settings > Access**.
-2. Open [Tasks](http://127.0.0.1:8731/#/tasks) and find the draft reply to Sam. Select **Revise** to see how feedback works.
-3. Open [Audit Log](http://127.0.0.1:8731/#/audit) to compare an allowed read with a message held for approval.
-4. Press `Ctrl+C` in the terminal to stop the server.
+For a local release installation, run the [command for your platform](../README.md#installupdate),
+complete the wizard, then open a new terminal and run `aether`.
+See [release setup and updates](start/setup-wizard.md#install-or-update-a-release) for details.
 
 ## Guided install
 
 Have a Postgres connection string ready. You can use an empty [local or Neon database](#2-create-the-database).
 Choose a model provider and have its API key handy, or start Ollama locally.
 
-If you tried the demo, stay in the same checkout, activate its existing virtual
-environment and run just the installer without `--dev`. For a fresh checkout, run
-the full block for your platform.
+To run the wizard from source, use the commands for your platform.
 
 **Linux and macOS**
 
 ```bash
-git clone --branch dev https://github.com/Vedant-Git-dev/Aether.git
+git clone https://github.com/Vedant-Git-dev/Aether.git
 cd Aether
 python3 -m venv .venv
 source .venv/bin/activate
@@ -64,7 +32,7 @@ bash scripts/install.sh
 **Windows PowerShell**
 
 ```powershell
-git clone --branch dev https://github.com/Vedant-Git-dev/Aether.git
+git clone https://github.com/Vedant-Git-dev/Aether.git
 cd Aether
 py -3 -m venv .venv
 .\.venv\Scripts\Activate.ps1
@@ -115,7 +83,7 @@ The following commands use a Linux or macOS shell.
 ### 1. Clone and install
 
 ```bash
-git clone --branch dev https://github.com/Vedant-Git-dev/Aether.git
+git clone https://github.com/Vedant-Git-dev/Aether.git
 cd Aether
 python3 -m venv .venv
 source .venv/bin/activate

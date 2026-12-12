@@ -14,10 +14,9 @@ automatically and which need your approval.
 
 ## Start here
 
-1. [Explore the sample panel](quickstart.md#try-the-panel) without connecting an account.
-2. [Install Aether](quickstart.md#guided-install) locally or [deploy to Render](../DEPLOYMENT.md).
-3. [Connect a chat channel](channels/index.md) and [add your first app](quickstart.md#first-connectors).
-4. [Review the default policy](concepts/policy.md) before granting write access.
+1. [Install Aether](quickstart.md) locally or [deploy to Render](../DEPLOYMENT.md).
+2. [Connect a chat channel](channels/index.md) and [add your first app](quickstart.md#first-connectors).
+3. [Review the default policy](concepts/policy.md) before granting write access.
 
 Read the [FAQ](start/faq.md) for costs and hosting requirements or
 [troubleshooting](help/troubleshooting.md) if setup stops.
