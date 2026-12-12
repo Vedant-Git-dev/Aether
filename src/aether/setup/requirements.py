@@ -38,26 +38,16 @@ SETUP_PACKAGES: dict[str, str] = {
     "google-genai": "google.genai",
 }
 
-# External commands the POSIX deploy engine cannot run without. `curl` posts
-# to the Render API; `base64` generates AETHER_ENCRYPTION_KEY / AETHER_TOKEN
-# and encodes config.yaml into AETHER_CONFIG_B64. Windows does both with
-# PowerShell's [Convert]::ToBase64String, so it only needs curl.exe.
 DEPLOY_COMMANDS: tuple[str, ...] = ("curl", "base64")
-DEPLOY_COMMANDS_WINDOWS: tuple[str, ...] = ("curl",)
 
 # The distro package that provides a command, when it is not the command name.
 SYSTEM_PACKAGES: dict[str, str] = {"base64": "coreutils", "curl": "curl"}
 
 
 def deploy_commands(platform: str | None = None) -> tuple[str, ...]:
-    """The commands the deploy engine uses on this platform.
-
-    ``base64`` is POSIX-only. On Windows the batch engine routes every
-    encode and key/token generation through PowerShell, so requiring a
-    ``base64`` executable there would refuse a machine that can deploy.
-    """
+    """PowerShell provides its own HTTP and Base64 operations."""
     if (platform or sys.platform).startswith("win"):
-        return DEPLOY_COMMANDS_WINDOWS
+        return ()
     return DEPLOY_COMMANDS
 
 

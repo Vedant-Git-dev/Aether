@@ -2,14 +2,14 @@
 title: "Setup wizard and deployment"
 summary: "The keyboard-driven setup wizard, the answers file, and the deploy engine for a local or Render instance."
 read_when:
-  - You are running scripts/setup.sh or scripts/setup.bat
+  - You are running scripts/install.sh or scripts/install.ps1
   - You are deploying to Render
   - You want a non-interactive or scripted install
 ---
 
 # Setup wizard and deployment
 
-`scripts/setup.sh` (Linux and macOS) and `scripts/setup.bat` (Windows 10/11)
+`scripts/install.sh` (Linux and macOS) and `scripts/install.ps1` (Windows 10/11)
 launch the interactive, keyboard-driven setup wizard. The wizard replaces the
 old typed prompts: every option is drawn with a circle indicator, arrow keys
 move the highlight, Space toggles multi-select rows, and Enter confirms. No
@@ -26,12 +26,9 @@ writes its artifacts to `~/.aether-setup` (or the `--state-dir` you choose):
 | `config.generated.yaml` | the non-secret `config.yaml` for the service |
 | `render.yaml` | a Render blueprint with the `sync: false` secrets |
 
-Deployment is `scripts/deploy.sh` (Linux/macOS) and `scripts/deploy.bat`
-(Windows). Choosing **Deploy to Render** runs the platform's engine
-non-interactively at the end of setup: it creates or updates the Render
-service, waits for the first deploy, verifies `/healthz` and the panel, and
-creates an UptimeRobot monitor when monitoring was chosen. The same scripts
-with `--answers` update an existing deployment later.
+Choosing **Deploy to Render** creates the service, waits for its first deploy,
+verifies `/healthz` and the panel, and configures an UptimeRobot monitor when
+selected. Rerun the same installer for release updates.
 
 The wizard is implemented in `src/aether/setup`:
 
@@ -48,30 +45,67 @@ The wizard is implemented in `src/aether/setup`:
 | `requirements.py` | the dependency preflight the launchers run (check + install) |
 | `cli.py` | argument parsing and the entry point |
 
+## Install or update a release
+
+Use the [install command for your platform](../../README.md#installupdate).
+For a local installation, have Git, Python 3.12+, Node.js 22.12+ with npm,
+and a dedicated Postgres connection ready. Choose a model provider or run Ollama.
+
+The command downloads the installer from `main`. The installer checks out the
+latest published GitHub release in `~/.aether-setup/source` and creates a private
+Python environment in `~/.aether-setup/runtime`. Choose local setup and connect
+Telegram or Discord for chat and approvals.
+
+After setup, open a new terminal and run `aether`. Open
+[the panel](http://localhost:8000), save the generated token under
+**Settings > Access**, and send `/status` in chat.
+
+- Linux and macOS use `~/.local/bin/aether`. If needed, the installer adds
+  that directory to PATH in your Bash or Zsh startup file.
+- Windows PowerShell uses `%LOCALAPPDATA%\Aether\bin\aether.ps1` and adds
+  that directory to your user PATH.
+- For a separate Linux or macOS install, run `bash scripts/install.sh --release --state-dir DIR`.
+  The launcher lives in `DIR/bin`. Add `--dry-run` to preview the release and destination.
+
+Rerun the same command to update the managed checkout and restart Aether.
+The installer preserves saved local settings. If your checkout contains commits
+newer than the published release, the installer leaves it in place. Updates
+resume when a published release includes those commits. If the histories
+diverge, the installer stops. For an existing installation without a managed
+source directory, run the installer in the original checkout.
+
 ## Quick start
 
-From a clone of this repository:
+For a local install, [prepare the Python environment](../quickstart.md#guided-install) first. From the development checkout, run the installer for your platform.
 
 ```bash
-./scripts/setup.sh
+./scripts/install.sh
 ```
 
-```bat
-scripts\setup.bat
+```powershell
+.\scripts\install.ps1
 ```
 
 Both derive the repo root from their own location, so they can be run from any
 working directory. The wizard opens with a short animated Aether wordmark
 (under 2.5 seconds), then asks the questions below.
 
+## Developer setup
+
+Run `./scripts/install.sh --dev` or `scripts\install.ps1 --dev` to prepare a
+checkout for development. The installer sets up `.venv`, installs the Python
+development dependencies, builds the panel, and prepares Chromium for browser
+tests. Combine it with `--dry-run` to preview those steps. See
+[CONTRIBUTING.md](../../CONTRIBUTING.md) for activation and test commands.
+
 ## Requirements
 
 | System | Needs |
 | --- | --- |
 | Linux | Python 3.12 or newer; `curl` and `base64` for the deploy step |
-| Windows | Windows 10/11, Python 3.12 or newer; built-in PowerShell and `curl.exe` for the deploy step |
+| Windows | Windows 10/11, Python 3.12 or newer; Windows PowerShell or PowerShell 7 |
 
-Before asking anything, `scripts/setup.sh` / `scripts/setup.bat` run a
+Before asking anything, `scripts/install.sh` / `scripts/install.ps1` run a
 preflight (`python -m aether.setup.requirements --mode setup`):
 
 - it checks the Python version and the packages the wizard and its live checks
@@ -85,21 +119,13 @@ preflight (`python -m aether.setup.requirements --mode setup`):
 - if Python itself is missing or too old, it prints the exact install command
   for the platform and stops.
 
-The deploy engine (`scripts/deploy.sh` / `scripts/deploy.bat`) runs the same
-preflight in deploy mode. `curl` is needed on both platforms to talk to the
-Render API. `base64` is needed on Linux and macOS only: `deploy.sh` uses the
-`base64` command to generate `AETHER_ENCRYPTION_KEY` and `AETHER_TOKEN` and to
-encode `config.yaml` into `AETHER_CONFIG_B64`. Windows does all of that through
-PowerShell's `[Convert]::ToBase64String`, so `scripts/deploy.bat` requires only
-`curl.exe` (built into Windows 10/11) and never a `base64` executable. The
-preflight tries to install a missing tool with the platform's package manager
-when it can, and otherwise prints the command to run. Python is optional there;
-the engine uses it for key generation and the UptimeRobot email flow, but has
-fallbacks.
+On Linux and macOS, Render deployment uses `curl` and `base64`. On Windows,
+the wizard calls `install.ps1` directly. PowerShell handles HTTP requests
+and Base64 encoding with built-in commands and .NET.
 
 The packages are declared in `pyproject.toml`; running `pip install -e .`
 installs them for an existing environment. The wizard never needs jq. A local
-target builds the panel with `npm` at the end, so Node 22+ is needed for a
+target builds the panel with `npm` at the end, so Node.js 22.12+ is needed for a
 source checkout (a Render deploy builds it on the service; an installed wheel
 already carries it). The wizard uses the network to verify what it can: a
 database connection, a model key's model-list call, a Gemini embedding, and the
@@ -152,7 +178,7 @@ The multi-select questions start with nothing selected; use Space to add.
 7. **Chat channels** (multi-select) - from `src/aether/apps_catalog.py`:
    telegram, discord. At least one is required.
 8. **Render details** - only for the Render target: plan, the Render API key,
-   service name, region, deploy source, and uptime monitoring (on asks for an
+   service name, region, and uptime monitoring (on asks for an
    alert email). The API key is checked with a workspace read. The service name
    is refused when `<name>.onrender.com` already answers or when the workspace
    already has a service with that name.
@@ -167,7 +193,7 @@ off.
 
 When the Render target is chosen, the wizard runs the deploy engine
 non-interactively from the answers it just wrote. The user runs only
-`scripts/setup.sh` (or `scripts/setup.bat`); there is no second script.
+`scripts/install.sh` (or `scripts/install.ps1`); there is no second script.
 
 A non-interactive run (`--answers FILE` or `--yes`) validates every required
 answer before writing anything. If any are missing or invalid it lists them all
@@ -190,8 +216,6 @@ channels = ["telegram"]
 plan = "free"
 service_name = "aether"
 region = "oregon"
-deploy_source = "fork"
-repo_url = "https://github.com/you/Aether"
 uptime_mode = "email"
 alert_email = "you@example.com"
 workbench_provider = "none"
@@ -203,8 +227,8 @@ so on) come from the environment or the same file; only the non-secret answers
 are written back to `answers.toml`.
 
 ```bash
-./scripts/setup.sh --answers answers.toml
-./scripts/setup.sh --yes
+./scripts/install.sh --answers answers.toml
+./scripts/install.sh --yes
 ```
 
 `--yes` accepts every default that has one and never prompts; required values
@@ -219,25 +243,21 @@ collects the answers and prints them without writing anything, and
 `--no-animation` skips the intro. The animation also skips cleanly on a
 non-TTY and when `NO_COLOR` is set.
 
-On a machine that already has setup state, a normal run exits without changing
-anything. Add `--force` to run again.
+## Updating Aether
 
-## Deploying
+Rerun `./scripts/install.sh` or `scripts\install.ps1` with the same state directory and Git installed.
+The installer checks the latest published GitHub release and reports the version
+if it is already current. If the installation is ahead of the latest release,
+it waits for a newer release.
 
-The wizard writes `answers.env` and `secrets.env`, then the deploy engine uses
-them:
+- **Render** deploys the exact release commit using the saved Render API key.
+  The installer disables push-triggered deploys when it creates or updates a service.
+- **Local** updates the checkout, rebuilds the panel, and refreshes the Python
+  installation. Activate the same Python environment you use to run Aether, then
+  restart Aether after the update completes.
 
-```bash
-./scripts/deploy.sh --answers ~/.aether-setup/answers.env
-```
-
-```bat
-scripts\deploy.bat --answers %USERPROFILE%\.aether-setup\answers.env
-```
-
-The deploy engine reads `~/.aether-setup/secrets.env` automatically, so it does
-not re-ask for the values the wizard collected. `--dry-run` prints every action
-and makes no network call.
+Use `--dry-run` to check for a release without installing it. To set up a separate
+instance, use a fresh `--state-dir`.
 
 ## Blocker check: what survives a Render restart
 
@@ -285,25 +305,6 @@ Sources for these numbers: Render's free-tier documentation and pricing page,
 the compute-plans reference, the persistent-disks documentation, Neon's pricing
 page, and UptimeRobot's API and pricing pages (links under References).
 
-## Private repository or fork
-
-Render deploys a private repo or a fork through your Git provider connection. The
-script prints this and opens the Blueprint page:
-
-1. Push the repository (or your fork) to GitHub.
-2. In Render, choose **New > Blueprint** (or **New > Web Service**).
-3. When Render asks for a Git provider, authorize GitHub and grant it access to
-   the repository.
-4. Pick the repository and branch. Render reads `render.yaml` from the root.
-5. Paste the `sync: false` values when prompted.
-
-Both deploy-source choices use the Render API. The **public** choice uses
-`https://github.com/Vedant-Git-dev/Aether`; the **fork** choice asks for your own
-URL. The chosen repository must be connected to your Render account (Render's
-GitHub app installed), because the API cannot attach a repository Render has not
-been granted access to. The dashboard route is only the fallback when no Render
-API key is given.
-
 ## Configuration without committing it
 
 `config.yaml` is gitignored and holds no secrets. Aether reads structure from
@@ -343,17 +344,13 @@ the Blueprint.
   no OAuth app or GitHub Actions queue needs the URL. The wizard refuses a name
   whose `onrender.com` subdomain already answers, and also a name the workspace
   already uses, so the exact name is available to the create call.
-- Run `scripts/deploy.sh` directly without an API key and it writes a tailored
-  `render.yaml`, opens the Blueprint page, and prints the exact values to paste.
-  Render prompts for the `sync: false` secrets. The repository's root
-  `render.yaml` is the Blueprint Render reads on that fallback route.
 - On failure the deploy engine prints the deploy status and recent Render events and
   links to the build log.
 
 ## Secrets
 
 - The wizard reads secrets masked (`prompt_toolkit`'s password input) and writes
-  them owner-only (`chmod 600` on Linux, `icacls` on Windows). A value is never
+  them owner-only (`chmod 600` on Linux, Windows access controls for Render deployments). A value is never
   echoed while it is being typed, logged, or committed.
 - At the end, the wizard prints `AETHER_TOKEN` once, in full, as the panel
   access token to paste under **Settings > Access**. Every other collected
@@ -362,11 +359,7 @@ the Blueprint.
 - `AETHER_ENCRYPTION_KEY` is 32 random bytes, base64. Losing it makes stored
   data unrecoverable. The wizard says this once and keeps a backup copy in
   `~/.aether-setup/secrets.env`.
-- When the deploy engine updates an existing service through the Render API, it
-  keeps the encryption key already deployed there. If the local resume file is
-  missing, it reads the key from Render instead of replacing it, so old chat,
-  memory, and trace rows stay readable. `--rotate-encryption-key` is the only
-  way to replace it, and it makes every previously stored row unreadable.
+- Release updates reuse the existing Render environment, including its encryption key.
 - `AETHER_TOKEN` is a 64-character random value. Anyone holding it can control
   the instance, so it is treated as a shared secret, not a user account.
 - The token-encryption keyring (`AETHER_TOKEN_ENCRYPTION_KEY` and its id) is always generated, even with no direct app chosen, so apps can be connected later with `/apps`.
@@ -384,9 +377,8 @@ The deploy engine checks:
 4. The Render boot log shows the database-ready line, which means migrations ran.
 5. The UptimeRobot monitor exists and reports up (first check can take 5 minutes).
 
-The agent loop itself has no JSON endpoint. Open the panel, paste the token under
-**Settings > Access**, and send `/status`; a deterministic reply means the loop
-is running.
+Open the panel and enter the token under **Settings > Access**. Send `/status`
+in your connected Telegram or Discord chat to verify the agent loop.
 
 ## UptimeRobot
 
@@ -408,8 +400,7 @@ is running.
 
 | Symptom | Fix |
 | --- | --- |
-| `Application startup failed. DATABASE_URL is not set.` | The service was created without its environment variables. Open the Render service, **Environment**, and add `DATABASE_URL`, `AETHER_ENCRYPTION_KEY`, `AETHER_TOKEN`, `AETHER_CONFIG_B64`, `PYTHON_VERSION=3.12.11`, and `NODE_VERSION=22.12.0`, then **Save and deploy**. Or re-run `scripts/setup.sh --force` and then `scripts/deploy.sh` with the same name; it finds the existing service and updates every variable. The generated secrets are in `~/.aether-setup/secrets.env`. |
-| Setup says it already ran | Setup state exists in `~/.aether-setup` (or the `--state-dir` you chose). Add `--force` to update the existing service, or point `--state-dir` at a fresh directory for a separate setup. |
+| `Application startup failed. DATABASE_URL is not set.` | The service was created without its environment variables. Open the Render service, **Environment**, and add `DATABASE_URL`, `AETHER_ENCRYPTION_KEY`, `AETHER_TOKEN`, `AETHER_CONFIG_B64`, `PYTHON_VERSION=3.12.11`, and `NODE_VERSION=22.12.0`, then **Save and deploy**. The generated secrets are in `~/.aether-setup/secrets.env`. |
 | `/healthz` never turns ok | Check Render logs for `database ready`; a bad `DATABASE_URL` or missing `AETHER_ENCRYPTION_KEY` stops boot. |
 | Logs say `trace N undecryptable` or `event N undecryptable` | The row was encrypted with a different `AETHER_ENCRYPTION_KEY` than the one the process is running with. Restore the original key if you have it; otherwise the row is treated as empty. Re-running setup no longer rotates the key. |
 | Panel returns 503 `panel not built` | The npm build failed, or the built panel was excluded from the wheel. `src/aether/web/` is gitignored and Hatchling respects `.gitignore`; `pyproject.toml` now pins it with `artifacts = ["src/aether/web/**"]`. Make sure the build command runs `cd webapp && npm ci && npm run build` before `pip install .`, then clear the build cache and redeploy. |

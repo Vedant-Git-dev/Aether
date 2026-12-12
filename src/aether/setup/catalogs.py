@@ -49,10 +49,6 @@ PLANS = [
     ("free", "Free - 512 MB, spins down when idle, ephemeral disk"),
     ("starter", "Starter - about $7/month, no spin-down, persistent disk"),
 ]
-DEPLOY_SOURCES = [
-    ("public", "Public upstream repo (fastest)"),
-    ("fork", "My own fork (needed for API automation)"),
-]
 UPTIME_MODES = [
     ("api", "UptimeRobot with an API key"),
     ("email", "UptimeRobot email confirmation (no API key)"),

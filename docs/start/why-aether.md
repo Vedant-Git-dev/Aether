@@ -9,26 +9,23 @@ read_when:
 
 # Why Aether
 
-Most assistants make you choose: keep the agent read-only and useless, or hand it your
-accounts and hope. Aether is built for the part they skip. It asks for a lot of access,
-so it is specific about where the guarantees come from and where they end.
+Suppose you want Aether to find a time for a meeting and reply to an email.
+Checking availability and sending the reply are separate decisions. You can let
+Aether check the calendar automatically and keep the final send under your control.
 
-## Policy decides, not the model
+## How Aether decides
 
-Authorization is deterministic code. The model proposes a tool call; a classifier
-evaluates your rules first and then a built-in ladder, and returns `allow`,
-`require_approval`, or `deny`. No language model sits in the decision path. An
-unrecognized tool parks rather than running silently, so the worst case is an extra tap,
-never an unreviewed action. The rules and the ladder are in
-[Policy](../concepts/policy.md).
+Aether checks your rules in order. The first match wins. If none matches, the
+built-in [policy](../concepts/policy.md) checks the proposed action. For direct
+app integrations, reads normally run and writes require approval. A broad allow
+rule can override those defaults. Review the permissions you grant each app.
 
-## One tap for anything that leaves
+## What approval covers
 
-A parked call never blocks the agent loop. Aether encrypts the call, stores it, writes an
-audit row, and shows it on every enabled surface: the panel and Telegram or Discord with
-Approve and Deny. Approving runs exactly that stored call. It does not grant future
-trust, which belongs in a rule. Requests expire after 24 hours by default, and expiry is
-audited too.
+Aether stores the proposed call encrypted and can continue other work while it
+waits. Review the details in Telegram or Discord. Approving authorizes that one
+call. Deny it if the recipient, content, or timing is wrong. Requests expire
+after 24 hours by default.
 
 ## A record you can verify
 

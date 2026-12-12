@@ -28,8 +28,6 @@ _FIELD_TO_ENV = {
     "plan": "PLAN",
     "service_name": "SERVICE_NAME",
     "region": "REGION",
-    "deploy_source": "DEPLOY_SOURCE",
-    "repo_url": "REPO_URL",
     "uptime_mode": "UPTIME_MODE",
     "alert_email": "ALERT_EMAIL",
     "local_copy": "LOCAL_COPY",
@@ -99,8 +97,6 @@ class SetupPlan:
     plan: str = "free"
     service_name: str = "aether"
     region: str = "oregon"
-    deploy_source: str = "public"
-    repo_url: str = ""
     uptime_mode: str = "skip"
     alert_email: str = ""
     local_copy: bool = False
@@ -163,8 +159,6 @@ def plan_from_mapping(data: Mapping[str, Any]) -> SetupPlan:
             setattr(plan, field_name, _as_bool(value))
         else:
             setattr(plan, field_name, str(value).strip())
-    if not plan.repo_url and plan.deploy_source == "public":
-        plan.repo_url = ""
     return plan
 
 
@@ -176,7 +170,7 @@ def secrets_from_mapping(data: Mapping[str, Any]) -> dict[str, str]:
     }
 
 
-def _parse_env(text: str) -> dict[str, str]:
+def parse_env(text: str) -> dict[str, str]:
     data: dict[str, str] = {}
     for raw in text.splitlines():
         line = raw.strip().lstrip("\ufeff")
@@ -194,7 +188,7 @@ def load_answers(path: str | Path) -> tuple[SetupPlan, dict[str, str]]:
     try:
         data: Mapping[str, Any] = tomllib.loads(text)
     except tomllib.TOMLDecodeError:
-        data = _parse_env(text)
+        data = parse_env(text)
     return plan_from_mapping(data), secrets_from_mapping(data)
 
 

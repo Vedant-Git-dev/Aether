@@ -9,7 +9,7 @@ read_when:
 
 ## Does it run on my laptop?
 
-Yes. You need Python 3.12+, Node 22 to build the panel, and Postgres (local or free
+Yes. You need Python 3.12+, Node.js 22.12+ to build the panel, and Postgres (local or free
 Neon). Screen capture needs Wayland and `grim`; everything else is platform-independent.
 See [Getting started](../quickstart.md).
 

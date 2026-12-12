@@ -162,6 +162,7 @@ def render_yaml(plan: SetupPlan) -> str:
         "  - type: web",
         f"    name: {plan.service_name}",
         "    runtime: python",
+        "    autoDeployTrigger: 'off'",
         f"    plan: {plan.plan}",
         f"    region: {plan.region}",
         f"    buildCommand: '{build}'",

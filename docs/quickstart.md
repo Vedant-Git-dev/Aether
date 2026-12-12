@@ -1,172 +1,98 @@
 # Quick start
 
-This is the long version of the [README](../README.md) installation guide. Pick the path
-that fits what you want to do.
-
-| I want to... | Go to |
+| Goal | What you need |
 | --- | --- |
-| Look at the panel and the live task state, with no setup | [Path 1: Try the panel](#path-1-try-the-panel-with-no-database) |
-| Run Aether for real, with the guided wizard | [Path 2a: Setup scripts](#2a-use-the-setup-scripts-recommended) |
-| Understand and control every step | [Path 2b: Manual setup](#2b-manual-setup) |
+| [Install the latest release](../README.md#installupdate) | Git, Python 3.12+, Node.js 22.12+ with npm, Postgres, and a model provider or Ollama |
+| [Run the wizard from source](#guided-install) | The same prerequisites and a checkout of `main` |
+| [Install manually](#manual-setup) | A local checkout and your own configuration |
+| [Deploy to Render](../DEPLOYMENT.md) | A Render account and a hosted Postgres database |
 
-> [!NOTE]
-> Aether has no hosted instance. Everything below runs on your machine or in your own
-> account.
+For a local release installation, run the [command for your platform](../README.md#installupdate),
+complete the wizard, then open a new terminal and run `aether`.
+See [release setup and updates](start/setup-wizard.md#install-or-update-a-release) for details.
 
-**On this page**
+## Guided install
 
-- [Requirements](#requirements)
-- [Path 1: Try the panel with no database](#path-1-try-the-panel-with-no-database)
-- [Path 2: Set up the agent](#path-2-set-up-the-agent)
-- [First connectors](#first-connectors)
-- [Optional services](#optional-services)
-- [Stopping and restarting](#stopping-and-restarting)
-- [Where to go next](#where-to-go-next)
+Have a Postgres connection string ready. You can use an empty [local or Neon database](#2-create-the-database).
+Choose a model provider and have its API key handy, or start Ollama locally.
 
-## Requirements
+To run the wizard from source, use the commands for your platform.
 
-| Component | Version | Needed for |
-| --- | --- | --- |
-| Python | 3.12 or newer | Everything |
-| Postgres | Any recent version; CI runs 18 | Self-hosting |
-| Node | 22 or newer | Building the panel |
-| `grim` | Current | Screen capture on Wayland only |
-
-> [!IMPORTANT]
-> Use `python -m venv` throughout. Do not use `uv` with this project.
-
----
-
-## Path 1: Try the panel with no database
-
-The fixture server is `tests/e2e/dev_server.py`. It is the real FastAPI app, the real
-routers, and the real panel, wired to in-memory fakes instead of Postgres. It does not
-call a model, run the agent loop, or persist anything.
+**Linux and macOS**
 
 ```bash
 git clone https://github.com/Vedant-Git-dev/Aether.git
 cd Aether
-python -m venv .venv
+python3 -m venv .venv
 source .venv/bin/activate
-pip install -e ".[dev]"
-cd webapp && npm ci && npm run build && cd ..
-python tests/e2e/dev_server.py
+python -m pip install -e .
+bash scripts/install.sh
 ```
 
-You should see:
-
-```text
-INFO:     Started server process [12345]
-INFO:     Waiting for application startup.
-INFO:     Application startup complete.
-INFO:     Uvicorn running on http://127.0.0.1:8731 (Press CTRL+C to quit)
-```
-
-Open `http://127.0.0.1:8731`. Under **Settings > Access**, paste the token:
-
-```text
-secret
-```
-
-> [!NOTE]
-> The fixture data is fake, and nothing survives a restart. This path is for evaluating
-> the panel and the live task state, not for connecting real apps
----
-
-## Path 2: Set up the agent
-
-### 2a. Use the setup scripts (recommended)
-
-The scripts replace the manual copy-and-edit steps in [2b](#2b-manual-setup). The wizard
-checks and installs its own Python dependencies, then asks every question with arrow
-keys, Space, and Enter. Secrets are masked, and no question needs a typed number or y/n.
-
-**1. Run the wizard**
-
-```bash
-git clone https://github.com/Vedant-Git-dev/Aether.git
-cd Aether
-./scripts/setup.sh
-```
-
-On Windows, in PowerShell:
+**Windows PowerShell**
 
 ```powershell
-.\scripts\setup.bat
+git clone https://github.com/Vedant-Git-dev/Aether.git
+cd Aether
+py -3 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -e .
+.\scripts\install.ps1
 ```
 
-The first question picks where Aether runs. Choosing **Deploy to Render** runs the
-platform's engine at the end of setup with the Render API key you paste, so there is no
-second command. The wizard re-asks a required value until it is valid and verifies what
-it can: the database connection, the model key, the Gemini key when memory search is on,
-and the Telegram or Discord bot token.
+1. Choose local setup or **Deploy to Render**. Use the arrow keys to navigate, Space to select options, and Enter to confirm.
+2. Configure your database and model. Select Telegram or Discord to send messages and review approval requests. See [Channels](channels/index.md) for bot setup.
+3. Save the generated panel token. Back up the setup directory securely. Losing the encryption key makes encrypted records unrecoverable.
 
-It writes everything to `~/.aether-setup`:
+### Start and verify
 
-| File | Contents |
-| --- | --- |
-| `answers.toml` | Your wizard answers |
-| `answers.env` | The same answers, as environment variables |
-| `secrets.env` | Generated secrets |
-| `config.generated.yaml` | A ready-to-use `config.yaml` |
-| `render.yaml` | The Render Blueprint |
+Keep the virtual environment active. With the default setup directory, use the
+commands below to load the saved values literally, including special characters
+in database URLs and passwords.
 
-A local target also builds the panel with npm before the run ends; a Render
-deploy builds it on the service.
-
-**2. If you chose local, start it**
+**Linux and macOS**
 
 ```bash
-set -a; . ~/.aether-setup/secrets.env; set +a
-AETHER_CONFIG=~/.aether-setup/config.generated.yaml aether
+while IFS= read -r entry; do export "$entry"; done < "$HOME/.aether-setup/secrets.env"
+AETHER_CONFIG="$HOME/.aether-setup/config.generated.yaml" aether
 ```
 
-To update a Render deployment later, run
-`./scripts/deploy.sh --answers ~/.aether-setup/answers.env` (or `deploy.bat` on
-Windows).
+**Windows PowerShell**
 
-**3. Open the panel and check in**
-
-Open the local or deployed URL, paste the token under **Settings > Access**, and send
-`/status`.
-
-> [!CAUTION]
-> Back up `~/.aether-setup/secrets.env`. Losing `AETHER_ENCRYPTION_KEY` makes every
-> stored message, memory, and token unrecoverable.
-
-**Prefer to run locally instead of on Render?** Use the wizard's generated files:
-
-```bash
-cp ~/.aether-setup/config.generated.yaml config.yaml
-set -a; . ~/.aether-setup/secrets.env; set +a
-cd webapp && npm ci && npm run build && cd ..
+```powershell
+Get-Content "$HOME\.aether-setup\secrets.env" | ForEach-Object {
+    $key, $value = $_ -split '=', 2
+    [Environment]::SetEnvironmentVariable($key, $value, 'Process')
+}
+$env:AETHER_CONFIG = "$HOME\.aether-setup\config.generated.yaml"
 aether
 ```
 
-For a local Postgres, choose **existing** for the database question and paste the local
-connection string (for example `postgresql:///aether`).
+For Render, wait for the installer to verify the deployment. Open the service URL
+or [the local panel](http://localhost:8000). Enter the generated token under
+**Settings > Access**. Open **Live Activity** to check that the panel connects.
 
-The full question list, the `answers.toml` format, `--yes`, `--answers`, `--dry-run`,
-and `--no-animation` are in [setup-wizard.md](start/setup-wizard.md).
+Send `/status` in your connected Telegram or Discord chat to check the agent.
+Then [connect your first app](#first-connectors). For saved answers, generated
+files, and release updates, see the [wizard guide](start/setup-wizard.md).
 
-### 2b. Manual setup
+## Manual setup
 
-This is the manual equivalent of the wizard, for when you want to see or change each
-step yourself.
+The following commands use a Linux or macOS shell.
 
-#### 1. Clone and install
+### 1. Clone and install
 
 ```bash
 git clone https://github.com/Vedant-Git-dev/Aether.git
 cd Aether
-python -m venv .venv
+python3 -m venv .venv
 source .venv/bin/activate
-pip install -e ".[dev]"
+python -m pip install -e .
 ```
 
 Expected: pip finishes with `Successfully installed aether-agent-<version> ...`.
 
-#### 2. Create the database
+### 2. Create the database
 
 Aether runs its own forward-only migrations at boot, so you only need an empty database.
 
@@ -190,7 +116,7 @@ postgresql://user:password@host/dbname?sslmode=require
 Aether needs permission to create tables in the `public` schema. It does not need
 superuser.
 
-#### 3. Generate the encryption key
+### 3. Generate the encryption key
 
 ```bash
 python -c "from aether.memory.crypto import generate_key_b64; print(generate_key_b64())"
@@ -203,7 +129,7 @@ Expected: one base64 line, 44 characters including padding.
 > provider token is encrypted with it. If you lose it, the data is unrecoverable. If you
 > leak it alongside a database backup, the encryption no longer helps.
 
-#### 4. Write `.env`
+### 4. Write `.env`
 
 ```bash
 cp .env.example .env
@@ -245,7 +171,7 @@ AETHER_TOKEN_ENCRYPTION_KEY_ID=2026-10
 Without that keyring, Gmail, Calendar, Drive, Docs, GitHub, and LinkedIn connections
 stay disabled. The rest of Aether works.
 
-#### 5. Write `config.yaml`
+### 5. Write `config.yaml`
 
 ```bash
 cp config.example.yaml config.yaml
@@ -263,7 +189,7 @@ llm:
 A bare model id uses `llm.provider`. A value with a slash routes to that provider
 directly. The Settings panel's dropdown lists the models each configured key can reach.
 
-#### 6. Build the panel
+### 6. Build the panel
 
 ```bash
 cd webapp
@@ -285,25 +211,16 @@ built in ...
 The build output goes to `src/aether/web/`, which is gitignored. Without it, the API
 still runs, but `/` returns a plain 503 with the build command.
 
-#### 7. Start Aether
+### 7. Start Aether
 
 ```bash
 aether
 ```
 
-Expected:
+Leave the server running. On first boot Aether applies database migrations
+and initializes its encrypted workspace. Run the health check in another terminal.
 
-```text
-INFO:     database ready (migrations applied this boot: 001_init, ...)
-INFO:     workspace ready at aether-workspace (first run: True)
-INFO:     aether running — surfaces: web, agent loop + scheduler live
-INFO:     Uvicorn running on http://0.0.0.0:8000 (Press CTRL+C to quit)
-```
-
-On the first boot, Aether creates the `aether-workspace` directory with `IDENTITY.md`,
-`SOUL.md`, `AGENTS.md`, `USER.md`, and `MEMORY.md`, encrypted at rest.
-
-#### 8. Check health
+### 8. Check health
 
 ```bash
 curl http://localhost:8000/healthz
@@ -317,16 +234,16 @@ Expected:
 
 `/health` answers the same. Neither endpoint requires the token.
 
-#### 9. Open the panel
+### 9. Open the panel
 
 Open `http://localhost:8000`.
 
 Under **Settings > Access**, paste `AETHER_TOKEN`. The token stays in this browser's
-local storage and is sent as the `x-aether-token` header. It is never stored in a URL.
+local storage and is sent as the `x-aether-token` header.
 
-#### 10. Send the first message
+### 10. Send the first message
 
-Send:
+Connect [Telegram or Discord](channels/index.md) and send this in chat.
 
 ```text
 /status
@@ -362,7 +279,7 @@ still work in that state.
 
 ## First connectors
 
-Direct apps connect from the **Apps** page or the chat walk:
+Direct apps connect from the **Apps & Permissions** page or the chat walk:
 
 ```text
 /apps
@@ -396,7 +313,7 @@ mcp_servers:
 
 ## Stopping and restarting
 
-Press `Ctrl+C` to stop the process, and start it again with `aether`. Rows persist, the
+Press `Ctrl+C` to stop a local process. Reactivate the virtual environment in a new shell and repeat the startup commands for your installation. Rows persist, the
 scheduler re-arms, a background task that was running is reset to pending, and pending
 approvals keep their expiry clock.
 

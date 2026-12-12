@@ -5,30 +5,22 @@ The reference deployment runs on two free tiers — **Neon** (Postgres) and
 uptime ping. Everything is one always-on process: the API, the web chat,
 the agent loop, the scheduler, and the connectors.
 
-The fastest path is the setup wizard and the deploy engine:
->
-> ```bash
-> ./scripts/setup.sh
-> ./scripts/deploy.sh --answers ~/.aether-setup/answers.env
-> ```
->
+Run the installer for your platform and choose **Deploy to Render**.
 
- Windows, in PowerShell:
-> ```bash 
-> .\scripts\setup.bat
-> .\scripts\deploy.bat --answers "$env:USERPROFILE\.aether-setup\answers.env"
-> ```
+```bash
+./scripts/install.sh
+```
 
-The rest of this page explains what those scripts do, step by step, so you can
- follow along or do it by hand. Running locally instead? The wizard also writes
- `config.generated.yaml` and `secrets.env`; copy them into place, run
- `pip install -e ".[dev]"`, build the panel, and start `aether`.
->
-Full wizard details: [docs/start/setup-wizard.md](docs/start/setup-wizard.md).
+```powershell
+.\scripts\install.ps1
+```
+
+Rerun the same command to update to the latest stable release. The installer
+uses your saved Render API key and disables deploys on Git pushes. See the
+[setup wizard guide](docs/start/setup-wizard.md) for local setup and updates.
 
 ## What you need
 
-- A GitHub repo with this code
 - A [Neon](https://neon.tech) account (free tier)
 - A [Render](https://render.com) account (free tier)
 - An uptime pinger account ([UptimeRobot](https://uptimerobot.com) or
@@ -74,44 +66,15 @@ dashboard alone.
 
 ## 3. The web service (Render)
 
-With the wizard's answers, the deploy engine does this for you:
+With the wizard's answers and your Render API key, the installer creates the
+web service, sets its environment variables, and waits for the initial deploy.
 
-```bash
-./scripts/deploy.sh --answers ~/.aether-setup/answers.env
-```
+Check `https://<your-app>.onrender.com/healthz` and enter `AETHER_TOKEN` under
+**Settings > Access** in the panel.
 
-It finds or creates the Render service, sets every environment variable,
-triggers the deploy, waits for it, and verifies the result. On Windows, in
-PowerShell:
-`.\scripts\deploy.bat --answers "$env:USERPROFILE\.aether-setup\answers.env"`.
-
-That API route needs a Render API key and your own fork. Without them the engine
-writes the Blueprint and prints the exact dashboard steps instead.
-
-The repo also ships a Blueprint (`render.yaml`), so the manual path is:
-
-1. Render dashboard → **New → Blueprint**, pick your repo.
-2. Render reads `render.yaml`, asks for the env vars above, and deploys.
-   (Manual route works identically: New → Web Service, Python runtime,
-   build `cd webapp && npm ci && npm run build && cd .. && pip install .`
-   — Node is preinstalled on Render's Python runtime — start `aether`,
-   free plan.)
-3. Watch the deploy logs. First boot should end with
-   `aether running — surfaces: web…` and a `database ready` line.
-4. Visit `https://<your-app>.onrender.com/healthz` — `{"ok": true}`.
-
-Set `AETHER_TOKEN` in the web UI (top right) and you have web chat,
-the approvals panel, the audit view, and the events feed — the whole
-panel.
-
-**config.yaml on the server**: structure (MCP servers, messaging
-toggles, allowlist, authz rules) is read from `config.yaml` at the
-repo root. It holds no secrets, so commit yours before deploying —
-otherwise the hosted instance runs on defaults (web chat only, no
-external connectors). `config.yaml` is gitignored by default to keep
-*your* local copy out of the repo; `git add -f config.yaml` when you
-want the deployed instance to use it. The wizard writes a ready copy to
-`~/.aether-setup/config.generated.yaml`.
+The installer writes your selected settings to
+`~/.aether-setup/config.generated.yaml` and sends them to Render as
+`AETHER_CONFIG_B64`. Secrets go into their own Render environment variables.
 
 ## 4. Keeping it awake (the part free-tier guides skip)
 

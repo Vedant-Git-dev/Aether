@@ -7,6 +7,18 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+### Added
+
+- Install or update the latest published release with one command on Linux, macOS, or Windows PowerShell. Start a local installation with `aether` in a new terminal.
+
+- Use `--dev` with either installer to set up a contributor checkout with a Python environment, built panel, and Chromium for browser tests.
+
+### Changed
+
+- Render setup selects Aether’s official source automatically.
+
+- Windows users should switch from the batch installer to `scripts/install.ps1` for setup, development, and Render deployments. Linux and macOS continue to use `scripts/install.sh`. Installer-managed Render services use manual updates.
+
 ### Fixed
 
 - Deployments can complete the sealed storage upgrade and preserve existing routine labels when converting routines to alerts.

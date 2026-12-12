@@ -1,6 +1,6 @@
 {
   "name": "Aether",
-  "description": "A self-hosted personal agent that checks every action against a policy you wrote, waits for one tap on anything that leaves, and records the decision in a tamper-evident log.",
+  "description": "A self-hosted personal agent that connects your apps, checks actions against your rules, and records decisions in a verifiable audit log.",
   "navigation": {
     "groups": [
       {

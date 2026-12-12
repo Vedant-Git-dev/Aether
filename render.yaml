@@ -7,6 +7,7 @@ services:
   - type: web
     name: aether
     runtime: python
+    autoDeployTrigger: 'off'
     plan: free
     region: oregon
     buildCommand: 'if [ -n "$AETHER_CONFIG_B64" ]; then printf %s "$AETHER_CONFIG_B64" | base64 -d > config.yaml; fi; cd webapp && npm ci && npm run build && cd .. && pip install .'
