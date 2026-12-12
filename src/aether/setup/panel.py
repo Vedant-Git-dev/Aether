@@ -35,11 +35,11 @@ def needs_build(repo_root: Path) -> bool:
     return any(path.is_file() and path.stat().st_mtime > newest for path in sources)
 
 
-def build_panel(repo_root: Path) -> str | None:
+def build_panel(repo_root: Path, *, refresh: bool = False) -> str | None:
     """Build ``webapp`` into ``src/aether/web``. Returns an error, or None."""
     if os.environ.get("AETHER_SETUP_SKIP_PANEL"):
         return None
-    if not needs_build(repo_root):
+    if not refresh and not needs_build(repo_root):
         return None
     webapp = repo_root / "webapp"
     npm = shutil.which("npm")
@@ -49,7 +49,7 @@ def build_panel(repo_root: Path) -> str | None:
             "`cd webapp && npm ci && npm run build`."
         )
     try:
-        if not (webapp / "node_modules").is_dir():
+        if refresh or not (webapp / "node_modules").is_dir():
             install = subprocess.run([npm, "ci"], cwd=webapp)
             if install.returncode != 0:
                 return (

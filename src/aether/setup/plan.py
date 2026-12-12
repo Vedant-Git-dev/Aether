@@ -176,7 +176,7 @@ def secrets_from_mapping(data: Mapping[str, Any]) -> dict[str, str]:
     }
 
 
-def _parse_env(text: str) -> dict[str, str]:
+def parse_env(text: str) -> dict[str, str]:
     data: dict[str, str] = {}
     for raw in text.splitlines():
         line = raw.strip().lstrip("\ufeff")
@@ -194,7 +194,7 @@ def load_answers(path: str | Path) -> tuple[SetupPlan, dict[str, str]]:
     try:
         data: Mapping[str, Any] = tomllib.loads(text)
     except tomllib.TOMLDecodeError:
-        data = _parse_env(text)
+        data = parse_env(text)
     return plan_from_mapping(data), secrets_from_mapping(data)
 
 

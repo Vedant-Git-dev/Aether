@@ -359,6 +359,7 @@ def test_core_secrets_are_generated_once() -> None:
 def test_render_yaml_prompts_for_secrets_and_adds_a_disk_on_paid() -> None:
     free = artifacts.render_yaml(SetupPlan(plan="free"))
     paid = artifacts.render_yaml(SetupPlan(plan="starter", service_name="my-aether"))
+    assert "autoDeployTrigger: 'off'" in free
     assert "sync: false" in free
     assert "disk:" not in free
     assert "disk:" in paid
@@ -397,7 +398,7 @@ def test_render_api_key_is_asked_before_the_service_name() -> None:
 def test_windows_deploy_command_quotes_every_space(monkeypatch) -> None:
     monkeypatch.setenv("COMSPEC", r"C:\Windows\system32\cmd.exe")
     command = windows_command(
-        Path(r"D:\My Projects\Aether\scripts\deploy.bat"),
+        Path(r"D:\My Projects\Aether\scripts\install.bat"),
         [
             "--answers",
             r"C:\Users\Vedant Pardeshi\.aether-setup\answers.env",
@@ -407,13 +408,13 @@ def test_windows_deploy_command_quotes_every_space(monkeypatch) -> None:
     # the call goes through `call` so cmd does not stop at the first space
     assert command[1:3] == ["/c", "call"]
     line = subprocess.list2cmdline(command)
-    assert 'call "D:\\My Projects\\Aether\\scripts\\deploy.bat"' in line
+    assert 'call "D:\\My Projects\\Aether\\scripts\\install.bat"' in line
     assert '"C:\\Users\\Vedant Pardeshi\\.aether-setup\\answers.env"' in line
 
 
 def test_windows_engine_reads_itself_before_parsing_args() -> None:
     root = Path(__file__).resolve().parents[1]
-    script = (root / "scripts" / "deploy.bat").read_text(encoding="utf-8")
+    script = (root / "scripts" / "install.bat").read_text(encoding="utf-8")
     # the helper path is captured before SHIFT moves %0; the read uses it
     assert 'set "SELF=%~f0"' in script
     assert "$p='%SELF%'" in script
@@ -423,7 +424,7 @@ def test_windows_engine_reads_itself_before_parsing_args() -> None:
 
 def test_windows_engine_never_reuses_a_poisoned_run_file() -> None:
     root = Path(__file__).resolve().parents[1]
-    script = (root / "scripts" / "deploy.bat").read_text(encoding="utf-8")
+    script = (root / "scripts" / "install.bat").read_text(encoding="utf-8")
     # a per-run file name, and no fragile icacls grant that can strip access
     assert "run-%RANDOM%%RANDOM%.env" in script
     assert "/inheritance:r /grant:r" not in script
@@ -637,9 +638,9 @@ def test_the_opt_out_skips_the_build(tmp_path: Path, monkeypatch) -> None:
 # -- CLI -------------------------------------------------------------------------
 
 
-def test_cli_without_a_tty_explains_the_flags() -> None:
+def test_cli_without_a_tty_explains_the_flags(tmp_path: Path) -> None:
     stream = io.StringIO()
-    assert main(["--no-animation"], stream=stream) == 2
+    assert main(["--no-animation", "--state-dir", str(tmp_path)], stream=stream) == 2
     assert "--answers answers.toml" in stream.getvalue()
     assert "--yes" in stream.getvalue()
 

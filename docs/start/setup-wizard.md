@@ -2,14 +2,14 @@
 title: "Setup wizard and deployment"
 summary: "The keyboard-driven setup wizard, the answers file, and the deploy engine for a local or Render instance."
 read_when:
-  - You are running scripts/setup.sh or scripts/setup.bat
+  - You are running scripts/install.sh or scripts/install.bat
   - You are deploying to Render
   - You want a non-interactive or scripted install
 ---
 
 # Setup wizard and deployment
 
-`scripts/setup.sh` (Linux and macOS) and `scripts/setup.bat` (Windows 10/11)
+`scripts/install.sh` (Linux and macOS) and `scripts/install.bat` (Windows 10/11)
 launch the interactive, keyboard-driven setup wizard. The wizard replaces the
 old typed prompts: every option is drawn with a circle indicator, arrow keys
 move the highlight, Space toggles multi-select rows, and Enter confirms. No
@@ -26,12 +26,9 @@ writes its artifacts to `~/.aether-setup` (or the `--state-dir` you choose):
 | `config.generated.yaml` | the non-secret `config.yaml` for the service |
 | `render.yaml` | a Render blueprint with the `sync: false` secrets |
 
-Deployment is `scripts/deploy.sh` (Linux/macOS) and `scripts/deploy.bat`
-(Windows). Choosing **Deploy to Render** runs the platform's engine
-non-interactively at the end of setup: it creates or updates the Render
-service, waits for the first deploy, verifies `/healthz` and the panel, and
-creates an UptimeRobot monitor when monitoring was chosen. The same scripts
-with `--answers` update an existing deployment later.
+Choosing **Deploy to Render** creates the service, waits for its first deploy,
+verifies `/healthz` and the panel, and configures an UptimeRobot monitor when
+selected. Rerun the same installer for release updates.
 
 The wizard is implemented in `src/aether/setup`:
 
@@ -53,11 +50,11 @@ The wizard is implemented in `src/aether/setup`:
 From a clone of this repository:
 
 ```bash
-./scripts/setup.sh
+./scripts/install.sh
 ```
 
 ```bat
-scripts\setup.bat
+scripts\install.bat
 ```
 
 Both derive the repo root from their own location, so they can be run from any
@@ -71,7 +68,7 @@ working directory. The wizard opens with a short animated Aether wordmark
 | Linux | Python 3.12 or newer; `curl` and `base64` for the deploy step |
 | Windows | Windows 10/11, Python 3.12 or newer; built-in PowerShell and `curl.exe` for the deploy step |
 
-Before asking anything, `scripts/setup.sh` / `scripts/setup.bat` run a
+Before asking anything, `scripts/install.sh` / `scripts/install.bat` run a
 preflight (`python -m aether.setup.requirements --mode setup`):
 
 - it checks the Python version and the packages the wizard and its live checks
@@ -85,12 +82,12 @@ preflight (`python -m aether.setup.requirements --mode setup`):
 - if Python itself is missing or too old, it prints the exact install command
   for the platform and stops.
 
-The deploy engine (`scripts/deploy.sh` / `scripts/deploy.bat`) runs the same
+The installer’s Render deployment step runs the same
 preflight in deploy mode. `curl` is needed on both platforms to talk to the
-Render API. `base64` is needed on Linux and macOS only: `deploy.sh` uses the
+Render API. `base64` is needed on Linux and macOS only: the installer uses the
 `base64` command to generate `AETHER_ENCRYPTION_KEY` and `AETHER_TOKEN` and to
 encode `config.yaml` into `AETHER_CONFIG_B64`. Windows does all of that through
-PowerShell's `[Convert]::ToBase64String`, so `scripts/deploy.bat` requires only
+PowerShell's `[Convert]::ToBase64String`, so the Windows installer requires only
 `curl.exe` (built into Windows 10/11) and never a `base64` executable. The
 preflight tries to install a missing tool with the platform's package manager
 when it can, and otherwise prints the command to run. Python is optional there;
@@ -167,7 +164,7 @@ off.
 
 When the Render target is chosen, the wizard runs the deploy engine
 non-interactively from the answers it just wrote. The user runs only
-`scripts/setup.sh` (or `scripts/setup.bat`); there is no second script.
+`scripts/install.sh` (or `scripts/install.bat`); there is no second script.
 
 A non-interactive run (`--answers FILE` or `--yes`) validates every required
 answer before writing anything. If any are missing or invalid it lists them all
@@ -203,8 +200,8 @@ so on) come from the environment or the same file; only the non-secret answers
 are written back to `answers.toml`.
 
 ```bash
-./scripts/setup.sh --answers answers.toml
-./scripts/setup.sh --yes
+./scripts/install.sh --answers answers.toml
+./scripts/install.sh --yes
 ```
 
 `--yes` accepts every default that has one and never prompts; required values
@@ -219,25 +216,22 @@ collects the answers and prints them without writing anything, and
 `--no-animation` skips the intro. The animation also skips cleanly on a
 non-TTY and when `NO_COLOR` is set.
 
-On a machine that already has setup state, a normal run exits without changing
-anything. Add `--force` to run again.
+## Updating Aether
 
-## Deploying
+Rerun `./scripts/install.sh` or `scripts\install.bat` with the same state directory and Git installed.
+The installer checks the latest stable Aether release tag and reports the version
+if it is already current. If the installation is ahead of the latest release,
+it waits for a newer release.
 
-The wizard writes `answers.env` and `secrets.env`, then the deploy engine uses
-them:
+- **Render** deploys the exact release commit using the saved Render API key.
+  If you deployed from a fork, sync the release tag to your fork first. The
+  installer disables push-triggered deploys when it creates or updates a service.
+- **Local** updates the checkout, rebuilds the panel, and refreshes the Python
+  installation. Activate the same Python environment you use to run Aether, then
+  restart Aether after the update completes.
 
-```bash
-./scripts/deploy.sh --answers ~/.aether-setup/answers.env
-```
-
-```bat
-scripts\deploy.bat --answers %USERPROFILE%\.aether-setup\answers.env
-```
-
-The deploy engine reads `~/.aether-setup/secrets.env` automatically, so it does
-not re-ask for the values the wizard collected. `--dry-run` prints every action
-and makes no network call.
+Use `--dry-run` to check for a release without installing it. To set up a separate
+instance, use a fresh `--state-dir`.
 
 ## Blocker check: what survives a Render restart
 
@@ -343,10 +337,8 @@ the Blueprint.
   no OAuth app or GitHub Actions queue needs the URL. The wizard refuses a name
   whose `onrender.com` subdomain already answers, and also a name the workspace
   already uses, so the exact name is available to the create call.
-- Run `scripts/deploy.sh` directly without an API key and it writes a tailored
-  `render.yaml`, opens the Blueprint page, and prints the exact values to paste.
-  Render prompts for the `sync: false` secrets. The repository's root
-  `render.yaml` is the Blueprint Render reads on that fallback route.
+- For manual deployment, connect the repository as a Blueprint in the Render
+  Dashboard. Render reads `render.yaml` and prompts for the `sync: false` secrets.
 - On failure the deploy engine prints the deploy status and recent Render events and
   links to the build log.
 
@@ -362,11 +354,7 @@ the Blueprint.
 - `AETHER_ENCRYPTION_KEY` is 32 random bytes, base64. Losing it makes stored
   data unrecoverable. The wizard says this once and keeps a backup copy in
   `~/.aether-setup/secrets.env`.
-- When the deploy engine updates an existing service through the Render API, it
-  keeps the encryption key already deployed there. If the local resume file is
-  missing, it reads the key from Render instead of replacing it, so old chat,
-  memory, and trace rows stay readable. `--rotate-encryption-key` is the only
-  way to replace it, and it makes every previously stored row unreadable.
+- Release updates reuse the existing Render environment, including its encryption key.
 - `AETHER_TOKEN` is a 64-character random value. Anyone holding it can control
   the instance, so it is treated as a shared secret, not a user account.
 - The token-encryption keyring (`AETHER_TOKEN_ENCRYPTION_KEY` and its id) is always generated, even with no direct app chosen, so apps can be connected later with `/apps`.
@@ -408,8 +396,7 @@ is running.
 
 | Symptom | Fix |
 | --- | --- |
-| `Application startup failed. DATABASE_URL is not set.` | The service was created without its environment variables. Open the Render service, **Environment**, and add `DATABASE_URL`, `AETHER_ENCRYPTION_KEY`, `AETHER_TOKEN`, `AETHER_CONFIG_B64`, `PYTHON_VERSION=3.12.11`, and `NODE_VERSION=22.12.0`, then **Save and deploy**. Or re-run `scripts/setup.sh --force` and then `scripts/deploy.sh` with the same name; it finds the existing service and updates every variable. The generated secrets are in `~/.aether-setup/secrets.env`. |
-| Setup says it already ran | Setup state exists in `~/.aether-setup` (or the `--state-dir` you chose). Add `--force` to update the existing service, or point `--state-dir` at a fresh directory for a separate setup. |
+| `Application startup failed. DATABASE_URL is not set.` | The service was created without its environment variables. Open the Render service, **Environment**, and add `DATABASE_URL`, `AETHER_ENCRYPTION_KEY`, `AETHER_TOKEN`, `AETHER_CONFIG_B64`, `PYTHON_VERSION=3.12.11`, and `NODE_VERSION=22.12.0`, then **Save and deploy**. The generated secrets are in `~/.aether-setup/secrets.env`. |
 | `/healthz` never turns ok | Check Render logs for `database ready`; a bad `DATABASE_URL` or missing `AETHER_ENCRYPTION_KEY` stops boot. |
 | Logs say `trace N undecryptable` or `event N undecryptable` | The row was encrypted with a different `AETHER_ENCRYPTION_KEY` than the one the process is running with. Restore the original key if you have it; otherwise the row is treated as empty. Re-running setup no longer rotates the key. |
 | Panel returns 503 `panel not built` | The npm build failed, or the built panel was excluded from the wheel. `src/aether/web/` is gitignored and Hatchling respects `.gitignore`; `pyproject.toml` now pins it with `artifacts = ["src/aether/web/**"]`. Make sure the build command runs `cd webapp && npm ci && npm run build` before `pip install .`, then clear the build cache and redeploy. |

@@ -86,13 +86,13 @@ keys, Space, and Enter. Secrets are masked, and no question needs a typed number
 ```bash
 git clone https://github.com/Vedant-Git-dev/Aether.git
 cd Aether
-./scripts/setup.sh
+./scripts/install.sh
 ```
 
 On Windows, in PowerShell:
 
 ```powershell
-.\scripts\setup.bat
+.\scripts\install.bat
 ```
 
 The first question picks where Aether runs. Choosing **Deploy to Render** runs the
@@ -121,9 +121,8 @@ set -a; . ~/.aether-setup/secrets.env; set +a
 AETHER_CONFIG=~/.aether-setup/config.generated.yaml aether
 ```
 
-To update a Render deployment later, run
-`./scripts/deploy.sh --answers ~/.aether-setup/answers.env` (or `deploy.bat` on
-Windows).
+To update Aether later, rerun the same installer with your saved setup state.
+It installs the latest stable release when one is available.
 
 **3. Open the panel and check in**
 

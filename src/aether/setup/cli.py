@@ -16,9 +16,10 @@ from . import brand, catalogs
 from .capabilities import color_enabled, glyphs, stdout_is_tty
 from .deploy import deploy_engine, deploy_failure
 from .panel import build_panel
-from .plan import SetupPlan, load_answers
+from .plan import SetupPlan, load_answers, parse_env
 from .prompts import UI, Cancelled
 from .theme import build_console
+from .update import UpdateError, update_local, update_render
 from .wizard import (
     SetupResult,
     collect,
@@ -33,7 +34,7 @@ _PROG = "aether-setup"
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=_PROG,
-        description="Interactive setup for Aether. Arrow keys move, Space toggles, Enter continues.",
+        description="Install Aether or update an existing installation to the latest stable release.",
     )
     parser.add_argument(
         "--answers",
@@ -54,18 +55,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--state-dir",
-        default=os.path.expanduser("~/.aether-setup"),
+        default=os.environ.get("AETHER_SETUP_DIR") or os.path.expanduser("~/.aether-setup"),
         help="Where answers, secrets and the generated config are written (default ~/.aether-setup).",
-    )
-    parser.add_argument(
-        "--force",
-        action="store_true",
-        help="Run even when this machine already has setup state.",
     )
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Collect the answers and print the plan, but write nothing.",
+        help="Preview setup or check for updates without making changes.",
     )
     return parser
 
@@ -122,11 +118,79 @@ def _print_summary(console: Console, result: SetupResult) -> None:
             console.print(f"    AETHER_CONFIG={escape(str(result.config_path))} aether")
 
 
+def _deploy(console: Console, root: Path | None, answers: Path | None, state: Path) -> int:
+    if root is None or answers is None or not answers.is_file():
+        console.print("[aether.stop]The deploy engine or its saved answers could not be found.[/]")
+        return 1
+    console.print("Deploying to Render...")
+    code, error = deploy_engine(root, answers, state)
+    if error or code != 0:
+        console.print(f"[aether.stop]{escape(error or deploy_failure(code))}[/]")
+    return code or int(bool(error))
+
+
+def _update_existing(console: Console, args: argparse.Namespace, state: Path) -> int | None:
+    try:
+        plan, saved_secrets = preload_state(state)
+    except OSError as exc:
+        console.print(f"[aether.stop]{escape(str(exc))}[/]")
+        return 1
+    if plan is None:
+        return None
+    root = catalogs.repo_root()
+    if root is None:
+        console.print("[aether.stop]Run setup from an Aether Git checkout to check for updates.[/]")
+        return 1
+
+    def out(message: str) -> None:
+        console.print(escape(message))
+
+    try:
+        if plan.setup_target == "render":
+            key = os.environ.get("RENDER_API_KEY") or saved_secrets.get("RENDER_API_KEY", "")
+            if args.answers:
+                _, provided = load_answers(args.answers)
+                key = provided.get("RENDER_API_KEY") or key
+            deploy_state = state / "state.env"
+            values = (
+                parse_env(deploy_state.read_text(encoding="utf-8"))
+                if deploy_state.is_file()
+                else {}
+            )
+            if not update_render(
+                root,
+                key,
+                plan.service_name,
+                values.get("SERVICE_ID", ""),
+                dry_run=args.dry_run,
+                out=out,
+            ):
+                if args.dry_run:
+                    out("Dry run. Setup would resume the initial Render deployment.")
+                else:
+                    return _deploy(console, root, state / "answers.env", state)
+        else:
+            python = os.environ.get("AETHER_SETUP_RUNTIME_PYTHON", sys.executable)
+            update_local(root, state, python, dry_run=args.dry_run, out=out)
+    except (UpdateError, OSError) as exc:
+        console.print(f"[aether.stop]{escape(str(exc))}[/]")
+        return 1
+    except KeyboardInterrupt:
+        console.print("Update interrupted. Rerun setup to check its status.")
+        return 130
+    return 0
+
+
 def main(argv: Sequence[str] | None = None, *, stream: TextIO | None = None) -> int:
     args = build_parser().parse_args(argv)
     stream = stream if stream is not None else sys.stdout
     color = color_enabled(stream)
     console = build_console(stream, color=color)
+
+    state = Path(args.state_dir).expanduser()
+    updated = _update_existing(console, args, state)
+    if updated is not None:
+        return updated
 
     non_interactive = args.yes or bool(args.answers)
     if not non_interactive and not stdout_is_tty(stream):
@@ -162,18 +226,6 @@ def main(argv: Sequence[str] | None = None, *, stream: TextIO | None = None) -> 
         plan = loaded_plan
         secrets.update(loaded_secrets)
         locked |= set(loaded_secrets)
-
-    if interactive:
-        existing_plan, existing_secrets = preload_state(args.state_dir)
-        if existing_plan is not None and not args.force:
-            console.print("Aether setup has already run on this machine.")
-            console.print(f"  state: {Path(args.state_dir).expanduser()}")
-            console.print("Nothing was changed. Re-run with --force to update the deployment.")
-            return 0
-        if existing_plan is not None:
-            plan = plan or existing_plan
-            secrets.update({k: v for k, v in existing_secrets.items() if k not in secrets})
-            locked |= set(existing_secrets)
 
     ui = UI(console=console, glyphs=marks, color=color)
 
@@ -211,7 +263,7 @@ def main(argv: Sequence[str] | None = None, *, stream: TextIO | None = None) -> 
         console.print("Dry run: nothing was written.")
         return 0
 
-    result = persist(ctx, args.state_dir)
+    result = persist(ctx, state)
     if ctx.plan.setup_target == "local" and root is not None:
         panel_error = build_panel(root)
         if panel_error:
@@ -220,23 +272,8 @@ def main(argv: Sequence[str] | None = None, *, stream: TextIO | None = None) -> 
             return 1
     _print_summary(console, result)
     if ctx.plan.setup_target == "render":
-        if result.env_answers_path is None or root is None:
-            console.print("[aether.stop]The deploy engine could not be found.[/]")
-            return 1
         console.print()
-        console.print("Deploying to Render...")
-        code, error = deploy_engine(
-            root,
-            result.env_answers_path,
-            Path(args.state_dir).expanduser(),
-            force=args.force,
-        )
-        if error:
-            console.print(f"[aether.stop]{escape(error)}[/]")
-            return 1
-        if code != 0:
-            console.print(f"[aether.stop]{escape(deploy_failure(code))}[/]")
-            return code
+        return _deploy(console, root, result.env_answers_path, state)
     return 0
 
 

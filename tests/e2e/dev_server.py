@@ -166,12 +166,12 @@ class FakeApprovals:
                 id=5,
                 tool_name="patch__apply_patch",
                 params={
-                    "path": "scripts/deploy.sh",
+                    "path": "scripts/install.sh",
                     "reference": "https://example.com/deploys/rollback-plan",
                     "patch": (
-                        "diff --git a/scripts/deploy.sh b/scripts/deploy.sh\n"
-                        "--- a/scripts/deploy.sh\n"
-                        "+++ b/scripts/deploy.sh\n"
+                        "diff --git a/scripts/install.sh b/scripts/install.sh\n"
+                        "--- a/scripts/install.sh\n"
+                        "+++ b/scripts/install.sh\n"
                         "@@ -12,4 +12,4 @@\n"
                         " context line\n"
                         "-echo deploying the nightly release\n"

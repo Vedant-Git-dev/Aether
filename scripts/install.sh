@@ -1,44 +1,43 @@
 #!/usr/bin/env bash
-#
-# Aether deploy engine (Linux) - the Render/UptimeRobot step behind the wizard.
-#
-# The interactive setup is scripts/setup.sh, which runs the keyboard-driven
-# wizard (src/aether/setup) and writes its answers to
-# ~/.aether-setup/answers.env and its secrets to ~/.aether-setup/secrets.env.
-# This engine takes those files and does the deployment non-interactively:
-#
-#   ./scripts/deploy.sh --answers ~/.aether-setup/answers.env
-#
-# It reads the secrets from ~/.aether-setup/secrets.env automatically. Run it
-# without --answers only if you want the legacy terminal prompts; the wizard is
-# the supported way to answer the questions.
-#
-# What it does: generates the config and any missing secrets, creates or
-# updates a Render web service, waits for the first deploy, verifies /healthz
-# and the panel, creates an UptimeRobot monitor so the free instance does not
-# spin down, and prints a masked summary.
-#
-# A machine that already has setup state is left alone; pass --force to run
-# again. A forced run finds the existing Render service and monitor and updates
-# them instead of creating duplicates. It never deletes a Render service or a
-# monitor.
-#
-# Requirements on this machine: bash, coreutils (base64, head, date, chmod) and
-# curl. No Python, jq or Node needed.
-#
-# Usage:
-#   ./scripts/setup.sh [--dry-run] [--answers FILE] [--secrets FILE]
-#                      [--non-interactive] [--help]
-#
-# See docs/start/setup-wizard.md for the shared answers-file format and the full
-# question list. scripts/setup.bat asks the same questions in the same order and
-# reads the same answers file.
-
-set -u
+# Aether installer for Linux and macOS. The wizard hands initial Render
+# deployment back to this script with its saved answers.
 
 SCRIPT_PATH=$(readlink -f "$0" 2>/dev/null || echo "$0")
 SCRIPT_DIR=$(cd "$(dirname "$SCRIPT_PATH")" && pwd)
 REPO_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
+
+if [ "${AETHER_INSTALL_RENDER:-}" != 1 ]; then
+  set -euo pipefail
+
+  PYTHON="${PYTHON:-python3}"
+  if ! command -v "$PYTHON" >/dev/null 2>&1; then
+    printf '%s\n' \
+      "[stop] python3 is required for the setup wizard." \
+      "       Install it with your package manager, for example:" \
+      "       sudo apt-get install -y python3" >&2
+    exit 1
+  fi
+
+  # The wizard is importable from a plain checkout, not only an installed package.
+  export PYTHONPATH="$REPO_ROOT/src${PYTHONPATH:+:$PYTHONPATH}"
+
+  # Check Python, rich and prompt_toolkit, and install what is missing.
+  if ! "$PYTHON" -m aether.setup.requirements --mode setup; then
+    # A system Python that refuses pip (PEP 668) gets a private environment.
+    VENV="${AETHER_SETUP_VENV:-$HOME/.aether-setup/venv}"
+    if ! "$PYTHON" -m aether.setup.requirements --bootstrap "$VENV"; then
+      exit 1
+    fi
+    export AETHER_SETUP_RUNTIME_PYTHON
+    AETHER_SETUP_RUNTIME_PYTHON=$("$PYTHON" -c 'import sys; print(sys.executable)')
+    PYTHON="$VENV/bin/python"
+  fi
+
+  exec "$PYTHON" -m aether.setup "$@"
+fi
+unset AETHER_INSTALL_RENDER
+
+set -u
 
 RENDER_API="${AETHER_RENDER_API:-https://api.render.com/v1}"
 UPTIMEROBOT_API="https://api.uptimerobot.com/v2"
@@ -51,7 +50,6 @@ ANSWERS_FILE=""
 SECRETS_INPUT=""
 DRY_RUN=0
 NON_INTERACTIVE=0
-FORCE=0
 
 # Answers, filled by the questions or the answers file.
 DATABASE_MODE=""
@@ -124,7 +122,7 @@ ok()   { printf '[ ok ] %s\n' "$*"; }
 warn() { printf '[warn] %s\n' "$*"; }
 die()  { printf '[stop] %s\n' "$*" >&2; exit 1; }
 
-# Question-time text. The wizard (scripts/setup.sh) already showed every
+# Question-time text. The wizard (scripts/install.sh) already showed every
 # question, so a non-interactive run does not repeat it.
 hint()    { [ "$NON_INTERACTIVE" -eq 0 ] && say "$*"; return 0; }
 hint_hr() { [ "$NON_INTERACTIVE" -eq 0 ] && hr; return 0; }
@@ -217,52 +215,10 @@ json_id() {
 # Arguments
 # ---------------------------------------------------------------------------
 
-usage() {
-  cat <<'USAGE'
-Aether deploy engine (Linux)
-
-Usage:
-  ./scripts/deploy.sh [options]
-
-Run the interactive setup first (scripts/setup.sh). It writes the answers to
-~/.aether-setup/answers.env and the secrets to ~/.aether-setup/secrets.env.
-Then deploy with:
-
-  ./scripts/deploy.sh --answers ~/.aether-setup/answers.env
-
-Options:
-  --dry-run            Ask the questions, show every action, change nothing.
-  --answers FILE       Read answers from FILE (KEY=value lines). Implies
-                       --non-interactive.
-  --secrets FILE       Read secrets from FILE (KEY=value, chmod 600).
-  --set KEY=VALUE      Set one answer or secret (repeatable). Implies
-                       --non-interactive.
-  --non-interactive    Never prompt; use answers, secrets, and defaults.
-  --force              Run even when this machine already has setup state.
-                       Without it, a second run exits without changing anything.
-  --state-dir DIR      Where to keep resume state (default ~/.aether-setup).
-  --rotate-encryption-key
-                       Replace the deployed content key on an existing
-                       service. This makes every previously stored chat,
-                       memory, and trace row unreadable. Off by default.
-                       Requires --force on a machine that already ran setup.
-  -h, --help           Show this help.
-
-Environment:
-  AETHER_SETUP_DIR     Same as --state-dir.
-  RENDER_API_KEY, UPTIME_API_KEY, and the Aether secrets can also be passed
-  through the environment for unattended runs.
-
-The Windows engine scripts/deploy.bat takes the same options and reads the same
-answers file. The interactive wizard is scripts/setup.sh / setup.bat.
-USAGE
-}
-
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY_RUN=1 ;;
     --non-interactive) NON_INTERACTIVE=1 ;;
-    --force) FORCE=1 ;;
     --answers) shift; ANSWERS_FILE="${1:-}" ;;
     --secrets) shift; SECRETS_INPUT="${1:-}" ;;
     --set)
@@ -278,23 +234,12 @@ while [ $# -gt 0 ]; do
       ;;
     --state-dir) shift; STATE_DIR="${1:-}"; STATE_FILE="$STATE_DIR/state.env"; SECRETS_FILE="$STATE_DIR/secrets.env" ;;
     --rotate-encryption-key) ROTATE_ENCRYPTION_KEY=1 ;;
-    -h|--help) usage; exit 0 ;;
-    *) die "unknown option: $1 (try --help)" ;;
+    *) die "unknown option: $1" ;;
   esac
   shift
 done
 
 if [ -n "$ANSWERS_FILE" ]; then NON_INTERACTIVE=1; fi
-
-# A machine that already has setup state is not set up again by accident.
-# A dry-run is allowed because it changes nothing; everything else needs the
-# explicit --force.
-if [ -s "$STATE_FILE" ] && [ "$FORCE" -eq 0 ] && [ "$DRY_RUN" -eq 0 ]; then
-  say "Aether setup has already run on this machine."
-  say "  state: $STATE_FILE"
-  say "Nothing was changed. Re-run with --force to update the deployment."
-  exit 0
-fi
 
 # ---------------------------------------------------------------------------
 # Repo discovery and the repo's own catalogs (nothing is hardcoded)
@@ -582,7 +527,7 @@ index_of() {
 }
 
 # ---------------------------------------------------------------------------
-# The questions (same order as setup.bat and docs/start/setup-wizard.md)
+# The questions (same order as install.bat and docs/start/setup-wizard.md)
 # ---------------------------------------------------------------------------
 
 discover_upstream_repo() {
@@ -1016,7 +961,7 @@ build_config() {
   has_channel telegram && tg="true"
   has_channel discord && dc="true"
   CONFIG_YAML=$(cat <<YAML
-# Generated by scripts/setup.sh. No secrets here; secrets live in Render.
+# Generated by scripts/install.sh. No secrets here; secrets live in Render.
 llm:
   provider: $LLM_PROVIDER
   model: $LLM_MODEL
@@ -1160,7 +1105,7 @@ create_render_service() {
   fi
   details="$details}"
   local payload
-  payload="{\"type\":\"web_service\",\"name\":\"$(json_escape "$SERVICE_NAME")\",\"ownerId\":\"$owner\",\"repo\":\"$(json_escape "$REPO_URL")\",\"autoDeploy\":\"yes\",\"envVars\":[$ENV_JSON],\"serviceDetails\":$details}"
+  payload="{\"type\":\"web_service\",\"name\":\"$(json_escape "$SERVICE_NAME")\",\"ownerId\":\"$owner\",\"repo\":\"$(json_escape "$REPO_URL")\",\"autoDeployTrigger\":\"off\",\"envVars\":[$ENV_JSON],\"serviceDetails\":$details}"
 
   if [ "$DRY_RUN" -eq 1 ]; then
     say "  [dry-run] would POST /services to create '$SERVICE_NAME' on plan '$PLAN' in $REGION"
@@ -1301,7 +1246,7 @@ write_blueprint() {
   done
   {
     printf '%s\n' \
-      "# Generated by scripts/setup.sh for Aether. No secrets live here." \
+      "# Generated by scripts/install.sh for Aether. No secrets live here." \
       "# Commit this as render.yaml in your fork, or create a Blueprint from" \
       "# the repo. Values marked sync: false are entered in the Render" \
       "# Dashboard and stored there." \
@@ -1309,6 +1254,7 @@ write_blueprint() {
       "  - type: web" \
       "    name: $SERVICE_NAME" \
       "    runtime: python" \
+      "    autoDeployTrigger: 'off'" \
       "    plan: $PLAN" \
       "    region: $REGION"
     printf "    buildCommand: '%s'\n" "$BUILD_COMMAND"
@@ -1754,11 +1700,7 @@ print_redirect_uris() {
 on_interrupt() {
   say ""
   warn "Interrupted. Nothing was deleted."
-  if [ -s "$STATE_FILE" ]; then
-    say "  Resume with: $0 --force"
-  else
-    say "  Resume with: $0"
-  fi
+  say "  Re-run the setup script to resume."
   if [ -n "$SERVICE_ID" ]; then say "  Render service: $SERVICE_ID ($SERVICE_NAME)"; fi
   if [ -n "$SERVICE_URL" ]; then say "  URL: $SERVICE_URL"; fi
   say "  State: $STATE_FILE"
@@ -1794,6 +1736,11 @@ main() {
     [ -n "$SERVICE_ID" ] || SERVICE_ID=$(find_render_service)
     if [ -n "$SERVICE_ID" ]; then
       ok "found existing service $SERVICE_ID (updating, not creating)"
+      if [ "$DRY_RUN" -eq 0 ]; then
+        local service
+        service=$(render_api PATCH "/services/$SERVICE_ID" '{"autoDeployTrigger":"off"}')
+        [ "$(json_field autoDeployTrigger "$service")" = off ] || die "could not disable Render auto-deploy"
+      fi
       SERVICE_URL=$(render_service_url)
       save_state SERVICE_URL "$SERVICE_URL"
       keep_deployed_encryption_key
@@ -1816,8 +1763,12 @@ main() {
         SERVICE_URL="$real_url"
       fi
       save_state SERVICE_URL "$SERVICE_URL"
+      if [ "$DRY_RUN" -eq 0 ] && [ -z "$DEPLOY_ID" ]; then
+        DEPLOY_ID=$(render_api GET "/services/$SERVICE_ID/deploys?limit=1" | json_id dep)
+        [ -n "$DEPLOY_ID" ] || trigger_render_deploy
+      fi
     fi
-    poll_render_deploy
+    poll_render_deploy || return 1
   else
     deploy_dashboard_route
     say ""

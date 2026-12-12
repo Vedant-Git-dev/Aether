@@ -1,22 +1,43 @@
 @echo off
-setlocal EnableExtensions EnableDelayedExpansion
-chcp 65001 >nul 2>&1
+REM Aether installer for Windows. The wizard hands initial Render
+REM deployment back to this script with its saved answers.
 
-REM ===========================================================================
-REM  Aether deploy engine (Windows 10/11) - the Render/UptimeRobot step behind
-REM  the wizard.
-REM
-REM  The interactive setup is scripts\setup.bat, which runs the keyboard-driven
-REM  wizard (src\aether\setup) and writes its answers to
-REM  %USERPROFILE%\.aether-setup\answers.env and its secrets to
-REM  %USERPROFILE%\.aether-setup\secrets.env. This engine takes those files and
-REM  deploys non-interactively:
-REM
-REM    scripts\deploy.bat --answers %USERPROFILE%\.aether-setup\answers.env
-REM
-REM  Run it without --answers only for the legacy terminal prompts; the wizard
-REM  is the supported way to answer the questions.
-REM ===========================================================================
+setlocal EnableExtensions
+if "%AETHER_INSTALL_RENDER%"=="1" goto install_render
+
+set "SCRIPT_DIR=%~dp0"
+for %%I in ("%SCRIPT_DIR%..") do set "REPO_ROOT=%%~fI"
+
+set "PY="
+where python >nul 2>&1 && set "PY=python"
+if not defined PY (
+  where py >nul 2>&1 && set "PY=py -3"
+)
+if not defined PY (
+  echo [stop] Python 3 is required for the setup wizard.
+  echo        Install it from https://www.python.org/downloads/
+  exit /b 1
+)
+
+set "PYTHONPATH=%REPO_ROOT%\src;%PYTHONPATH%"
+
+REM Check Python, rich and prompt_toolkit, and install what is missing. A
+REM system Python that refuses pip (PEP 668) gets a private environment.
+%PY% -m aether.setup.requirements --mode setup
+if errorlevel 1 (
+  %PY% -m aether.setup.requirements --bootstrap "%USERPROFILE%\.aether-setup\venv"
+  if errorlevel 1 exit /b 1
+  for /f "delims=" %%P in ('%PY% -c "import sys; print(sys.executable)"') do set "AETHER_SETUP_RUNTIME_PYTHON=%%P"
+  set PY="%USERPROFILE%\.aether-setup\venv\Scripts\python.exe"
+)
+
+%PY% -m aether.setup %*
+exit /b %errorlevel%
+
+:install_render
+setlocal EnableDelayedExpansion
+set "AETHER_INSTALL_RENDER="
+chcp 65001 >nul 2>&1
 
 set "SCRIPT_DIR=%~dp0"
 REM Capture the script path before the argument loop: SHIFT moves %0 along
@@ -36,7 +57,6 @@ set "SECRETS_FILE=%STATE_DIR%/secrets.env"
 
 set "DRY_RUN=0"
 set "NON_INTERACTIVE=0"
-set "FORCE=0"
 set "ANSWERS_FILE="
 set "SECRETS_INPUT="
 set "DATABASE_MODE="
@@ -100,11 +120,6 @@ if /i "!_a!"=="--non-interactive" (
   shift
   goto parse_args
 )
-if /i "!_a!"=="--force" (
-  set "FORCE=1"
-  shift
-  goto parse_args
-)
 if /i "!_a!"=="--answers" (
   set "ANSWERS_FILE=%~2"
   set "NON_INTERACTIVE=1"
@@ -138,33 +153,8 @@ if /i "!_a!"=="--rotate-encryption-key" (
   shift
   goto parse_args
 )
-if /i "!_a!"=="--help" goto usage
-if /i "!_a!"=="-h" goto usage
 echo [stop] unknown option: %~1
 exit /b 2
-
-:usage
-echo Aether deploy engine (Windows)
-echo.
-echo Deploy what the setup wizard collected. Run scripts\setup.bat first; it
-echo writes the answers to %USERPROFILE%\.aether-setup\answers.env and the
-echo secrets to %USERPROFILE%\.aether-setup\secrets.env, then:
-echo.
-echo   scripts\deploy.bat --answers %USERPROFILE%\.aether-setup\answers.env
-echo.
-echo Usage: deploy.bat [--dry-run] [--answers FILE] [--secrets FILE]
-echo                   [--set KEY=VALUE] [--non-interactive] [--state-dir DIR]
-echo                   [--force] [--rotate-encryption-key] [--help]
-echo.
-echo The answers file uses KEY=value lines and is the same format as setup.sh.
-echo --force runs even when this machine already has setup state. Without it,
-echo a second run exits without changing anything.
-echo --rotate-encryption-key replaces the deployed content key on an existing
-echo service, making every previously stored chat, memory, and trace row
-echo unreadable. It is off by default, and needs --force on an already-run
-echo machine.
-echo See docs/start/setup-wizard.md.
-exit /b 0
 
 :args_done
 if not exist "%REPO_ROOT%/pyproject.toml" (
@@ -196,16 +186,6 @@ if defined ANSWERS_FILE call :load_kv "%ANSWERS_FILE%"
 if defined SECRETS_INPUT call :load_kv "%SECRETS_INPUT%"
 if exist "%STATE_FILE%" call :load_kv "%STATE_FILE%"
 if exist "%SECRETS_FILE%" call :load_kv "%SECRETS_FILE%"
-
-REM A machine that already has setup state is not set up again by accident.
-REM A dry-run is allowed because it changes nothing; everything else needs the
-REM explicit --force.
-if exist "%STATE_FILE%" if "%FORCE%"=="0" if "%DRY_RUN%"=="0" (
-  echo [ ok ] Aether setup has already run on this machine.
-  echo State: %STATE_FILE%
-  echo Nothing was changed. Re-run with --force to update the deployment.
-  exit /b 0
-)
 
 set "N=0"
 %PS% catalog providers -RepoRoot "%REPO_ROOT%" > "%TMPBASE%/providers.txt"
@@ -335,7 +315,7 @@ set "%_var%=!_ans!"
 exit /b 0
 
 REM ---------------------------------------------------------------------------
-REM The questions, in the same order as setup.sh
+REM The questions, in the same order as install.sh
 REM ---------------------------------------------------------------------------
 :questions
 %Q%echo.
@@ -893,7 +873,7 @@ function Invoke-Run {
   $needsPublic = ($apps -ne "") -or ($wb -eq "github_actions")
 
   $config = @"
-# Generated by scripts/setup.bat. No secrets here; secrets live in Render.
+# Generated by scripts/install.bat. No secrets here; secrets live in Render.
 llm:
   provider: $($e['LLM_PROVIDER'])
   model: $($e['LLM_MODEL'])
@@ -1001,6 +981,7 @@ providers:
             Out "  If this service already has data, stop and restore the original key."
           }
         }
+        Api "PATCH" "/services/$sid" (@{ autoDeployTrigger = "off" } | ConvertTo-Json) | Out-Null
         $svc = Api "GET" "/services/$sid"
         $url = $svc.serviceDetails.url
         foreach ($k in $envp.Keys) {
@@ -1026,15 +1007,14 @@ providers:
         $sid = "srv-dryrun"
         $url = "https://$name.onrender.com"
       } else {
-        $payload = @{ type = "web_service"; name = $name; ownerId = $owner; repo = $repo; autoDeploy = "yes"; envVars = $arr; serviceDetails = $sd } | ConvertTo-Json -Depth 12
+        $payload = @{ type = "web_service"; name = $name; ownerId = $owner; repo = $repo; autoDeployTrigger = "off"; envVars = $arr; serviceDetails = $sd } | ConvertTo-Json -Depth 12
         Out "Creating Render service '$name'..."
         try {
           $resp = Api "POST" "/services" $payload
           $sid = $resp.service.id
           OpenUrl "https://dashboard.render.com/web/$sid"
         } catch {
-          Out "[stop] service creation failed: $($_.Exception.Message)"
-          return
+          throw "Render service creation failed: $($_.Exception.Message)"
         }
         $svc = Api "GET" "/services/$sid"
         $url = $svc.serviceDetails.url
@@ -1044,7 +1024,13 @@ providers:
           $dep = Api "POST" "/services/$sid/deploys" (@{ clearCache = "do_not_clear" } | ConvertTo-Json)
           $depId = $dep.id
         } else {
-          Out "  No direct apps or GitHub Actions queue: the URL is stored; no second deploy needed."
+          $first = @(Api "GET" "/services/$sid/deploys?limit=1")
+          if ($first.Count -and $first[0].deploy.id) {
+            $depId = $first[0].deploy.id
+          } else {
+            $dep = Api "POST" "/services/$sid/deploys" (@{ clearCache = "do_not_clear" } | ConvertTo-Json)
+            $depId = $dep.id
+          }
         }
       }
     }
@@ -1067,7 +1053,7 @@ providers:
       else {
         Out "[warn] deploy ended with status: $status"
         try { (Api "GET" "/services/$sid/events?limit=30") | ForEach-Object { if ($_.event) { Out ("  " + $_.event) } } } catch { }
-        Out "  Full build log: https://dashboard.render.com/web/$sid/deploys"
+        throw "Render deployment failed. See https://dashboard.render.com/web/$sid/deploys."
       }
     }
   } else {
@@ -1099,11 +1085,12 @@ providers:
     if ($channels -match 'discord') { $keys += "DISCORD_BOT_TOKEN" }
     $all = @($need + $keys) | Select-Object -Unique
     $y = @()
-    $y += "# Generated by scripts/setup.bat for Aether. No secrets live here."
+    $y += "# Generated by scripts/install.bat for Aether. No secrets live here."
     $y += "services:"
     $y += "  - type: web"
     $y += "    name: $name"
     $y += "    runtime: python"
+    $y += "    autoDeployTrigger: 'off'"
     $y += "    plan: $plan"
     $y += "    region: $region"
     $y += "    buildCommand: '$buildCmd'"

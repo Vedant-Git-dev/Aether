@@ -27,9 +27,7 @@ def windows_command(script: Path, args: list[str]) -> list[str]:
     return [comspec, "/c", "call", str(script), *args]
 
 
-def deploy_engine(
-    repo_root: Path, env_answers: Path, state_dir: Path, *, force: bool = False
-) -> tuple[int, str]:
+def deploy_engine(repo_root: Path, env_answers: Path, state_dir: Path) -> tuple[int, str]:
     """Run the platform's deploy engine. Returns (exit code, plain error)."""
     common = [
         "--answers",
@@ -38,18 +36,16 @@ def deploy_engine(
         str(state_dir),
         "--non-interactive",
     ]
-    if force:
-        common.append("--force")
     if sys.platform.startswith("win"):
-        script = repo_root / "scripts" / "deploy.bat"
+        script = repo_root / "scripts" / "install.bat"
         command = windows_command(script, common)
     else:
-        script = repo_root / "scripts" / "deploy.sh"
+        script = repo_root / "scripts" / "install.sh"
         command = ["bash", str(script), *common]
     if not script.is_file():
         return 1, f"deploy engine not found: {script}"
     try:
-        completed = subprocess.run(command)
+        completed = subprocess.run(command, env={**os.environ, "AETHER_INSTALL_RENDER": "1"})
     except OSError as exc:
         return 1, f"could not start the deploy engine: {exc}"
     return completed.returncode, ""

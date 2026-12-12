@@ -260,8 +260,11 @@ def preload_state(state_dir: str | Path) -> tuple[SetupPlan | None, dict[str, st
         plan, _ = load_answers(answers)
     legacy = directory / "state.env"
     if plan is None and legacy.is_file():
-        plan, _ = load_answers(legacy)
+        env_answers = directory / "answers.env"
+        plan, secrets = load_answers(env_answers if env_answers.is_file() else legacy)
+        plan.setup_target = "render"
     secrets_file = directory / "secrets.env"
     if secrets_file.is_file():
-        _, secrets = load_answers(secrets_file)
+        _, saved = load_answers(secrets_file)
+        secrets.update(saved)
     return plan, secrets

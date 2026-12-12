@@ -170,7 +170,7 @@ needed when you build the panel yourself; the deploy engine builds it on Render.
 ```bash
 git clone https://github.com/Vedant-Git-dev/Aether.git
 cd Aether
-./scripts/setup.sh
+./scripts/install.sh
 ```
 
 ### Windows PowerShell:
@@ -178,7 +178,7 @@ cd Aether
 ```powershell
 git clone https://github.com/Vedant-Git-dev/Aether.git
 cd Aether
-.\scripts\setup.bat
+.\scripts\install.bat
 ```
 
 **Just want to look around first?** Run the real panel against fake in-memory data. No
