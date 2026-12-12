@@ -7,6 +7,10 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+### Added
+
+- Use `--dev` with either installer to set up a contributor checkout with a Python environment, built panel, and Chromium for browser tests.
+
 ### Changed
 
 - Use `scripts/install.sh` or `scripts/install.bat` to install Aether and apply stable release updates. Rerun the installer for an existing installation. Render services managed by the installer switch to manual updates.

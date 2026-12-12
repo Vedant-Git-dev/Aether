@@ -186,9 +186,8 @@ database, no API key, nothing saved:
 
 ```bash
 git clone https://github.com/Vedant-Git-dev/Aether.git && cd Aether
-python -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
-cd webapp && npm ci && npm run build && cd ..
+./scripts/install.sh --dev
+source .venv/bin/activate
 python tests/e2e/dev_server.py
 ```
 
@@ -327,16 +326,15 @@ A contributor checkout, with no network and no database for the unit suite:
 ```bash
 git clone https://github.com/Vedant-Git-dev/Aether.git
 cd Aether
-python -m venv .venv
+./scripts/install.sh --dev
 source .venv/bin/activate
-pip install -e ".[dev]"
 
 pytest -m "not integration and not e2e"     # unit tests: no network, no database
 ruff check src tests
 ruff format --check .
 ```
 
-Integration and browser tests are opt-in and need a throwaway Postgres and Chromium.
+Integration tests use a throwaway Postgres database. Browser tests use Chromium and the built panel.
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow, the test matrix, and how to
 update the docs when you change a field, a command, or a channel.
 

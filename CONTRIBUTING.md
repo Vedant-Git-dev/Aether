@@ -4,21 +4,27 @@ Thanks for helping build a personal agent people can actually trust.
 
 ## Getting set up
 
-For a user-facing install and deploy, run the setup scripts instead:
-`./scripts/setup.sh` then `./scripts/deploy.sh --answers ~/.aether-setup/answers.env`
-(on Windows: `scripts\setup.bat`, then `scripts\deploy.bat`). See
-[docs/start/setup-wizard.md](docs/start/setup-wizard.md). The steps below are for a contributor
-checkout you will edit and test.
+Install Python 3.12+ and Node.js 22.12+ with npm, then prepare your checkout.
 
 ```bash
 git clone https://github.com/Vedant-Git-dev/Aether.git
 cd Aether
-python -m venv .venv
+./scripts/install.sh --dev
 source .venv/bin/activate
-pip install -e ".[dev]"
 ```
 
-You need Python 3.12 or newer. Node 22 is only needed to build or develop the panel.
+On Windows in PowerShell:
+
+```powershell
+.\scripts\install.bat --dev
+.\.venv\Scripts\Activate.ps1
+```
+
+The installer creates or reuses `.venv`, installs Aether in editable mode with its
+development dependencies, and builds the panel. Browser tests use system Chromium
+when it is on `PATH`. The installer downloads Playwright Chromium when needed.
+Rerun the command to refresh the environment after dependencies change. For a
+personal instance, see the [setup wizard guide](docs/start/setup-wizard.md).
 
 ## Running the tests
 
@@ -37,13 +43,13 @@ AETHER_TEST_DATABASE_URL=postgresql://localhost/aether_scratch_ci pytest -m inte
 dropdb aether_scratch_ci
 ```
 
-Browser tests need Chromium and a built panel:
+After developer setup, run the browser tests with:
 
 ```bash
-playwright install chromium
-cd webapp && npm ci && npm run build && cd ..
-AETHER_TEST_E2E=1 pytest -m e2e
+AETHER_TEST_E2E=1 pytest tests/e2e -q
 ```
+
+Rebuild the panel with `npm run build --prefix webapp` after frontend changes.
 
 Unit tests must stay hermetic: no network, no database, no API keys. Anything touching a
 real provider or Postgres goes behind the `integration` marker. `tests/fakes.py` holds the

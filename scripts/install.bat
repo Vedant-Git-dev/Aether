@@ -21,16 +21,6 @@ if not defined PY (
 
 set "PYTHONPATH=%REPO_ROOT%\src;%PYTHONPATH%"
 
-REM Check Python, rich and prompt_toolkit, and install what is missing. A
-REM system Python that refuses pip (PEP 668) gets a private environment.
-%PY% -m aether.setup.requirements --mode setup
-if errorlevel 1 (
-  %PY% -m aether.setup.requirements --bootstrap "%USERPROFILE%\.aether-setup\venv"
-  if errorlevel 1 exit /b 1
-  for /f "delims=" %%P in ('%PY% -c "import sys; print(sys.executable)"') do set "AETHER_SETUP_RUNTIME_PYTHON=%%P"
-  set PY="%USERPROFILE%\.aether-setup\venv\Scripts\python.exe"
-)
-
 %PY% -m aether.setup %*
 exit /b %errorlevel%
 

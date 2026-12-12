@@ -15,9 +15,22 @@ import httpx
 import pytest
 import uvicorn
 
+from aether.setup.developer import system_chromium
+
 from .dev_server import API_TOKEN, build_app
 
 WEB_DIR = Path(__file__).resolve().parents[2] / "src" / "aether" / "web"
+
+
+@pytest.fixture(scope="session")
+def browser_type_launch_args(browser_type_launch_args: dict, browser_name: str) -> dict:
+    if (
+        browser_name == "chromium"
+        and "channel" not in browser_type_launch_args
+        and (chromium := system_chromium())
+    ):
+        return {**browser_type_launch_args, "executable_path": chromium}
+    return browser_type_launch_args
 
 
 def _free_port() -> int:

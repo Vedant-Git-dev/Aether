@@ -46,10 +46,8 @@ call a model, run the agent loop, or persist anything.
 ```bash
 git clone https://github.com/Vedant-Git-dev/Aether.git
 cd Aether
-python -m venv .venv
+./scripts/install.sh --dev
 source .venv/bin/activate
-pip install -e ".[dev]"
-cd webapp && npm ci && npm run build && cd ..
 python tests/e2e/dev_server.py
 ```
 

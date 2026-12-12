@@ -13,8 +13,10 @@ from rich.console import Console
 from rich.markup import escape
 
 from . import brand, catalogs
+from .arguments import _PROG, build_parser
 from .capabilities import color_enabled, glyphs, stdout_is_tty
 from .deploy import deploy_engine, deploy_failure
+from .developer import setup_developer
 from .panel import build_panel
 from .plan import SetupPlan, load_answers, parse_env
 from .prompts import UI, Cancelled
@@ -27,43 +29,6 @@ from .wizard import (
     persist,
     preload_state,
 )
-
-_PROG = "aether-setup"
-
-
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog=_PROG,
-        description="Install Aether or update an existing installation to the latest stable release.",
-    )
-    parser.add_argument(
-        "--answers",
-        metavar="FILE",
-        help="Read answers from FILE (answers.toml or the legacy KEY=value file). "
-        "Implies non-interactive.",
-    )
-    parser.add_argument(
-        "--yes",
-        action="store_true",
-        help="Accept every default that has one and never prompt. Required values "
-        "still have to come from the environment or an answers file.",
-    )
-    parser.add_argument(
-        "--no-animation",
-        action="store_true",
-        help="Skip the intro animation.",
-    )
-    parser.add_argument(
-        "--state-dir",
-        default=os.environ.get("AETHER_SETUP_DIR") or os.path.expanduser("~/.aether-setup"),
-        help="Where answers, secrets and the generated config are written (default ~/.aether-setup).",
-    )
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Preview setup or check for updates without making changes.",
-    )
-    return parser
 
 
 def _print_plan(console: Console, plan: SetupPlan) -> None:
@@ -182,8 +147,15 @@ def _update_existing(console: Console, args: argparse.Namespace, state: Path) ->
 
 
 def main(argv: Sequence[str] | None = None, *, stream: TextIO | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
     stream = stream if stream is not None else sys.stdout
+    if args.dev:
+        return setup_developer(args, parser=parser, out=lambda line: print(line, file=stream))
+    return run_wizard(args, stream)
+
+
+def run_wizard(args: argparse.Namespace, stream: TextIO) -> int:
     color = color_enabled(stream)
     console = build_console(stream, color=color)
 

@@ -21,18 +21,6 @@ if [ "${AETHER_INSTALL_RENDER:-}" != 1 ]; then
   # The wizard is importable from a plain checkout, not only an installed package.
   export PYTHONPATH="$REPO_ROOT/src${PYTHONPATH:+:$PYTHONPATH}"
 
-  # Check Python, rich and prompt_toolkit, and install what is missing.
-  if ! "$PYTHON" -m aether.setup.requirements --mode setup; then
-    # A system Python that refuses pip (PEP 668) gets a private environment.
-    VENV="${AETHER_SETUP_VENV:-$HOME/.aether-setup/venv}"
-    if ! "$PYTHON" -m aether.setup.requirements --bootstrap "$VENV"; then
-      exit 1
-    fi
-    export AETHER_SETUP_RUNTIME_PYTHON
-    AETHER_SETUP_RUNTIME_PYTHON=$("$PYTHON" -c 'import sys; print(sys.executable)')
-    PYTHON="$VENV/bin/python"
-  fi
-
   exec "$PYTHON" -m aether.setup "$@"
 fi
 unset AETHER_INSTALL_RENDER

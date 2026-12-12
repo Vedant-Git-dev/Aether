@@ -61,6 +61,14 @@ Both derive the repo root from their own location, so they can be run from any
 working directory. The wizard opens with a short animated Aether wordmark
 (under 2.5 seconds), then asks the questions below.
 
+## Developer setup
+
+Run `./scripts/install.sh --dev` or `scripts\install.bat --dev` to prepare a
+checkout for development. The installer sets up `.venv`, installs the Python
+development dependencies, builds the panel, and prepares Chromium for browser
+tests. Combine it with `--dry-run` to preview those steps. See
+[CONTRIBUTING.md](../../CONTRIBUTING.md) for activation and test commands.
+
 ## Requirements
 
 | System | Needs |
