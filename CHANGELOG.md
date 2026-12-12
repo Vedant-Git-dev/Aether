@@ -7,6 +7,10 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+### Fixed
+
+- Deployments can complete the sealed storage upgrade and preserve existing routine labels when converting routines to alerts.
+
 ## [0.1.0] - 2026-11-21
 
 First tagged release. Aether is a self-hosted personal agent that checks every

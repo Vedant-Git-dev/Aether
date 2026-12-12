@@ -50,6 +50,30 @@ async def test_the_cli_sees_an_applied_cutover(db) -> None:
 
 
 @pytest.mark.integration
+async def test_routine_labels_are_sealed_before_the_table_is_renamed(db) -> None:
+    cipher = _cipher()
+    await db.execute("ALTER TABLE routines_legacy RENAME TO routines")
+    try:
+        await db.execute("ALTER TABLE routines ADD COLUMN label TEXT NOT NULL")
+        routine_id = await db.fetchval(
+            "INSERT INTO routines (label, trigger_enc, action_enc)"
+            " VALUES ('Morning routine', $1, $2) RETURNING id",
+            b"trigger",
+            b"action",
+        )
+        assert await legacy_columns_present(db)
+        assert await pending_counts(db, tables={"routines"}) == {"routines": 1}
+        results = await backfill(db, cipher, tables={"routines"})
+        assert [(result.sealed, result.remaining) for result in results] == [(1, 0)]
+    finally:
+        await db.execute("ALTER TABLE routines DROP COLUMN IF EXISTS label")
+        await db.execute("ALTER TABLE routines RENAME TO routines_legacy")
+
+    blob = await db.fetchval("SELECT label_enc FROM routines_legacy WHERE id = $1", routine_id)
+    assert cipher.decrypt_text(blob, aad=f"routines:label_enc:{routine_id}") == "Morning routine"
+
+
+@pytest.mark.integration
 async def test_the_sealer_still_fills_a_legacy_approval(db) -> None:
     cipher = _cipher()
     await db.execute(

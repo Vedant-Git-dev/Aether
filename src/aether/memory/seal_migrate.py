@@ -56,7 +56,7 @@ LEGACY_COLUMNS: dict[str, frozenset[str]] = {
     "chat_messages": frozenset({"surface"}),
     "pending_approvals": frozenset({"rules_matched", "note"}),
     "scheduled_actions": frozenset({"label", "run_at"}),
-    "routines_legacy": frozenset({"label"}),
+    "routines": frozenset({"label"}),
     "decision_traces": frozenset({"label"}),
     "memory_chunks": frozenset(
         {
@@ -227,8 +227,8 @@ async def _seal_scheduled(conn: asyncpg.Connection, cipher: Cipher, row: asyncpg
 
 async def _seal_routine(conn: asyncpg.Connection, cipher: Cipher, row: asyncpg.Record) -> bool:
     await conn.execute(
-        f"UPDATE routines_legacy SET label_enc = $1, {KEY_VERSION} = $2 WHERE id = $3",
-        _seal_text(cipher, row["label"], "routines_legacy", "label_enc", row["id"]),
+        f"UPDATE routines SET label_enc = $1, {KEY_VERSION} = $2 WHERE id = $3",
+        _seal_text(cipher, row["label"], "routines", "label_enc", row["id"]),
         cipher.key_id,
         row["id"],
     )
@@ -419,7 +419,7 @@ JOBS: tuple[Job, ...] = (
         "meta_enc IS NULL",
         apply=_seal_scheduled,
     ),
-    Job("routines_legacy", "id, label", "label_enc IS NULL", apply=_seal_routine),
+    Job("routines", "id, label", "label_enc IS NULL", apply=_seal_routine),
     Job("decision_traces", "id, label", "label_enc IS NULL", apply=_seal_trace),
     Job(
         "memory_chunks",
@@ -724,7 +724,12 @@ async def pending_counts(pool: asyncpg.Pool, tables: set[str] | None = None) -> 
     for job in JOBS:
         if tables is not None and job.table not in tables:
             continue
-        counts[job.table] = int(await pool.fetchval(job.count_sql) or 0)
+        query = job.count_sql
+        if job.table == "routines" and not await pool.fetchval(
+            "SELECT to_regclass('public.routines') IS NOT NULL"
+        ):
+            query = "SELECT COUNT(*) FROM routines_legacy WHERE label_enc IS NULL"
+        counts[job.table] = int(await pool.fetchval(query) or 0)
     return counts
 
 
@@ -839,7 +844,10 @@ async def _main(args: argparse.Namespace) -> int:
         raise SystemExit("DATABASE_URL is not set")
     cipher = _cipher(settings)
     registry = RETOKENIZE_BY_TABLE if args.retokenize else JOB_BY_TABLE
-    tables = {args.table} if args.table else None
+    table = args.table
+    if not args.retokenize and table == "routines_legacy":
+        table = "routines"
+    tables = {table} if table else None
     if tables is not None and not tables <= set(registry):
         raise SystemExit(f"unknown table {args.table!r}; choose from {', '.join(registry)}")
     pool = await create_pool(settings.database_url)

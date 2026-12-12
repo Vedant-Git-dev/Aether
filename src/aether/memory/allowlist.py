@@ -246,6 +246,8 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
     ),
 }
 
+_ROUTINE_SEALED_COLUMNS = frozenset({"label_enc", "trigger_enc", "action_enc"})
+
 # Columns that must be ciphertext. The boot audit also checks their SQL
 # type is bytea, so a migration cannot silently leave one as text.
 SEALED_COLUMNS: dict[str, frozenset[str]] = {
@@ -257,7 +259,8 @@ SEALED_COLUMNS: dict[str, frozenset[str]] = {
     "pending_approvals": frozenset({"params_enc", "rules_matched_enc", "note_enc"}),
     "scheduled_actions": frozenset({"payload_enc", "meta_enc"}),
     "agent_settings": frozenset({"personality_enc"}),
-    "routines_legacy": frozenset({"label_enc", "trigger_enc", "action_enc"}),
+    "routines": _ROUTINE_SEALED_COLUMNS,
+    "routines_legacy": _ROUTINE_SEALED_COLUMNS,
     "decision_traces": frozenset({"label_enc", "trace_enc"}),
     "config_overrides": frozenset({"value_enc"}),
     "oauth_tokens": frozenset({"access_enc", "refresh_enc"}),
