@@ -12,7 +12,7 @@ Run the installer for your platform and choose **Deploy to Render**.
 ```
 
 ```powershell
-.\scripts\install.bat
+.\scripts\install.ps1
 ```
 
 Rerun the same command to update to the latest stable release. The installer

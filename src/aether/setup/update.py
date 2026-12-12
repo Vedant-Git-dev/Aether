@@ -1,4 +1,4 @@
-"""Update existing installations to stable, numeric Git release tags."""
+"""Update existing installations to the latest published GitHub release."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from urllib.request import Request, urlopen
 from .panel import build_panel
 
 _UPSTREAM = "https://github.com/Vedant-Git-dev/Aether"
-_TAG = re.compile(r"refs/tags/v(\d+)\.(\d+)\.(\d+)(\^\{\})?")
+_LATEST = "https://api.github.com/repos/Vedant-Git-dev/Aether/releases/latest"
 _SHA = re.compile(r"[0-9a-f]{40}")
 _WORKING = {
     "created",
@@ -57,19 +57,30 @@ def _git(
 
 
 def latest_release(root: Path) -> Release:
-    refs: dict[tuple[int, ...], str] = {}
-    tags = _git(root, "ls-remote", "--tags", "--", _UPSTREAM, "refs/tags/v*").stdout
+    try:
+        with urlopen(_LATEST, timeout=30) as response:
+            release = json.load(response)
+    except (OSError, ValueError) as exc:
+        raise UpdateError("Could not check the latest GitHub release. Try again later.") from exc
+    tag = release.get("tag_name") if isinstance(release, dict) else None
+    if (
+        not isinstance(tag, str)
+        or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag)
+        or release.get("draft")
+        or release.get("prerelease")
+    ):
+        raise UpdateError("GitHub did not return a stable Aether release.")
+    ref = f"refs/tags/{tag}"
+    tags = _git(root, "ls-remote", "--tags", "--", _UPSTREAM, ref, ref + "^{}").stdout
+    refs = {}
     for line in tags.splitlines():
-        sha, _, ref = line.partition("\t")
-        match = _TAG.fullmatch(ref)
-        if match and _SHA.fullmatch(sha):
-            version = tuple(map(int, match.groups()[:3]))
-            if version not in refs or match[4]:
-                refs[version] = sha
-    if not refs:
-        raise UpdateError("The repository has no stable Aether release tags.")
-    latest = max(refs)
-    return Release(".".join(map(str, latest)), refs[latest])
+        sha, _, name = line.partition("\t")
+        if _SHA.fullmatch(sha):
+            refs[name] = sha
+    commit = refs.get(ref + "^{}") or refs.get(ref)
+    if not commit:
+        raise UpdateError(f"Could not find the published Aether tag {tag}.")
+    return Release(tag[1:], commit)
 
 
 def _has_commit(root: Path, sha: str) -> bool:
@@ -223,12 +234,6 @@ def update_render(
     if not re.fullmatch(r"srv-[a-zA-Z0-9]+", service_id):
         raise UpdateError("Render did not return a valid service ID.")
     path = f"/services/{service_id}"
-    if service.get("autoDeployTrigger", service.get("autoDeploy")) not in {"off", "no"}:
-        if dry_run:
-            out("Dry run. Setup would turn off automatic Render deploys.")
-        else:
-            render_request(key, "PATCH", path, {"autoDeployTrigger": "off"})
-            out("Automatic Render deploys are off.")
     repo = service.get("repo") or ""
     if not repo:
         raise UpdateError("Could not read the Render service's source settings.")
@@ -248,6 +253,14 @@ def update_render(
     if live:
         current = (live[0]["deploy"].get("commit") or {}).get("id", "")
         needs_update = _needs_render_update(root, current, release, out)
+        if not needs_update and current != release.commit:
+            return True
+    if service.get("autoDeployTrigger", service.get("autoDeploy")) not in {"off", "no"}:
+        if dry_run:
+            out("Dry run. Setup would turn off automatic Render deploys.")
+        else:
+            render_request(key, "PATCH", path, {"autoDeployTrigger": "off"})
+            out("Automatic Render deploys are off.")
     if relink and not dry_run:
         render_request(
             key, "PATCH", path, {"repo": _UPSTREAM, "branch": "main", "autoDeployTrigger": "off"}

@@ -1,7 +1,7 @@
 """The setup wizard.
 
 A keyboard-driven terminal UI that replaces the old typed prompts in
-``scripts/install.sh`` and ``scripts/install.bat``. Every choice is drawn with a
+``scripts/install.sh`` and ``scripts/install.ps1``. Every choice is drawn with a
 circle indicator, arrow keys move the highlight, Space toggles multi-select
 rows, and Enter confirms. Secrets are masked. The wizard is non-interactive
 when ``--yes`` or ``--answers FILE`` is passed, so scripted installs work

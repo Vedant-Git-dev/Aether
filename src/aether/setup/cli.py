@@ -69,11 +69,15 @@ def _print_summary(console: Console, result: SetupResult) -> None:
         console.print()
         console.print("  To run locally:")
         if os.name == "nt":
+            secrets = str(result.secrets_path).replace("'", "''")
+            config = str(result.config_path).replace("'", "''")
             console.print(
-                f'    for /f "usebackq tokens=1,* delims==" %a in '
-                f'("{escape(str(result.secrets_path))}") do @set "%a=%b"'
+                f"    Get-Content -LiteralPath '{secrets}' -Encoding UTF8 | ForEach-Object {{ "
+                "$key, $value = $_ -split '=', 2; "
+                "[Environment]::SetEnvironmentVariable($key, $value, 'Process') }",
+                markup=False,
             )
-            console.print(f"    set AETHER_CONFIG={escape(str(result.config_path))}")
+            console.print(f"    $env:AETHER_CONFIG = '{config}'", markup=False)
             console.print("    aether")
         else:
             console.print(f"    set -a; . {escape(str(result.secrets_path))}; set +a")

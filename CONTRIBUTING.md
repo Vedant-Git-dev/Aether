@@ -7,7 +7,7 @@ Thanks for helping build a personal agent people can actually trust.
 Install Python 3.12+ and Node.js 22.12+ with npm, then prepare your checkout.
 
 ```bash
-git clone https://github.com/Vedant-Git-dev/Aether.git
+git clone --branch dev https://github.com/Vedant-Git-dev/Aether.git
 cd Aether
 ./scripts/install.sh --dev
 source .venv/bin/activate
@@ -16,7 +16,7 @@ source .venv/bin/activate
 On Windows in PowerShell:
 
 ```powershell
-.\scripts\install.bat --dev
+.\scripts\install.ps1 --dev
 .\.venv\Scripts\Activate.ps1
 ```
 
@@ -25,6 +25,23 @@ development dependencies, and builds the panel. Browser tests use system Chromiu
 when it is on `PATH`. The installer downloads Playwright Chromium when needed.
 Rerun the command to refresh the environment after dependencies change. For a
 personal instance, see the [setup wizard guide](docs/start/setup-wizard.md).
+
+## Testing local changes
+
+`--dev` uses your working tree, including uncommitted edits. It skips the
+release lookup. Restart the Python process after backend edits. For panel
+changes, rebuild and preview with sample data.
+
+```bash
+npm run build --prefix webapp
+python tests/e2e/dev_server.py
+```
+
+Open [the panel](http://127.0.0.1:8731) and enter `secret` in **Settings > Access**.
+The demo uses in-memory data. To test the actual agent, activate the checkout's
+environment and run `bash scripts/install.sh --state-dir "$HOME/.aether-dev"`.
+Use a separate development database and follow the wizard's startup commands.
+Keep release testing separate with `bash scripts/install.sh --release --dry-run`.
 
 ## Running the tests
 

@@ -9,9 +9,8 @@ read_when:
 
 # Channels
 
-Aether has one web surface and two native chat connectors. All three carry
-approvals. The web panel is always available, even when no other surface is
-configured.
+Use the web panel to inspect activity, settings, and the audit log. Connect
+Telegram or Discord to chat with Aether and approve or deny proposed actions.
 
 ## Web panel and chat
 
@@ -21,7 +20,7 @@ on `/`. It includes:
 | Page | What it shows |
 | --- | --- |
 | Live Activity | Recent events Aether has seen across connected apps |
-| Tasks | Approvals waiting for you, scheduled actions, and background task results |
+| Tasks | Scheduled actions, and background task results |
 | Memory & Context | Resolved people and their relationship notes |
 | Audit Log | Every authorization decision and the chain badge |
 | Decision Traces | What triggered an action, each tool call, and each ruling |
@@ -103,7 +102,7 @@ logs the conflict and does not take the surface down; the first one keeps it.
 
 Discord only answers direct messages. It ignores guild channels and other bots. As with
 Telegram, the first DM gives the connector a channel to reply to. Until then,
-approvals stay on the web panel.
+use another connected chat for approvals.
 
 Discord supports the same approval and result buttons, plus file attachments.
 

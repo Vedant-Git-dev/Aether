@@ -13,7 +13,7 @@ Start with the startup log and `/status`. Both are plain language and neither co
 model call.
 
 If you are setting up for the first time, run `scripts/install.sh` (or
-`scripts\install.bat`). The wizard collects the database URL, generates the keys and
+`scripts\install.ps1`). The wizard collects the database URL, generates the keys and
 writes sealed copies to `~/.aether-setup`; see
 [the setup wizard](../start/setup-wizard.md). The fixes below are for an existing install.
 

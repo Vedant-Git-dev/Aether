@@ -6,6 +6,139 @@ SCRIPT_PATH=$(readlink -f "$0" 2>/dev/null || echo "$0")
 SCRIPT_DIR=$(cd "$(dirname "$SCRIPT_PATH")" && pwd)
 REPO_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
 
+install_launcher() {
+  local bin="$1/bin" launcher profile
+  if [[ "$1" == "$HOME/.aether-setup" ]]; then bin="$HOME/.local/bin"; fi
+  launcher="$bin/aether"
+  mkdir -p "$bin"
+  if [[ -L "$launcher" || -e "$launcher" ]] && ! grep -q '^# Aether managed launcher$' "$launcher"; then
+    echo "Existing launcher at $launcher. Leaving it unchanged." >&2
+    return 1
+  fi
+  {
+    printf '#!/usr/bin/env bash\n# Aether managed launcher\nset -eu\nstate=%q\n' "$1"
+    cat <<'LAUNCH'
+cd "$state"
+while IFS= read -r entry; do export "$entry"; done < secrets.env
+export AETHER_CONFIG="$state/config.generated.yaml"
+exec "$state/runtime/bin/aether" "$@"
+LAUNCH
+  } > "$launcher"
+  chmod 700 "$launcher"
+  if [[ ":$PATH:" == *":$bin:"* ]]; then
+    echo "Run aether to start."
+    return
+  fi
+  echo "Start Aether with $launcher"
+  if [[ "$bin" != "$HOME/.local/bin" ]]; then return 0; fi
+  case "${SHELL:-}" in
+    */zsh) profile="${ZDOTDIR:-$HOME}/.zshrc" ;;
+    */bash)
+      profile="$HOME/.bashrc"
+      if [[ "$OSTYPE" == darwin* ]]; then profile="$HOME/.bash_profile"; fi ;;
+    *) return 0 ;;
+  esac
+  local line='export PATH="$HOME/.local/bin:$PATH"'
+  if ! grep -Fqx "$line" "$profile" 2>/dev/null; then printf '\n%s\n' "$line" >> "$profile"; fi
+  echo "In a new terminal, run aether."
+}
+
+install_release() {
+  local state="${AETHER_SETUP_DIR:-$HOME/.aether-setup}" arg next=0 preview=0 interactive=1
+  local repo=https://github.com/Vedant-Git-dev/Aether tag root runtime current target
+  for arg in "$@"; do
+    if (( next )); then state=$arg; next=0; continue; fi
+    case "$arg" in
+      --state-dir) next=1 ;;
+      --state-dir=*) state=${arg#*=} ;;
+      --dry-run) preview=1 ;;
+      --yes|--answers|--answers=*) interactive=0 ;;
+      --dev) echo "Run --dev from a source checkout." >&2; return 2 ;;
+      --help|-h)
+        echo "Install the latest published Aether release."
+        echo "Options: --state-dir DIR, --dry-run, --answers FILE, --yes, --no-animation"
+        return 0 ;;
+    esac
+  done
+  if (( next )) || [[ -z "$state" ]]; then echo "Missing setup directory." >&2; return 2; fi
+  command -v git >/dev/null || { echo "Install Git first." >&2; return 1; }
+  tag=$("$PYTHON" - <<'PY'
+import json, re, sys, urllib.request
+if sys.version_info < (3, 12):
+    sys.exit("Aether requires Python 3.12 or newer.")
+try:
+    with urllib.request.urlopen("https://api.github.com/repos/Vedant-Git-dev/Aether/releases/latest", timeout=30) as response:
+        release = json.load(response)
+except (OSError, ValueError) as error:
+    sys.exit(f"Could not check the latest GitHub release: {error}")
+tag = release.get("tag_name") if isinstance(release, dict) else None
+if not isinstance(tag, str) or not re.fullmatch(r"v\d+\.\d+\.\d+", tag) or release.get("prerelease") or release.get("draft"):
+    sys.exit("GitHub did not return a stable Aether release.")
+print(tag)
+PY
+  )
+  state=$("$PYTHON" -c 'import os,sys; print(os.path.abspath(os.path.expanduser(sys.argv[1])))' "$state")
+  root="$state/source"
+  runtime="$state/runtime/bin"
+  printf 'Latest Aether release: %s\nInstall directory: %s\n' "$tag" "$state"
+  if (( preview )); then return 0; fi
+  if [[ ! -e "$root" && ( -e "$state/answers.toml" || -e "$state/state.env" || -e "$state/runtime" || -e "$state/secrets.env" ) ]]; then
+    echo "Existing setup found without its managed checkout. Use the original installer or a separate --state-dir." >&2
+    return 1
+  fi
+  umask 077
+  mkdir -p "$state"
+  if [[ ! -e "$root" ]]; then
+    git clone --filter=blob:none --single-branch --no-checkout --branch "$tag" "$repo.git" "$root"
+    git -C "$root" checkout --detach "refs/tags/$tag"
+  else
+    if [[ ! -d "$root/.git" || $(git -C "$root" remote get-url origin) != "$repo.git" ]]; then
+      echo "Refusing to change an unrelated directory: $root" >&2
+      return 1
+    fi
+    current=$(git -C "$root" rev-parse HEAD)
+    git -C "$root" fetch --no-tags origin "refs/tags/$tag:refs/tags/$tag"
+    target=$(git -C "$root" rev-parse "refs/tags/$tag^{commit}")
+    if [[ "$current" != "$target" ]]; then
+      if git -C "$root" merge-base --is-ancestor "$target" "$current"; then
+        echo "This checkout is ahead of $tag. Leaving it unchanged."
+        return 0
+      fi
+      if ! git -C "$root" merge-base --is-ancestor "$current" "$target"; then
+        echo "Cannot fast-forward to $tag. Leaving this checkout unchanged." >&2
+        return 1
+      fi
+    fi
+    if ! git -C "$root" diff --quiet HEAD --; then
+      echo "Save tracked changes in $root before updating." >&2
+      return 1
+    fi
+    if [[ "$current" != "$target" ]]; then git -C "$root" merge --ff-only "$target"; fi
+  fi
+  if [[ ! -x "$runtime/python" ]]; then "$PYTHON" -m venv "$state/runtime"; fi
+  export PYTHONPATH="$root/src"
+  export PYTHON="$runtime/python"
+  export PATH="$runtime:$PATH"
+  if [[ -f "$state/answers.toml" ]] && grep -qx 'SETUP_TARGET=local' "$state/answers.env"; then
+    if [[ -x "$runtime/aether" && -f "$state/installed-release" && $(cat "$state/installed-release") == "$tag" ]]; then
+      echo "Aether $tag is already installed."
+      install_launcher "$state"
+      return 0
+    fi
+    (cd "$root/webapp" && npm ci && npm run build)
+  else
+    if (( interactive )) && [[ ! -t 0 && -t 1 ]]; then exec </dev/tty; fi
+    "$runtime/python" -P -m aether.setup.requirements --mode setup
+    "$runtime/python" -P -m aether.setup "$@" --state-dir "$state"
+  fi
+  if grep -qx 'SETUP_TARGET=local' "$state/answers.env"; then
+    "$runtime/python" -m pip install "$root"
+    printf '%s\n' "$tag" > "$state/installed-release"
+    echo "Installed Aether $tag."
+    install_launcher "$state"
+  fi
+}
+
 if [ "${AETHER_INSTALL_RENDER:-}" != 1 ]; then
   set -euo pipefail
 
@@ -18,7 +151,12 @@ if [ "${AETHER_INSTALL_RENDER:-}" != 1 ]; then
     exit 1
   fi
 
-  # The wizard is importable from a plain checkout, not only an installed package.
+  if [[ ${1:-} == --release || ! -f "$REPO_ROOT/src/aether/setup/__main__.py" || -z ${BASH_SOURCE[0]:-} ]]; then
+    if [[ ${1:-} == --release ]]; then shift; fi
+    if [[ -z ${BASH_SOURCE[0]:-} && -p /dev/stdin ]]; then cat >/dev/null; fi
+    install_release "$@"
+    exit 0
+  fi
   export PYTHONPATH="$REPO_ROOT/src${PYTHONPATH:+:$PYTHONPATH}"
 
   exec "$PYTHON" -m aether.setup "$@"
@@ -514,7 +652,7 @@ index_of() {
 }
 
 # ---------------------------------------------------------------------------
-# The questions (same order as install.bat and docs/start/setup-wizard.md)
+# The questions (same order as install.ps1 and docs/start/setup-wizard.md)
 # ---------------------------------------------------------------------------
 
 map_indices() {

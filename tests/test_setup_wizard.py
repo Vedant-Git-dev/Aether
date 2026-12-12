@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -395,40 +396,67 @@ def test_render_api_key_is_asked_before_the_service_name() -> None:
     assert keys.index("render_api_key") < keys.index("service_name")
 
 
-def test_windows_deploy_command_quotes_every_space(monkeypatch) -> None:
-    monkeypatch.setenv("COMSPEC", r"C:\Windows\system32\cmd.exe")
-    command = windows_command(
-        Path(r"D:\My Projects\Aether\scripts\install.bat"),
-        [
-            "--answers",
-            r"C:\Users\Vedant Pardeshi\.aether-setup\answers.env",
-            "--non-interactive",
-        ],
+def test_windows_deploy_command_preserves_spaced_paths(monkeypatch) -> None:
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    script = Path(r"D:\My Projects\Aether\scripts\install.ps1")
+    args = ["--answers", r"C:\Users\Test User\.aether-setup\answers.env", "--non-interactive"]
+    assert windows_command(script, args) == [
+        "powershell.exe",
+        "-NoProfile",
+        "-File",
+        str(script),
+        *args,
+    ]
+
+
+@pytest.mark.skipif(
+    not (shutil.which("pwsh") or shutil.which("powershell.exe")), reason="PowerShell"
+)
+def test_windows_render_uses_saved_answers_without_temporary_secrets(tmp_path) -> None:
+    script = Path(__file__).resolve().parents[1] / "scripts/install.ps1"
+    state = tmp_path / "test state"
+    state.mkdir()
+    answers = state / "answers.env"
+    answers.write_text("SERVICE_NAME=example-app\nUPTIME_MODE=skip\n")
+    (state / "config.generated.yaml").write_text("llm: {}\n")
+    (state / "secrets.env").write_text("RENDER_API_KEY=fake-secret-with-=equals\n")
+    files = {file.name: file.read_bytes() for file in state.iterdir()}
+    result = subprocess.run(
+        windows_command(
+            script,
+            [
+                "--answers",
+                str(answers),
+                "--state-dir",
+                str(state),
+                "--non-interactive",
+                "--dry-run",
+            ],
+        ),
+        env={**os.environ, "AETHER_INSTALL_RENDER": "1"},
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
     )
-    # the call goes through `call` so cmd does not stop at the first space
-    assert command[1:3] == ["/c", "call"]
-    line = subprocess.list2cmdline(command)
-    assert 'call "D:\\My Projects\\Aether\\scripts\\install.bat"' in line
-    assert '"C:\\Users\\Vedant Pardeshi\\.aether-setup\\answers.env"' in line
+    assert "would POST /services to create 'example-app'" in result.stdout
+    assert "fake-secret" not in result.stdout + result.stderr
+    assert files == {file.name: file.read_bytes() for file in state.iterdir()}
 
 
-def test_windows_engine_reads_itself_before_parsing_args() -> None:
-    root = Path(__file__).resolve().parents[1]
-    script = (root / "scripts" / "install.bat").read_text(encoding="utf-8")
-    # the helper path is captured before SHIFT moves %0; the read uses it
-    assert 'set "SELF=%~f0"' in script
-    assert "$p='%SELF%'" in script
-    after_args = script.split(":parse_args", 1)[1]
-    assert "%~f0" not in after_args
-
-
-def test_windows_engine_never_reuses_a_poisoned_run_file() -> None:
-    root = Path(__file__).resolve().parents[1]
-    script = (root / "scripts" / "install.bat").read_text(encoding="utf-8")
-    # a per-run file name, and no fragile icacls grant that can strip access
-    assert "run-%RANDOM%%RANDOM%.env" in script
-    assert "/inheritance:r /grant:r" not in script
-    assert "Protect-OwnerOnly" in script
+@pytest.mark.skipif(
+    not (shutil.which("pwsh") or shutil.which("powershell.exe")), reason="PowerShell"
+)
+def test_powershell_developer_mode_uses_checkout() -> None:
+    script = Path(__file__).resolve().parents[1] / "scripts/install.ps1"
+    result = subprocess.run(
+        windows_command(script, ["--dev", "--dry-run"]),
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    assert "development dependencies" in result.stdout
 
 
 def test_a_render_service_name_must_be_subdomain_safe() -> None:

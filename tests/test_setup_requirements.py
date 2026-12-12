@@ -64,6 +64,7 @@ def test_check_setup_only_looks_at_packages() -> None:
 def test_check_deploy_only_looks_at_commands() -> None:
     result = requirements.check(
         "deploy",
+        platform="linux",
         version_info=(3, 12),
         find_spec=lambda module: None,
         which=lambda name: None,
@@ -72,14 +73,14 @@ def test_check_deploy_only_looks_at_commands() -> None:
     assert result.packages == []
 
 
-def test_windows_deploy_does_not_require_base64() -> None:
-    assert requirements.deploy_commands("win32") == ("curl",)
+def test_windows_deploy_uses_powershell_builtins() -> None:
+    assert requirements.deploy_commands("win32") == ()
     assert requirements.deploy_commands("linux") == ("curl", "base64")
     result = requirements.check(
         "deploy",
         version_info=(3, 12),
         find_spec=lambda module: None,
-        which=lambda name: "/usr/bin/curl" if name == "curl" else None,
+        which=lambda name: None,
         platform="win32",
     )
     assert result.commands == []

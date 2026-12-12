@@ -2,14 +2,14 @@
 title: "Setup wizard and deployment"
 summary: "The keyboard-driven setup wizard, the answers file, and the deploy engine for a local or Render instance."
 read_when:
-  - You are running scripts/install.sh or scripts/install.bat
+  - You are running scripts/install.sh or scripts/install.ps1
   - You are deploying to Render
   - You want a non-interactive or scripted install
 ---
 
 # Setup wizard and deployment
 
-`scripts/install.sh` (Linux and macOS) and `scripts/install.bat` (Windows 10/11)
+`scripts/install.sh` (Linux and macOS) and `scripts/install.ps1` (Windows 10/11)
 launch the interactive, keyboard-driven setup wizard. The wizard replaces the
 old typed prompts: every option is drawn with a circle indicator, arrow keys
 move the highlight, Space toggles multi-select rows, and Enter confirms. No
@@ -45,16 +45,45 @@ The wizard is implemented in `src/aether/setup`:
 | `requirements.py` | the dependency preflight the launchers run (check + install) |
 | `cli.py` | argument parsing and the entry point |
 
+## Install or update a release
+
+Use the [install command for your platform](../../README.md#installupdate).
+For a local installation, have Git, Python 3.12+, Node.js 22.12+ with npm,
+and a dedicated Postgres connection ready. Choose a model provider or run Ollama.
+
+The command downloads the installer from `main`. The installer checks out the
+latest published GitHub release in `~/.aether-setup/source` and creates a private
+Python environment in `~/.aether-setup/runtime`. Choose local setup and connect
+Telegram or Discord for chat and approvals.
+
+After setup, open a new terminal and run `aether`. Open
+[the panel](http://localhost:8000), save the generated token under
+**Settings > Access**, and send `/status` in chat.
+
+- Linux and macOS use `~/.local/bin/aether`. If needed, the installer adds
+  that directory to PATH in your Bash or Zsh startup file.
+- Windows PowerShell uses `%LOCALAPPDATA%\Aether\bin\aether.ps1` and adds
+  that directory to your user PATH.
+- For a separate Linux or macOS install, run `bash scripts/install.sh --release --state-dir DIR`.
+  The launcher lives in `DIR/bin`. Add `--dry-run` to preview the release and destination.
+
+Rerun the same command to update the managed checkout and restart Aether.
+The installer preserves saved local settings. If your checkout contains commits
+newer than the published release, the installer leaves it in place. Updates
+resume when a published release includes those commits. If the histories
+diverge, the installer stops. For an existing installation without a managed
+source directory, run the installer in the original checkout.
+
 ## Quick start
 
-From a clone of this repository:
+For a local install, [prepare the Python environment](../quickstart.md#guided-install) first. From the development checkout, run the installer for your platform.
 
 ```bash
 ./scripts/install.sh
 ```
 
-```bat
-scripts\install.bat
+```powershell
+.\scripts\install.ps1
 ```
 
 Both derive the repo root from their own location, so they can be run from any
@@ -63,7 +92,7 @@ working directory. The wizard opens with a short animated Aether wordmark
 
 ## Developer setup
 
-Run `./scripts/install.sh --dev` or `scripts\install.bat --dev` to prepare a
+Run `./scripts/install.sh --dev` or `scripts\install.ps1 --dev` to prepare a
 checkout for development. The installer sets up `.venv`, installs the Python
 development dependencies, builds the panel, and prepares Chromium for browser
 tests. Combine it with `--dry-run` to preview those steps. See
@@ -74,9 +103,9 @@ tests. Combine it with `--dry-run` to preview those steps. See
 | System | Needs |
 | --- | --- |
 | Linux | Python 3.12 or newer; `curl` and `base64` for the deploy step |
-| Windows | Windows 10/11, Python 3.12 or newer; built-in PowerShell and `curl.exe` for the deploy step |
+| Windows | Windows 10/11, Python 3.12 or newer; Windows PowerShell or PowerShell 7 |
 
-Before asking anything, `scripts/install.sh` / `scripts/install.bat` run a
+Before asking anything, `scripts/install.sh` / `scripts/install.ps1` run a
 preflight (`python -m aether.setup.requirements --mode setup`):
 
 - it checks the Python version and the packages the wizard and its live checks
@@ -90,21 +119,13 @@ preflight (`python -m aether.setup.requirements --mode setup`):
 - if Python itself is missing or too old, it prints the exact install command
   for the platform and stops.
 
-The installer’s Render deployment step runs the same
-preflight in deploy mode. `curl` is needed on both platforms to talk to the
-Render API. `base64` is needed on Linux and macOS only: the installer uses the
-`base64` command to generate `AETHER_ENCRYPTION_KEY` and `AETHER_TOKEN` and to
-encode `config.yaml` into `AETHER_CONFIG_B64`. Windows does all of that through
-PowerShell's `[Convert]::ToBase64String`, so the Windows installer requires only
-`curl.exe` (built into Windows 10/11) and never a `base64` executable. The
-preflight tries to install a missing tool with the platform's package manager
-when it can, and otherwise prints the command to run. Python is optional there;
-the engine uses it for key generation and the UptimeRobot email flow, but has
-fallbacks.
+On Linux and macOS, Render deployment uses `curl` and `base64`. On Windows,
+the wizard calls `install.ps1` directly. PowerShell handles HTTP requests
+and Base64 encoding with built-in commands and .NET.
 
 The packages are declared in `pyproject.toml`; running `pip install -e .`
 installs them for an existing environment. The wizard never needs jq. A local
-target builds the panel with `npm` at the end, so Node 22+ is needed for a
+target builds the panel with `npm` at the end, so Node.js 22.12+ is needed for a
 source checkout (a Render deploy builds it on the service; an installed wheel
 already carries it). The wizard uses the network to verify what it can: a
 database connection, a model key's model-list call, a Gemini embedding, and the
@@ -172,7 +193,7 @@ off.
 
 When the Render target is chosen, the wizard runs the deploy engine
 non-interactively from the answers it just wrote. The user runs only
-`scripts/install.sh` (or `scripts/install.bat`); there is no second script.
+`scripts/install.sh` (or `scripts/install.ps1`); there is no second script.
 
 A non-interactive run (`--answers FILE` or `--yes`) validates every required
 answer before writing anything. If any are missing or invalid it lists them all
@@ -224,8 +245,8 @@ non-TTY and when `NO_COLOR` is set.
 
 ## Updating Aether
 
-Rerun `./scripts/install.sh` or `scripts\install.bat` with the same state directory and Git installed.
-The installer checks the latest stable Aether release tag and reports the version
+Rerun `./scripts/install.sh` or `scripts\install.ps1` with the same state directory and Git installed.
+The installer checks the latest published GitHub release and reports the version
 if it is already current. If the installation is ahead of the latest release,
 it waits for a newer release.
 
@@ -329,7 +350,7 @@ the Blueprint.
 ## Secrets
 
 - The wizard reads secrets masked (`prompt_toolkit`'s password input) and writes
-  them owner-only (`chmod 600` on Linux, `icacls` on Windows). A value is never
+  them owner-only (`chmod 600` on Linux, Windows access controls for Render deployments). A value is never
   echoed while it is being typed, logged, or committed.
 - At the end, the wizard prints `AETHER_TOKEN` once, in full, as the panel
   access token to paste under **Settings > Access**. Every other collected
@@ -356,9 +377,8 @@ The deploy engine checks:
 4. The Render boot log shows the database-ready line, which means migrations ran.
 5. The UptimeRobot monitor exists and reports up (first check can take 5 minutes).
 
-The agent loop itself has no JSON endpoint. Open the panel, paste the token under
-**Settings > Access**, and send `/status`; a deterministic reply means the loop
-is running.
+Open the panel and enter the token under **Settings > Access**. Send `/status`
+in your connected Telegram or Discord chat to verify the agent loop.
 
 ## UptimeRobot
 
