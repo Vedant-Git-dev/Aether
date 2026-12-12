@@ -24,15 +24,13 @@ export default function TraceRow({ t, open, detail, onToggle }) {
         data-testid="trace-head"
         onClick={() => onToggle(t.id)}
         aria-expanded={open ? "true" : "false"}
-        className={`grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 px-4 py-3 text-left transition-colors sm:flex sm:gap-3 ${
+        className={`flex w-full items-center gap-3 px-4 py-3 text-left transition-colors ${
           open ? "bg-subtle/45" : "hover:bg-subtle/60"
         }`}
       >
-        <span className="col-span-2 flex items-center gap-2 sm:contents">
-          <span className="whitespace-nowrap font-mono text-[10.5px] text-ink-3 sm:w-[104px] sm:shrink-0">{fmtTime(t.at)}</span>
-          <span className="truncate text-[11.5px] text-ink-3 sm:w-[92px] sm:shrink-0">{TRACE_KINDS[t.kind] || humanize(t.kind)}</span>
-        </span>
-        <span className="min-w-0 truncate text-sm text-ink sm:flex-1">{traceLabel(t)}</span>
+        <span className="w-[104px] shrink-0 whitespace-nowrap font-mono text-[10.5px] text-ink-3">{fmtTime(t.at)}</span>
+        <span className="w-[92px] shrink-0 truncate text-[11.5px] text-ink-3">{TRACE_KINDS[t.kind] || humanize(t.kind)}</span>
+        <span className="min-w-0 flex-1 truncate text-sm text-ink">{traceLabel(t)}</span>
         <Icon name="arrow" className={`h-3.5 w-3.5 shrink-0 text-ink-3 transition-transform ${open ? "rotate-90" : ""}`} />
       </button>
       {open && (

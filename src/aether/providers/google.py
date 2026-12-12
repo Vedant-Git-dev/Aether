@@ -39,11 +39,12 @@ _GOOGLE_SETUP_URL = "https://console.cloud.google.com/apis/credentials"
 _GOOGLE_SETUP_STEPS = (
     "Open Google Cloud Console and create or select a project.",
     "Enable the Gmail API and Google Calendar API under APIs and Services, then Library.",
-    "When you connect Drive, also enable the Google Drive API.",
+    "When you connect Drive, also enable the Google Drive API and Google Picker API.",
     "On the OAuth consent screen, choose External and add the exact Google account "
     "you will sign in with as a test user.",
     "Create credentials, choose OAuth client ID, then Web application.",
-    "Add the redirect URI shown here as an authorized redirect URI.",
+    "Add the redirect URI shown here as an authorized redirect URI, and add this "
+    "Aether page's origin as an authorized JavaScript origin for the Drive picker.",
     "Paste the client ID and client secret into Aether when asked.",
 )
 
@@ -141,9 +142,7 @@ async def _get_summary(ctx: Any, message_id: str, *, full: bool = False) -> dict
     return summary
 
 
-async def _summaries(
-    ctx: Any, ids: list[str], *, full: bool = False, preserve_retry: bool = False
-) -> list[dict[str, Any]]:
+async def _summaries(ctx: Any, ids: list[str], *, full: bool = False) -> list[dict[str, Any]]:
     """Fetch envelopes for a batch, bounded and best effort: one message
     that vanished between the list and the read never sinks the batch."""
     semaphore = asyncio.Semaphore(5)
@@ -154,16 +153,10 @@ async def _summaries(
         async with semaphore:
             try:
                 return await _get_summary(ctx, message_id, full=full)
-            except ProviderHTTPError as error:
-                if preserve_retry and error.status != 404:
-                    raise
+            except ProviderHTTPError:
                 return None
 
-    results = await asyncio.gather(*(one(i) for i in ids), return_exceptions=True)
-    for result in results:
-        if isinstance(result, BaseException):
-            raise result
-    return [item for item in results if item is not None]
+    return [item for item in await asyncio.gather(*(one(i) for i in ids)) if item]
 
 
 async def list_messages(ctx: Any, params: dict[str, Any]) -> Any:
@@ -283,9 +276,10 @@ async def poll_new_mail(ctx: Any) -> Any:
 
     The body is fetched here rather than lazily because ingest dedups on
     the message id and the first write wins: a snippet-only row could
-    never be completed afterwards. Gmail returns the current mailbox history
-    ID even for an intermediate page. Persist the page token until the last
-    page has been ingested.
+    never be completed afterwards. The page is bounded by maxResults, and
+    the cursor the API returns names the last record *in the page*, so a
+    burst larger than one page is picked up by the next poll instead of
+    being skipped.
     """
     profile = await ctx.json("GET", "/gmail/v1/users/me/profile")
     history_id = str(profile.get("historyId", ""))
@@ -294,21 +288,19 @@ async def poll_new_mail(ctx: Any) -> Any:
         if history_id:
             await ctx.set_sync("history_id", history_id)
         return None
-    page = await ctx.get_sync("history_page")
-    params = {"startHistoryId": last, "historyTypes": "messageAdded", "maxResults": 25}
-    if page:
-        params["pageToken"] = page
     try:
-        data = await ctx.json("GET", "/gmail/v1/users/me/history", params=params)
+        data = await ctx.json(
+            "GET",
+            "/gmail/v1/users/me/history",
+            params={
+                "startHistoryId": last,
+                "historyTypes": "messageAdded",
+                "maxResults": 25,
+            },
+        )
     except ProviderHTTPError as exc:
-        if exc.status == 400 and page:
-            ctx.stage_sync("history_page", "")
-            return None
         if exc.status != 404:
             raise
-        ctx.stage_sync("history_gap", "1")
-        if page:
-            ctx.stage_sync("history_page", "")
         if history_id:
             ctx.stage_sync("history_id", history_id)
         recent = await ctx.json(
@@ -317,10 +309,9 @@ async def poll_new_mail(ctx: Any) -> Any:
             params={"maxResults": 5, "q": "newer_than:1d"},
         )
         ids = [str(item.get("id", "")) for item in recent.get("messages", []) or []]
-        summaries = await _summaries(ctx, ids, full=True, preserve_retry=True)
+        summaries = await _summaries(ctx, ids, full=True)
         return _ok({"messages": summaries}) if summaries else None
     new_history = str(data.get("historyId") or last)
-    next_page = str(data.get("nextPageToken") or "")
     ids: list[str] = []
     for entry in data.get("history", []) or []:
         for added in entry.get("messagesAdded", []) or []:
@@ -328,10 +319,14 @@ async def poll_new_mail(ctx: Any) -> Any:
             message_id = str(message.get("id", ""))
             if message_id and message_id not in ids:
                 ids.append(message_id)
-    summaries = await _summaries(ctx, ids, full=True, preserve_retry=True)
-    if next_page or page:
-        ctx.stage_sync("history_page", next_page)
-    if not next_page:
+    if not ids:
+        if new_history:
+            ctx.stage_sync("history_id", new_history)
+        return None
+    summaries = await _summaries(ctx, ids, full=True)
+    if new_history:
+        # staged, not written: the runtime commits it only after this
+        # payload is durably ingested, so a crash re-reads the window
         ctx.stage_sync("history_id", new_history)
     return _ok({"messages": summaries}) if summaries else None
 
@@ -1008,9 +1003,10 @@ _TOOL_CAL_FREEBUSY = ToolDefinition(
 _TOOL_DRIVE_LIST = ToolDefinition(
     key="list_files",
     description=(
-        "List Google Drive files Aether created or you selected. Files selected "
-        "in the panel are marked selected. Use a Drive query to narrow the list. "
-        "Broad Drive search is not available with this connection."
+        "List Google Drive files Aether created or you selected in the Google "
+        "Picker. Files picked in Aether's picker are marked selected. Use a "
+        "Drive query to narrow the list. Broad Drive search is not available "
+        "with this connection."
     ),
     effect="read",
     required_scopes=(DRIVE_FILE,),

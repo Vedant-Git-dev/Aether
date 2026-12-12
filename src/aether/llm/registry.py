@@ -128,13 +128,6 @@ def resolve_provider(model: str, fallback: str) -> str:
     return provider
 
 
-def provider_for(settings: Settings, llm: LLMConfig) -> Provider:
-    """The one provider the main model routes through, built exactly as the
-    registry builds it — for a caller that needs a single plain answer and
-    none of the perception roles."""
-    return _build(settings, llm, llm.model, vision_capable=False)
-
-
 def _build(settings: Settings, llm: LLMConfig, model: str, vision_capable: bool) -> Provider:
     provider, model_id = _route(model, llm.provider)
     if provider == "anthropic":

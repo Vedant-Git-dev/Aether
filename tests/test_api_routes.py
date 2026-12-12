@@ -22,7 +22,6 @@ from aether import restart
 from aether.agent.loop import CaptureRequestBox
 from aether.api.routes import router
 from aether.authz.approvals import Approval
-from aether.authz.audit import AuditPayloadUnreadable, ChainVerification
 from aether.config import (
     AppConfig,
     AuthzConfig,
@@ -180,9 +179,7 @@ def _app(
 ) -> FastAPI:
     app = FastAPI()
     app.include_router(router)
-    resolved = settings or Settings.without_env_file(api_token="secret")
-    app.add_middleware(_TestSessionShim, token=resolved.api_token, owner=app.state)
-    app.state.settings = resolved
+    app.state.settings = settings or Settings.without_env_file(api_token="secret")
     app.state.config = config or AppConfig()
     if entities is not None:
         app.state.entities = entities
@@ -225,62 +222,6 @@ def _app(
     if alerts_store is not None:
         app.state.alerts_store = alerts_store
     return app
-
-
-class _OwnerState(dict):
-    """Request state that falls back to the app state a route test populated."""
-
-    def __init__(self, owner) -> None:
-        super().__init__()
-        self._owner = owner
-
-    def __missing__(self, key):
-        return getattr(self._owner, key)
-
-
-class _TestSessionShim:
-    """Test-only stand-in for the production panel guard.
-
-    Production admits only a bearer bound to a live panel session; the real
-    guard and its refusal of every legacy credential are pinned by
-    ``tests/test_panel_guard.py``. Route tests here exercise response shapes,
-    so this shim marks the request as the owner for the historical test
-    credential and refuses everything else.
-    """
-
-    def __init__(self, app, token: str, owner) -> None:
-        self.app = app
-        self.token = token
-        self.owner = owner
-
-    async def __call__(self, scope, receive, send):
-        from urllib.parse import parse_qs
-
-        from starlette.responses import JSONResponse
-
-        path = scope.get("path", "")
-        if scope["type"] != "http" or not (path.startswith("/api/") or path.startswith("/v1/")):
-            await self.app(scope, receive, send)
-            return
-        if path.startswith("/api/workbench/") or (
-            scope["method"] == "GET" and path.startswith("/api/oauth/")
-        ):
-            await self.app(scope, receive, send)
-            return
-        headers = dict(scope.get("headers", ()))
-        candidate = headers.get(b"x-aether-token", b"").decode()
-        if not candidate:
-            candidate = (parse_qs(scope.get("query_string", b"").decode()).get("token") or [""])[0]
-        if not candidate:
-            auth = headers.get(b"authorization", b"").decode()
-            candidate = auth[7:] if auth.startswith("Bearer ") else ""
-        if candidate and candidate == self.token:
-            state = _OwnerState(self.owner)
-            state["vault_owner"] = True
-            scope["state"] = state
-            await self.app(scope, receive, send)
-            return
-        await JSONResponse({"code": "unauthorized"}, status_code=401)(scope, receive, send)
 
 
 def _client(app: FastAPI) -> httpx.AsyncClient:
@@ -500,20 +441,6 @@ async def test_audit_feed_carries_the_chain_verdict() -> None:
     assert entry["tool"] == "mail__list_messages"
     assert entry["decision"] == "allow"
     assert entry["at"].endswith("+00:00")
-
-
-async def test_audit_feed_reports_corruption_when_payload_cannot_be_read() -> None:
-    class UnreadableAudit(FakeAudit):
-        async def recent(self, **_kwargs):
-            raise AuditPayloadUnreadable("An audit entry could not be read.")
-
-    audit = UnreadableAudit()
-    audit.verification = ChainVerification(False, 1, 1, "The audit chain is damaged.")
-    async with _client(_app(None, audit=audit)) as client:
-        response = await client.get("/api/audit", params={"token": "secret"})
-    assert response.status_code == 200
-    assert response.json()["entries"] == []
-    assert response.json()["chain"]["problem"] == "The audit chain is damaged."
 
 
 # ---------------------------------------------------------------------------
@@ -1129,14 +1056,6 @@ class FakeEntitiesStore:
     async def list_people(self, limit: int = 50, offset: int = 0) -> list[Entity]:
         return self.people[offset : offset + limit]
 
-    async def latest_notes(self, identity_ids: list[int]) -> dict[int, EntityNote]:
-        out = {}
-        for identity_id in identity_ids:
-            notes = await self.notes_for(identity_id, limit=1)
-            if notes:
-                out[identity_id] = notes[0]
-        return out
-
     async def notes_for(self, identity_id: int, limit: int = 10) -> list[EntityNote]:
         return self.notes.get(identity_id, [])[:limit]
 
@@ -1665,42 +1584,26 @@ async def test_workspace_search_feed_finds_entries(db) -> None:
 
 
 class _Resolver:
-    """Name-only secret resolver double — never a value, and never a time
-    it did not record itself."""
+    """Name-only secret resolver double — never a value."""
 
-    def __init__(
-        self, known: set[str] | None = None, stamps: dict[str, datetime] | None = None
-    ) -> None:
+    def __init__(self, known: set[str] | None = None) -> None:
         self.known = known or {"TELEGRAM_BOT_TOKEN"}
-        self.recorded = stamps or {}
 
     async def known_names(self) -> set[str]:
         return self.known
 
-    async def stamps(self) -> dict[str, datetime]:
-        return self.recorded
-
 
 class _SecretStore:
-    """SecretStore double: records what landed and what was forgotten; the
-    value never leaves."""
+    """SecretStore double: records what landed; the value never leaves."""
 
     def __init__(self) -> None:
         self.stored: dict[str, str] = {}
-        self.removed: list[str] = []
 
     async def set(self, name: str, value: str) -> None:
         self.stored[name] = value
 
-    async def remove(self, name: str) -> None:
-        self.stored.pop(name, None)
-        self.removed.append(name)
-
     async def names(self) -> set[str]:
         return set(self.stored)
-
-    async def stamps(self) -> dict[str, datetime]:
-        return {name: datetime(2026, 12, 5, 9, 30) for name in self.stored}
 
 
 async def test_settings_fields_are_token_guarded() -> None:
@@ -1740,7 +1643,7 @@ async def test_settings_feed_carries_groups_kinds_and_apply_notes() -> None:
         }
     )
     app = _app(None, config=AppConfig(), config_manager=manager)
-    app.state.resolver = _Resolver(stamps={"TELEGRAM_BOT_TOKEN": datetime(2026, 12, 5, 9, 30)})
+    app.state.resolver = _Resolver()
     async with _client(app) as client:
         response = await client.get("/api/settings/fields", params={"token": "secret"})
     data = response.json()
@@ -1776,7 +1679,6 @@ async def test_settings_feed_carries_groups_kinds_and_apply_notes() -> None:
         "ANTHROPIC_API_KEY",
         "OPENAI_API_KEY",
         "GEMINI_API_KEY",
-        "EMBEDDING_API_KEY",
         "GROQ_API_KEY",
         "NVIDIA_API_KEY",
         "TELEGRAM_BOT_TOKEN",
@@ -1791,19 +1693,7 @@ async def test_settings_feed_carries_groups_kinds_and_apply_notes() -> None:
     }
     assert creds["TELEGRAM_BOT_TOKEN"]["set"] is True
     assert creds["DISCORD_BOT_TOKEN"]["set"] is False
-    assert all(
-        set(c) == {"name", "label", "hint", "set", "checked", "updated_at"}
-        for c in data["credentials"]
-    )
-    # a stored value carries when it last changed; an unstored one carries none
-    assert creds["TELEGRAM_BOT_TOKEN"]["updated_at"] == datetime(2026, 12, 5, 9, 30).isoformat()
-    assert creds["DISCORD_BOT_TOKEN"]["updated_at"] is None
-    # which names get a live check before saving is data, and it says so
-    assert creds["TELEGRAM_BOT_TOKEN"]["checked"] is True
-    assert creds["DISCORD_BOT_TOKEN"]["checked"] is True
-    assert creds["MODAL_TOKEN_ID"]["checked"] is False
-    assert "active Cloudflare vault grant" in data["credentials_note"]
-    assert "store or remove credentials" in data["credentials_note"]
+    assert all(set(c) == {"name", "label", "hint", "set"} for c in data["credentials"])
 
 
 async def test_model_fields_render_as_pickers_with_their_sentinels() -> None:
@@ -1822,23 +1712,11 @@ async def test_model_fields_render_as_pickers_with_their_sentinels() -> None:
         "llm.embedding_model",
     ):
         assert by_path[path]["kind"] == "model", path
-        if path != "llm.embedding_model":
-            assert by_path[path]["choices"] == []
-    assert by_path["llm.embedding_model"]["choices"] == [
-        "gemini/gemini-embedding-001",
-        "gemini/gemini-embedding-2",
-        "openai/text-embedding-3-small",
-        "openai/text-embedding-3-large",
-    ]
+        assert by_path[path]["choices"] == []
     # the main model has no sentinel — something has to think; the senses
     # offer the honest off and the main model; the first pass both; and
     # memory search is a real on/off choice, so it offers off
     assert by_path["llm.model"]["sentinels"] == []
-    # nothing names a model for the owner: the picker opens empty and the
-    # choice comes from the catalog the keys reach
-    assert by_path["llm.model"]["value"] == ""
-    assert by_path["llm.model"]["default"] == ""
-    assert by_path["llm.model"]["required"] is True
     assert by_path["llm.image_model"]["sentinels"] == [
         {"value": "off", "label": "None (off)"},
         {"value": "default", "label": "Use default"},
@@ -1850,7 +1728,6 @@ async def test_model_fields_render_as_pickers_with_their_sentinels() -> None:
     ]
     assert by_path["llm.embedding_model"]["sentinels"] == [
         {"value": "off", "label": "None (off)"},
-        {"value": "custom", "label": "Other provider"},
     ]
     # the provider field is gone from the page feed; the key itself
     # stays for chat's bare ids
@@ -1961,30 +1838,6 @@ async def test_setting_paths_must_come_from_the_catalog() -> None:
     assert manager.set_calls == [
         {"op": "reset", "path": "salience.threshold", "value": None, "source": "panel"}
     ]
-
-
-async def test_the_surfaces_own_switches_are_settings_the_page_offers() -> None:
-    # a chat surface's switch is synthesized from the live config rather than
-    # declared, so the catalog has to know the same path — otherwise a surface
-    # could never be switched on from the page
-    manager = FakeConfigManager()
-    app = _app(None, config=AppConfig(), config_manager=manager)
-    async with _client(app) as client:
-        known = await client.put(
-            "/api/settings/fields/messaging.telegram.enabled",
-            params={"token": "secret"},
-            json={"value": True},
-        )
-        stranger = await client.put(
-            "/api/settings/fields/messaging.irc.enabled",
-            params={"token": "secret"},
-            json={"value": True},
-        )
-    assert known.status_code == 200
-    assert manager.set_calls == [
-        {"op": "set", "path": "messaging.telegram.enabled", "value": True, "source": "panel"}
-    ]
-    assert stranger.status_code == 404
 
 
 async def test_credential_paste_is_write_only_and_audits_the_name() -> None:
@@ -2125,67 +1978,6 @@ async def test_credential_paste_refuses_the_unknown_and_the_empty() -> None:
     assert stranger.status_code == 404
     assert empty.status_code == 400
     assert store.stored == {}
-
-
-async def test_credential_remove_forgets_the_value_and_audits_the_action() -> None:
-    manager = FakeConfigManager()
-    audit = FakeAudit()
-    store = _SecretStore()
-    store.stored["DISCORD_BOT_TOKEN"] = "discord-token-1"
-    app = _app(None, config_manager=manager, audit=audit)
-    app.state.secrets = store
-    app.state.resolver = _Resolver(known=set())
-    async with _client(app) as client:
-        response = await client.delete(
-            "/api/settings/credentials/DISCORD_BOT_TOKEN", params={"token": "secret"}
-        )
-    assert response.status_code == 200
-    # the row was the only copy: forgetting it is what stops the value being
-    # used, and the record says which credential and which action
-    assert store.removed == ["DISCORD_BOT_TOKEN"]
-    assert store.stored == {}
-    assert audit.entries[0]["tool_name"] == "remove_app_secret"
-    assert audit.entries[0]["params"] == {"name": "DISCORD_BOT_TOKEN"}
-    assert audit.entries[0]["outcome"] == "removed — the value was never recorded"
-    assert "discord-token-1" not in response.text
-    row = {c["name"]: c for c in response.json()["credentials"]}["DISCORD_BOT_TOKEN"]
-    assert row["set"] is False and row["updated_at"] is None
-
-
-async def test_credential_remove_refuses_a_stranger_and_needs_a_session() -> None:
-    manager = FakeConfigManager()
-    store = _SecretStore()
-    app = _app(None, config_manager=manager)
-    app.state.secrets = store
-    async with _client(app) as client:
-        guarded = await client.delete("/api/settings/credentials/DISCORD_BOT_TOKEN")
-        stranger = await client.delete(
-            "/api/settings/credentials/EVIL_NAME", params={"token": "secret"}
-        )
-    assert guarded.status_code == 401
-    assert stranger.status_code == 404
-    assert store.removed == []
-
-
-async def test_credential_remove_of_a_provider_key_arms_the_llm_restart(monkeypatch) -> None:
-    # the running process holds the old key: a removal has to bite on a fresh
-    # boot just as a paste does
-    armed: list[bool] = []
-    monkeypatch.setattr(restart, "request", lambda: armed.append(True) or True)
-    manager = FakeConfigManager()
-    store = _SecretStore()
-    store.stored["NVIDIA_API_KEY"] = "nvapi-pasted"
-    app = _app(None, config=AppConfig(), config_manager=manager)
-    app.state.secrets = store
-    app.state.resolver = _Resolver(known=set())
-    async with _client(app) as client:
-        response = await client.delete(
-            "/api/settings/credentials/NVIDIA_API_KEY", params={"token": "secret"}
-        )
-    assert response.status_code == 200
-    assert armed == [True]
-    assert "restarting" in response.json()["reply"]
-    assert "nvapi-pasted" not in response.text
 
 
 # -- one-time workbench transfers ------------------------------------------------
@@ -2419,9 +2211,7 @@ async def test_media_upload_guards_the_same_way_screen_capture_does() -> None:
 async def test_workspace_export_and_import_round_trip(db) -> None:
     import base64
 
-    cipher = _ws_cipher()
-    ws = Workspace(db, cipher=cipher)
-    await ws.ensure_scaffold()
+    ws = await _workspace(db)
     await ws.remember("prefers concise notifications", "preference")
     async with _client(_app(None, workspace=ws)) as client:
         exported = await client.post(
@@ -2444,7 +2234,7 @@ async def test_workspace_export_and_import_round_trip(db) -> None:
         assert imported.status_code == 200
         assert imported.json()["ok"] is True
     # a fresh store over the same database reads the restored files
-    restored = Workspace(db, cipher=cipher)
+    restored = Workspace(db, cipher=ws._cipher)
     assert "prefers concise notifications" in await restored.read("user")
 
 
@@ -2551,195 +2341,3 @@ async def test_pool_creation_releases_idle_connections(monkeypatch) -> None:
     assert captured["max_inactive_connection_lifetime"] == 60.0
     # the MeteredPool wrapper is what main.py then stores
     assert PANEL_PAGE_SIZE == 100
-
-
-async def test_upload_is_rejected_before_parsing_an_unauthorized_body(monkeypatch) -> None:
-    from starlette.formparsers import MultiPartParser
-
-    async def unexpected(*args, **kwargs):
-        pytest.fail("unauthorized request reached the multipart parser")
-
-    monkeypatch.setattr(MultiPartParser, "parse", unexpected)
-    async with _client(_app()) as client:
-        response = await client.post("/api/media", files={"file": ("fixture.bin", b"private")})
-    assert response.status_code == 401
-
-
-async def test_large_valid_upload_never_rolls_over_to_disk(monkeypatch) -> None:
-    from tempfile import SpooledTemporaryFile
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("private multipart data reached disk")
-
-    monkeypatch.setattr(SpooledTemporaryFile, "rollover", unexpected)
-    agent = FakeAgent()
-    async with _client(_app(agent=agent)) as client:
-        response = await client.post(
-            "/api/media",
-            headers={"x-aether-token": "secret"},
-            files={"file": ("fixture.bin", b"a" * (2 * 1024 * 1024))},
-        )
-    assert response.status_code == 202
-
-
-@pytest.mark.integration
-async def test_workspace_import_validates_all_names_before_any_write(db) -> None:
-    workspace = Workspace(db, cipher=Cipher.from_b64(generate_key_b64()))
-    await workspace.import_files({"USER.md": "original"}, trusted=True)
-    with pytest.raises(ValueError):
-        await workspace.import_files(
-            {"USER.md": "should not persist", "invalid.bin": "invalid"}, trusted=True
-        )
-    assert (await workspace.export_files())["USER.md"] == "original"
-
-
-@pytest.mark.parametrize("failure", ["oversized", "truncated", "disconnected"])
-async def test_failed_upload_leaves_no_spool_or_delivery(failure, monkeypatch) -> None:
-    from tempfile import SpooledTemporaryFile
-
-    from aether.api import uploads
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("private upload reached disk")
-
-    monkeypatch.setattr(SpooledTemporaryFile, "rollover", unexpected)
-    monkeypatch.setattr(uploads, "_MAX_FORM_BYTES", 1024)
-    attempted = FakeAgent()
-    data = (
-        b'--boundary\r\nContent-Disposition: form-data; name="file"; filename="private"\r\n\r\n'
-        b"private attachment marker"
-    )
-
-    async def stream():
-        yield data
-        if failure == "oversized":
-            yield b"z" * 1024
-        if failure == "disconnected":
-            from starlette.requests import ClientDisconnect
-
-            raise ClientDisconnect
-
-    async with _client(_app(agent=attempted)) as client:
-        response = await client.post(
-            "/api/media",
-            content=stream(),
-            headers={
-                "x-aether-token": "secret",
-                "content-type": "multipart/form-data; boundary=boundary",
-            },
-        )
-    assert response.status_code == (413 if failure == "oversized" else 400)
-    assert attempted.submitted == []
-    assert "private attachment marker" not in response.text
-
-
-async def test_api_feeds_never_expose_telegram_ids() -> None:
-    now = datetime(2026, 12, 6, 10, 0, tzinfo=UTC)
-    approvals = FakeApprovals()
-    await approvals.create(
-        tool_name="telegram__send_message",
-        params={"chat_ref": "8977329495", "provider_id": "8977329495", "text": "hi"},
-    )
-    events = FakeEventStore(
-        {
-            1: Event(
-                id=1,
-                source="telegram",
-                kind="message",
-                occurred_at=now,
-                payload={
-                    "source": "telegram",
-                    "source_id": "777000:11",
-                    "kind": "message",
-                    "chat_ref": "8977329495",
-                    "sender": {
-                        "platform": "telegram",
-                        "handle": "id:8977329495",
-                        "provider_id": "8977329495",
-                    },
-                    "_sender": {"platform": "telegram", "handle": "id:8977329495"},
-                    "text": "hello",
-                },
-                salience_score=5.0,
-                memorable=True,
-                meta={},
-            ),
-            2: Event(
-                id=2,
-                source="agent",
-                kind="action_done",
-                occurred_at=now,
-                payload={
-                    "tool": "telegram__send_message",
-                    "params": {"chat_ref": "8977329495"},
-                    "plain": "Sent the message (to 8977329495)",
-                    "detail": "ok",
-                },
-                salience_score=5.0,
-                memorable=True,
-                meta={},
-            ),
-        }
-    )
-    traces = FakeTraces()
-    trace = traces.add(
-        kind="turn",
-        label="hello",
-        payload={
-            "chat_refs": {"telegram": "8977329495"},
-            "trigger": {
-                "messages": [{"surface": "telegram", "handle": "id:8977329495", "text": "hello"}],
-                "observations": [
-                    {
-                        "id": 1,
-                        "source": "telegram",
-                        "kind": "message",
-                        "line": '2026-12-06 10:00 telegram/message (salience 5): {"chat_ref": "8977329495", "sender": {"platform": "telegram", "handle": "id:8977329495", "provider_id": "8977329495"}, "text": "hello"}',
-                    }
-                ],
-                "recalled": [
-                    {
-                        "id": 9,
-                        "source": "telegram",
-                        "kind": "chat_message",
-                        "line": "[related memory — @id:8977329495 on telegram, 2026-12-05] prev",
-                    }
-                ],
-            },
-            "calls": [
-                {
-                    "name": "telegram__send_message",
-                    "params": {"chat_ref": "8977329495", "text": "hi"},
-                    "decision": "allow",
-                }
-            ],
-        },
-    )
-    entities = FakeEntitiesStore(
-        people=[
-            Entity(
-                id=1,
-                display_name="id:8977329495",
-                confidence=1.0,
-                handles=[("telegram", "id:8977329495"), ("gmail", "sam@example.com")],
-            )
-        ]
-    )
-    async with _client(
-        _app(approvals=approvals, events=events, traces=traces, entities=entities)
-    ) as client:
-        ev_res = await client.get("/api/events", params={"token": "secret"})
-        tr_res = await client.get(f"/api/traces/{trace.id}", params={"token": "secret"})
-        ap_res = await client.get("/api/approvals", params={"token": "secret"})
-        mem_res = await client.get("/api/memory", params={"token": "secret"})
-
-    for res in (ev_res, tr_res, ap_res, mem_res):
-        assert res.status_code == 200
-        assert "8977329495" not in res.text
-        assert "777000:11" not in res.text
-
-    assert ev_res.json()["events"][0]["payload"]["plain"] == "Sent the message"
-    assert mem_res.json()["people"][0]["display_name"] == "Telegram user"
-    assert mem_res.json()["people"][0]["handles"] == [
-        {"platform": "gmail", "handle": "sam@example.com"}
-    ]

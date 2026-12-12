@@ -46,17 +46,7 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
         {"id", "identity_id", "platform_token", "normalized_token", "created_at", "key_version"}
     ),
     "entity_notes": frozenset({"id", "identity_id", "created_at", "key_version"}),
-    "chat_messages": frozenset(
-        {
-            "id",
-            "direction",
-            "surface_token",
-            "created_at",
-            "key_version",
-            "conversation_token",
-            "vault_job_id",
-        }
-    ),
+    "chat_messages": frozenset({"id", "direction", "surface_token", "created_at", "key_version"}),
     "pending_approvals": frozenset(
         {
             "id",
@@ -70,9 +60,7 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
             "key_version",
         }
     ),
-    "scheduled_actions": frozenset(
-        {"id", "status", "result_digest", "created_at", "key_version", "dispatch_bucket"}
-    ),
+    "scheduled_actions": frozenset({"id", "status", "result_digest", "created_at", "key_version"}),
     "audit_log": frozenset(
         {
             "seq",
@@ -170,7 +158,7 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
     "media_blobs": frozenset(
         {"id", "size", "dedup_mac", "origin_token", "created_at", "last_used_at", "key_version"}
     ),
-    "processed_updates": frozenset({"id", "source", "update_id", "dedup_token", "created_at"}),
+    "processed_updates": frozenset({"id", "source", "update_id", "created_at"}),
     "provider_connections": frozenset(
         {
             "provider",
@@ -195,11 +183,6 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
             "scopes",
             "key_id",
             "redirect_uri",
-            "return_mode",
-            "vault_epoch",
-            "owner_session_hash",
-            "exchange_started_at",
-            "return_result",
             "created_at",
             "expires_at",
             "consumed_at",
@@ -226,7 +209,6 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
         {
             "id",
             "scope_token",
-            "reminder_bucket",
             "channel",
             "status",
             "converted_from",
@@ -241,14 +223,11 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
     "summaries": frozenset({"id", "kind", "period_token", "created_at", "key_version"}),
     "focus": frozenset({"chat_ref_token", "updated_at", "key_version"}),
     "conclusions": frozenset({"key_token", "created_at", "key_version"}),
-    "deliveries": frozenset(
-        {"id", "surface_token", "vault_job_id", "status", "created_at", "key_version"}
-    ),
+    "deliveries": frozenset({"id", "surface_token", "status", "created_at", "key_version"}),
     "held_notes": frozenset({"id", "created_at", "key_version"}),
     "workspace_files": frozenset({"id", "name_token", "updated_at", "key_version"}),
     # a forgotten event's tombstone: two keyed blind tokens and a stamp
     "forgotten_events": frozenset({"dedup_mac", "source_token", "forgotten_at"}),
-    "historical_lookup_requirements": frozenset({"domain", "proofs"}),
     # the inbound ledger: the surface name and the status word are config
     # vocabulary, everything user-derived is a keyed token or sealed
     "inbound_messages": frozenset(
@@ -265,212 +244,11 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
             "key_version",
         }
     ),
-    # vault bookkeeping: public protocol metadata, opaque hashes and sealed
-    # envelopes. No private key or user-derived clear value lives here.
-    "vault_credential_permit": frozenset(
-        {
-            "vault_id",
-            "permit_id",
-            "epoch",
-            "manifest_digest",
-            "session_hash",
-            "fingerprint",
-            "use_case",
-            "label",
-            "expires",
-            "state",
-        }
-    ),
-    "vault_schedule_wake": frozenset(
-        {
-            "vault_id",
-            "sequence",
-            "revision",
-            "nonce",
-            "due",
-            "registered",
-            "received",
-        }
-    ),
-    "vault_delegate": frozenset(
-        {
-            "vault_id",
-            "device_id",
-            "grant_id",
-            "sequence",
-            "epoch",
-            "manifest_digest",
-            "certificate_digest",
-            "expires_at",
-            "task_limit",
-            "consumed",
-            "use_cases",
-            "refs",
-            "state",
-            "verified_at",
-        }
-    ),
-    "vault_job": frozenset(
-        {
-            "vault_id",
-            "job_id",
-            "fingerprint",
-            "epoch",
-            "manifest_digest",
-            "parent_sequence",
-            "owner_generation",
-            "attempt",
-            "serving_boot",
-            "delegate_settled",
-            "phase",
-            "checkpoint",
-            "reason",
-            "claim_until",
-            "updated_at",
-        }
-    ),
-    "vault_access_notice": frozenset(
-        {
-            "vault_id",
-            "grant_id",
-            "transition",
-            "created_at",
-            "pushed_at",
-        }
-    ),
-    "vault_state": frozenset(
-        {
-            "vault_id",
-            "device_id",
-            "epoch",
-            "revision",
-            "digest",
-            "manifest",
-            "pins",
-            "fcm_topic",
-            "fcm_notices",
-            "fcm_device_token",
-            "state",
-            "generation",
-            "updated_at",
-        }
-    ),
-    "vault_manifest": frozenset(
-        {"vault_id", "revision", "digest", "previous_digest", "manifest", "created_at"}
-    ),
-    "vault_rotation": frozenset(
-        {"vault_id", "base_digest", "digest", "epoch", "category", "state"}
-    ),
-    "vault_rotation_lookup": frozenset({"vault_id", "domain", "version"}),
-    "vault_rotation_shadow": frozenset(
-        {"vault_id", "digest", "table_name", "row_digest", "source_digest"}
-    ),
-    "vault_retired_device": frozenset({"vault_id", "device_id", "signer_id"}),
-    "vault_aead_budget": frozenset({"vault_id", "category", "version", "reserved"}),
-    "vault_ticket": frozenset(
-        {
-            "ticket_hash",
-            "vault_id",
-            "origin",
-            "server_kid",
-            "consumed_at",
-            "created_at",
-        }
-    ),
-    "vault_panel_intent": frozenset(
-        {
-            "intent_hash",
-            "vault_id",
-            "epoch",
-            "challenge_hash",
-            "state",
-            "expires_at",
-            "created_at",
-            "updated_at",
-        }
-    ),
-    "vault_ws_ticket": frozenset(
-        {
-            "ticket_hash",
-            "session_hash",
-            "vault_id",
-            "epoch",
-            "origin",
-            "expires_at",
-            "consumed_at",
-            "created_at",
-        }
-    ),
-    "vault_challenge": frozenset(
-        {
-            "challenge_hash",
-            "vault_id",
-            "device_id",
-            "purpose",
-            "epoch",
-            "expires_at",
-            "consumed_at",
-            "created_at",
-        }
-    ),
-    "vault_session": frozenset(
-        {
-            "session_hash",
-            "vault_id",
-            "device_id",
-            "kind",
-            "epoch",
-            "expires_at",
-            "revoked_at",
-            "created_at",
-        }
-    ),
-    "vault_ingress_queue": frozenset(
-        {
-            "queue_id",
-            "vault_id",
-            "ingress_ver",
-            "complete",
-            "created_at",
-            "updated_at",
-        }
-    ),
-    "vault_ingress_part": frozenset({"queue_id", "part", "kind", "created_at"}),
-    "vault_chat_index": frozenset(
-        {"event_id", "model_token", "indexed_at", "retry_at", "failures"}
-    ),
-    "vault_ingress_receipt": frozenset(
-        {
-            "vault_id",
-            "receipt_token",
-            "queue_id",
-            "arrival",
-            "stored_bytes",
-            "state",
-            "conversation_token",
-        }
-    ),
-    "vault_ingress_notice": frozenset(
-        {"vault_id", "epoch", "conversation_token", "queue_id", "state"}
-    ),
-    "vault_migration_journal": frozenset(
-        {
-            "job_id",
-            "vault_id",
-            "table_name",
-            "stable_id",
-            "state",
-            "created_at",
-            "updated_at",
-        }
-    ),
 }
 
 # Columns that must be ciphertext. The boot audit also checks their SQL
 # type is bytea, so a migration cannot silently leave one as text.
 SEALED_COLUMNS: dict[str, frozenset[str]] = {
-    "processed_updates": frozenset({"identity_enc"}),
-    "vault_rotation_shadow": frozenset({"payload_enc"}),
     "events": frozenset({"payload_enc", "meta_enc"}),
     "identities": frozenset({"profile_enc"}),
     "identity_handles": frozenset({"handle_enc"}),
@@ -511,64 +289,9 @@ SEALED_COLUMNS: dict[str, frozenset[str]] = {
     "focus": frozenset({"state_enc"}),
     "conclusions": frozenset({"value_enc"}),
     "deliveries": frozenset({"body_enc", "message_id_enc", "error_enc"}),
-    # the sealed canonical audit entry; legacy rows keep their plaintext
-    # columns and are verified with the legacy hash formula
-    "audit_log": frozenset({"payload_enc"}),
     "held_notes": frozenset({"body_enc"}),
     "workspace_files": frozenset({"name_enc", "content_enc"}),
-    "inbound_messages": frozenset({"reason_enc", "outcome_enc", "identity_enc"}),
-    "vault_ingress_queue": frozenset({"ciphertext_enc"}),
-    "vault_ingress_part": frozenset({"ciphertext_enc"}),
-    "vault_migration_journal": frozenset({"detail_enc"}),
-}
-
-# Category ownership for application rows. Vault control and queue records
-# have separate storage APIs and never pass through the content store.
-STORAGE_CATEGORIES = {
-    table: category
-    for category, tables in {
-        "memory": (
-            "events",
-            "identities",
-            "identity_handles",
-            "entity_notes",
-            "chat_messages",
-            "memory_chunks",
-            "facts",
-            "summaries",
-            "commitments",
-            "conclusions",
-            "focus",
-            "held_notes",
-        ),
-        "operations": (
-            "pending_approvals",
-            "scheduled_actions",
-            "routines_legacy",
-            "alerts",
-            "alert_notifications",
-            "decision_traces",
-            "deliveries",
-            "proactive_tasks",
-            "inbound_messages",
-            "processed_updates",
-            "connector_cursors",
-            "workbench_transfers",
-            "agent_settings",
-            "config_overrides",
-            "audit_log",
-        ),
-        "credentials": (
-            "provider_connections",
-            "provider_oauth_states",
-            "provider_sync_state",
-            "oauth_tokens",
-            "app_secrets",
-        ),
-        "workspace": ("workspace_files",),
-        "media": ("media_blobs",),
-    }.items()
-    for table in tables
+    "inbound_messages": frozenset({"reason_enc", "outcome_enc"}),
 }
 
 # The migration ledger is now empty: `018_sealed_cutover.sql` dropped every

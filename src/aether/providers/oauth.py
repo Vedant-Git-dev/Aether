@@ -10,7 +10,6 @@ from typing import Any
 from urllib.parse import urlencode
 
 import httpx
-from starlette.responses import HTMLResponse
 
 from ..authz.audit import AuditLog
 from ..secret_env import EnvResolver
@@ -40,52 +39,6 @@ def _state_hash(state: str) -> str:
     return hashlib.sha256(state.encode("ascii")).hexdigest()
 
 
-def app_return(*, connected: bool) -> HTMLResponse:
-    message = "The account is connected." if connected else "Sign-in was canceled."
-    return HTMLResponse(
-        f'<html lang="en"><title>Aether sign-in</title><p>{message}</p>'
-        '<p><a href="aether://oauth/return">Return to Aether</a></p></html>',
-        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
-    )
-
-
-async def fetch_provider_identity(
-    http: httpx.AsyncClient, provider: ProviderDefinition, access_token: str
-) -> tuple[str, str]:
-    if not provider.userinfo_endpoint:
-        return "", provider.name
-    try:
-        response = await http.get(
-            provider.userinfo_endpoint,
-            headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json"},
-            timeout=_TIMEOUT,
-        )
-    except httpx.HTTPError as exc:
-        raise ProviderHTTPError(502, f"{provider.name} isn't responding right now") from exc
-    if response.status_code >= 400:
-        raise ProviderHTTPError(
-            response.status_code,
-            f"{provider.name} didn't accept the sign-in",
-        )
-    try:
-        data = response.json()
-    except ValueError as exc:
-        raise ProviderAuthError(f"{provider.name} returned an unreadable account") from exc
-    if not isinstance(data, dict):
-        return "", provider.name
-    account_id = str(
-        data.get("sub") or data.get("id") or data.get("login") or data.get("email") or ""
-    )
-    label = str(
-        data.get("email")
-        or data.get("login")
-        or data.get("preferred_username")
-        or data.get("name")
-        or provider.name
-    )
-    return account_id, label
-
-
 class OAuthEngine:
     def __init__(
         self,
@@ -94,15 +47,11 @@ class OAuthEngine:
         resolver: EnvResolver,
         http: httpx.AsyncClient,
         audit: AuditLog,
-        vault_epoch: int | None = None,
-        owner_session_hash: bytes | None = None,
     ) -> None:
         self._store = store
         self._resolver = resolver
         self._http = http
         self._audit = audit
-        self._vault_epoch = vault_epoch
-        self._owner_session_hash = owner_session_hash
 
     async def client(self, provider: ProviderDefinition) -> tuple[str, str] | None:
         if not provider.client_id_name or not provider.client_secret_name:
@@ -124,7 +73,6 @@ class OAuthEngine:
         redirect_uri: str,
         existing_scopes: tuple[str, ...] = (),
         prompt_consent: bool = False,
-        return_mode: str = "panel",
     ) -> str:
         if not provider.authorization_endpoint:
             raise ProviderNotConfigured(f"{provider.name} has no authorization endpoint")
@@ -160,9 +108,6 @@ class OAuthEngine:
             code_verifier=verifier,
             redirect_uri=redirect_uri,
             expires_at=datetime.now(UTC) + _STATE_TTL,
-            return_mode=return_mode,
-            vault_epoch=self._vault_epoch,
-            owner_session_hash=self._owner_session_hash,
         )
         return f"{provider.authorization_endpoint}?{urlencode(params)}"
 
@@ -172,7 +117,7 @@ class OAuthEngine:
         *,
         code: str,
         state: str,
-    ) -> tuple[ProviderConnection, str]:
+    ) -> ProviderConnection:
         state_row = await self._store.consume_state(_state_hash(state))
         if state_row is None:
             raise ProviderAuthError("the sign-in link expired or was already used")
@@ -241,9 +186,7 @@ class OAuthEngine:
             params={"provider": provider.key, "app": state_row.app, "scopes": scopes},
             outcome=f"{provider.name} connected",
         )
-        if self._vault_epoch is not None:
-            await self._store.finish_callback(state_row.state_hash)
-        return connection, state_row.return_mode
+        return connection
 
     async def refresh(
         self, provider: ProviderDefinition, connection: ProviderConnection
@@ -328,7 +271,38 @@ class OAuthEngine:
             return
 
     async def identity(self, provider: ProviderDefinition, access_token: str) -> tuple[str, str]:
-        return await fetch_provider_identity(self._http, provider, access_token)
+        if not provider.userinfo_endpoint:
+            return "", provider.name
+        try:
+            response = await self._http.get(
+                provider.userinfo_endpoint,
+                headers={"Authorization": f"Bearer {access_token}", "Accept": "application/json"},
+                timeout=_TIMEOUT,
+            )
+        except httpx.HTTPError as exc:
+            raise ProviderHTTPError(502, f"{provider.name} isn't responding right now") from exc
+        if response.status_code >= 400:
+            raise ProviderHTTPError(
+                response.status_code,
+                f"{provider.name} didn't accept the sign-in",
+            )
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise ProviderAuthError(f"{provider.name} returned an unreadable account") from exc
+        if not isinstance(data, dict):
+            return "", provider.name
+        account_id = str(
+            data.get("sub") or data.get("id") or data.get("login") or data.get("email") or ""
+        )
+        label = str(
+            data.get("email")
+            or data.get("login")
+            or data.get("preferred_username")
+            or data.get("name")
+            or provider.name
+        )
+        return account_id, label
 
     async def _token_post(self, url: str, form: dict[str, str]) -> dict[str, Any]:
         try:

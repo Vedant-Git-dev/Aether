@@ -2,96 +2,10 @@
 
 All notable changes to Aether are documented here.
 
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
 ## [Unreleased]
-
-- Connect apps through OAuth using active Cloudflare vault access. Aether finishes connecting the app after you approve access with the provider.
-
-## [0.2.1] - 2026-12-11
-
-- **Upgrade from 0.2.0.** Run the setup script with `--upgrade` to keep your database, phone pairing, and deployment settings. [Upgrade guide](DEPLOYMENT.md#upgrade-and-rollback)
-- **Telegram and Discord reminders.** Aether confirms a reminder once the scheduler saves it for the requested time and destination. If the same message arrives twice, it creates one reminder.
-- **Conversation memory.** Bots use recent messages from the same conversation. Keyword search works by default. For older messages, you can turn on search by meaning and choose an embedding provider.
-- **Phone Vault.** The setup wizard can connect Cloudflare for background work. On Android, use **Manage vault access** to review or revoke access. An active grant lets you save or remove credentials without a separate approval each time.
-- **Decision Traces.** See what Aether proposed, whether the action ran, and whether the reply was delivered. Failed requests include a reason when one is available.
-
-## [0.2.0] - 2026-12-06
-
-Aether 0.2.0 introduces Phone Vault, phone-approved access to the web panel,
-and credential management in Settings.
-
-### Upgrade notes
-
-- Update the server and the Android app together to use Phone Vault, protected
-  pages, and phone-approved credential changes.
-- Deploy with a bootstrap-only environment. Existing Render services need a
-  clean deployment configuration before automated updates. A disposable
-  cutover rehearsal is available to check migration counts and audit records
-  with a one-time phone-approved grant.
-
-### Added
-
-- Pair an Android phone to approve browser sign-ins and manage Phone Vault.
-  Browser sessions use short approval codes and keep their credentials in
-  memory. Owners can lock, re-enable, or retire the vault from the phone.
-  A pending phone lock takes effect locally before the server confirms it.
-- Add a packaged Android panel with restricted network access, keystore-backed
-  credential storage, and device authentication for owner controls. Provider
-  sign-in opens in the system browser and returns through a verified app link.
-- Store, replace, and remove provider keys and bot tokens from Settings.
-  Aether validates each value with its service before storing it with phone
-  approval. Settings shows credential status and last update time while keeping
-  values hidden. Stored bot tokens take effect without a restart.
-- Show the vault connection state before loading private pages and keep
-  Settings accessible when access is unavailable.
-- Check whether an interrupted chat submission was received before sending
-  it again.
-- Add mobile navigation, card layouts, larger touch targets, and improved focus
-  handling. Update Android launcher, splash, dialogs, and notification styling
-  to match the panel.
-
-### Changed
-
-- Finish setup in Settings by storing a provider key and choosing a model
-  from the live catalog. The catalog reflects the models available to the
-  stored keys, and the installer finishes once a model is saved.
-- Telegram and Discord replies use the current model and stored provider
-  credentials, so key rotation and model changes apply to subsequent replies.
-- First-phone enrollment tickets remain valid until used or replaced. The
-  `python -m aether.vault.operator_pair` command no longer accepts `--minutes`.
-- Drive file selection uses the server-side list for the granted scope.
-- Android recovery uses the phone keyboard and preserves progress when
-  switching apps. Phone Vault has a dedicated field for repeat browser
-  sign-ins.
-- Android release builds can bundle Firebase configuration, and independent
-  servers can use a maintainer-operated relay for background wake hints.
-
-### Fixed
-
-- Restore access to protected panel pages and speed up navigation by batching
-  phone grants, reusing unchanged page data, and canceling reads when leaving
-  a page. Stalled reads time out and can recover from transient phone or
-  hosting delays.
-- Deliver background wake hints directly to the paired phone and let the
-  visible Android panel handle vault requests immediately.
-- Preserve pending browser sign-ins and clear private page data, drafts, and
-  pending reads when access ends. Prevent delayed responses from restoring
-  access, and send private responses with `Cache-Control: no-store`.
-- Refresh the model catalog after credential changes. Providers that fail to
-  respond are reported individually, and models from other providers remain
-  available.
-- Restore Telegram and Discord toggles in Settings, and report credential
-  status from the sealed store.
-- Restore setup in the standalone launcher environment and request the
-  UptimeRobot activation email after verifying a Render deployment, including
-  when resuming setup.
-
-### Removed
-
-- Legacy deployment-header and query-token access to the panel.
-- The Live Activity chat composer on web and Android. Server-side WebSocket
-  chat remains available with a single-use connection ticket.
-- The separate finish-setup page, its API routes, and the one-time setup record.
-- Google Picker scripts and their browser API key.
 
 ## [0.1.0] - 2026-11-21
 
@@ -188,7 +102,5 @@ one tap, and records the decision in a hash-chained audit log.
   after the turn and retries up to three times before giving up.
 - Groq sends no token cap, so its per-minute admission works as intended.
 
-[Unreleased]: https://github.com/Vedant-Git-dev/Aether/compare/v0.2.1...HEAD
-[0.2.1]: https://github.com/Vedant-Git-dev/Aether/compare/v0.2.0...v0.2.1
-[0.2.0]: https://github.com/Vedant-Git-dev/Aether/compare/v0.1.0...v0.2.0
+[Unreleased]: https://github.com/Vedant-Git-dev/Aether/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/Vedant-Git-dev/Aether/releases/tag/v0.1.0

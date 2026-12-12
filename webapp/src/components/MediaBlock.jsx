@@ -3,23 +3,12 @@
 // declared type in the event can never pick the renderer. A missing blob
 // degrades to the plain note, never a broken element; anything the server
 // won't render inline (a document, an archive) shows nothing here — the
-// row's words already say what it is. The object URL is tracked so a lock
-// or epoch change revokes the bytes instead of leaving them in memory.
+// row's words already say what it is.
 import { useEffect, useState } from "react";
-import { fetchMedia, onInvalidate, trackObjectUrl, untrackObjectUrl } from "../lib/api.js";
+import { fetchMedia } from "../lib/api.js";
 
 export default function MediaBlock({ mediaId }) {
   const [shown, setShown] = useState(null); // { url, type } | "gone"
-  const [attempt, setAttempt] = useState(0);
-
-  useEffect(
-    () =>
-      onInvalidate(() => {
-        setShown(null);
-        setAttempt((value) => value + 1);
-      }),
-    [],
-  );
 
   useEffect(() => {
     let alive = true;
@@ -27,7 +16,7 @@ export default function MediaBlock({ mediaId }) {
     fetchMedia(`/api/media/${mediaId}`)
       .then((blob) => {
         if (!alive) return;
-        url = trackObjectUrl(URL.createObjectURL(blob));
+        url = URL.createObjectURL(blob);
         setShown({ url, type: blob.type });
       })
       .catch(() => {
@@ -35,9 +24,9 @@ export default function MediaBlock({ mediaId }) {
       });
     return () => {
       alive = false;
-      if (url) untrackObjectUrl(url);
+      if (url) URL.revokeObjectURL(url);
     };
-  }, [mediaId, attempt]);
+  }, [mediaId]);
 
   if (!shown) return null;
   if (shown === "gone") {

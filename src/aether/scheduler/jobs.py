@@ -23,9 +23,6 @@ import asyncpg
 
 from ..authz.audit import AuditLog
 from ..memory.crypto import Cipher
-from ..memory.rows import CipherRows, Rows, ScopedRows
-from ..vault.jobs import dispatch_bucket
-from ..vault.scope import KeyScope
 
 log = logging.getLogger("aether.scheduler")
 
@@ -55,19 +52,9 @@ class ScheduledAction:
 class Scheduler:
     """Database-backed store for scheduled actions."""
 
-    def __init__(
-        self,
-        pool: asyncpg.Pool,
-        cipher: Cipher | None,
-        audit: AuditLog,
-        *,
-        rows: Rows | None = None,
-    ) -> None:
-        if (cipher is None) == (rows is None):
-            raise ValueError("Scheduler needs exactly one of cipher or rows")
-        self._rows: Rows = rows if rows is not None else CipherRows(cipher)
-        self._scoped = self._rows.scoped
+    def __init__(self, pool: asyncpg.Pool, cipher: Cipher, audit: AuditLog) -> None:
         self._pool = pool
+        self._cipher = cipher
         self._audit = audit
         # the earliest pending run time, kept current by create/claim — the
         # 20-second worker asks a datetime instead of the database when
@@ -75,40 +62,22 @@ class Scheduler:
         self._next_due: datetime | None = None
         self._schedule_loaded = False
 
-    @classmethod
-    def scoped(
-        cls, pool: asyncpg.Pool, scope: KeyScope, audit: AuditLog, *, ver: int = 1
-    ) -> Scheduler:
-        """Explicit scoped construction. The caller owns the task and scope."""
-        return cls(pool, None, audit, rows=ScopedRows(scope, cat="operations", ver=ver))
-
     async def create(
         self, *, label: str, run_at: datetime, payload: dict[str, Any], actor: str = "agent"
     ) -> ScheduledAction:
         """Persist one action. The row exists the moment this returns —
         a crash between here and fire time loses nothing."""
-        self._rows.preflight()
         async with self._pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow(
-                "INSERT INTO scheduled_actions (status, payload_enc, key_version, dispatch_bucket)"
-                " VALUES ('pending', $1, $2, $3) RETURNING id, created_at",
+                "INSERT INTO scheduled_actions (status, payload_enc, key_version)"
+                " VALUES ('pending', $1, $2) RETURNING id, created_at",
                 b"",  # placeholder until the id exists; replaced below, same transaction
-                self._rows.key_version,
-                dispatch_bucket(run_at),
+                self._cipher.key_id,
             )
             action_id = row["id"]
-            blob = self._rows.seal(
-                payload,
-                table="scheduled_actions",
-                column="payload_enc",
-                row_id=action_id,
-                aad=_aad(action_id),
-            )
-            meta_blob = self._rows.seal(
+            blob = self._cipher.encrypt_json(payload, aad=_aad(action_id))
+            meta_blob = self._cipher.encrypt_json(
                 {"label": label, "run_at": run_at.isoformat()},
-                table="scheduled_actions",
-                column="meta_enc",
-                row_id=action_id,
                 aad=f"scheduled_actions:meta_enc:{action_id}",
             )
             await conn.execute(
@@ -137,7 +106,6 @@ class Scheduler:
         )
 
     async def get(self, action_id: int) -> ScheduledAction | None:
-        self._rows.preflight()
         row = await self._pool.fetchrow(
             "SELECT id, meta_enc, status, payload_enc, created_at"
             " FROM scheduled_actions WHERE id = $1",
@@ -145,77 +113,12 @@ class Scheduler:
         )
         return self._to_action(row) if row else None
 
-    async def run_pending(self, action_id: int, run: ActionRunner) -> bool:
-        """Run a database-local effect using this scheduler's fenced connection."""
-        if not self._scoped:
-            raise ValueError("a scoped scheduler is required")
-        self._rows.preflight()
-        async with self._pool.acquire() as conn, conn.transaction():
-            row = await conn.fetchrow(
-                "SELECT id, meta_enc, status, payload_enc, created_at"
-                " FROM scheduled_actions WHERE id = $1 AND status = 'pending' FOR UPDATE",
-                action_id,
-            )
-            if row is None:
-                return False
-            action = self._to_action(row)
-            if action.run_at > datetime.now(UTC):
-                return False
-            await run(action)
-            self._rows.preflight()
-            await conn.execute(
-                "UPDATE scheduled_actions SET status = 'done' WHERE id = $1",
-                action_id,
-            )
-        return True
-
-    async def lock_pending(self, action_id: int) -> bool:
-        """Hold a pending row through execution and failure settlement."""
-        self._rows.preflight()
-        return (
-            await self._pool.fetchval(
-                "SELECT id FROM scheduled_actions WHERE id = $1 AND status = 'pending' FOR UPDATE",
-                action_id,
-            )
-            is not None
-        )
-
-    @staticmethod
-    async def pending_ids(pool: asyncpg.Pool) -> list[int]:
-        rows = await pool.fetch(
-            "SELECT id FROM scheduled_actions WHERE status = 'pending' ORDER BY id"
-        )
-        return [row["id"] for row in rows]
-
-    @staticmethod
-    async def pending_source(pool: asyncpg.Pool, action_id: int):
-        return await pool.fetchval(
-            "SELECT payload_enc FROM scheduled_actions WHERE id = $1 AND status = 'pending'",
-            action_id,
-        )
-
-    @staticmethod
-    async def due_ids(pool: asyncpg.Pool, vault: bytes) -> list[int]:
-        return [
-            row["id"]
-            for row in await pool.fetch(
-                "SELECT a.id FROM scheduled_actions a LEFT JOIN vault_job j ON j.vault_id = $1"
-                " AND j.job_id = substring(sha256($1 || 'scheduled'::bytea || int8send(a.id)),1,16)"
-                " WHERE a.status = 'pending' AND a.dispatch_bucket <= $2"
-                " AND (j.phase IS NULL OR j.phase IN ('waiting','claimed','running'))"
-                " ORDER BY a.dispatch_bucket, a.id LIMIT 8",
-                vault,
-                int(datetime.now(UTC).timestamp()) // 60,
-            )
-        ]
-
     async def claim_due(self, limit: int = 20) -> list[ScheduledAction]:
         """Pick the due pending rows in memory, then claim them atomically.
         The run time lives in the sealed meta, so SQL cannot order by it;
         the pending set is small enough to decrypt, and the claim still
         flips status in the same statement that selects the rows. When the
         in-memory schedule says nothing can be due, this costs no query."""
-        self._rows.preflight()
         now = datetime.now(UTC)
         if self._schedule_loaded and (self._next_due is None or now < self._next_due):
             return []
@@ -250,7 +153,6 @@ class Scheduler:
         keeps re_arm read-only and safe to call anytime). This is also the
         boot read that teaches the in-memory schedule when the next action
         can possibly be due."""
-        self._rows.preflight()
         now = datetime.now(UTC)
         rows = await self._pool.fetch(
             "SELECT id, meta_enc, status, payload_enc, created_at"
@@ -264,7 +166,6 @@ class Scheduler:
         return actions
 
     async def mark(self, action_id: int, status: str, result_digest: str = "") -> None:
-        self._rows.preflight()
         await self._pool.execute(
             "UPDATE scheduled_actions SET status = $1, result_digest = $2 WHERE id = $3",
             status,
@@ -274,7 +175,6 @@ class Scheduler:
 
     async def list(self, limit: int = 50, offset: int = 0) -> list[ScheduledAction]:
         """Newest first, any status — the web panel's view."""
-        self._rows.preflight()
         rows = await self._pool.fetch(
             "SELECT id, meta_enc, status, payload_enc, created_at"
             " FROM scheduled_actions ORDER BY id DESC LIMIT $1 OFFSET $2",
@@ -284,29 +184,17 @@ class Scheduler:
         return [self._to_action(r) for r in rows]
 
     def _to_action(self, row: asyncpg.Record) -> ScheduledAction:
-        payload = self._rows.open(
-            row["payload_enc"],
-            table="scheduled_actions",
-            column="payload_enc",
-            row_id=row["id"],
-            aad=_aad(row["id"]),
-        )
+        payload = self._cipher.decrypt_json(row["payload_enc"], aad=_aad(row["id"]))
         label, run_at = "", row["created_at"]
         blob = row.get("meta_enc")
         if blob:
             try:
-                meta = self._rows.open(
-                    blob,
-                    table="scheduled_actions",
-                    column="meta_enc",
-                    row_id=row["id"],
-                    aad=f"scheduled_actions:meta_enc:{row['id']}",
+                meta = self._cipher.decrypt_json(
+                    blob, aad=f"scheduled_actions:meta_enc:{row['id']}"
                 )
                 label = str(meta.get("label", ""))
                 run_at = datetime.fromisoformat(str(meta.get("run_at", row["created_at"])))
             except Exception:
-                if self._scoped:
-                    raise
                 log.warning("scheduled action %s meta undecryptable — treated as empty", row["id"])
         return ScheduledAction(
             id=row["id"],

@@ -30,7 +30,7 @@ import json
 import logging
 import re
 import secrets
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -62,7 +62,7 @@ from ..llm.base import Provider
 from ..llm.base import ProviderError as LLMProviderError
 from ..llm.failures import ProviderFailure, classify_provider_failure
 from ..llm.registry import ProviderRegistry
-from ..llm.types import PLAIN_PARAM, Message, ToolCall, ToolResult, Turn, WireSpec
+from ..llm.types import PLAIN_PARAM, Message, ToolCall, ToolResult, WireSpec
 from ..memory.conclusions import Conclusions
 from ..memory.context import ContextBuilder
 from ..memory.deliveries import FAILED, Deliveries
@@ -99,9 +99,7 @@ from ..restart import pending as restart_pending
 from ..scheduler.jobs import ScheduledAction, Scheduler
 from ..secret_env import EnvResolver
 from ..secret_store import SecretStore
-from ..vault.egress import require_unscoped
 from ..workspace import SecretRejected, WorkspaceWriteError
-from ..workspace.store import WORKSPACE_TOOL_GUIDANCE
 from .apps_wizard import AppsWizard
 from .composer import compose_answer, deterministic_compose, unresolved
 from .config_wizard import ConfigWizard
@@ -130,20 +128,10 @@ from .tools import (
     describe_call,
     describe_dismissed,
     describe_outcome,
-    is_opaque_chat_id,
     plain_outcome,
     plain_replay,
 )
-from .traces import (
-    ALERT,
-    CARRY_OUT,
-    SCHEDULED,
-    TURN,
-    ScheduledTraceFailure,
-    Traces,
-    model_step,
-    ordered_steps,
-)
+from .traces import ALERT, CARRY_OUT, SCHEDULED, TURN, Traces
 from .triage import TriageDecision, triage_unprompted
 
 log = logging.getLogger("aether.agent")
@@ -411,8 +399,6 @@ class SurfaceFanout:
     """Everything the agent says reaches every enabled surface. One dying
     surface never takes the loop down with it."""
 
-    panel_only = False
-
     def __init__(
         self,
         connectors: list[MessagingConnector] | None = None,
@@ -474,7 +460,6 @@ class SurfaceFanout:
         and test doubles that never send files see no new kwarg."""
         if not is_deliverable(text):
             return {}
-        require_unscoped()
         refs: dict[str, str] = {}
         landed: list[str] = []
         media = {"attachment": attachment} if attachment is not None else {}
@@ -1155,8 +1140,6 @@ class AgentLoop:
                 },
                 "calls": calls,
                 "audit_seq": seq,
-                "model_steps": [],
-                "chat_output": [],
             },
         )
         return not result.is_error and not any(call.get("approval_id") for call in calls)
@@ -1515,8 +1498,9 @@ class AgentLoop:
         records: list[Any] = []
         for message in drained:
             log.info(
-                "drained inbound: surface=%s message=%s text_chars=%d attachments=%d",
+                "drained inbound: surface=%s chat=%s message=%s text_chars=%d attachments=%d",
                 message.surface,
+                message.chat_ref,
                 message.message_id or "?",
                 len(message.text),
                 len(message.attachments),
@@ -2424,7 +2408,7 @@ class AgentLoop:
         if self._workspace is not None:
             block = await self._workspace.context_block()
             if block:
-                base = f"{base}\n\n{WORKSPACE_TOOL_GUIDANCE}\n\n{block}"
+                base = f"{base}\n\n{block}"
         if self._agent_settings is None:
             return base
         personality = await self._agent_settings.get_personality()
@@ -2672,14 +2656,6 @@ class AgentLoop:
             # as one ask with a gap, not two separate requests
             trace["resumed_from"] = resume.turn_ref
         full_history: list[Message] = []
-        model_steps: list[tuple[dict[str, Any], int, list[str]]] = []
-
-        def record_turn(turn: Turn) -> None:
-            model_steps.append(
-                (model_step(turn), len(calls), [call.id for call in turn.tool_calls])
-            )
-
-        chat_output: list[str] = []
         reply = ""
         internal_notes = ""
         internal_text = ""
@@ -2834,7 +2810,6 @@ class AgentLoop:
                     max_iterations=self._config.agent.max_tool_iterations,
                     progress=loop_history,
                     terminal=TERMINAL_TOOLS,
-                    on_turn=record_turn,
                 ),
                 timeout=self._config.agent.turn_timeout_seconds,
             )
@@ -2894,7 +2869,7 @@ class AgentLoop:
                 # error: one retry with an explicit instruction, then one
                 # short plain fallback — the person is never left with
                 # silence, and the failure is recorded on the trace
-                reply = await self._retry_empty_reply(provider, system, full_history, record_turn)
+                reply = await self._retry_empty_reply(provider, system, full_history)
                 if not reply:
                     reply = EMPTY_REPLY
                     reply_was_fallback = True
@@ -2947,8 +2922,6 @@ class AgentLoop:
                     # and the question must not be re-answered later. A reply
                     # that reached no surface is the same failure.
                     landed = bool(refs) or any(outcomes.values())
-                    if landed:
-                        chat_output.append(reply)
                     await self._settle_inbound(
                         records,
                         answered=landed and not reply_was_fallback,
@@ -2983,7 +2956,6 @@ class AgentLoop:
                         )
                         if refs:
                             trace["chat_refs"] = refs
-                            chat_output.append(outcome.content)
                     else:
                         trace["reply_blocked"] = True
                         log.info("proactive notify blocked (turn %s, stale replay)", turn_ref)
@@ -2998,7 +2970,6 @@ class AgentLoop:
                         )
                         if refs:
                             trace["chat_refs"] = refs
-                            chat_output.append(question)
                     else:
                         trace["reply_blocked"] = True
                         log.info("proactive ask blocked (turn %s, stale replay)", turn_ref)
@@ -3013,8 +2984,8 @@ class AgentLoop:
                 turn_ref,
                 self._config.agent.turn_timeout_seconds,
             )
-            if messages and await self._surfaces.send_to_user(TIMEOUT_REPLY):
-                chat_output.append(TIMEOUT_REPLY)
+            if messages:
+                await self._surfaces.send_to_user(TIMEOUT_REPLY)
             await self._settle_inbound(records, answered=False, reason="turn timed out")
         except LLMProviderError as exc:
             # a dead provider is a handled outcome: the user hears the
@@ -3039,8 +3010,13 @@ class AgentLoop:
                 await self._settle_inbound(records, answered=False, reason="provider failure")
         except Exception as exc:
             trace["error"] = f"{type(exc).__name__}: {exc}"
-            if messages and await self._surfaces.send_to_user(FAILURE_REPLY):
-                chat_output.append(FAILURE_REPLY)
+            if messages:
+                # a solicited turn dying mid-flight must not leave the user
+                # staring at silence — plain words, and send_to_user already
+                # swallows per-surface failures so this can't double-fault.
+                # Unprompted ticks stay quiet: a background hiccup is a log
+                # line, never an interruption.
+                await self._surfaces.send_to_user(FAILURE_REPLY)
             await self._settle_inbound(records, answered=False, reason="turn failed")
             raise
         finally:
@@ -3068,8 +3044,6 @@ class AgentLoop:
                 trace["reasoning"] = reasoning
             if reply:
                 trace["reply"] = reply
-            trace["model_steps"] = ordered_steps(model_steps, calls)
-            trace["chat_output"] = chat_output
             if internal_notes:
                 trace["internal_notes"] = internal_notes
             if internal_text:
@@ -3101,11 +3075,7 @@ class AgentLoop:
         return completed
 
     async def _retry_empty_reply(
-        self,
-        provider: Provider,
-        system: str,
-        history: list[Message],
-        on_turn: Callable[[Turn], None] | None = None,
+        self, provider: Provider, system: str, history: list[Message]
     ) -> str:
         """One more ask when a solicited turn's model output was nothing
         usable. Tools are withheld, so the retry can only ever be words, not
@@ -3121,8 +3091,6 @@ class AgentLoop:
         except Exception:
             log.warning("empty-reply retry failed", exc_info=True)
             return ""
-        if on_turn is not None:
-            on_turn(turn)
         return clean_outbound(turn.text)
 
     def _outbound_reply_target(
@@ -3515,9 +3483,8 @@ class AgentLoop:
                         handle = sender.get("handle")
             except Exception:
                 pass
-            if handle and not is_opaque_chat_id(handle, platform=hit.source):
-                shown = handle if handle.startswith("@") else f"@{handle}"
-                return f"{shown} on {hit.source}, {when}"
+            if handle:
+                return f"@{handle} on {hit.source}, {when}"
         return f"{hit.source}, {when}"
 
     @staticmethod
@@ -4151,7 +4118,6 @@ class AgentLoop:
                 content=outcome.message,
                 is_error=outcome.is_error,
                 status=outcome.status,
-                data=outcome.data,
             )
             self._note_call(trace, call, result, ruling=ruling, audit_seq=seq)
             return result
@@ -4272,10 +4238,7 @@ class AgentLoop:
             tool_call_id=call.id,
             name=call.name,
             content=(
-                "The action is waiting for approval in the Aether panel. "
-                "Tell the user where to review it. Do not propose this action again."
-                if self._surfaces.panel_only
-                else f"held for approval (#{approval.id}) — the user has been asked on "
+                f"held for approval (#{approval.id}) — the user has been asked on "
                 "their chat surfaces and the web panel; it will run if they "
                 "approve. Do not propose this call again. The request is already "
                 "in front of the user with one-tap buttons — do not announce or "
@@ -4305,24 +4268,9 @@ class AgentLoop:
         await self._carry_out(approval)
 
     async def _carry_out(self, approval: Approval) -> None:
-        trace: dict[str, Any] = {
-            "approval_id": approval.id,
-            "tool": approval.tool_name,
-            "params": dict(approval.params),
-            "decided_by": approval.decided_by,
-            "model_steps": [],
-            "chat_output": [],
-        }
-        call = {
-            "name": approval.tool_name,
-            "plain": describe_call(approval.tool_name, approval.params),
-            "decision": "approved" if approval.status == APPROVED else "denied",
-        }
-        trace["calls"] = [call]
         if approval.status == DENIED:
             log.info("approval %s denied — nothing ran", approval.id)
             await self._remember_outcome(approval, "action_denied", "denied by the user")
-            call["status"] = "refused"
             await self._acknowledge_decision(
                 approval,
                 outcome=(
@@ -4330,14 +4278,18 @@ class AgentLoop:
                     "your own words; do not argue the case for the action."
                 ),
                 fallback=describe_dismissed(approval.tool_name, approval.params),
-                trace=trace,
             )
             return
+        trace: dict[str, Any] = {
+            "approval_id": approval.id,
+            "tool": approval.tool_name,
+            "params": dict(approval.params),
+            "decided_by": approval.decided_by,
+        }
         try:
             run_params = dict(approval.params)
             with use_origin(approved_call(approval.id)):
-                ran = await self._tools.execute_outcome(approval.tool_name, run_params)
-                result = ran.message
+                result = await self._tools.execute(approval.tool_name, run_params)
         except UnknownToolError as exc:
             # rows parked before the up-front check — or an app unlinked
             # while one sat pending — still land here. The user hears plain
@@ -4397,7 +4349,7 @@ class AgentLoop:
             # is the one place that used to read them as confirmation.
             # "Sent" is only said when the action truly ran.
             flat = str(result).strip()
-            if ran.is_error or flat.startswith("error:"):
+            if flat.startswith("error:"):
                 await self._approvals.mark_failed(approval.id)
                 log.warning(
                     "approved call %s reported an error: %s", approval.tool_name, flat[:200]
@@ -4428,16 +4380,15 @@ class AgentLoop:
             "action_failed" if trace["is_error"] else "action_done",
             str(trace["result"]),
         )
-        call.update(
-            status="error" if trace["is_error"] else "ok",
-            result=trace["result"],
-            is_error=trace["is_error"],
+        await self._save_trace(
+            kind=CARRY_OUT,
+            label=f"approval #{approval.id} — {approval.tool_name}",
+            payload=trace,
         )
-        await self._acknowledge_decision(approval, outcome=outcome, fallback=fallback, trace=trace)
+        # the record is complete — only now does anyone speak
+        await self._acknowledge_decision(approval, outcome=outcome, fallback=fallback)
 
-    async def _acknowledge_decision(
-        self, approval: Approval, outcome: str, fallback: str, trace: dict[str, Any]
-    ) -> None:
+    async def _acknowledge_decision(self, approval: Approval, outcome: str, fallback: str) -> None:
         """One reply about the decision the user just made. With a
         reasoning provider it is the model's own line — what ran, what
         failed with its real reason, or the denial — and the call is
@@ -4447,31 +4398,14 @@ class AgentLoop:
         user who just acted never gets silence."""
         provider = self._providers.for_role("reasoning") if self._providers else None
         if provider is None:
-            await self._send_decision_reply(approval, fallback, trace)
+            await self._surfaces.send_to_user(fallback)
             return
         self._decision_reply = asyncio.create_task(
-            self._model_acknowledgment(provider, approval, outcome, fallback, trace)
-        )
-
-    async def _send_decision_reply(
-        self, approval: Approval, text: str, trace: dict[str, Any]
-    ) -> None:
-        outcomes: dict[str, bool] = {}
-        if await self._surfaces.send_to_user(text, outcomes=outcomes) or any(outcomes.values()):
-            trace["chat_output"].append(text)
-        await self._save_trace(
-            kind=CARRY_OUT,
-            label=f"approval #{approval.id} — {approval.tool_name}",
-            payload=trace,
+            self._model_acknowledgment(provider, approval, outcome, fallback)
         )
 
     async def _model_acknowledgment(
-        self,
-        provider: Provider,
-        approval: Approval,
-        outcome: str,
-        fallback: str,
-        trace: dict[str, Any],
+        self, provider: Provider, approval: Approval, outcome: str, fallback: str
     ) -> None:
         """The spawned exchange behind _acknowledge_decision: one
         complete() under the turn ceiling, no tools, then the reply
@@ -4488,11 +4422,10 @@ class AgentLoop:
                 timeout=self._config.agent.turn_timeout_seconds,
             )
             text = (turn.text or "").strip()
-            trace["model_steps"].append(model_step(turn))
         except Exception:
             log.exception("the reply to a decision failed — falling back to plain words")
             text = ""
-        await self._send_decision_reply(approval, text or fallback, trace)
+        await self._surfaces.send_to_user(text or fallback)
 
     async def _remember_outcome(self, approval: Approval, kind: str, detail: str) -> None:
         """Close the loop in memory. The model's only picture of past turns
@@ -4503,8 +4436,6 @@ class AgentLoop:
         request kept looking open ("which mail did you mean?") hours after
         it ran. Recording must never break the act itself, so a failed
         write is a log line, not a raise."""
-        if self._events is None:
-            return
         try:
             ingest = await self._events.ingest(
                 source="agent",
@@ -4521,14 +4452,12 @@ class AgentLoop:
         except Exception:
             log.warning("couldn't record the %s outcome", kind, exc_info=True)
             return
-        if self._salience is not None and ingest.stored and ingest.event_id is not None:
+        if ingest.stored and ingest.event_id is not None:
             await self._salience.score_event(ingest.event_id)
 
     # -- scheduled actions ------------------------------------------------------------
 
-    async def execute_scheduled(
-        self, action: ScheduledAction, *, defer_failure_trace: bool = False
-    ) -> str:
+    async def execute_scheduled(self, action: ScheduledAction) -> str:
         """What the scheduler worker runs for each due row. The payload is a
         tool call — and it passes the same gate as the model's proposals."""
         payload = action.payload or {}
@@ -4542,21 +4471,21 @@ class AgentLoop:
         calls: list[dict[str, Any]] = []
         with use_origin(scheduled(action.id)):
             result = await self._execute(call, trace=calls)
-        trace = {
-            "action": {
-                "id": action.id,
-                "label": action.label,
-                "run_at": f"{action.run_at:%Y-%m-%d %H:%M:%S%z}",
+        # recorded before any raise, so a failed fire still has its trace
+        await self._save_trace(
+            kind=SCHEDULED,
+            label=action.label,
+            payload={
+                "action": {
+                    "id": action.id,
+                    "label": action.label,
+                    "run_at": f"{action.run_at:%Y-%m-%d %H:%M:%S%z}",
+                },
+                "calls": calls,
+                "result": result.content,
+                "is_error": result.is_error,
             },
-            "calls": calls,
-            "result": result.content,
-            "is_error": result.is_error,
-            "model_steps": [],
-            "chat_output": [],
-        }
-        if result.is_error and defer_failure_trace:
-            raise ScheduledTraceFailure(action.label, trace, result.content)
-        await self._save_trace(kind=SCHEDULED, label=action.label, payload=trace)
+        )
         if result.is_error:
             raise RuntimeError(result.content)
         return result.content

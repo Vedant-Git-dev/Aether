@@ -19,76 +19,33 @@ from __future__ import annotations
 from typing import Any
 
 from .memory.crypto import Cipher
-from .memory.rows import CipherRows, Rows, ScopedRows
-from .vault.scope import KeyScope
 
 
 class SecretStore:
     """App keys in Postgres, encrypted at rest — the OAuthTokenStore shape
     (one-step upsert, name-bound AAD), name-keyed."""
 
-    def __init__(self, pool: Any, cipher: Cipher | None, *, rows: Rows | None = None) -> None:
-        if (cipher is None) == (rows is None):
-            raise ValueError("SecretStore needs exactly one of cipher or rows")
-        self._rows: Rows = rows if rows is not None else CipherRows(cipher)
-        self._scoped = self._rows.scoped
+    def __init__(self, pool: Any, cipher: Cipher) -> None:
         self._pool = pool
-
-    @classmethod
-    def scoped(cls, pool: Any, scope: KeyScope, *, ver: int = 1) -> SecretStore:
-        """Explicit scoped construction. The caller owns the task and scope."""
-        return cls(pool, None, rows=ScopedRows(scope, cat="credentials", ver=ver))
+        self._cipher = cipher
 
     async def set(self, name: str, value: str) -> None:
-        self._rows.preflight()
         await self._pool.execute(
             "INSERT INTO app_secrets (name, value_enc, updated_at)"
             " VALUES ($1, $2, now())"
             " ON CONFLICT (name) DO UPDATE SET"
             " value_enc = EXCLUDED.value_enc, updated_at = now()",
             name,
-            self._rows.seal_bytes(
-                value.encode("utf-8"),
-                table="app_secrets",
-                column="value_enc",
-                row_id=name,
-                aad=f"app_secrets:value:{name}",
-            ),
+            self._cipher.encrypt_text(value, f"app_secrets:value:{name}"),
         )
 
     async def get(self, name: str) -> str | None:
-        self._rows.preflight()
         row = await self._pool.fetchrow("SELECT value_enc FROM app_secrets WHERE name = $1", name)
         if row is None:
             return None
-        return self._rows.open_bytes(
-            bytes(row["value_enc"]),
-            table="app_secrets",
-            column="value_enc",
-            row_id=name,
-            aad=f"app_secrets:value:{name}",
-        ).decode("utf-8")
-
-    @staticmethod
-    async def contains_name(pool: Any, name: str) -> bool:
-        return bool(await pool.fetchval("SELECT 1 FROM app_secrets WHERE name = $1", name))
+        return self._cipher.decrypt_text(bytes(row["value_enc"]), f"app_secrets:value:{name}")
 
     async def names(self) -> set[str]:
         """Which key names exist right now — names only, never values."""
-        self._rows.preflight()
         rows = await self._pool.fetch("SELECT name FROM app_secrets")
         return {row["name"] for row in rows}
-
-    async def stamps(self) -> dict[str, Any]:
-        """When each name last changed, keyed by name — the same plaintext
-        columns the ledger already classifies, so the panel can say how old
-        a stored value is without opening it."""
-        self._rows.preflight()
-        rows = await self._pool.fetch("SELECT name, updated_at FROM app_secrets")
-        return {row["name"]: row["updated_at"] for row in rows}
-
-    async def remove(self, name: str) -> None:
-        """Forget one stored name. The row is the only copy: with it gone the
-        resolver no longer sees the value anywhere."""
-        self._rows.preflight()
-        await self._pool.execute("DELETE FROM app_secrets WHERE name = $1", name)

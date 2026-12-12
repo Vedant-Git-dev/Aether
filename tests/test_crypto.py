@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+
 import pytest
 
 from aether.memory.crypto import Cipher, CryptoError, generate_key_b64
@@ -225,3 +227,34 @@ def test_blind_token_rejects_bad_purpose(cipher: Cipher) -> None:
 
 
 # -- wiring ----------------------------------------------------------------
+
+
+def test_build_cipher_uses_the_configured_key_version() -> None:
+    from aether.config import Settings
+    from aether.main import _build_cipher
+
+    settings = Settings.without_env_file(
+        encryption_key=generate_key_b64(), encryption_key_id="2026-11"
+    )
+    assert _build_cipher(settings).key_id == "2026-11"
+
+
+def test_build_cipher_reads_the_previous_key_during_rotation() -> None:
+    import secrets
+
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    from aether.config import Settings
+    from aether.main import _build_cipher
+
+    old_b64, new_b64 = generate_key_b64(), generate_key_b64()
+    old_key = base64.b64decode(old_b64)
+    nonce = secrets.token_bytes(12)
+    legacy = nonce + AESGCM(old_key).encrypt(nonce, b"old", b"t:c:1")
+    settings = Settings.without_env_file(
+        encryption_key=new_b64,
+        encryption_key_id="2026-11",
+        encryption_key_previous=old_b64,
+        encryption_key_previous_id="2026-10",
+    )
+    assert _build_cipher(settings).decrypt_bytes(legacy, aad="t:c:1") == b"old"

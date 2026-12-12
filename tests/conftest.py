@@ -22,18 +22,13 @@ E2E_ENABLED = os.environ.get("AETHER_TEST_E2E", "") == "1"
 _TABLES = (
     "audit_log, pending_approvals, events, identities, identity_handles, "
     "entity_notes, chat_messages, scheduled_actions, routines_legacy, decision_traces, "
-    "agent_settings, connector_cursors, config_overrides, oauth_tokens, app_secrets, "
-    "memory_chunks, daily_counters, "
+    "config_overrides, oauth_tokens, app_secrets, memory_chunks, daily_counters, "
     "workbench_transfers, workbench_minutes, proactive_tasks, media_blobs, "
     "processed_updates, provider_connections, provider_oauth_states, "
     "provider_sync_state, facts, commitments, commitment_reminders, alerts, "
     "alert_notifications, summaries, "
-    "focus, forgotten_events, historical_lookup_requirements, "
-    "vault_chat_index, conclusions, deliveries, held_notes, workspace_files, inbound_messages, "
-    "vault_ingress_part, vault_ingress_queue, vault_ingress_notice, vault_ingress_receipt, "
-    "vault_manifest, vault_rotation, vault_rotation_lookup, vault_rotation_shadow, vault_retired_device, vault_aead_budget, vault_delegate, vault_credential_permit, vault_job, vault_access_notice, vault_schedule_wake, vault_state, "
-    "vault_ticket, vault_challenge, vault_session, vault_panel_intent, "
-    "vault_ws_ticket, vault_migration_journal"
+    "focus, forgotten_events, "
+    "conclusions, deliveries, held_notes, workspace_files, inbound_messages"
 )
 
 

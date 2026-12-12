@@ -11,7 +11,6 @@ const NAV_ITEMS = [
   ["policy", "Authorization & Policies"],
   ["apps", "Apps & Permissions"],
   ["contacts", "Contacts"],
-  ["vault", "Vault access", "lock"],
   ["settings", "Settings"],
 ];
 
@@ -35,16 +34,13 @@ function Mark({ className }) {
 export default function Sidebar({ page, collapsed, navOpen, onCollapse, onNavigate }) {
   return (
     <aside
-      id="aether-nav-drawer"
       className={`aether-chrome fixed inset-y-0 left-0 z-40 w-60 flex-col border-r border-[var(--aether-hairline)]
         max-[900px]:shadow-2xl
         min-[901px]:sticky min-[901px]:top-0 min-[901px]:h-screen min-[901px]:flex
         ${collapsed ? "min-[901px]:w-16" : "min-[901px]:w-60"} ${navOpen ? "flex" : "hidden"}`}
-      role={navOpen ? "dialog" : undefined}
-      aria-modal={navOpen || undefined}
-      aria-label="Navigation"
+      aria-label="Primary"
     >
-      <div className={`flex items-center gap-2.5 px-4 pt-[calc(1rem+env(safe-area-inset-top))] pb-4 ${collapsed ? "min-[901px]:justify-center min-[901px]:px-0" : ""}`}>
+      <div className={`flex items-center gap-2.5 px-4 ${collapsed ? "min-[901px]:justify-center min-[901px]:px-0" : ""} py-4`}>
         <Mark className="h-6 w-6 shrink-0 text-ink" />
         {!collapsed && (
           <span className="text-[15px] font-semibold text-ink">Aether</span>
@@ -52,20 +48,20 @@ export default function Sidebar({ page, collapsed, navOpen, onCollapse, onNaviga
       </div>
 
       <nav className="settings-scroll flex-1 overflow-y-auto px-2.5 pb-2">
-        {NAV_ITEMS.map(([id, label, icon = id]) => {
+        {NAV_ITEMS.map(([id, label]) => {
           const active = page === id;
           return (
             <a
               key={id}
               href={`#/${id}`}
-              onClick={() => onNavigate(id)}
+              onClick={onNavigate}
               aria-current={active ? "page" : undefined}
               title={collapsed ? label : undefined}
-              className={`flex h-11 items-center gap-2.5 rounded-lg px-2.5 text-[13px] min-[901px]:h-9
+              className={`flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-[13px]
                 ${collapsed ? "min-[901px]:justify-center min-[901px]:px-0" : ""}
                 ${active ? "aether-nav-active font-medium text-ink" : "text-ink-2 hover:bg-subtle hover:text-ink"}`}
             >
-              <Icon name={icon} className="h-4.5 w-4.5 shrink-0 opacity-75" />
+              <Icon name={id} className="h-4.5 w-4.5 shrink-0 opacity-75" />
               <span className={`min-w-0 truncate ${collapsed ? "min-[901px]:hidden" : ""}`}>{label}</span>
             </a>
           );

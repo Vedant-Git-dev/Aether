@@ -29,7 +29,7 @@ stay in the encrypted store. [Models](../models/index.md) covers the slots.
 
 Encrypted rows persist. The scheduler re-arms, a running background task returns to
 pending, and approvals keep their expiry clock. An in-flight model turn is lost and not
-retried automatically. Private settings remain sealed and load under a phone-authorized lease.
+retried automatically. Chat and panel settings continue to override `config.yaml`.
 
 ## Can a model decide to do something on its own?
 

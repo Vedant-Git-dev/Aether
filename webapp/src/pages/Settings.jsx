@@ -3,7 +3,7 @@
 // Everything editable still renders from the backend's settings feed —
 // groups, labels, hints, controls, choices and when-it-bites notes all come
 // from /api/settings/fields; this page hardcodes no setting of its own.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Icon from "../components/Icon.jsx";
 import ModelPicker from "../components/ModelPicker.jsx";
 import CredentialInput from "../components/SettingsCredential.jsx";
@@ -23,14 +23,8 @@ import {
   SettingsWorkspace,
 } from "../components/SettingsFrame.jsx";
 import { useToast } from "../components/Toasts.jsx";
-import PanelSignIn, { OpenPhoneVaultButton } from "../components/PanelSignIn.jsx";
-import { VAULT_STATE_TEXT } from "../lib/describe.js";
-import { useData } from "../store.jsx";
-import { useNearSection } from "../hooks/useNearSection.js";
 import { useTheme } from "../hooks/useTheme.js";
-import { api, hasToken, signOut } from "../lib/api.js";
-import { useBusyAction } from "../lib/busy.js";
-import { fmtTime } from "../lib/format.js";
+import { api, token, hasToken } from "../lib/api.js";
 import {
   CHOICE_LABELS,
   GROUP_ORDER,
@@ -57,10 +51,9 @@ function ServiceMark({ face }) {
 
 export default function SettingsPage() {
   const toast = useToast();
-  const { vault, retryVault } = useData();
   const authed = hasToken();
-  const unlocked = vault.state === "available";
   const { preference, setPreference } = useTheme();
+  const [tokenValue, setTokenValue] = useState(() => token());
   const [personality, setPersonality] = useState("");
   const [personalityLoaded, setPersonalityLoaded] = useState(false);
   const [personalityStatus, setPersonalityStatus] = useState({ text: "", bad: false });
@@ -73,21 +66,6 @@ export default function SettingsPage() {
   const [active, setActive] = useState("general");
   const [jumpTo, setJumpTo] = useState("");
   const [showHints, setShowHints] = useState(readHints);
-  const profileSection = useRef(null);
-  const workspaceSection = useRef(null);
-  const personalitySection = useRef(null);
-  const [requested, setRequested] = useState({});
-  const [scrolled, setScrolled] = useState(false);
-  useEffect(() => {
-    const moved = () => { if (window.scrollY > 0) setScrolled(true); };
-    window.addEventListener("scroll", moved, { passive: true });
-    return () => window.removeEventListener("scroll", moved);
-  }, []);
-  const remoteVisible = scrolled || Boolean(query);
-  const profileNeeded = useNearSection(profileSection, unlocked && (remoteVisible || Boolean(requested.profile)), Boolean(requested.profile) || Boolean(query));
-  const workspaceNeeded = useNearSection(workspaceSection, unlocked && (remoteVisible || Boolean(requested.workspace)), Boolean(requested.workspace) || Boolean(query));
-  const personalityNeeded = useNearSection(personalitySection, unlocked && (remoteVisible || Boolean(requested.personality)), Boolean(requested.personality) || Boolean(query));
-  const [busy, busyRun] = useBusyAction();
 
   // The model catalog behind every picker — cached server-side by key, so
   // this is one light read per page load. A failed read degrades to a note
@@ -100,45 +78,44 @@ export default function SettingsPage() {
       );
 
   useEffect(() => {
-    if (!authed || !unlocked) {
-      setPersonality("");
-      setPersonalityLoaded(false);
-      setPersonalityStatus({ text: "", bad: false });
-      setDrafts({});
-      setErrors({});
-      setFeed(null);
-      setFeedError("");
-      setModels(null);
-      return;
-    }
-    setFeed(null);
-    setFeedError("");
-    const controller = new AbortController();
-    api("/api/settings/fields", { signal: controller.signal })
-      .then(setFeed)
-      .catch((err) => {
-        if (err.message) setFeedError(err.message);
-      });
-    return () => controller.abort();
-  }, [authed, unlocked, vault.epoch]);
-
-  useEffect(() => {
-    if (!personalityNeeded || !authed) return;
-    const controller = new AbortController();
-    api("/api/settings/personality", { signal: controller.signal })
+    if (!authed) return;
+    api("/api/settings/personality")
       .then((d) => {
         setPersonality(d.text);
         setPersonalityLoaded(true);
       })
       .catch((err) => {
-        if (err.message) {
-          setPersonalityStatus({ text: `Could not load: ${err.message}`, bad: true });
-          setPersonalityLoaded(true);
-        }
+        setPersonalityStatus({ text: `Could not load: ${err.message}`, bad: true });
+        setPersonalityLoaded(true);
       });
-    return () => controller.abort();
-  }, [personalityNeeded, authed]);
+    api("/api/settings/fields")
+      .then(setFeed)
+      .catch((err) => setFeedError(err.message));
+    loadModels();
+  }, [authed]);
 
+  const saveToken = () => {
+    const val = tokenValue.trim();
+    if (!val) {
+      toast("Enter a token first.", "err");
+      return;
+    }
+    try {
+      localStorage.setItem("aether_token", val);
+    } catch {
+      /* private mode */
+    }
+    location.reload();
+  };
+
+  const clearToken = () => {
+    try {
+      localStorage.removeItem("aether_token");
+    } catch {
+      /* private mode */
+    }
+    location.reload();
+  };
 
   const savePersonality = async () => {
     setPersonalityStatus({ text: "Saving…", bad: false });
@@ -215,29 +192,12 @@ export default function SettingsPage() {
         body: JSON.stringify({ value }),
       });
       setFeed(d);
-      // a pasted provider key changes what the model pickers can list, so the
-      // catalog is re-read from the providers rather than from this browser's
-      // cached copy of it — the key's own provider can now answer, and every
-      // other key's models stay in the same list
-      if (models) loadModels(true);
-      toast(d.reply || `${credentialTitle(cred)} stored encrypted — it is never shown back.`);
-      return true;
+      // a pasted provider key changes what the model pickers can list —
+      // the server's key-keyed cache decides whether to refetch
+      loadModels();
+      toast(d.reply || `${cred.label} stored encrypted — it is never shown back.`);
     } catch (err) {
-      toast(`${credentialTitle(cred)} was not saved. ${err.message}`, "err");
-      return false;
-    }
-  };
-
-  const removeCredential = async (cred) => {
-    try {
-      const d = await api(`/api/settings/credentials/${cred.name}`, { method: "DELETE" });
-      setFeed(d);
-      if (models) loadModels(true);
-      toast(d.reply || `${credentialTitle(cred)} forgotten.`);
-      return true;
-    } catch (err) {
-      toast(`${credentialTitle(cred)} was not removed. ${err.message}`, "err");
-      return false;
+      toast(err.message, "err");
     }
   };
 
@@ -261,7 +221,6 @@ export default function SettingsPage() {
           models={models}
           disabled={!authed}
           onDraft={(value) => setDrafts((dr) => ({ ...dr, [f.path]: value }))}
-          onIntent={() => { if (!models) loadModels(); }}
           onRefresh={() => loadModels(true)}
         />
       );
@@ -347,9 +306,6 @@ export default function SettingsPage() {
     credentialsAvailable && (!q || credentialsTitleHit || visibleCredentials.length > 0);
 
   const sections = SECTION_META.map((section) => {
-    if (!unlocked && section.key !== "general" && section.key !== "access") {
-      return { ...section, available: false, visible: false };
-    }
     if (section.key === "general") {
       return {
         ...section,
@@ -400,7 +356,6 @@ export default function SettingsPage() {
   const goSection = (key) => {
     setQuery("");
     setActive(key);
-    setRequested((sections) => ({ ...sections, [key]: true }));
     setJumpTo(key);
   };
 
@@ -594,6 +549,21 @@ export default function SettingsPage() {
               onChange={(e) => toggleHints(e.target.checked)}
             />
           </SettingsRow>
+          {!authed ? (
+            <div className="pb-1 pt-3">
+              <SettingsNotice title="A token unlocks the rest">
+                Aether needs the API token for this instance before it can read or change
+                configuration. The token stays in this browser.
+                <button
+                  type="button"
+                  onClick={() => goSection("access")}
+                  className="ml-2 font-medium text-accent hover:underline"
+                >
+                  Go to Access
+                </button>
+              </SettingsNotice>
+            </div>
+          ) : null}
         </SettingsSection>
       );
     }
@@ -605,11 +575,7 @@ export default function SettingsPage() {
           key="credentials"
           id="credentials"
           title="Credentials"
-          note={
-            unlocked
-              ? feed?.credentials_note || ""
-              : "Unlock the vault on your phone to change credentials."
-          }
+          note="Paste-only. The value is stored encrypted and never shown back; this page only knows whether one is stored."
           badge={credentials.length ? `${stored} stored` : null}
         >
           {visibleCredentials.map((cred) => (
@@ -617,11 +583,6 @@ export default function SettingsPage() {
               key={cred.name}
               label={credentialTitle(cred)}
               hint={cred.hint}
-              note={
-                cred.checked
-                  ? "Checked with the service before it is stored."
-                  : "No live check exists for this one, so it is stored exactly as pasted."
-              }
               hideHint={!showHints}
             >
               <div className="flex flex-col items-end gap-1.5">
@@ -629,23 +590,9 @@ export default function SettingsPage() {
                   data-testid={`settings-cred-set-${cred.name}`}
                   className={`text-[11.5px] font-medium ${cred.set ? "text-success" : "text-ink-3"}`}
                 >
-                  {cred.set
-                    ? cred.updated_at
-                      ? `Stored — last updated ${fmtTime(cred.updated_at)}`
-                      : "Stored"
-                    : "Not stored"}
+                  {cred.set ? "stored" : "not stored"}
                 </span>
-                <CredentialInput
-                  cred={cred}
-                  onSave={(item, value) => busyRun(`cred-${item.name}`, "saving", () =>
-                    saveCredential(item, value)
-                  )}
-                  onRemove={(item) =>
-                    busyRun(`cred-${item.name}`, "removing", () => removeCredential(item))
-                  }
-                  busy={Boolean(busy[`cred-${cred.name}`])}
-                  canChange={unlocked}
-                />
+                <CredentialInput cred={cred} onSave={saveCredential} />
               </div>
             </SettingsRow>
           ))}
@@ -653,21 +600,13 @@ export default function SettingsPage() {
       );
     }
 
-    if (section.key === "profile") {
-      return <div key="profile" ref={profileSection}>
-        {profileNeeded ? <SettingsProfile /> : <SettingsSection id="profile" title={section.title} />}
-      </div>;
-    }
-    if (section.key === "workspace") {
-      return <div key="workspace" ref={workspaceSection}>
-        {workspaceNeeded ? <SettingsWorkspaceFiles /> : <SettingsSection id="workspace" title={section.title} />}
-      </div>;
-    }
+    if (section.key === "profile") return <SettingsProfile key="profile" />;
+    if (section.key === "workspace") return <SettingsWorkspaceFiles key="workspace" />;
 
     if (section.key === "personality") {
       return (
-        <div key="personality" ref={personalitySection}>
         <SettingsSection
+          key="personality"
           id="personality"
           title="Personality"
           note="Free text appended to Aether's system prompt on every turn. Empty uses the default behavior."
@@ -683,7 +622,7 @@ export default function SettingsPage() {
                 placeholder={
                   authed
                     ? "e.g. Be terse and a little dry. Never use emoji."
-                    : "Connect this panel under Access"
+                    : "Set your API token under Access first"
                 }
                 value={personality}
                 onChange={(e) => setPersonality(e.target.value)}
@@ -709,7 +648,6 @@ export default function SettingsPage() {
             </div>
           )}
         </SettingsSection>
-        </div>
       );
     }
 
@@ -719,28 +657,29 @@ export default function SettingsPage() {
           key="access"
           id="access"
           title="Access"
-          note="Use your paired phone to approve access to the panel."
+          note="The token this browser sends with every request. It is stored only in local storage on this device."
         >
-          <div className="settings-row space-y-3 py-4">
-            {authed ? (
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="space-y-1">
-                  <p className="text-sm font-medium text-ink">This browser is signed in.</p>
-                  <p className="text-sm text-ink-2">
-                    To sign in on another browser, open Aether there and approve its new code on your phone.
-                  </p>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <OpenPhoneVaultButton />
-                  {vault.state !== "loading" && <Button onClick={retryVault}>Check again</Button>}
-                  <Button onClick={signOut}>Sign out</Button>
-                </div>
-              </div>
-            ) : (
-              <PanelSignIn onSignedIn={retryVault} />
-            )}
-          </div>
-          <a href="#/vault" className="text-sm font-medium text-accent hover:underline">Manage vault access</a>
+          <SettingsRow
+            label="API token"
+            hint="Required to reach the chat, approvals, activity, audit and policy endpoints."
+            hideHint={!showHints}
+          >
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <QuietInput
+                type="password"
+                placeholder="API token"
+                value={tokenValue}
+                onChange={(e) => setTokenValue(e.target.value)}
+                className="quiet-field-edge w-56"
+              />
+              <Button kind="primary" onClick={saveToken} className="text-[12px]">
+                Save
+              </Button>
+              <Button onClick={clearToken} className="text-[12px]">
+                Clear
+              </Button>
+            </div>
+          </SettingsRow>
         </SettingsSection>
       );
     }
@@ -782,7 +721,7 @@ export default function SettingsPage() {
           value={active}
           onChange={(e) => goSection(e.target.value)}
           aria-label="Settings section"
-          className="aether-field aether-select w-full px-3 py-1.5 text-sm text-ink max-[900px]:min-h-11"
+          className="aether-field aether-select w-full px-3 py-1.5 text-sm text-ink"
         >
           {availableSections.map((section) => (
             <option key={section.key} value={section.key}>
@@ -810,19 +749,12 @@ export default function SettingsPage() {
           }
         >
           <SettingsContent>
-            {!q && !unlocked ? (
-              <div className="pt-4">
-                <SettingsNotice title={VAULT_STATE_TEXT[vault.state].title}>
-                  {VAULT_STATE_TEXT[vault.state].body}
-                </SettingsNotice>
-              </div>
-            ) : null}
-            {!q && authed && unlocked && feedError ? (
+            {!q && authed && feedError ? (
               <div className="pt-4">
                 <SettingsNotice title="Configuration isn't available.">{feedError}</SettingsNotice>
               </div>
             ) : null}
-            {!q && authed && unlocked && !feed && !feedError ? (
+            {!q && authed && !feed && !feedError ? (
               <div className="pt-4">
                 <SettingsNotice title="Reading configuration">
                   The editable surface arrives from the backend in a moment.
@@ -836,7 +768,7 @@ export default function SettingsPage() {
                 <SettingsNotice title="Nothing matches that search">
                   {authed
                     ? "Try a plain word like theme, model, token, or quiet hours."
-                    : "General and Access are available while signed out."}
+                    : "General and Access are open until the API token is set."}
                 </SettingsNotice>
               </div>
             )}

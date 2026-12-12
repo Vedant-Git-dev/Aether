@@ -49,9 +49,8 @@ from .config import (
     is_legacy_composio_server,
 )
 from .config_validation import REQUIRED_SETTINGS_PATHS, is_missing
+from .connectors import build_messaging_connectors
 from .memory.crypto import Cipher, CryptoError
-from .memory.rows import CipherRows, Rows, ScopedRows
-from .vault.scope import KeyScope
 
 log = logging.getLogger("aether.config_store")
 
@@ -161,8 +160,7 @@ def _llm_knob_text(field: str, value: Any, main_model: str) -> str:
     something is (or vice versa)."""
     if value in (MODEL_BASE, MODEL_DEFAULT):
         if field in _KNOB_BASE_TEXT:
-            main = f"model {main_model}" if main_model else "no model chosen yet"
-            return f"{value} — {_KNOB_BASE_TEXT[field]} ({main})"
+            return f"{value} — {_KNOB_BASE_TEXT[field]} (model {main_model})"
         return f"{value} — {_KNOB_EMPTY_TEXT[field]}"
     if not value or value == MODEL_OFF:
         word = "empty" if not value else "off"
@@ -231,53 +229,27 @@ class ConfigOverrides:
     bound to that path. The settings.py one-shot upsert shape — the AAD
     already carries the client-chosen path, so there is no id to wait for."""
 
-    def __init__(
-        self, pool: asyncpg.Pool, cipher: Cipher | None, *, rows: Rows | None = None
-    ) -> None:
-        if (cipher is None) == (rows is None):
-            raise ValueError("ConfigOverrides needs exactly one of cipher or rows")
-        self._rows: Rows = rows if rows is not None else CipherRows(cipher)
-        self._scoped = self._rows.scoped
+    def __init__(self, pool: asyncpg.Pool, cipher: Cipher) -> None:
         self._pool = pool
-
-    @classmethod
-    def scoped(cls, pool: asyncpg.Pool, scope: KeyScope, *, ver: int = 1) -> ConfigOverrides:
-        """Explicit scoped construction. The caller owns the task and scope."""
-        return cls(pool, None, rows=ScopedRows(scope, cat="operations", ver=ver))
+        self._cipher = cipher
 
     async def load(self) -> dict[str, Any]:
         """{path: value} for every stored override. A row that can't be
         decrypted (key rotation, drift) is skipped with a warning — boot
         must never crash over a stale row."""
-        self._rows.preflight()
         rows = await self._pool.fetch("SELECT path, value_enc FROM config_overrides")
         out: dict[str, Any] = {}
         for row in rows:
             try:
-                data = self._rows.open(
-                    row["value_enc"],
-                    table="config_overrides",
-                    column="value_enc",
-                    row_id=row["path"],
-                    aad=_AAD + row["path"],
-                )
+                data = self._cipher.decrypt_json(row["value_enc"], aad=_AAD + row["path"])
             except CryptoError:
-                if self._scoped:
-                    raise
                 log.warning("config override %r can't be decrypted — skipping", row["path"])
                 continue
             out[row["path"]] = data.get("value")
         return out
 
     async def upsert(self, path: str, value: Any) -> None:
-        self._rows.preflight()
-        blob = self._rows.seal(
-            {"value": value},
-            table="config_overrides",
-            column="value_enc",
-            row_id=path,
-            aad=_AAD + path,
-        )
+        blob = self._cipher.encrypt_json({"value": value}, aad=_AAD + path)
         await self._pool.execute(
             "INSERT INTO config_overrides (path, value_enc, updated_at)"
             " VALUES ($1, $2, now())"
@@ -287,25 +259,14 @@ class ConfigOverrides:
         )
 
     async def delete(self, path: str) -> None:
-        self._rows.preflight()
         await self._pool.execute("DELETE FROM config_overrides WHERE path = $1", path)
 
     async def delete_prefixed(self, prefix: str) -> None:
         """Every row under ``prefix.`` — the mcp list's item rows."""
-        self._rows.preflight()
         await self._pool.execute(
             "DELETE FROM config_overrides WHERE starts_with(path, $1::text || '.')",
             prefix,
         )
-
-
-async def override_saved(conn, path: str) -> bool:
-    """Whether a setting has been saved at all. The row's own presence is the
-    whole answer, so a caller that holds no scope (the installer reporting
-    completion) can ask without opening anything."""
-    return bool(
-        await conn.fetchval("SELECT EXISTS (SELECT FROM config_overrides WHERE path = $1)", path)
-    )
 
 
 @dataclass
@@ -328,19 +289,11 @@ class ConfigManager:
     the set_config tool — land here, so there is exactly one interpretation
     of every path and value."""
 
-    def __init__(
-        self,
-        store: ConfigOverrides,
-        settings: Settings,
-        live: AppConfig,
-        *,
-        apply_live: bool = True,
-    ) -> None:
+    def __init__(self, store: ConfigOverrides, settings: Settings, live: AppConfig) -> None:
         self._store = store
         self._settings = settings
         self._live = live  # THE shared object — mutated in place, never replaced
         self._base = live.model_copy(deep=True)  # the yaml snapshot reset falls back to
-        self._apply_live = apply_live
         self._loop: Any = None
         self._surfaces: Any = None
         self._tools: Any = None
@@ -390,8 +343,8 @@ class ConfigManager:
             try:
                 resolved = self._resolve(path)
                 validated = self._validate_value(resolved, rows[path])
-            except ConfigError:
-                log.warning("invalid stored config override skipped")
+            except ConfigError as exc:
+                log.warning("config override %r skipped: %s", path, exc)
                 continue
             self._mutate(resolved, validated)
             applied += 1
@@ -488,18 +441,6 @@ class ConfigManager:
 
     async def _write(self, resolved: _Resolved, value: Any, source: str) -> str:
         """op=set on any path — scalar, list, or item."""
-        if resolved.canonical == "llm.embedding_model":
-            from .llm.embedding_models import embedding_model
-
-            if not isinstance(value, str) or (
-                not embedding_model(value) and value.casefold() not in {"none", "off"}
-            ):
-                raise ConfigError("Choose an embedding model, Other provider, or Off.")
-        if resolved.canonical == "llm.embedding_custom_model" and value:
-            from .llm.embedding_models import valid_custom_embedding_model
-
-            if not isinstance(value, str) or not valid_custom_embedding_model(value):
-                raise ConfigError("Enter the embedding service's model name.")
         validated = self._validate_value(resolved, value)
         old_entries = (
             list(getattr(resolved.container, resolved.field)) if resolved.kind == "list" else []
@@ -789,8 +730,6 @@ class ConfigManager:
         plain-words apply note ("" when there's nothing to say). Unwired
         refs log and continue — the row is already persisted."""
         root = resolved.root
-        if not self._apply_live:
-            return ""
         if root == "llm":
             if restart.request():
                 return " — restarting myself to load it, back in a few seconds"
@@ -827,11 +766,6 @@ class ConfigManager:
         if self._surfaces is None or self._loop is None:
             log.info("messaging changed but the fanout isn't wired — applies on the next boot")
             return ""
-        # imported here, not at module scope: the connectors build pulls the
-        # provider SDKs in, and this module is read by light callers too (the
-        # setup wizard checks a saved setting through it)
-        from .connectors import build_messaging_connectors
-
         fresh = build_messaging_connectors(
             await self._messaging_settings(),
             self._live,
@@ -1161,7 +1095,7 @@ class ConfigManager:
         live = self._live
         if name == "llm":
             llm = live.llm
-            text = f"llm: {llm.provider} · {llm.model or 'no model chosen'}"
+            text = f"llm: {llm.provider} · {llm.model}"
             for label, knob in (
                 ("images", llm.image_model),
                 ("audio", llm.audio_model),

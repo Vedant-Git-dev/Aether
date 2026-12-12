@@ -6,12 +6,10 @@ Also the base for the Ollama adapter, which speaks this wire format.
 from __future__ import annotations
 
 import json
-import re
 from typing import Any
 
 from openai import AsyncOpenAI
 
-from ..vault.egress import require_model_access
 from .base import ProviderError
 from .types import (
     AudioBlock,
@@ -59,10 +57,6 @@ def messages_to_openai(system: str, messages: list[Message]) -> list[dict[str, A
                     out.append({"role": "user", "content": parts})
         elif msg.role == "assistant":
             entry: dict[str, Any] = {"role": "assistant", "content": msg.text or None}
-            if isinstance(msg.provider_extra, dict):
-                for key in ("reasoning", "reasoning_content"):
-                    if key in msg.provider_extra:
-                        entry[key] = msg.provider_extra[key]
             if msg.tool_calls:
                 entry["tool_calls"] = [
                     {
@@ -103,7 +97,7 @@ def tools_to_openai(tools: list[WireSpec]) -> list[dict[str, Any]]:
     ]
 
 
-def turn_from_openai(response: Any, *, provider: str = "openai") -> Turn:
+def turn_from_openai(response: Any) -> Turn:
     """SDK response -> internal Turn. Tolerates malformed tool arguments:
     a model that emits invalid JSON still yields a call with empty args for
     the tool layer to report as an error."""
@@ -114,99 +108,21 @@ def turn_from_openai(response: Any, *, provider: str = "openai") -> Turn:
     message = choice.message
     calls: list[ToolCall] = []
     for tc in getattr(message, "tool_calls", None) or []:
-        calls.append(ToolCall(tc.id, tc.function.name, _arguments(tc.function.arguments)))
+        arguments: dict[str, Any] = {}
+        try:
+            parsed = json.loads(getattr(tc.function, "arguments", None) or "{}")
+            if isinstance(parsed, dict):
+                arguments = parsed
+        except json.JSONDecodeError:
+            pass
+        calls.append(ToolCall(id=tc.id, name=tc.function.name, arguments=arguments))
     finish = getattr(choice, "finish_reason", None)
     reason = {"tool_calls": "tool_use", "length": "max_output_tokens"}.get(finish, "end_turn")
-    text = getattr(message, "content", None) or ""
-    thinking = ""
-    extra = None
-    if provider in {"groq", "ollama", "nvidia"}:
-        field = "reasoning_content" if provider == "nvidia" else "reasoning"
-        value = getattr(message, field, None)
-        if isinstance(value, str) and value:
-            thinking = value
-            if provider in {"nvidia", "ollama"}:
-                extra = {field: value}
-        if provider == "groq" and (match := re.match(r"\s*<think>(.*?)</think>", text, re.S)):
-            thinking = thinking or match[1].strip()
-            text = text[match.end() :].lstrip()
     return Turn(
-        text=text,
+        text=getattr(message, "content", None) or "",
         tool_calls=calls,
         stop_reason=reason,
-        provider_extra=extra,
-        thinking=thinking,
         usage=_usage_from_openai(getattr(response, "usage", None)),
-    )
-
-
-def _arguments(value: str | None) -> dict[str, Any]:
-    try:
-        parsed = json.loads(value or "{}")
-    except json.JSONDecodeError:
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
-
-
-def _responses_input(messages: list[Message]) -> list[dict[str, Any]]:
-    items: list[dict[str, Any]] = []
-    for message in messages:
-        if message.role == "assistant" and isinstance(message.provider_extra, list):
-            items.extend(message.provider_extra)
-            continue
-        for item in messages_to_openai("", [message])[1:]:
-            role, content = item["role"], item["content"]
-            if role == "tool":
-                items.append(
-                    {
-                        "type": "function_call_output",
-                        "call_id": item["tool_call_id"],
-                        "output": content,
-                    }
-                )
-                continue
-            if isinstance(content, list):
-                content = [
-                    {"type": "input_text", "text": part["text"]}
-                    if part["type"] == "text"
-                    else {
-                        "type": "input_image",
-                        "image_url": part["image_url"]["url"],
-                        "detail": "auto",
-                    }
-                    for part in content
-                ]
-            if content:
-                items.append({"role": role, "content": content})
-            for call in item.get("tool_calls", ()):
-                items.append({"type": "function_call", "call_id": call["id"], **call["function"]})
-    return items
-
-
-def turn_from_responses(response: Any) -> Turn:
-    calls = []
-    summaries = []
-    replay = []
-    for item in response.output:
-        if item.type == "function_call":
-            calls.append(ToolCall(item.call_id, item.name, _arguments(item.arguments)))
-        elif item.type == "reasoning":
-            summaries.extend(part.text for part in item.summary if part.type == "summary_text")
-        if item.type in {"function_call", "reasoning", "message"}:
-            replay.append(item.model_dump(exclude_none=True))
-    usage = response.usage
-    return Turn(
-        text=response.output_text,
-        tool_calls=calls,
-        stop_reason="tool_use" if calls else "end_turn",
-        provider_extra=replay or None,
-        usage=Usage(
-            input_tokens=_number(usage, "input_tokens"),
-            output_tokens=_number(usage, "output_tokens"),
-            cache_read_tokens=_number(usage, "input_tokens_details", "cached_tokens"),
-        ),
-        thinking="\n\n".join(summaries),
-        thinking_is_summary=True,
     )
 
 
@@ -273,7 +189,6 @@ class OpenAIProvider:
         messages: list[Message],
         tools: list[WireSpec],
     ) -> Turn:
-        require_model_access(self, tools)
         kwargs: dict[str, Any] = {
             "model": self.model,
             "messages": messages_to_openai(system, messages),
@@ -283,28 +198,7 @@ class OpenAIProvider:
         if tools:
             kwargs["tools"] = tools_to_openai(tools)
         try:
-            if (
-                self.name == "openai"
-                and self.model.startswith(("gpt-5", "o3", "o4-mini"))
-                and "-chat" not in self.model
-            ):
-                response = await self.client.responses.create(
-                    model=self.model,
-                    instructions=system,
-                    input=_responses_input(messages),
-                    tools=[
-                        {"type": "function", **tool["function"], "strict": False}
-                        for tool in tools_to_openai(tools)
-                    ],
-                    max_output_tokens=self.max_tokens,
-                    reasoning={"summary": "auto"},
-                    include=["reasoning.encrypted_content"],
-                    store=False,
-                )
-                return turn_from_responses(response)
-            if self.name == "groq" and self.model.startswith(("qwen/qwen3", "deepseek-r1")):
-                kwargs["extra_body"] = {"reasoning_format": "parsed"}
             response = await self.client.chat.completions.create(**kwargs)
         except Exception as exc:
             raise ProviderError(f"{self.name} call failed: {exc}") from exc
-        return turn_from_openai(response, provider=self.name)
+        return turn_from_openai(response)

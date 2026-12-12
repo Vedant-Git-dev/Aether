@@ -24,7 +24,6 @@ from google import genai
 from google.genai import types as gtypes
 
 from ..counters import today
-from ..vault.egress import require_unscoped
 from .store import MediaStoreFull, sniff_media_type
 
 log = logging.getLogger("aether.media")
@@ -91,7 +90,6 @@ class ImageGenerator:
         gate, a made image stored when one comes back. The cap counts an
         image only when the provider delivered one; a failed call spends
         nothing."""
-        require_unscoped()
         prompt = str(params.get("prompt", "")).strip()
         if not prompt:
             return "generate_image needs a prompt."

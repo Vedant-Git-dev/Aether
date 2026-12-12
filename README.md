@@ -152,7 +152,7 @@ The rules and the built-in ladder are in [Policy](docs/concepts/policy.md).
 
 - **Model per role.** Route images, audio, video, the first pass, and embeddings
   separately. See [models](docs/models/index.md).
-- **Private settings.** Configure Aether from the paired panel or authorized chat.
+- **Three ways to configure.** `config.yaml`, the Settings panel, or `/config` in chat.
   Chat changes persist and can be reset to the YAML baseline.
 - **Self-host anywhere.** One asyncio process and Postgres. A Render blueprint is
   included.
@@ -161,10 +161,11 @@ The rules and the built-in ladder are in [Policy](docs/concepts/policy.md).
 
 ## Install
 
-Clone Aether, then run the setup script for your computer. The same script handles
-setup and retries.
+Aether needs **Python 3.12+** and a **Postgres** database. A free
+[Neon](https://neon.tech) database works, and so does a local one. **Node 22+** is only
+needed when you build the panel yourself; the deploy engine builds it on Render.
 
-### Linux and macOS
+### Linux/macOS:
 
 ```bash
 git clone https://github.com/Vedant-Git-dev/Aether.git
@@ -172,7 +173,7 @@ cd Aether
 ./scripts/setup.sh
 ```
 
-### Windows PowerShell
+### Windows PowerShell:
 
 ```powershell
 git clone https://github.com/Vedant-Git-dev/Aether.git
@@ -180,27 +181,29 @@ cd Aether
 .\scripts\setup.bat
 ```
 
-Have **Python 3.12 or newer**, a **dedicated Postgres database**, and **one
-Android phone** with a screen lock, hardware-backed Keystore, and a signed Aether
-APK. On Linux you can host locally with Node, the native vault libraries and an
-HTTPS reverse proxy. The Render option uses the repository's Docker image, which
-includes the vault libraries. See the [Quickstart](docs/quickstart.md) for the hosting requirements and
-what the installer asks for.
+**Just want to look around first?** Run the real panel against fake in-memory data. No
+database, no API key, nothing saved:
 
-The installer prepares its own Python environment and checks the HTTPS endpoint
-before it gives you an enrollment ticket. Use the ticket on your phone, save
-your recovery material, enable the vault, and approve your first panel sign-in.
-Finish the model setup in the panel under **Settings**: paste the provider key
-under **Credentials** while Cloudflare vault access is active, then pick the
-model that key reaches under **Model** and save it.
+```bash
+git clone https://github.com/Vedant-Git-dev/Aether.git && cd Aether
+python -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"
+cd webapp && npm ci && npm run build && cd ..
+python tests/e2e/dev_server.py
+```
 
-[Setup options](docs/start/setup-wizard.md) · [Try the panel with sample data](docs/quickstart.md#try-the-panel-with-sample-data)
+Open `http://127.0.0.1:8731`, paste the token `secret` under **Settings > Access**, and
+inspect the live panel state.
+
+The full question list, `--answers`, `--yes`, `--dry-run`, and the manual install are in
+[Getting started](docs/quickstart.md); the wizard and the Render deploy engine are in
+[Setup wizard](docs/start/setup-wizard.md).
 
 ## Documentation
 
 | Goal | Start here |
 | --- | --- |
-| Install Aether and pair your phone | [Getting started](docs/quickstart.md) |
+| Install Aether and send the first message | [Getting started](docs/quickstart.md) |
 | Run the wizard or deploy to Render | [Setup wizard](docs/start/setup-wizard.md) |
 | Understand the trust case and the limits | [Why Aether](docs/start/why-aether.md) |
 | Set a model or a modality slot | [Models](docs/models/index.md) |
@@ -280,14 +283,14 @@ Aether asks for a lot of access, so it states plainly where the guarantees end.
 
 | Area | What you get |
 | --- | --- |
-| **Encryption at rest** | The phone holds the vault keys and grants short-lived access to the categories an authorized task needs. |
-| **Secrets** | Provider tokens and private credentials stay sealed in the vault. The audit chain records a digest of action parameters. |
+| **Encryption at rest** | AES-256-GCM with a server-held key. Protects stored history against a database-level compromise such as a leaked backup. Does **not** protect against a compromised server process. |
+| **Secrets** | The same encrypted store. Provider tokens use a separate keyring so they can be rotated. The audit log stores a parameter digest, never values. |
 | **Model providers** | They see prompts, recent context, tool results, and files in a perception call. Choose a provider and retention policy you accept; there is no end-to-end encryption. |
 | **Sandboxes** | Receive only the files a job needs, never the database URL, encryption key, or provider tokens. |
 | **Web content** | Fetched pages and searches cannot change policy. They reach the profile only as a proposal you confirm. |
 | **Screen capture** | Perception only. A screenshot is described, and no action tools are registered for the screen. |
 | **Free-tier hosting** | Schedules persist and re-arm on boot, but do not fire while the process is asleep. |
-| **Single owner** | The paired phone approves short-lived panel sessions. |
+| **Single owner** | `AETHER_TOKEN` is shared by the API, and companion. Aether is not multi-tenant. |
 
 **What we do not claim:** no independent security audit, no end-to-end encryption, no
 protection from a compromised host, no guarantee that a model provider excludes your
@@ -339,7 +342,8 @@ update the docs when you change a field, a command, or a channel.
 
 ## Contributing
 
-Pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first. 
+Pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first. The unit suite
+runs with no network and no database; integration and browser tests are opt-in.
 
 Participation is governed by [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Report security
 issues through [SECURITY.md](SECURITY.md), not a public issue.

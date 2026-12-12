@@ -238,10 +238,10 @@ class AttachmentProcessor:
         role = attachment.kind if attachment.kind in ("image", "audio", "video") else "reasoning"
         provider = self._providers.for_role(role)
         log.info(
-            "attachment %s (%s) from %s message %s — %s model: %s",
+            "attachment %s (%s) from chat %s message %s — %s model: %s",
             attachment.kind,
             attachment.filename,
-            message.surface,
+            message.chat_ref,
             message.message_id or "?",
             role,
             provider.model if provider is not None else "none",

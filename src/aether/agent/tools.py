@@ -494,11 +494,7 @@ def _salient_context(params: Any) -> str:
             text = " ".join(text.split())
             if len(text) > 80:
                 text = text[:_BODY_PREVIEW_CHARS] + "..."
-        if not text or len(text) > 80 or text == _REFERENCE_NOTE:
-            continue
-        if key in ("chat_ref", "to", "recipient", "recipients", "channel", "username") and (
-            is_opaque_chat_id(text, key="chat_ref")
-        ):
+        if not text or len(text) > 80:
             continue
         shown = f"'{text}'" if " " in text else text
         bits.append(f"{label} {shown}")
@@ -666,12 +662,13 @@ _REFERENCE_NOTE = "(kept in the decision record)"
 
 def _is_reference(key: str, value: Any) -> bool:
     """True when a field's key names an internal reference — "thread_id",
-    "media_id", a plain "id", or an opaque chat_ref — and it carries something."""
-    if value in (None, "", [], {}):
+    "media_id", a plain "id" — and it carries something. The token is
+    meaningless to a human decision, so the full text points at the
+    decision record's exact copy instead of printing it; an empty one is a
+    blank like any other and still reads "(empty)"."""
+    if key != "id" and not key.endswith("_id"):
         return False
-    if key == "id" or key.endswith("_id"):
-        return True
-    return key == "chat_ref" and is_opaque_chat_id(value, key="chat_ref")
+    return value not in (None, "", [], {})
 
 
 def _full_field(key: str, value: Any, indent: str, *, complete: bool = True) -> list[str]:
@@ -746,233 +743,6 @@ def plain_outcome(name: str, params: Any, kind: str) -> str:
     return text[:-1] if text.endswith(".") else text
 
 
-_TELEGRAM_ID_RE = re.compile(r"^id:-?\d+$", re.IGNORECASE)
-_NUMERIC_ID_RE = re.compile(r"^-?\d+$")
-_OPAQUE_ID_KEYS = frozenset({"provider_id", "chat_id", "user_id", "source_id", "telegram_id"})
-_LEGACY_PLAIN_TO_ID_RE = re.compile(r"\s*\(to\s+(?:id:)?-?\d+\)", re.IGNORECASE)
-_INLINE_RECALL_ID_RE = re.compile(r"@?id:-?\d+\s+on\s+", re.IGNORECASE)
-_INLINE_ID_HANDLE_RE = re.compile(r"@?id:-?\d+\b", re.IGNORECASE)
-_OBSERVATION_JSON_RE = re.compile(r"(\):\s*)(\{.*\})\s*$", re.DOTALL)
-
-
-def is_opaque_chat_id(value: Any, *, key: str = "", platform: str = "") -> bool:
-    """True when a value is a numeric platform ID or an `id:<digits>` handle."""
-    if isinstance(value, bool) or value is None:
-        return False
-    text = str(value).strip()
-    if not text:
-        return False
-    return bool(
-        _TELEGRAM_ID_RE.match(text)
-        or (
-            _NUMERIC_ID_RE.match(text)
-            and (key in {"chat_ref", *_OPAQUE_ID_KEYS} or platform.lower() == "telegram")
-        )
-    )
-
-
-def sanitize_plain_text(text: str) -> str:
-    """Strip opaque Telegram numeric/id: handles from rendered sentences."""
-    cleaned = _LEGACY_PLAIN_TO_ID_RE.sub("", text)
-    cleaned = _INLINE_RECALL_ID_RE.sub("", cleaned)
-    return _INLINE_ID_HANDLE_RE.sub("someone", cleaned)
-
-
-def sanitize_params(params: Any, *, platform: str = "") -> Any:
-    """Return a copy of tool params with opaque Telegram IDs redacted."""
-    if isinstance(params, list):
-        return [sanitize_params(item, platform=platform) for item in params]
-    if not isinstance(params, dict):
-        if isinstance(params, str) and _TELEGRAM_ID_RE.match(params.strip()):
-            return _REFERENCE_NOTE
-        return params
-    plat = str(params.get("platform") or platform)
-    out: dict[str, Any] = {}
-    for k, v in params.items():
-        if (k in _OPAQUE_ID_KEYS and v not in (None, "", [], {})) or (
-            k == "chat_ref" and is_opaque_chat_id(v, key="chat_ref")
-        ):
-            out[k] = _REFERENCE_NOTE
-        elif k == "handle" and is_opaque_chat_id(v, platform=plat):
-            out[k] = ""
-        elif isinstance(v, (dict, list)):
-            out[k] = sanitize_params(v, platform=plat)
-        elif isinstance(v, str) and _TELEGRAM_ID_RE.match(v.strip()):
-            out[k] = _REFERENCE_NOTE
-        else:
-            out[k] = v
-    return out
-
-
-def _sanitize_sender(sender: Any, *, source: str = "") -> Any:
-    if not isinstance(sender, dict):
-        return sender
-    out = {k: v for k, v in sender.items() if k != "provider_id"}
-    plat = str(out.get("platform") or source)
-    if "handle" in out and is_opaque_chat_id(out["handle"], platform=plat):
-        out["handle"] = ""
-    return out
-
-
-def sanitize_event_payload(payload: Any, *, source: str = "", kind: str = "") -> Any:
-    """Return a copy of an event payload safe for panel API responses."""
-    if not isinstance(payload, dict):
-        return payload
-    out = dict(payload)
-    out.pop("source_id", None)
-    out.pop("chat_refs", None)
-    if "chat_ref" in out and is_opaque_chat_id(out["chat_ref"], key="chat_ref"):
-        out.pop("chat_ref", None)
-    for key in ("sender", "_sender"):
-        if key in out:
-            out[key] = _sanitize_sender(out[key], source=source)
-    if "handle" in out and is_opaque_chat_id(out["handle"], platform=source):
-        out["handle"] = ""
-    if source == "agent":
-        out = with_plain_event(out, kind=kind)
-    if isinstance(out.get("params"), dict):
-        out["params"] = sanitize_params(out["params"])
-    if isinstance(out.get("plain"), str):
-        out["plain"] = sanitize_plain_text(out["plain"])
-    if isinstance(out.get("detail"), str):
-        out["detail"] = sanitize_plain_text(out["detail"])
-    return out
-
-
-def _sanitize_event_line(line: str, *, source: str = "", kind: str = "") -> str:
-    match = _OBSERVATION_JSON_RE.search(line)
-    if match:
-        try:
-            parsed = json.loads(match.group(2))
-        except (ValueError, TypeError):
-            parsed = None
-        if isinstance(parsed, dict):
-            sanitized = sanitize_event_payload(parsed, source=source, kind=kind)
-            prefix = line[: match.start()] + match.group(1)
-            return prefix + json.dumps(sanitized, ensure_ascii=False, default=str)
-    return sanitize_plain_text(line)
-
-
-def sanitize_trace_payload(payload: Any) -> Any:
-    """Return a copy of a trace payload without Telegram chat/user IDs."""
-    if not isinstance(payload, dict):
-        return payload
-    out = dict(payload)
-    out.pop("chat_refs", None)
-    if isinstance(out.get("chat_output"), list):
-        out["chat_output"] = [
-            sanitize_plain_text(text) for text in out["chat_output"] if isinstance(text, str)
-        ]
-    if isinstance(out.get("model_steps"), list):
-        out["model_steps"] = [
-            {
-                "thinking": sanitize_plain_text(step["thinking"])
-                if isinstance(step.get("thinking"), str)
-                else "",
-                "thinking_is_summary": step.get("thinking_is_summary") is True,
-                "call_indexes": [
-                    index
-                    for index in (step.get("call_indexes") or [])
-                    if type(index) is int and index >= 0
-                ],
-            }
-            for step in out["model_steps"]
-            if isinstance(step, dict)
-        ]
-    if isinstance(out.get("params"), dict):
-        out["params"] = sanitize_params(out["params"])
-    if isinstance(out.get("calls"), list):
-        calls = []
-        for call in out["calls"]:
-            if not isinstance(call, dict):
-                calls.append(call)
-                continue
-            item = dict(call)
-            if isinstance(item.get("params"), dict):
-                item["params"] = sanitize_params(item["params"])
-            if isinstance(item.get("plain"), str):
-                item["plain"] = sanitize_plain_text(item["plain"])
-            calls.append(item)
-        out["calls"] = calls
-    trigger = out.get("trigger")
-    if isinstance(trigger, dict):
-        t_out = dict(trigger)
-        if isinstance(t_out.get("messages"), list):
-            msgs = []
-            for msg in t_out["messages"]:
-                if not isinstance(msg, dict):
-                    msgs.append(msg)
-                    continue
-                m = dict(msg)
-                m.pop("chat_ref", None)
-                if is_opaque_chat_id(m.get("handle"), platform=str(m.get("surface", ""))):
-                    m["handle"] = ""
-                msgs.append(m)
-            t_out["messages"] = msgs
-        if isinstance(t_out.get("observations"), list):
-            t_out["observations"] = [
-                {
-                    **obs,
-                    "line": _sanitize_event_line(
-                        str(obs.get("line", "")),
-                        source=str(obs.get("source", "")),
-                        kind=str(obs.get("kind", "")),
-                    ),
-                }
-                if isinstance(obs, dict)
-                else obs
-                for obs in t_out["observations"]
-            ]
-        if isinstance(t_out.get("recalled"), list):
-            t_out["recalled"] = [
-                {**rec, "line": sanitize_plain_text(str(rec.get("line", "")))}
-                if isinstance(rec, dict)
-                else rec
-                for rec in t_out["recalled"]
-            ]
-        out["trigger"] = t_out
-    if isinstance(out.get("event"), dict):
-        ev = dict(out["event"])
-        ev["line"] = _sanitize_event_line(
-            str(ev.get("line", "")),
-            source=str(ev.get("source", "")),
-            kind=str(ev.get("kind", "")),
-        )
-        out["event"] = ev
-    return out
-
-
-def sanitize_person_payload(person: Any, latest_note: Any) -> dict[str, Any]:
-    """Build a `/api/memory` person entry without leaking raw Telegram IDs."""
-    handles = [
-        {"platform": p, "handle": h}
-        for p, h in person.handles
-        if not is_opaque_chat_id(h, platform=p)
-    ]
-    display_name = person.display_name
-    if is_opaque_chat_id(display_name, platform="telegram"):
-        display_name = "Telegram user"
-    note_out = None
-    if latest_note is not None:
-        payload = latest_note.payload
-        if isinstance(payload, dict):
-            payload = dict(payload)
-            plat = str(payload.get("platform", ""))
-            if is_opaque_chat_id(payload.get("handle"), platform=plat):
-                payload["handle"] = ""
-            for key in ("note", "text"):
-                if isinstance(payload.get(key), str):
-                    payload[key] = sanitize_plain_text(payload[key])
-        note_out = {"at": latest_note.created_at.isoformat(), "payload": payload}
-    return {
-        "id": person.id,
-        "display_name": display_name,
-        "confidence": person.confidence,
-        "handles": handles,
-        "latest_note": note_out,
-    }
-
-
 def with_plain_calls(payload: Any) -> Any:
     """A trace payload with `plain` on every recorded call that lacks it —
     rows written before the field existed get the backend's sentence at read
@@ -1002,7 +772,7 @@ def with_plain_event(payload: Any, *, kind: str = "") -> Any:
 def format_trace(t: Any) -> str:
     """Render one recorded trace for the model to answer from: the
     trigger, every gated call with its ruling, and what came back."""
-    p = sanitize_trace_payload(t.payload or {})
+    p = t.payload or {}
     lines = [f"Trace #{t.id} ({t.kind}) — {t.label or '(no label)'}"]
     trigger = p.get("trigger") or {}
     for m in trigger.get("messages") or []:
@@ -1540,38 +1310,34 @@ def register_native_tools(
             return 'set needs a value — pass "value": null to clear one.'
         return await config_manager.set(op=op, path=path, value=params.get("value"), source="tool")
 
-    async def workspace_read(params: dict[str, Any]) -> str | ToolOutcome:
+    async def workspace_read(params: dict[str, Any]) -> str:
         file = str(params.get("file", "")).strip().lower()
         if not file:
-            return ToolOutcome.refused(
-                "workspace_read needs a file: identity, soul, agents, user, memory, bootstrap, or daily."
-            )
+            return "workspace_read needs a file: identity, soul, agents, user, memory, bootstrap, or daily."
         date_str = str(params.get("date", "")).strip() or None
         try:
             text = await workspace.read(file, date_str=date_str)
         except ValueError as exc:
-            return ToolOutcome.refused(str(exc))
-        return text or ToolOutcome.empty(f"{file} is empty.")
+            return str(exc)
+        return text or f"{file} is empty."
 
-    async def workspace_search(params: dict[str, Any]) -> str | ToolOutcome:
+    async def workspace_search(params: dict[str, Any]) -> str:
         query = str(params.get("query", "")).strip()
         if not query:
-            return ToolOutcome.refused("workspace_search needs a query.")
+            return "workspace_search needs a query."
         limit = _parse_int_param(params, "limit", 5)
         if limit is None:
-            return ToolOutcome.refused("workspace_search needs limit to be a number.")
-        hits = await workspace.search(query, limit=limit, current_only=True)
+            return "workspace_search needs limit to be a number."
+        hits = await workspace.search(query, limit=limit)
         if not hits:
-            return ToolOutcome.empty("No matching workspace memory.")
+            return "No matching workspace memory."
         return "\n".join(f"[{h.file}#{h.id or '-'}] {h.text}" for h in hits)
 
-    async def workspace_remember(params: dict[str, Any]) -> str | ToolOutcome:
+    async def workspace_remember(params: dict[str, Any]) -> str:
         text = str(params.get("text", "")).strip()
         kind = str(params.get("kind", "")).strip().lower()
         if not text or kind not in ("preference", "fact", "daily", "profile"):
-            return ToolOutcome.refused(
-                "workspace_remember needs text and a kind: preference, fact, daily, or profile."
-            )
+            return "workspace_remember needs text and a kind: preference, fact, daily, or profile."
         source = str(params.get("source") or "agent").strip().lower()
         try:
             entry_id = await workspace.remember(
@@ -1583,69 +1349,55 @@ def register_native_tools(
                 supersedes=[str(s) for s in (params.get("supersedes") or [])] or None,
             )
         except (SecretRejected, ValueError) as exc:
-            return ToolOutcome.refused(f"not saved: {exc}")
+            return f"not saved: {exc}"
         except WorkspaceWriteError as exc:
-            return ToolOutcome.error(f"not saved — {exc}")
-        return ToolOutcome.ok(
-            f"Saved to the workspace as entry {entry_id}.",
-            receipt={"id": entry_id, "operation": "saved", "kind": kind},
-            confirmation=(
-                "Added to your profile for confirmation."
-                if kind == "profile" and source != "user"
-                else "Saved to your workspace."
-            ),
-        )
+            return f"not saved — {exc}"
+        return f"Saved to the workspace as entry {entry_id}."
 
-    async def workspace_promote(params: dict[str, Any]) -> str | ToolOutcome:
+    async def workspace_promote(params: dict[str, Any]) -> str:
         date_str = str(params.get("date", "")).strip()
         entry_id = str(params.get("entry_id", "")).strip()
         if not date_str or not entry_id:
-            return ToolOutcome.refused(
-                "workspace_promote needs a date (YYYY-MM-DD) and an entry_id."
-            )
+            return "workspace_promote needs a date (YYYY-MM-DD) and an entry_id."
         try:
             ok = await workspace.promote(
                 date_str, entry_id, category=str(params.get("category") or "").strip() or None
             )
         except ValueError as exc:
-            return ToolOutcome.refused(str(exc))
+            return str(exc)
         except WorkspaceWriteError as exc:
-            return ToolOutcome.error(f"not promoted — {exc}")
+            return f"not promoted — {exc}"
         return (
             f"Promoted {entry_id} into MEMORY.md."
             if ok
-            else ToolOutcome.empty(f"No active entry {entry_id} on {date_str}.")
+            else f"No active entry {entry_id} on {date_str}."
         )
 
-    async def workspace_rewrite(params: dict[str, Any]) -> str | ToolOutcome:
+    async def workspace_rewrite(params: dict[str, Any]) -> str:
         file = str(params.get("file", "")).strip().lower()
         text = str(params.get("text", "")).strip()
         if file not in ("identity", "soul"):
-            return ToolOutcome.refused(
+            return (
                 "workspace_rewrite can only replace identity or soul whole — "
                 "use workspace_remember for a preference or fact, and ask the "
                 "user to edit agents/user/memory directly for anything else."
             )
         if not text:
-            return ToolOutcome.refused("workspace_rewrite needs text.")
+            return "workspace_rewrite needs text."
         try:
             await workspace.write_raw(file, text)
         except SecretRejected as exc:
-            return ToolOutcome.refused(f"not saved: {exc}")
+            return f"not saved: {exc}"
         except WorkspaceWriteError as exc:
-            return ToolOutcome.error(f"not saved — {exc}")
+            return f"not saved — {exc}"
         return f"{file}.md replaced."
 
-    async def workspace_finish_bootstrap(params: dict[str, Any]) -> str | ToolOutcome:
+    async def workspace_finish_bootstrap(params: dict[str, Any]) -> str:
         try:
             done = await workspace.finish_bootstrap()
         except WorkspaceWriteError as exc:
-            return ToolOutcome.error(f"not finished — {exc}")
-        return (
-            "First-run setup marked complete."
-            if done
-            else ToolOutcome.empty("No first-run setup was pending.")
-        )
+            return f"not finished — {exc}"
+        return "First-run setup marked complete." if done else "No first-run setup was pending."
 
     def _alert_id(params: dict[str, Any]) -> int | None:
         raw = str(params.get("alert_id", "")).strip()
@@ -1662,9 +1414,7 @@ def register_native_tools(
         # schema offers both fields, and the data decides the shape
         kind = str(params.get("kind") or "").strip().lower()
         if not kind:
-            kind = (
-                REMINDER if params.get("remind_at") or params.get("remind_after_seconds") else ALERT
-            )
+            kind = REMINDER if str(params.get("remind_at") or "").strip() else ALERT
         return AlertSpec(
             title=str(params.get("title") or "").strip(),
             kind=kind,
@@ -1674,28 +1424,14 @@ def register_native_tools(
             contains=str(params.get("contains") or "").strip(),
             style=str(params.get("style") or manifest().style_for(scope)).strip().lower(),
             remind_at=str(params.get("remind_at") or "").strip(),
-            repeat=str(params.get("repeat") or "").strip(),
-            channel=str(params.get("channel") or "").strip(),
             action=params.get("action") if isinstance(params.get("action"), dict) else None,
         )
 
     def _merged_spec(existing: AlertSpec, params: dict[str, Any]) -> AlertSpec:
         fields: dict[str, Any] = {}
-        for key in (
-            "title",
-            "scope",
-            "event",
-            "sender",
-            "contains",
-            "style",
-            "remind_at",
-            "repeat",
-            "channel",
-        ):
+        for key in ("title", "scope", "event", "sender", "contains", "style", "remind_at"):
             if key in params and params[key] is not None:
                 fields[key] = str(params[key]).strip()
-        if "remind_at" in fields:
-            fields["repeat_time"] = ""
         if "kind" in params and params["kind"] is not None:
             kind = str(params["kind"]).strip().lower()
             if kind in ("alert", "reminder"):
@@ -1715,14 +1451,10 @@ def register_native_tools(
             return "alerts unavailable"
         return await alerts.sections()
 
-    async def create_alert(params: dict[str, Any]) -> str | ToolOutcome:
+    async def create_alert(params: dict[str, Any]) -> str:
         if alerts is None:
             return "alerts unavailable"
-        spec = _new_spec(params)
-        after = params.get("remind_after_seconds")
-        if after is None:
-            return await alerts.create(spec, current_origin())
-        return await alerts.create(spec, current_origin(), after_seconds=after)
+        return await alerts.create(_new_spec(params), current_origin())
 
     async def offer_alert(params: dict[str, Any]) -> str:
         """The same record, reached through a card.
@@ -1759,22 +1491,7 @@ def register_native_tools(
                 )
             ):
                 return changed
-        spec = _merged_spec(existing.spec, params)
-        shift = params.get("remind_shift_seconds")
-        if shift is not None:
-            if type(shift) is not int or "remind_at" in params or "remind_after_seconds" in params:
-                return ToolOutcome.refused("Please specify one new reminder time.")
-            try:
-                shifted = datetime.fromisoformat(existing.spec.remind_at) + timedelta(seconds=shift)
-            except (ValueError, OverflowError):
-                return ToolOutcome.refused("Please specify the new reminder time.")
-            spec = replace(spec, remind_at=shifted.isoformat(), repeat_time="")
-        after = params.get("remind_after_seconds")
-        if after is not None and "remind_at" not in params:
-            spec = replace(spec, remind_at="", repeat_time="")
-        if after is None:
-            return await alerts.update(alert_id, spec, origin)
-        return await alerts.update(alert_id, spec, origin, after_seconds=after)
+        return await alerts.update(alert_id, _merged_spec(existing.spec, params), origin)
 
     async def delete_alert(params: dict[str, Any]) -> str:
         if alerts is None:
@@ -2194,21 +1911,7 @@ def register_native_tools(
             },
             "remind_at": {
                 "type": "string",
-                "description": "absolute reminder time in ISO 8601, with offset if specified",
-            },
-            "remind_after_seconds": {
-                "type": "integer",
-                "description": "relative reminder duration in seconds from the chat message time",
-            },
-            "repeat": {
-                "type": "string",
-                "enum": ["", "daily", "weekly"],
-                "description": "repeat in the owner's timezone, or leave blank for one delivery",
-            },
-            "channel": {
-                "type": "string",
-                "enum": ["panel", "telegram", "discord"],
-                "description": "where to deliver the reminder",
+                "description": "for a reminder: when, ISO 8601 with timezone",
             },
             "action": {
                 "type": "object",
@@ -2224,7 +1927,7 @@ def register_native_tools(
             "Set an alert (tell me when something happens) or a reminder "
             "(tell me at a time). Use it whenever the user asks to be told "
             "about something or asks to be reminded — a sender, some words, "
-            "a source. A reminder needs remind_at or a relative duration; an alert needs a scope, "
+            "a source. A reminder needs remind_at; an alert needs a scope, "
             "sender or words. Unsupported sources are refused with a working "
             f"alternative. {examples}".strip()
         )
@@ -2268,10 +1971,6 @@ def register_native_tools(
                                 "description": "alert number from list_alerts",
                             },
                             "enabled": {"type": "boolean", "description": "false pauses it"},
-                            "remind_shift_seconds": {
-                                "type": "integer",
-                                "description": "move the existing reminder by this signed duration",
-                            },
                             **props,
                         },
                         ["alert_id"],

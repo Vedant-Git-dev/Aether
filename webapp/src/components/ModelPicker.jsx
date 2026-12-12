@@ -33,7 +33,6 @@ export default function ModelPicker({
   draft,
   models,
   onDraft,
-  onIntent,
   onRefresh,
   disabled,
 }) {
@@ -48,17 +47,9 @@ export default function ModelPicker({
   // form — also the membership test for "is the saved value still known".
   // Providers that are not up are left out entirely: their name and an
   // error line are not a setting a person can choose from.
-  const configuredModels = {};
-  if (field.kind === "model" && field.choices?.length) {
-    for (const choice of field.choices) {
-      const split = choice.indexOf("/");
-      const provider = choice.slice(0, split);
-      (configuredModels[provider] ||= []).push(choice.slice(split + 1));
-    }
-  }
-  const providers = Object.keys(configuredModels).length
-    ? Object.entries(configuredModels).map(([provider, models]) => ({ provider, models }))
-    : (models?.providers || []).filter((group) => !group.error && group.models.length > 0);
+  const providers = (models?.providers || []).filter(
+    (group) => !group.error && group.models.length > 0
+  );
   const allModels = providers.flatMap((g) =>
     g.models.map((id) => ({ full: `${g.provider}/${id}` }))
   );
@@ -110,29 +101,13 @@ export default function ModelPicker({
   const modelHits = allModels.filter((m) => matches(m.full));
 
   return (
-    <div className="relative flex w-full flex-col items-end gap-1 sm:w-auto" ref={boxRef}
-      onKeyDown={(event) => {
-        if (!open) return;
-        const choices = [...boxRef.current.querySelectorAll("[data-model-option]")];
-        if (!choices.length) return;
-        const index = choices.indexOf(document.activeElement);
-        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-          event.preventDefault();
-          const next = event.key === "ArrowDown" ? index + 1 : index < 0 ? -1 : index - 1;
-          choices[(next + choices.length) % choices.length].focus();
-        } else if (event.key === "Enter" && event.target.tagName === "INPUT") {
-          event.preventDefault();
-          choices[0].click();
-        }
-      }}
-    >
+    <div className="relative flex w-full flex-col items-end gap-1 sm:w-auto" ref={boxRef}>
       <button
         type="button"
         data-testid={`settings-field-${field.path}`}
         disabled={disabled}
-        onFocus={onIntent}
-        onClick={() => { if (!open) onIntent(); setOpen((o) => !o); }}
-        className="quiet-field relative flex w-full items-center justify-center px-2.5 py-1.5 text-center text-[13px] text-ink disabled:opacity-50 max-[900px]:min-h-11 sm:w-[232px]"
+        onClick={() => setOpen((o) => !o)}
+        className="quiet-field relative flex w-full items-center justify-center px-2.5 py-1.5 text-center text-[13px] text-ink disabled:opacity-50 sm:w-[232px]"
       >
         <span className="min-w-0 max-w-full truncate px-5">
           {selected.label || <span className="text-ink-3">pick a model</span>}
@@ -218,7 +193,6 @@ export default function ModelPicker({
                       <button
                         type="button"
                         key={full}
-                          data-model-option=""
                         data-testid={`settings-model-option-${full}`}
                         onClick={() => choose(full)}
                         className={`block w-full truncate rounded px-2 py-1 text-left font-mono text-sm hover:bg-subtle ${

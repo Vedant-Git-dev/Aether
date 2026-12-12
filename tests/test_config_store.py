@@ -16,7 +16,6 @@ import pytest
 from fakes import FakeApprovals, FakeConfigStore, FakeSurfaceConnector
 
 import aether.config_store
-import aether.connectors
 from aether.agent.loop import SurfaceFanout
 from aether.authz.policy import Policy
 from aether.config import AppConfig, AuthzRule, ContactRule, MCPServerConfig, Settings
@@ -697,7 +696,7 @@ async def test_messaging_change_diffs_the_connectors_live(monkeypatch) -> None:
         )
         return [discord]
 
-    monkeypatch.setattr(aether.connectors, "build_messaging_connectors", fake_factory)
+    monkeypatch.setattr(aether.config_store, "build_messaging_connectors", fake_factory)
 
     reply = await manager.set(op="set", path="messaging.discord.enabled", value=True)
     assert reply == (
@@ -855,7 +854,7 @@ async def test_a_same_value_messaging_write_still_reconciles(tmp_path, monkeypat
         builds.append(settings)
         return []
 
-    monkeypatch.setattr(aether.connectors, "build_messaging_connectors", fake_factory)
+    monkeypatch.setattr(aether.config_store, "build_messaging_connectors", fake_factory)
 
     await manager.set(op="set", path="messaging.telegram.enabled", value=True)
     assert builds[-1].telegram_bot_token == "fresh-token"  # fresh, not boot-time
@@ -885,7 +884,7 @@ async def test_the_perception_knobs_render_as_meaning_not_raw_words() -> None:
     # "base" and empty are the two words the model kept misreading as
     # "no vision model is set" — the show paths say what each means, so
     # a copy of the config can never say nothing is set when something is
-    live = AppConfig(llm={"model": "claude-opus-5"})
+    live = AppConfig()
     live.llm.image_model = "base"
     live.llm.audio_model = None
     live.llm.video_model = "custom-vision"
@@ -909,7 +908,7 @@ async def test_the_new_model_words_render_as_meaning_too() -> None:
     # the dropdown's own words — "off" beside the legacy empty, "default"
     # beside the legacy "base" — render the same way: as what they mean,
     # never as a raw knob word that reads as "nothing is set"
-    live = AppConfig(llm={"model": "claude-opus-5"})
+    live = AppConfig()
     live.llm.image_model = "off"
     live.llm.audio_model = "default"
     live.llm.salience_model = "default"
@@ -978,8 +977,7 @@ async def test_capability_fields_are_the_only_vision_configuration() -> None:
 
 
 async def test_a_required_setting_cannot_be_cleared() -> None:
-    live = AppConfig(llm={"model": "claude-opus-5"})
-    manager, store, config = _manager(live=live)
+    manager, store, config = _manager()
     ok, note = await manager.set_verdict(op="set", path="llm.model", value="", source="panel")
     assert ok is False
     assert "can't be cleared" in note

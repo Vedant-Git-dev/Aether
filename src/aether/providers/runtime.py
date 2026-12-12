@@ -19,7 +19,7 @@ from ..llm.types import WireSpec, with_plain_param
 from ..message_catalog import render as render_message
 from ..secret_env import EnvResolver
 from ..secret_store import SecretStore
-from .oauth import OAuthEngine, fetch_provider_identity
+from .oauth import OAuthEngine
 from .scopes import describe_many
 from .store import ProviderStore
 from .types import (
@@ -111,7 +111,6 @@ class ProviderRuntime:
         port: int = 8000,
         secrets: SecretStore | None = None,
         approvals: Any = None,
-        refresh_in_request: bool = True,
     ) -> None:
         self._definitions = {provider.key: provider for provider in definitions}
         self._store = store
@@ -122,7 +121,6 @@ class ProviderRuntime:
         self._resolver = resolver
         self._secrets = secrets
         self._approvals = approvals
-        self._refresh_in_request = refresh_in_request
         self._config = config
         self._public_base_url = public_base_url.rstrip("/")
         self._port = port
@@ -308,11 +306,7 @@ class ProviderRuntime:
             "providers": providers,
         }
 
-    async def connect(
-        self, app_key: str, *, auth_mode: str | None = None, surface: str = "panel"
-    ) -> ConnectResult:
-        if surface not in ("panel", "app"):
-            raise ProviderAuthError("unknown sign-in surface")
+    async def connect(self, app_key: str, *, auth_mode: str | None = None) -> ConnectResult:
         provider, app = self._app(app_key)
         if self._store is None or self._oauth is None or not self._config.providers.enabled:
             raise ProviderNotConfigured("provider connections are disabled")
@@ -330,8 +324,6 @@ class ProviderRuntime:
                 ),
                 setup_steps=setup.instructions if setup else provider.setup_steps,
             )
-        if surface == "app" and not provider.pkce:
-            raise ProviderAuthError(f"Connect {provider.name} from the desktop panel.")
         if not await self._oauth.client_configured(provider):
             return ConnectResult(
                 app=app.key,
@@ -361,7 +353,6 @@ class ProviderRuntime:
             redirect_uri=self.redirect_uri(provider),
             existing_scopes=existing_scopes,
             prompt_consent=prompt_consent,
-            return_mode=surface,
         )
         return ConnectResult(
             app=app.key,
@@ -405,30 +396,58 @@ class ProviderRuntime:
         )
         return await self.setup_recipe(provider_key)
 
-    async def drive_files(
-        self, app_key: str, *, query: str = "", limit: int = 25
-    ) -> dict[str, Any]:
-        """List files the connection can already see, through the same
-        read-only tool the agent uses. The browser picker's remote scripts are
-        gone: the page asks this endpoint and selects from the result."""
-        provider, app = self._app(app_key)
-        if app.key != "drive":
-            raise ProviderAuthError("file listing is only available for Drive")
-        connection = await self._connection(provider.key)
-        scopes = set(connection.scopes.split()) if connection.scopes else set()
-        if not set(app.scopes).issubset(scopes):
-            raise ProviderAuthError("Drive needs to be connected before files can be listed")
-        tool = next((item for item in app.tools if item.key == "list_files"), None)
-        if tool is None:
-            raise ProviderNotConfigured("this app cannot list files")
-        ctx = ProviderContext(self, provider, app, connection)
-        result = await tool.handler(
-            ctx, {"query": str(query or "")[:200], "page_size": max(1, min(int(limit), 50))}
+    async def picker_recipe(self, provider_key: str) -> dict[str, Any]:
+        """The public values the browser needs to open a provider's file
+        picker. The client secret and access token never appear here."""
+        provider = self._provider(provider_key)
+        if not provider.picker_api_key_name or not provider.picker_app_id_name:
+            raise ProviderNotConfigured(f"{provider.name} doesn't use a file picker")
+        client_id = ""
+        if self._oauth is not None:
+            client = await self._oauth.client(provider)
+            if client is not None:
+                client_id = client[0]
+        api_key = await self._resolver.resolve(provider.picker_api_key_name) or ""
+        app_id = await self._resolver.resolve(provider.picker_app_id_name) or ""
+        return {
+            "provider": provider.key,
+            "configured": bool(client_id and api_key and app_id),
+            "client_id": client_id,
+            "api_key": api_key,
+            "app_id": app_id,
+            "scope": provider.picker_scope,
+            "origin": self._public_base_url,
+            "setup_url": provider.setup_url,
+        }
+
+    async def save_picker(self, provider_key: str, api_key: str, app_id: str) -> dict[str, Any]:
+        """Write-only file-picker setup. The API key and project number are
+        public browser values, but they are stored encrypted like every other
+        setup value and the reply never echoes them."""
+        provider = self._provider(provider_key)
+        if not provider.picker_api_key_name or not provider.picker_app_id_name:
+            raise ProviderNotConfigured(f"{provider.name} doesn't use a file picker")
+        if self._secrets is None:
+            raise ProviderNotConfigured("the secret store isn't wired")
+        api_key = api_key.strip()
+        app_id = app_id.strip()
+        if not api_key or not app_id:
+            raise ProviderAuthError("the API key and project number are both needed")
+        await self._secrets.set(provider.picker_api_key_name, api_key)
+        await self._secrets.set(provider.picker_app_id_name, app_id)
+        await self._audit.append(
+            actor="owner",
+            tool_name=f"{provider.key}__picker_setup",
+            decision="allow",
+            rules_matched="builtin:owner-setup",
+            params={
+                "provider": provider.key,
+                "api_key_name": provider.picker_api_key_name,
+                "app_id_name": provider.picker_app_id_name,
+            },
+            outcome="file picker setup stored encrypted — values never recorded",
         )
-        if not isinstance(result, dict) or not result.get("successful"):
-            error = result.get("error") if isinstance(result, dict) else None
-            raise ProviderAuthError(str(error or "the file list could not be read"))
-        return result["data"]
+        return await self.picker_recipe(provider_key)
 
     async def record_picker_selection(
         self, app_key: str, files: list[dict[str, Any]]
@@ -503,13 +522,13 @@ class ProviderRuntime:
 
     async def handle_callback(
         self, provider_key: str, *, code: str, state: str
-    ) -> tuple[ProviderConnection, str]:
+    ) -> ProviderConnection:
         provider = self._provider(provider_key)
         if self._store is None or self._oauth is None or not self._config.providers.enabled:
             raise ProviderNotConfigured("provider connections are disabled")
-        connection, return_mode = await self._oauth.exchange(provider, code=code, state=state)
+        connection = await self._oauth.exchange(provider, code=code, state=state)
         await self.register_tools()
-        return connection, return_mode
+        return connection
 
     async def connect_token(
         self,
@@ -517,19 +536,23 @@ class ProviderRuntime:
         token: str,
         *,
         expires_at: datetime | None = None,
-        verified: tuple[str, str] | None = None,
     ) -> ProviderConnection:
         provider, app = self._app(app_key)
         if self._store is None or self._oauth is None or not self._config.providers.enabled:
             raise ProviderNotConfigured("provider connections are disabled")
+        if "token" not in provider.auth_modes:
+            raise ProviderAuthError(f"{provider.name} only supports browser sign-in")
         token = token.strip()
-        if verified is None:
-            account_id, label = await verify_static_token(
-                provider, token, self._http, identity_fn=self._oauth.identity
-            )
-        else:
-            account_id, label = verified
+        if not token:
+            raise ProviderAuthError("paste a token first")
         setup = provider.static_token
+        if setup and setup.token_prefix and not token.startswith(setup.token_prefix):
+            raise ProviderAuthError(
+                f"that isn't a {setup.token_label} — it should start with {setup.token_prefix}"
+            )
+        account_id, label = await self._oauth.identity(provider, token)
+        if provider.validate_token is not None:
+            await provider.validate_token(self._http, token)
         existing = await self._connection_or_none(provider.key)
         if existing is not None:
             if existing.auth_mode == "oauth":
@@ -775,8 +798,6 @@ class ProviderRuntime:
         if self._store is None or not app.polls:
             return ""
         locale = self._config.agent.locale
-        if app.key == "gmail" and await self._store.get_sync(provider, app.key, "history_gap"):
-            return render_message("providers.poll_gap", locale=locale)
         if await self._poll_failing(provider, app):
             return render_message("providers.poll_retrying", locale=locale)
         seen = False
@@ -802,11 +823,7 @@ class ProviderRuntime:
         provider = self._provider(connection.provider)
         await self._ensure_access(connection)
         response = await self._send(connection, method, url, **kwargs)
-        if (
-            response.status_code == 401
-            and connection.auth_mode == "oauth"
-            and self._refresh_in_request
-        ):
+        if response.status_code == 401 and connection.auth_mode == "oauth":
             await self._refresh(connection)
             response = await self._send(connection, method, url, **kwargs)
         if response.status_code == 401:
@@ -864,8 +881,6 @@ class ProviderRuntime:
         if connection.expires_at is None:
             return
         if connection.expires_at <= datetime.now(UTC) + _REFRESH_WINDOW:
-            if not self._refresh_in_request:
-                raise ProviderReauthRequired("Waiting for the saved sign-in to refresh.")
             await self._refresh(connection)
 
     async def _refresh(self, connection: ProviderConnection) -> None:
@@ -978,34 +993,6 @@ class ProviderRuntime:
 
     async def close(self) -> None:
         return None
-
-
-async def verify_static_token(
-    provider: ProviderDefinition,
-    token: str,
-    http: httpx.AsyncClient,
-    *,
-    identity_fn: Any = None,
-) -> tuple[str, str]:
-    """Validate a pasted provider token before any credential lease is asked."""
-    if "token" not in provider.auth_modes:
-        raise ProviderAuthError(f"{provider.name} only supports browser sign-in")
-    token = token.strip()
-    if not token:
-        raise ProviderAuthError("paste a token first")
-    setup = provider.static_token
-    if setup and setup.token_prefix and not token.startswith(setup.token_prefix):
-        raise ProviderAuthError(
-            f"that isn't a {setup.token_label} — it should start with {setup.token_prefix}"
-        )
-    identity = (
-        await identity_fn(provider, token)
-        if identity_fn is not None
-        else await fetch_provider_identity(http, provider, token)
-    )
-    if provider.validate_token is not None:
-        await provider.validate_token(http, token)
-    return identity
 
 
 def _copy_connection(source: ProviderConnection, target: ProviderConnection) -> None:

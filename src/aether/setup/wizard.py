@@ -8,29 +8,36 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from functools import partial
 from pathlib import Path
 
 from ..config_validation import is_missing, is_placeholder
 from . import artifacts, catalogs
 from .plan import (
-    BOOTSTRAP_KEYS,
     SECRET_KEYS,
-    VAULT_DELEGATE_KEYS,
     SetupPlan,
-    configured_bot_channels,
     load_answers,
     write_answers,
     write_env_answers,
     write_secrets,
 )
 from .prompts import UI, Cancelled, GoBack
-from .stages import SetupContext, Stage, build_flow
+from .stages import (
+    EMBEDDING_MODEL,
+    GOOGLE_APPS,
+    PICKER_APPS,
+    PROVIDER_KEYS,
+    SetupContext,
+    Stage,
+    build_flow,
+)
 from .validation import (
     database_error,
+    discord_token_error,
+    embedding_key_error,
+    model_key_error,
     render_api_key_error,
     render_service_name_error,
-    vault_delegate_error,
+    telegram_token_error,
 )
 
 
@@ -41,8 +48,8 @@ class SetupResult:
     answers_path: Path | None = None
     env_answers_path: Path | None = None
     secrets_path: Path | None = None
+    config_path: Path | None = None
     render_path: Path | None = None
-    existing_service: str = ""
 
 
 def environment_secrets(environ: dict[str, str] | None = None) -> dict[str, str]:
@@ -108,36 +115,74 @@ def required_errors(ctx: SetupContext) -> list[str]:
             if error:
                 problems.append(f"{field}: {error}")
 
-    if ctx.plan.embedding_model and not ctx.plan.effective_embedding_model:
-        problems.append("AETHER_SETUP_EMBEDDING_MODEL: choose an embedding model, custom, or off.")
-    if ctx.plan.effective_embedding_model == "custom":
-        from ..llm.embedding_models import valid_custom_embedding_model
+    # The core secrets are generated, so this catches a placeholder handed
+    # in through the environment as well as a generation that failed.
+    check("AETHER_ENCRYPTION_KEY", ctx.secret("AETHER_ENCRYPTION_KEY"))
+    check("AETHER_TOKEN", ctx.secret("AETHER_TOKEN"))
 
-        check(
-            "AETHER_SETUP_EMBEDDING_CUSTOM_MODEL",
-            ctx.plan.embedding_custom_model,
-            lambda name: (
-                None if valid_custom_embedding_model(name) else "enter the service's model name."
-            ),
-        )
     check("DATABASE_URL", ctx.secret("DATABASE_URL"), database_error)
-    check("AETHER_VAULT_REQUEST_SIGNING_KEY", ctx.secret("AETHER_VAULT_REQUEST_SIGNING_KEY"))
-    if any(ctx.secret(key) for key in VAULT_DELEGATE_KEYS):
-        for key in VAULT_DELEGATE_KEYS:
-            check(key, ctx.secret(key), partial(vault_delegate_error, key))
-    if not configured_bot_channels(ctx.secrets):
-        problems.append("Set up a Telegram or Discord bot with its token and numeric owner ID.")
+
+    model = (ctx.plan.llm_model or "").strip()
+    if is_missing(model) or is_placeholder(model):
+        problems.append("LLM_MODEL is required")
+
+    if ctx.plan.llm_provider != "ollama":
+        entry = PROVIDER_KEYS.get(ctx.plan.llm_provider)
+        if entry is not None:
+            check(
+                entry[0],
+                ctx.secret(entry[0]),
+                lambda value: model_key_error(ctx.plan.llm_provider, value),
+            )
+
+    if ctx.plan.semantic_memory:
+        check(
+            "GEMINI_KEY",
+            ctx.secret("GEMINI_KEY"),
+            lambda value: embedding_key_error(value, EMBEDDING_MODEL),
+        )
+
+    if not ctx.plan.channels:
+        problems.append("choose at least one chat channel")
+    if ctx.has_channel("telegram"):
+        check("TELEGRAM_TOKEN", ctx.secret("TELEGRAM_TOKEN"), telegram_token_error)
+    if ctx.has_channel("discord"):
+        check("DISCORD_TOKEN", ctx.secret("DISCORD_TOKEN"), discord_token_error)
+
+    if ctx.has_service("web search"):
+        check("TAVILY_KEY", ctx.secret("TAVILY_KEY"))
+    if ctx.has_service("voice-note transcription"):
+        check("GROQ_KEY", ctx.secret("GROQ_KEY"))
+    if ctx.has_service("image generation") and ctx.plan.image_provider == "gemini":
+        check("GEMINI_KEY", ctx.secret("GEMINI_KEY"))
+
+    if ctx.has_service("background jobs"):
+        provider = ctx.plan.workbench_provider
+        if provider == "modal":
+            check("MODAL_TOKEN_ID", ctx.secret("MODAL_TOKEN_ID"))
+            check("MODAL_TOKEN_SECRET", ctx.secret("MODAL_TOKEN_SECRET"))
+        elif provider == "vercel":
+            for key in ("VERCEL_TOKEN", "VERCEL_TEAM_ID", "VERCEL_PROJECT_ID"):
+                check(key, ctx.secret(key))
+        elif provider == "github_actions":
+            check("GITHUB_ACTIONS_TOKEN", ctx.secret("GITHUB_ACTIONS_TOKEN"))
+
+    if any(ctx.has_app(key) for key in GOOGLE_APPS):
+        check("GOOGLE_CLIENT_ID", ctx.secret("GOOGLE_CLIENT_ID"))
+        check("GOOGLE_CLIENT_SECRET", ctx.secret("GOOGLE_CLIENT_SECRET"))
+    if any(ctx.has_app(key) for key in PICKER_APPS):
+        check("GOOGLE_PICKER_KEY", ctx.secret("GOOGLE_PICKER_KEY"))
+        check("GOOGLE_PICKER_APP_ID", ctx.secret("GOOGLE_PICKER_APP_ID"))
+    if ctx.has_app("linkedin"):
+        check("LINKEDIN_CLIENT_ID", ctx.secret("LINKEDIN_CLIENT_ID"))
+        check("LINKEDIN_CLIENT_SECRET", ctx.secret("LINKEDIN_CLIENT_SECRET"))
 
     if ctx.plan.setup_target == "render":
         check("RENDER_API_KEY", ctx.secret("RENDER_API_KEY"), render_api_key_error)
         check(
             "SERVICE_NAME",
             ctx.plan.service_name,
-            lambda value: (
-                None
-                if value == ctx.existing_render_name
-                else render_service_name_error(value, ctx.secret("RENDER_API_KEY"))
-            ),
+            lambda value: render_service_name_error(value, ctx.secret("RENDER_API_KEY")),
         )
         if ctx.plan.deploy_source == "fork":
             url = (ctx.plan.repo_url or "").strip()
@@ -157,7 +202,6 @@ def collect(
     *,
     ui: UI,
     root: Path | None = None,
-    existing_render_name: str = "",
     plan: SetupPlan | None = None,
     secrets: dict[str, str] | None = None,
     interactive: bool = True,
@@ -169,51 +213,34 @@ def collect(
         secrets=dict(secrets or {}),
         ui=ui,
         root=root,
-        existing_render_name=existing_render_name,
         locked_secrets=set(locked_secrets or ()),
     )
     run_flow(ctx, interactive=interactive, stages=stages)
-    for key in VAULT_DELEGATE_KEYS:
-        if key in ctx.secrets:
-            ctx.secrets[key] = ctx.secrets[key].strip()
+    # The generated core secrets exist before validation so a scripted
+    # install validates exactly what it will write. persist() calls this
+    # again; it never overwrites an existing value.
+    artifacts.ensure_core_secrets(ctx.secrets)
+    # One final set of checks for both modes: interactive already re-asked
+    # until each answer was valid, and this is the gate that keeps a
+    # missed or locked placeholder out of the written files.
     ctx.problems = required_errors(ctx)
     return ctx
 
 
 def persist(ctx: SetupContext, state_dir: str | Path) -> SetupResult:
-    """Write answers.toml, the owner-only infrastructure credentials and blueprint."""
+    """Write answers.toml, the owner-only secrets, config and blueprint."""
     directory = Path(state_dir).expanduser()
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    result = SetupResult(
-        plan=ctx.plan,
-        secrets={
-            **{
-                key: value
-                for key, value in artifacts.build_env(ctx.secrets).items()
-                if key in BOOTSTRAP_KEYS
-            },
-            **{
-                key: ctx.secrets[key]
-                for key in ("RENDER_API_KEY", "UPTIME_API_KEY")
-                if ctx.secrets.get(key)
-            },
-        },
-    )
+    directory.mkdir(parents=True, exist_ok=True)
+    artifacts.ensure_core_secrets(ctx.secrets)
+    result = SetupResult(plan=ctx.plan, secrets=dict(ctx.secrets))
     result.answers_path = write_answers(directory / "answers.toml", ctx.plan)
     result.env_answers_path = write_env_answers(directory / "answers.env", ctx.plan)
-    write_deployment(result, directory)
-    return result
-
-
-def write_deployment(result: SetupResult, directory: Path) -> None:
-    result.secrets_path = write_secrets(directory / "deployment.env", result.secrets)
-    result.render_path = _write_text(
-        directory / "render.yaml",
-        artifacts.render_yaml(
-            result.plan,
-            with_vault_delegate=all(result.secrets.get(key) for key in VAULT_DELEGATE_KEYS),
-        ),
+    result.secrets_path = write_secrets(directory / "secrets.env", ctx.secrets)
+    result.config_path = _write_text(
+        directory / "config.generated.yaml", artifacts.build_config(ctx.plan)
     )
+    result.render_path = _write_text(directory / "render.yaml", artifacts.render_yaml(ctx.plan))
+    return result
 
 
 def _write_text(path: Path, text: str) -> Path:
@@ -234,7 +261,7 @@ def preload_state(state_dir: str | Path) -> tuple[SetupPlan | None, dict[str, st
     legacy = directory / "state.env"
     if plan is None and legacy.is_file():
         plan, _ = load_answers(legacy)
-    secrets_file = directory / "deployment.env"
+    secrets_file = directory / "secrets.env"
     if secrets_file.is_file():
         _, secrets = load_answers(secrets_file)
     return plan, secrets

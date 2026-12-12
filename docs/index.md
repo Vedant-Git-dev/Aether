@@ -23,7 +23,7 @@ vendor in the middle; everything runs on your machine or in your own cloud accou
 
 | Goal | Start here |
 | --- | --- |
-| Install Aether and pair your phone | [Getting started](quickstart.md) |
+| Install Aether and send the first message | [Getting started](quickstart.md) |
 | Look at the panel before connecting anything | [Try the panel with no database](quickstart.md#path-1-try-the-panel-with-no-database) |
 | Run the setup wizard or deploy to Render | [Setup wizard](start/setup-wizard.md) |
 | Understand the trust case and the limits | [Why Aether](start/why-aether.md) |
@@ -44,7 +44,7 @@ vendor in the middle; everything runs on your machine or in your own cloud accou
 | [Models](models/index.md) | Providers, model names, and the reasoning, image, audio, video, salience, and embedding slots. |
 | [Workbench](tools/workbench.md) | Where sandbox jobs run and the provider ladder. |
 | [Batch queue](tools/batch-queue.md) | Running background jobs in your own GitHub Actions queue. |
-| [Configuration](reference/configuration.md) | Serving bootstrap and private configuration settings. |
+| [Configuration](reference/configuration.md) | Every environment variable and `config.yaml` field. |
 | [Evaluation](reference/evaluation.md) | The golden set and the decisions it justifies. |
 | [Troubleshooting](help/troubleshooting.md) | Boot failures, panel errors, channel problems, resetting. |
 

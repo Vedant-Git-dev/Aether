@@ -14,22 +14,18 @@ plaintext columns are sealed and dropped. Until then the audit warns, and
 
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import Mapping
-from contextlib import nullcontext
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import asyncpg
 
-from ..vault.scope import KeyScope, Location, VaultFormatError
 from .allowlist import (
     IDENTIFIER_RE,
     KEY_VERSION,
     LEGACY_PLAINTEXT,
     PLAINTEXT_ALLOWLIST,
     SEALED_COLUMNS,
-    STORAGE_CATEGORIES,
     StorageGuardError,
     audit_columns,
     check_identifier,
@@ -38,30 +34,7 @@ from .allowlist import (
 )
 from .crypto import Cipher
 
-if TYPE_CHECKING:
-    from .rows import Rows
-
 log = logging.getLogger("aether.memory.storage")
-
-
-async def retained_lookup_versions(db: Any, vault: bytes, domain: str) -> tuple[int, ...]:
-    rows = await db.fetch(
-        "SELECT version FROM vault_rotation_lookup WHERE vault_id = $1 AND domain = $2 ORDER BY version",
-        vault,
-        domain,
-    )
-    return tuple(row["version"] for row in rows)
-
-
-async def historical_lookup_proofs(db: Any, domain: str) -> list[bytes]:
-    """Read the key proofs required to use one historical lookup domain."""
-    return (
-        await db.fetchval(
-            "SELECT proofs FROM historical_lookup_requirements WHERE domain = $1", domain
-        )
-        or []
-    )
-
 
 __all__ = [
     "IDENTIFIER_RE",
@@ -69,7 +42,6 @@ __all__ = [
     "LEGACY_PLAINTEXT",
     "PLAINTEXT_ALLOWLIST",
     "SEALED_COLUMNS",
-    "ScopedStore",
     "SealedStore",
     "StorageGuardError",
     "audit_columns",
@@ -130,18 +102,9 @@ class SealedStore:
     user-derived value into a plain column by accident.
     """
 
-    def __init__(
-        self, pool: asyncpg.Pool, cipher: Cipher | None = None, *, rows: Rows | None = None
-    ) -> None:
-        if (cipher is None) == (rows is None):
-            raise ValueError("SealedStore needs exactly one of cipher or rows")
-        if rows is None:
-            from .rows import CipherRows  # local import: rows imports this module
-
-            rows = CipherRows(cipher)
-        self._rows: Rows = rows
-        self._scoped = self._rows.scoped
+    def __init__(self, pool: asyncpg.Pool, cipher: Cipher) -> None:
         self._pool = pool
+        self._cipher = cipher
         self._columns: dict[str, frozenset[str]] = {}
 
     async def _existing_columns(self, table: str) -> frozenset[str]:
@@ -167,10 +130,9 @@ class SealedStore:
         sealed: Mapping[str, Any] | None = None,
         returning: str = "id",
     ) -> asyncpg.Record:
-        self.preflight()
         plain = dict(plaintext or {})
         if KEY_VERSION in await self._existing_columns(table):
-            plain.setdefault(KEY_VERSION, self._rows.key_version)
+            plain.setdefault(KEY_VERSION, self._cipher.key_id)
         check_write(table, plain)
         for column in sealed or {}:
             if classify(table, column) != "sealed":
@@ -215,7 +177,6 @@ class SealedStore:
         sealed: Mapping[str, Any] | None = None,
         key: str = "id",
     ) -> None:
-        self.preflight()
         check_identifier(key)
         plain = dict(plaintext or {})
         check_write(table, plain)
@@ -240,76 +201,10 @@ class SealedStore:
 
     def seal(self, value: Any, *, table: str, column: str, row_id: Any) -> bytes:
         """Seal one value under the row's own AAD."""
-        return self._rows.seal(value, table=table, column=column, row_id=row_id)
+        return self._cipher.encrypt_json(value, aad=f"{table}:{column}:{row_id}")
 
     def unseal(self, blob: bytes, *, table: str, column: str, row_id: Any) -> Any:
-        return self._rows.open(blob, table=table, column=column, row_id=row_id)
-
-    def preflight(self) -> None:
-        self._rows.preflight()
-
-
-class ScopedStore:
-    """The AE2 write path for one category family.
-
-    It binds the table, column, row and purpose into the authenticated
-    location and never sees a raw key. Callers hold a `KeyScope` acquired for
-    the task; a missing grant raises `VaultLocked` here, before any query.
-    """
-
-    def __init__(self, scope: KeyScope, *, cat: str, ver: int) -> None:
-        self._scope = scope
-        self._cat = cat
-        self._ver = ver
-
-    def location(
-        self, *, table: str, column: str, row_id: Any, purpose: str = "content"
-    ) -> Location:
-        if STORAGE_CATEGORIES.get(table) != self._cat or column not in SEALED_COLUMNS.get(
-            table, ()
-        ):
-            raise VaultFormatError("field is not registered for this storage category")
-        return Location(
-            cat=self._cat,
-            ver=self._ver,
-            table=table,
-            column=column,
-            row=str(row_id),
-            purpose=purpose,
-        )
-
-    def seal(
-        self, value: Any, *, table: str, column: str, row_id: Any, purpose: str = "content"
-    ) -> bytes:
-        plaintext = json.dumps(value, ensure_ascii=False).encode("utf-8")
-        return self._scope.seal(
-            self.location(table=table, column=column, row_id=row_id, purpose=purpose),
-            plaintext,
-        )
-
-    def unseal(
-        self, blob: bytes, *, table: str, column: str, row_id: Any, purpose: str = "content"
-    ) -> Any:
-        plaintext = self.unseal_bytes(
-            blob, table=table, column=column, row_id=row_id, purpose=purpose
-        )
-        return json.loads(plaintext)
-
-    def seal_bytes(
-        self, value: bytes, *, table: str, column: str, row_id: Any, purpose: str = "content"
-    ) -> bytes:
-        return self._scope.seal(
-            self.location(table=table, column=column, row_id=row_id, purpose=purpose),
-            value,
-        )
-
-    def unseal_bytes(
-        self, blob: bytes, *, table: str, column: str, row_id: Any, purpose: str = "content"
-    ) -> bytes:
-        return self._scope.open_versioned(
-            self.location(table=table, column=column, row_id=row_id, purpose=purpose),
-            blob,
-        )
+        return self._cipher.decrypt_json(blob, aad=f"{table}:{column}:{row_id}")
 
 
 # ---------------------------------------------------------------------------
@@ -345,9 +240,7 @@ async def older_chunk_rows(pool: asyncpg.Pool, before_id: int, limit: int) -> li
 # the storage guard's "SQL lives in the storage API" rule holds.
 
 
-async def workspace_row(
-    pool: asyncpg.Pool | asyncpg.Connection, token: bytes
-) -> asyncpg.Record | None:
+async def workspace_row(pool: asyncpg.Pool, token: bytes) -> asyncpg.Record | None:
     return await pool.fetchrow(
         "SELECT id, name_enc, content_enc FROM workspace_files WHERE name_token = $1",
         token,
@@ -359,20 +252,11 @@ async def workspace_rows(pool: asyncpg.Pool) -> list[asyncpg.Record]:
 
 
 async def upsert_workspace_file(
-    pool: asyncpg.Pool,
-    rows: Rows,
-    *,
-    token: bytes,
-    name: str,
-    content: str,
-    connection: asyncpg.Connection | None = None,
+    pool: asyncpg.Pool, cipher: Cipher, *, token: bytes, name: str, content: str
 ) -> None:
     """Insert the row first so the AAD can bind to its id, then seal both
     the display name and the content."""
-    async with (
-        pool.acquire() if connection is None else nullcontext(connection) as conn,
-        conn.transaction(),
-    ):
+    async with pool.acquire() as conn, conn.transaction():
         row = await conn.fetchrow("SELECT id FROM workspace_files WHERE name_token = $1", token)
         if row is None:
             row = await conn.fetchrow(
@@ -381,25 +265,15 @@ async def upsert_workspace_file(
                 token,
                 b"",
                 b"",
-                rows.key_version,
+                cipher.key_id,
             )
         row_id = row["id"]
         await conn.execute(
             "UPDATE workspace_files SET name_enc = $1, content_enc = $2,"
             " key_version = $3, updated_at = now() WHERE id = $4",
-            rows.seal_bytes(
-                name.encode("utf-8"),
-                table="workspace_files",
-                column="name_enc",
-                row_id=row_id,
-            ),
-            rows.seal_bytes(
-                content.encode("utf-8"),
-                table="workspace_files",
-                column="content_enc",
-                row_id=row_id,
-            ),
-            rows.key_version,
+            cipher.encrypt_text(name, aad=f"workspace_files:name_enc:{row_id}"),
+            cipher.encrypt_text(content, aad=f"workspace_files:content_enc:{row_id}"),
+            cipher.key_id,
             row_id,
         )
 
@@ -419,71 +293,3 @@ async def held_note_rows(pool: asyncpg.Pool, limit: int) -> list[asyncpg.Record]
 
 async def delete_held_notes(pool: asyncpg.Pool, note_ids: list[int]) -> None:
     await pool.execute("DELETE FROM held_notes WHERE id = ANY($1::bigint[])", note_ids)
-
-
-async def queue_chat_index(conn, event_id: int) -> None:
-    await conn.execute(
-        "INSERT INTO vault_chat_index (event_id) VALUES ($1) ON CONFLICT DO NOTHING", event_id
-    )
-
-
-async def chat_index_coverage(pool, model_token: bytes):
-    return await pool.fetchrow(
-        "SELECT count(*) AS eligible, count(*) FILTER (WHERE model_token=$1) AS indexed,"
-        " count(*) FILTER (WHERE failures>0) AS failed,"
-        " max(indexed_at) FILTER (WHERE model_token=$1) AS last_indexed FROM vault_chat_index",
-        model_token,
-    )
-
-
-async def has_chat_index(pool) -> bool:
-    return bool(await pool.fetchval("SELECT 1 FROM vault_chat_index LIMIT 1"))
-
-
-async def due_chat_index(conn, model_token: bytes):
-    return await conn.fetch(
-        "SELECT i.event_id FROM vault_chat_index i JOIN events e ON e.id=i.event_id"
-        " WHERE i.model_token IS DISTINCT FROM $1 AND (i.retry_at IS NULL OR i.retry_at < now())"
-        " ORDER BY i.event_id LIMIT 4 FOR UPDATE OF i, e SKIP LOCKED",
-        model_token,
-    )
-
-
-async def delay_chat_index(conn, event_id: int, *, revoked: bool = False) -> None:
-    await conn.execute(
-        "UPDATE vault_chat_index SET failures=failures+$2,"
-        " retry_at=now()+make_interval(mins => $3) WHERE event_id=$1",
-        event_id,
-        0 if revoked else 1,
-        60 if revoked else 1,
-    )
-
-
-async def replace_chat_index_chunks(conn, event_id: int, model_token: bytes) -> None:
-    await conn.execute(
-        "DELETE FROM memory_chunks WHERE event_id=$1 AND embed_model_token=$2",
-        event_id,
-        model_token,
-    )
-
-
-async def complete_chat_index(conn, event_id: int, model_token: bytes) -> None:
-    await conn.execute(
-        "UPDATE vault_chat_index SET model_token=$2, indexed_at=now(),"
-        " failures=0, retry_at=NULL WHERE event_id=$1",
-        event_id,
-        model_token,
-    )
-
-
-async def recent_chat_index_events(conn, limit: int):
-    return await conn.fetch(
-        "SELECT e.id, e.payload_enc, e.meta_enc, e.created_at FROM vault_chat_index i"
-        " JOIN events e ON e.id=i.event_id ORDER BY e.id DESC LIMIT $1",
-        limit,
-    )
-
-
-async def retained_chat_event_ids(conn, ids) -> set[int]:
-    rows = await conn.fetch("SELECT id FROM events WHERE id=ANY($1::bigint[])", list(ids))
-    return {row["id"] for row in rows}

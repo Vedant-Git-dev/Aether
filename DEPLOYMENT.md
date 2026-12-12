@@ -1,145 +1,215 @@
 # Deploying Aether
 
-See [Cloudflare vault access](docs/concepts/cloudflare-vault-access.md) for delegate setup and local verification.
+The reference deployment runs on two free tiers — **Neon** (Postgres) and
+**Render** (web service) — and stays awake with a lightweight external
+uptime ping. Everything is one always-on process: the API, the web chat,
+the agent loop, the scheduler, and the connectors.
 
-For a fresh installation, start with the [Quickstart](docs/quickstart.md).
-The steps here cover manual hosting and operator procedures.
+The fastest path is the setup wizard and the deploy engine:
+>
+> ```bash
+> ./scripts/setup.sh
+> ./scripts/deploy.sh --answers ~/.aether-setup/answers.env
+> ```
+>
 
-Use a clean release and a dedicated Postgres database. The serving environment holds the database connection and a request signer. The signer authenticates lease requests to the phone. It cannot decrypt stored data or authorize a panel session.
+ Windows, in PowerShell:
+> ```bash 
+> .\scripts\setup.bat
+> .\scripts\deploy.bat --answers "$env:USERPROFILE\.aether-setup\answers.env"
+> ```
 
-## Fresh installation
+The rest of this page explains what those scripts do, step by step, so you can
+ follow along or do it by hand. Running locally instead? The wizard also writes
+ `config.generated.yaml` and `secrets.env`; copy them into place, run
+ `pip install -e ".[dev]"`, build the panel, and start `aether`.
+>
+Full wizard details: [docs/start/setup-wizard.md](docs/start/setup-wizard.md).
 
-1. Build the panel with `npm ci` and `npm run build` in `webapp`, then package the wheel with `python -m build --wheel`. Build from clean source with synthetic or empty credentials. For Render, use the checked-in `render.yaml` or run `scripts/setup.sh` on Unix or `scripts\setup.bat` on Windows.
-2. Create a dedicated Postgres database. Use a direct connection restricted to this database and require TLS for a remote connection. Aether holds a session-level advisory lock throughout the server's lifetime. For Neon, turn off connection pooling in the Connect dialog. Install the wheel in a clean serving directory and set `DATABASE_URL` and `AETHER_VAULT_REQUEST_SIGNING_KEY` through your service manager or the Render dashboard. Generate the P-256 request signer once on a trusted workstation with Aether installed. Enter the output directly into the protected runtime setting and keep an operator copy so restarts preserve the pin.
+## What you need
 
-   ```bash
-   python -c "from cryptography.hazmat.primitives.asymmetric import ec; from aether.vault.schema import b64u_encode; print(b64u_encode(ec.generate_private_key(ec.SECP256R1()).private_numbers().private_value.to_bytes(32, 'big')))"
-   ```
+- A GitHub repo with this code
+- A [Neon](https://neon.tech) account (free tier)
+- A [Render](https://render.com) account (free tier)
+- An uptime pinger account ([UptimeRobot](https://uptimerobot.com) or
+  [cron-job.org](https://cron-job.org) — both free)
 
-   Optional bootstrap credentials are listed in `.env.example`. Give FCM a send-only role and use dedicated bot credentials with explicit owner allowlists. The ingress identity key authenticates stable receipt identities. It cannot open stored messages. Keep infrastructure credentials out of build artifacts, build output and app logs. Keep the Render and uptime-monitor API credentials on the operator workstation.
-3. Run `aether` behind the intended HTTPS origin. Check `/healthz` and that the panel loads. A new installation starts unpaired. From a private terminal on the operator workstation, with access to the target database and the same request signer, issue the one-use enrollment ticket.
+## 1. The database (Neon)
 
-   ```bash
-   python -m aether.vault.operator_pair --origin https://aether.example
-   ```
+The setup wizard asks for this first. Choose **neon** and paste the connection
+string; the wizard keeps it in `~/.aether-setup/secrets.env`. The manual steps:
 
-   Enter the ticket values in the native app from a trusted workstation. Keep them out of shared terminals, recordings and deployment logs. Confirm the origin and signer fingerprint, enroll, and confirm the recovery phrase and encrypted kit before accepting data. Enable the vault on the phone and approve the panel sign-in there. See the [Quickstart](docs/quickstart.md#3-pair-your-phone-and-sign-in) for current model setup availability.
-4. Reboot the service and check that health stays available and private reads require the paired phone and scoped authorization. Verify the selected messenger and processor paths with synthetic content before enabling them for the owner.
+1. Create a Neon project. In the dashboard, copy the **connection string**
+   — it looks like `postgresql://user:pass@host/dbname?sslmode=require`.
+   Keep the `sslmode=require` part.
+2. That's it. Aether runs its own migrations on boot
+   (`schema_migrations` tracks them); there is nothing to apply by hand.
 
-Use the repository's Dockerfile on Render. It builds the panel and verifies that OpenSSL and libsodium can create a vault key in protected memory before starting Aether. Render makes service environment variables available as Docker build arguments. Use the reviewed source and Dockerfile, which declares no build arguments for service credentials. Check direct settings, linked environment groups, secret files, build cache, attached volumes and inherited runtime variables. Use one serving instance for this deployment, with the public origin pinned on the phone. For a self-managed service, build before injecting runtime credentials. [Render Docker deployments](https://render.com/docs/docker)
+## 2. Secrets
 
-### Switch an existing Render service to Docker
+The wizard generates the encryption key and the API token for you and writes
+them to `~/.aether-setup/secrets.env` (owner-only). It also generates the
+token-encryption keyring used by direct apps. Doing it by hand, generate the
+AES-256-GCM key that encrypts every memory, note, and message at rest:
 
-1. Push the Docker deployment files to the branch you want to test. In Render, open the **existing** web service so the public address stays the same.
-2. Under **Settings → Build → Source**, choose **Edit**. Select that branch and the **Docker** runtime. Use `./Dockerfile` with the repository root as the build context. Leave **Docker Command** empty to use the image's default command.
-3. Keep the existing direct `DATABASE_URL`, `AETHER_VAULT_REQUEST_SIGNING_KEY`, and `AETHER_PUBLIC_URL`. The image supplies Python and Node, so the old `PYTHON_VERSION` and `NODE_VERSION` entries are optional. Keep the health check path at `/healthz` and deploy.
-4. After the deploy is live, reopen **Phone vault** and wait for it to reconnect. Open **Tasks** in the signed-in browser panel and check that the phone shows a confirmed grant. The same database, signer and public address preserve the existing pairing. [Changing a Render service's runtime](https://render.com/docs/native-runtimes#changing-runtimes-via-dashboard)
+```bash
+python -c "from aether.memory.crypto import generate_key_b64; print(generate_key_b64())"
+```
 
-## Shared Android wakes
+You'll fill three values in Render's dashboard in the next step:
 
-The release maintainer can provide background wakes for independently hosted
-Aether servers. Build the public APK with the Firebase Android configuration
-and enable FCM HTTP v1 on that Firebase project. On one maintainer-operated
-Render service, set `AETHER_VAULT_SERVE_WAKE_RELAY=true` and store the
-send-only `AETHER_VAULT_FCM_SERVICE_ACCOUNT` as a runtime secret.
-Set `DEFAULT_WAKE_RELAY_ORIGIN` in `src/aether/vault/fcm.py` to the relay's
-HTTPS origin before publishing the server release. Every Render deployment of
-that release can then request wakes after ordinary phone pairing.
+| Value | What |
+|---|---|
+| `DATABASE_URL` | the Neon connection string |
+| `AETHER_ENCRYPTION_KEY` | the base64 key you just generated |
+| `AETHER_TOKEN` | any long random string — it guards the API, the web chat, and companion uploads |
 
-The relay accepts the randomly generated wake topic as a bearer capability
-and sends only an opaque wake hint. It limits requests by source, topic, and
-total volume. Keep bearer headers out of access logs. Operators running an
-independent Firebase project can use the direct service-account setting.
-An empty `AETHER_VAULT_WAKE_RELAY_ORIGIN` disables the bundled relay for an
-installation.
+Plus the API key for whichever LLM provider you picked in `config.yaml`
+(`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GEMINI_API_KEY`), and any
+messaging bot tokens you want.
 
-Firebase Spark includes FCM. Render Free can suspend idle services and Android
-can delay background delivery. Aether uses a direct vault connection while the
-phone app is open.
+**Losing the encryption key means losing the memories** — the data is
+unrecoverable without it. Save it somewhere that isn't the Render
+dashboard alone.
 
-## Custody and recovery
+## 3. The web service (Render)
 
-The phone keeps an unexportable hardware master and wraps the category and ingress keys. The serving host receives only the scoped keys needed for authorized work, for the duration of its lease. Store an encrypted database backup, the current encrypted recovery kit and its latest independent revision receipt, and the recovery phrase. Keep the phrase separately offline. Refresh the kit and receipt after rotation.
+With the wizard's answers, the deploy engine does this for you:
 
-For phone loss, restore on a supported replacement phone using the phrase and matching kit. Check manifest continuity against the independently retained latest receipt before accepting replacement. A successful restore retires the old phone's authority and invalidates its sessions, and the replacement starts locked. Verify historical records before enabling it. If continuity cannot be verified, stop for backup reconciliation. Without both the phrase and matching kit, losing the only usable phone can make the data unrecoverable. Database loss also requires the database backup. A compromised phrase and old kit can still open the corresponding old backup.
+```bash
+./scripts/deploy.sh --answers ~/.aether-setup/answers.env
+```
 
-Wake notifications carry an opaque route or generic hint. OS throttling, denied notifications, reboot before first unlock, force-stop and loss of connectivity may delay automatic work. While the phone is unreachable, eligible ingress can queue encrypted within its configured capacity and upstream replay window. A locally requested lock stops issuance immediately. During a partition, the server can continue an existing authorized lease until its deadline or acknowledgment of revocation.
+It finds or creates the Render service, sets every environment variable,
+triggers the deploy, waits for it, and verifies the result. On Windows, in
+PowerShell:
+`.\scripts\deploy.bat --answers "$env:USERPROFILE\.aether-setup\answers.env"`.
 
-Models, messengers, connector endpoints and workbench providers can see the inputs authorized for them. Their retention, logging and replay behavior follow the provider and account settings. Review those settings before enabling a processor. Locking cannot recall previously delivered content or reverse committed actions.
+That API route needs a Render API key and your own fork. Without them the engine
+writes the Blueprint and prints the exact dashboard steps instead.
 
-## Upgrade and rollback
+The repo also ships a Blueprint (`render.yaml`), so the manual path is:
 
-### Update a setup-managed installation from 0.2.0 onwards
+1. Render dashboard → **New → Blueprint**, pick your repo.
+2. Render reads `render.yaml`, asks for the env vars above, and deploys.
+   (Manual route works identically: New → Web Service, Python runtime,
+   build `cd webapp && npm ci && npm run build && cd .. && pip install .`
+   — Node is preinstalled on Render's Python runtime — start `aether`,
+   free plan.)
+3. Watch the deploy logs. First boot should end with
+   `aether running — surfaces: web…` and a `database ready` line.
+4. Visit `https://<your-app>.onrender.com/healthz` — `{"ok": true}`.
 
-Use the checkout for the release you want to install. For Render, first make
-sure the service's configured repository and branch contain that release.
-For Local, stop the previous foreground server before launching the upgrade.
+Set `AETHER_TOKEN` in the web UI (top right) and you have web chat,
+the approvals panel, the audit view, and the events feed — the whole
+panel.
 
-On Linux or macOS, run `bash scripts/setup.sh --upgrade`. On Windows, run
-`scripts\setup.bat --upgrade` for Render. Append `--state-dir DIR` if you
-used a separate setup directory. The directory must contain the original
-answers, database and phone-pairing keys, and, for Render, the saved service ID.
+**config.yaml on the server**: structure (MCP servers, messaging
+toggles, allowlist, authz rules) is read from `config.yaml` at the
+repo root. It holds no secrets, so commit yours before deploying —
+otherwise the hosted instance runs on defaults (web chat only, no
+external connectors). `config.yaml` is gitignored by default to keep
+*your* local copy out of the repo; `git add -f config.yaml` when you
+want the deployed instance to use it. The wizard writes a ready copy to
+`~/.aether-setup/config.generated.yaml`.
 
-The same command applies to later releases. It reads the saved setup version,
-offers new settings in release order, and starts Local or redeploys the saved
-Render service. In 0.2.1 you can choose a memory search model and set up
-Cloudflare vault access or defer it. Add provider keys in Credentials. See
-[Setup wizard](docs/start/setup-wizard.md) for provider and Worker details.
-Install the matching signed Android APK over your existing app to retain pairing.
+## 4. Keeping it awake (the part free-tier guides skip)
 
-Add `--dry-run` to preview the settings or `--prepare-only` to save them
-without deploying. Use `--yes` for unattended runs with saved settings.
-Rerun the same upgrade command after an interrupted deployment. The version
-in the saved answers records prepared settings, and every upgrade retries
-deployment even when the settings are already current.
+The wizard's uptime question controls this: `api` or `email` make the deploy
+engine create the UptimeRobot monitor for you, `manual` prints the steps, and
+`skip` does nothing. Render free services **spin down after 15 idle minutes**
+and are capped at **750 instance-hours/month** — just about enough for one
+service running 24/7. The fix for the first is an external pinger:
 
-### Migrate legacy storage
+1. Create a monitor (UptimeRobot) or cron job (cron-job.org) for
+   `https://<your-app>.onrender.com/healthz` every **10 minutes**.
+2. That's the whole trick — `/healthz` is a plain 200 with no database
+   or LLM work, so it costs nothing but keeps the instance resident.
 
-1. Work against an isolated candidate with synthetic data first. Inventory the old release, database, workspace, active and historical content and OAuth-token keys, signed audit checkpoint, writer jobs, cursor state and backups. Record effective private settings and required processor credentials on the trusted workstation. Stop writers and drain deliveries, then take an encrypted backup and verify that it restores. Keep the original isolated and recoverable. Avoid changing its runtime environment during preparation.
-2. Create a distinct shadow database with the current schema. Use the operator migration tooling on a separate trusted workstation with a phone-approved maintenance scope. The functions `aether.vault.operator_migrate.migrate` and `migrate_workspace_disk` are operator APIs. The serving command does not run them. Provide legacy keys through protected local prompts, use a stable job ID when resuming, and verify the signed audit checkpoint independently. Keep legacy material on the workstation throughout the conversion. Stop on an unclassified table, missing historical key, failed round trip, or unresolved tombstone or audit mismatch.
-3. Compare source and shadow counts, ciphertext and reference checks, provider lookups, queued deliveries, attachments and workspace data. Interrupt and resume the candidate run to verify the journal. Rehearse recovery on a replacement phone and confirm historical read access. Scan the wheel, panel, logs and artifacts for synthetic markers before release.
-4. Serve the migrated database from a clean candidate using the bootstrap environment above. Review environment variables and linked groups, secret files, cache, volumes and retained build artifacts. Exclude all legacy keys, shared panel credentials, private config and processor credentials from that host. The deployment scripts refuse an automatic update if the existing service has unreviewed inputs or if its database or signer would change. Recreate any settings and processor credentials that existed only in legacy files or environment variables through the paired panel, then verify representative owner workflows on the candidate. Switch traffic and ingress only after operator approval, while keeping the original writers stopped until the switch is validated.
-5. If validation fails before the candidate accepts new writes, stop the candidate and return traffic to the isolated original. Once the candidate accepts writes, freeze both sides and verify and reconcile encrypted deltas, provider cursors, delivery outcomes, and audit continuity before rollback. Keep the authoritative side running only after reconciliation. Revoke old host access and retire legacy credentials and backups after explicit approval and the agreed retention period.
+Even when the instance does restart or spin down, nothing is lost:
+**scheduled actions are persisted the moment they're created** and
+re-armed on boot, the MCP polls catch up on their next tick, and chat
+history lives in Postgres.
 
+## 5. Connecting your apps
 
-### Rehearse with a disposable installation
+Most of this moved into chat: send `/apps` and the walk hands you the
+exact link and the numbered steps for each app, and keys paste right into
+the conversation — consumed before the agent ever sees them (no LLM, no
+memory, no trace), stored encrypted, never echoed back. The dashboard env
+vars and `.env` still work for every key — the walk checks for them
+first, so nothing needs a redeploy to add an app.
 
-1. Use synthetic records and isolated databases named `aether_rehearsal_…`. Stop source writers and drain outstanding work. Take an encrypted source backup and restore a copy in isolation before changing routing. Keep the source keys and the backup decryption identity on the workstation. Record the source row counts and independently signed audit checkpoint. Keep the candidate private and direct no live traffic to it.
-2. Pair a release Android installation to the fresh shadow and save its recovery kit, phrase and independent receipt through the native flow. Leave the phone vault locked and stop the candidate service. Use a separate HTTPS origin on the trusted workstation, forwarding only the two migration endpoints to the command’s loopback port. Install a certificate trusted by Android and disable request-body logging and proxy caching.
-3. Set `AETHER_REHEARSAL_SOURCE_DSN` and `AETHER_REHEARSAL_SHADOW_DSN` on the workstation. Generate a random base64url-encoded 16-byte job ID and retain it for retries. Supply a per-category write reservation sized for the synthetic dataset, including two writes per disk workspace file. Reservations are charged even when unused. For a nonempty audit chain pass the independently held raw Ed25519 public key and checkpoint signature via `--audit-public` and `--audit-signature`. Use the same job ID when signing the source checkpoint.
+**The one real setup left is Google**, because its apps (gmail, calendar)
+sign in with OAuth through a client **you** own — bring your own client,
+once per provider, not once per app:
 
-   ```bash
-   python -m aether.vault.operator_cutover --origin https://operator.example --job REHEARSAL_JOB_ID --active-id k1 --write-limit 1000
-   ```
+1. `https://console.cloud.google.com/apis/library` — in one project,
+   enable **Gmail API**, **Calendar API**, and each matching **"MCP API"**.
+2. `https://console.cloud.google.com/apis/credentials/consent` — create
+   an **External** consent screen and **publish it to Production**.
+3. `https://console.cloud.google.com/apis/credentials` — create an OAuth
+   client (**Web application**) with redirect URI
+   `https://<your-app>.onrender.com/oauth/callback`
+   (locally: whatever public URL you're reachable at — set
+   `AETHER_PUBLIC_URL` and the walk stops asking for it).
 
-   Use `--previous-id`, `--token-id`, `--previous-token-id` and `--workspace` where the source requires them. Use `--historical-source-complete` only after independently reconciling the retained historical key versions. On the phone, open **Phone vault**, choose **Approve offline migration**, and enter the workstation address, temporary signer fingerprint and job ID. Confirm with the device credential. Enter legacy key material at the protected workstation prompts. If the lease expires, start a new invocation with the same job ID and approve its new signer. A grant already delivered to the offline workstation is bounded by its expiry. Stop the workstation command to end the rehearsal immediately.
-4. Compare the report and an independent inventory. The archived audit must verify and include one checkpoint row in addition to the legacy entries. Start the isolated candidate and time recovery from the saved kit, the independent receipt and the confirmed phrase. Verify authorized audit, media and workspace history, the locked state after restore, and rejection of the retired device and its sessions. Record the recovery time, versions, counts, audit heads and route results before switching synthetic traffic.
-5. Exercise pre-write rollback by failing a candidate check, stopping it, and checking that the isolated original still serves its data. After a candidate write, freeze both sides and reconcile encrypted deltas, cursors, audit and delivery outcomes before any switch back. Keep both copies and their backups until the owner grants separate retention and cutover approval.
+Paste the client ID and secret into the walk when it asks; every Google
+app after is just a consent link it sends you — and a second one that
+needs more permissions asks for both sets in one re-approval, so the
+first keeps working.
 
-### Search bot conversations by meaning
+Honest caveats, because it's your own client, not a verified one:
 
-New installations start with semantic memory off. To opt in during setup,
-choose an embedding model when asked about memory search. In
-unattended setup, use `SEMANTIC_MEMORY=yes` for the default embedding model,
-or set `AETHER_SETUP_EMBEDDING_MODEL=gemini-embedding-2` to select a model.
-Use `SEMANTIC_MEMORY=no` to request Off. Omitting both leaves the deployment
-default alone. An explicit choice saved in Aether Settings takes precedence
-over the setup default.
+- Google shows an **"unverified app"** warning on first sign-in —
+  expected. Click through it once (Advanced → proceed). Verification is
+  for apps serving the public; yours serves you.
+- In **Testing** status, refresh tokens die after **7 days** and only
+  100 users can ever grant — step 2's publish to Production fixes both.
+- **Gmail's scope is "restricted"**, which for a public app means an
+  annual security assessment. For a personal deploy the unverified
+  click-through is the whole cost. That's the BYOA trade: no central
+  gateway sees your mail, because there is no central gateway.
 
-Add the selected provider key in Settings and authorize **Search chat by meaning**
-in Vault access. The selected processor receives eligible Telegram and Discord message
-snippets and recall queries. Check indexing status on the Memory page.
-Choosing Off in the **Memory search model** picker stops further remote
-processing. Recent chat history and keyword recall still work.
+The manual paths, for the record:
 
-For an OpenAI-compatible embedding service, choose **Other provider**. Set
-`AETHER_EMBEDDING_CUSTOM_URL` in the server environment to its trusted HTTPS
-base URL or to an HTTP loopback URL for a service on the same server. Aether
-uses its `/embeddings` endpoint. Set **Other embedding model** and **Other
-embedding dimensions** in Settings. If the service requires authentication,
-store its separate **Other embedding provider key** in Credentials.
+- **MCP servers** (`config.yaml → mcp_servers`): anything with an HTTP
+  transport works from anywhere — the remote servers Google publishes
+  for Calendar/Gmail are the easiest start. `stdio` servers need their
+  binary present on the host, which the Render Python runtime generally
+  won't have (no Node for `npx …`, for example) — run stdio servers on
+  your own machine and expose them over HTTP, or stick to remote ones on
+  the hosted instance. Locally, stdio servers work as configured.
+- **Telegram / Discord**: paste the bot token into `/apps` and the walk
+  flips the toggle itself (or put the tokens in the dashboard env vars and
+  flip the matching `enabled: true` in `config.yaml`). Both use outbound
+  connections, so neither needs a public webhook URL.
+- **The companion** (`companion/aether_snap.py`) runs on **your machine**,
+  not on Render — it needs your screen. It has its own token flag:
+  `python companion/aether_snap.py --url https://<your-app>.onrender.com \
+  --token <AETHER_TOKEN> --poll`.
+- **Ollama** runs on your machine only — there is no free tier that can
+  host it, so an Ollama-backed Aether is a local run, not a Render one.
 
-In unattended setup, select `AETHER_SETUP_EMBEDDING_MODEL=custom` and supply
-`AETHER_SETUP_EMBEDDING_CUSTOM_MODEL`. Configure the endpoint in the server
-environment. Aether checks the configured vector size with synthetic text
-before indexing private messages for a new embedding generation.
+## 6. Verifying the deploy
+
+- `/healthz` → `{"ok": true}`
+- Web chat: send "what do you remember?" — a reasoned reply means the
+  provider config is right.
+- Propose something risky in chat ("reply to that email") → an approval
+  card appears on the panel and on your chat surfaces; the audit panel
+  shows the `approve` row and the chain badge stays green.
+- Schedule something for two minutes out, restart the service from the
+  dashboard, watch it fire after boot — the re-arm line is in the logs.
+
+## Costs, honestly
+
+| Thing | Free tier | Watch out for |
+|---|---|---|
+| Neon Postgres | 0.5 GB storage | plenty for text memories |
+| Render web service | 750 instance-hrs/month | 15-min spin-down without the ping |
+| UptimeRobot / cron-job.org | 5-min intervals free | 10-minute ping is fine |
+| LLM provider | pay-per-token | a quiet day with nothing new costs zero tokens — quiet ticks make no LLM call |
+
+If any of that becomes uncomfortable, the same process runs anywhere that
+hosts a Python web service — only the Render specifics above change.

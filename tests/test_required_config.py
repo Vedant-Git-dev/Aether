@@ -1,4 +1,4 @@
-"""Checks for explicit configuration validation and deployment setup."""
+"""The required-configuration rules, shared by boot and the setup wizard."""
 
 from __future__ import annotations
 
@@ -28,12 +28,6 @@ def _settings(**values) -> Settings:
     }
     base.update(values)
     return Settings.without_env_file(**base)
-
-
-def _config(**overrides) -> AppConfig:
-    """A complete config — the model named, since nothing names one by default."""
-    llm = {"model": "claude-opus-5", **overrides.pop("llm", {})}
-    return AppConfig(llm=llm, **overrides)
 
 
 def _ctx(plan: SetupPlan | None = None, secrets: dict[str, str] | None = None) -> SetupContext:
@@ -106,7 +100,7 @@ def test_a_rejected_key_reports_the_reason(monkeypatch) -> None:
 
 
 def test_minimal_valid_config_has_no_problems() -> None:
-    assert startup_problems(_settings(), _config()) == []
+    assert startup_problems(_settings(), AppConfig()) == []
 
 
 def test_missing_core_values_are_listed_together() -> None:
@@ -117,7 +111,7 @@ def test_missing_core_values_are_listed_together() -> None:
         anthropic_api_key="",
     )
     joined = " ".join(startup_problems(settings, AppConfig()))
-    for name in ("DATABASE_URL", "ANTHROPIC_API_KEY"):
+    for name in ("DATABASE_URL", "AETHER_ENCRYPTION_KEY", "AETHER_TOKEN", "ANTHROPIC_API_KEY"):
         assert name in joined
 
 
@@ -128,7 +122,7 @@ def test_memory_search_on_requires_the_gemini_key() -> None:
 
 
 def test_memory_search_off_needs_no_gemini_key() -> None:
-    config = _config(llm={"embedding_model": "off"})
+    config = AppConfig(llm={"embedding_model": "off"})
     assert startup_problems(_settings(), config) == []
 
 
@@ -147,7 +141,7 @@ def test_ollama_needs_no_provider_key() -> None:
 def test_non_interactive_reports_every_missing_answer() -> None:
     plan = SetupPlan(channels=[], semantic_memory=True)
     joined = " ".join(required_errors(_ctx(plan, {})))
-    for needle in ("DATABASE_URL", "AETHER_VAULT_REQUEST_SIGNING_KEY", "Telegram or Discord"):
+    for needle in ("DATABASE_URL", "ANTHROPIC_KEY", "GEMINI_KEY", "chat channel"):
         assert needle in joined
 
 
@@ -162,10 +156,10 @@ def test_complete_answers_have_no_problems() -> None:
         plan,
         {
             "DATABASE_URL": "postgresql://x",
-            "AETHER_VAULT_REQUEST_SIGNING_KEY": "request-signer",
+            "AETHER_ENCRYPTION_KEY": "a2V5",
+            "AETHER_TOKEN": "token",
             "ANTHROPIC_KEY": "sk-test",
-            "TELEGRAM_BOT_TOKEN": "123:abc",
-            "TELEGRAM_INGRESS_OWNERS": "[1234]",
+            "TELEGRAM_TOKEN": "123:abc",
         },
     )
     assert required_errors(ctx) == []
@@ -183,7 +177,8 @@ def test_render_target_requires_the_render_key() -> None:
         plan,
         {
             "DATABASE_URL": "postgresql://x",
-            "AETHER_VAULT_REQUEST_SIGNING_KEY": "request-signer",
+            "AETHER_ENCRYPTION_KEY": "a2V5",
+            "AETHER_TOKEN": "token",
             "TELEGRAM_TOKEN": "123:abc",
         },
     )
@@ -206,9 +201,3 @@ def test_a_placeholder_answer_is_refused() -> None:
         },
     )
     assert any("DATABASE_URL" in problem for problem in required_errors(ctx))
-
-
-def test_a_config_without_a_model_says_so() -> None:
-    # the honest state before a model is chosen from the live catalog
-    joined = " ".join(startup_problems(_settings(), AppConfig()))
-    assert "llm.model is empty" in joined

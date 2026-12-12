@@ -12,62 +12,12 @@ export function setPeople(list) {
   people = list || [];
 }
 
-export function isOpaqueTelegramId(value, { key = "", platform = "" } = {}) {
-  if (value === null || value === undefined || typeof value === "boolean") return false;
-  const s = String(value).trim();
-  if (!s) return false;
-  if (/^id:-?\d+$/i.test(s)) return true;
-  if (/^-?\d+$/.test(s) && (["chat_ref", "chat_id", "user_id", "provider_id", "source_id", "telegram_id"].includes(key) || String(platform).toLowerCase() === "telegram")) {
-    return true;
-  }
-  return false;
-}
-
-export function maskHandle(platform, handle) {
-  return isOpaqueTelegramId(handle, { platform }) ? "Hidden Telegram ID" : handle;
-}
-
 export function personName(platform, handle) {
   if (!handle) return "someone";
   if (handle === "user") return "you";
   const match = people.find((p) => p.handles.some((hd) => hd.handle === handle && (!platform || hd.platform === platform)));
-  if (match && !isOpaqueTelegramId(match.display_name, { platform: "telegram" })) return match.display_name;
-  if (isOpaqueTelegramId(handle, { platform })) return "someone";
-  return handle;
+  return match ? match.display_name : handle;
 }
-
-// The vault connection states, in the panel's own words. The backend catalog
-// carries the same sentences for chat and native surfaces.
-export const VAULT_STATE_TEXT = {
-  loading: {
-    title: "Checking the vault",
-    body: "Checking whether private pages are available.",
-  },
-  available: {
-    title: "The vault is ready",
-    body: "",
-  },
-  locked: {
-    title: "The vault is locked",
-    body: "Unlock it on your phone. Automatic reconnection cannot open a lock.",
-  },
-  offline: {
-    title: "The panel is offline",
-    body: "The panel will check again when it can reach the server.",
-  },
-  delayed: {
-    title: "The connection is taking longer",
-    body: "The panel will check the vault again.",
-  },
-  unpaired: {
-    title: "No phone is paired yet",
-    body: "Private pages open after this server is paired with your phone.",
-  },
-  signed_out: {
-    title: "This session is not signed in",
-    body: "Open Settings and sign in with your paired phone.",
-  },
-};
 
 export const ACTOR_LABELS = {
   agent: "Aether", scheduler: "Scheduled check", system: "Aether (automatic)", user: "You",
@@ -366,7 +316,7 @@ export function paramRows(params) {
   return Object.entries(params || {})
     .filter(([k, v]) => !k.startsWith("_") && !DROP_KEYS.has(k.toLowerCase()))
     .map(([k, v]) => {
-      if (isIdKey(k, v)) return [fieldLabel(k), hasContent(v) ? ID_REFERRAL : ""];
+      if (isIdKey(k)) return [fieldLabel(k), hasContent(v) ? ID_REFERRAL : ""];
       if (LABEL_KEYS.has(k.toLowerCase())) return ["Labels", renderLabels(v)];
       return [PARAM_LABELS[k.toLowerCase()] || fieldLabel(k), friendlyValue(v)];
     })
@@ -452,8 +402,6 @@ export function plainText(text) {
     .replace(/\[E\d+[^\]]*\]/g, "")
     .replace(/\bfinding[-_ ]?\d+\b/gi, "")
     .replace(/\bsource_ids?\b/gi, "")
-    .replace(/\s*\(to\s+(?:id:)?-?\d+\)/gi, "")
-    .replace(/@?id:-?\d+\b/gi, "someone")
     .replace(/[ \t]{2,}/g, " ")
     .trim();
 }
@@ -489,19 +437,15 @@ export function summarizeResult(result) {
   return quote(plainText(result), 140);
 }
 
-function eventSender(e, p) {
-  const sender = p._sender || p.sender || {};
-  const handle = p.handle || sender.handle || "";
-  const platform = sender.platform || e.source;
-  return handle ? personName(platform, handle) : "someone";
-}
-
 export function describeEvent(e) {
   const p = e.payload || {};
   const app = appLabel(e.source);
-  if (e.kind === "chat_message" || e.kind === "message") {
-    const who = eventSender(e, p);
-    return { title: who === "you" ? `You wrote on ${app}` : `Chat with ${who} on ${app}`, detail: p.text ? quote(plainText(p.text)) : "" };
+  if (e.kind === "chat_message") {
+    // the handle lives under _sender (events.py SENDER_KEY), not at the top
+    const handle = p.handle || (p._sender && p._sender.handle) || "";
+    const platform = (p._sender && p._sender.platform) || e.source;
+    const who = handle ? personName(platform, handle) : "someone";
+    return { title: who === "you" ? `You wrote on ${app}` : `Chat with ${who} on ${app}`, detail: p.text ? quote(p.text) : "" };
   }
   // the agent's own acts — the payload carries the raw tool name and the
   // raw result text, so this branch never touches paramRows. `plain` is
@@ -519,27 +463,37 @@ export function describeEvent(e) {
     return { title: `Looked at your screen${p.app ? ` — ${p.app}` : ""}`, detail: `${p.summary || p.user_note || ""}${people}` };
   }
   if (e.kind === "shared_image") {
-    const who = eventSender(e, p);
+    // the handle lives under _sender like every user-authored event
+    const handle = p.handle || (p._sender && p._sender.handle) || "";
+    const platform = (p._sender && p._sender.platform) || e.source;
+    const who = handle ? personName(platform, handle) : "someone";
     const people = Array.isArray(p.people) && p.people.length ? ` · people: ${p.people.join(", ")}` : "";
     const name = p.filename ? ` — ${p.filename}` : "";
     const detail = `${p.description || p.caption || ""}${people}`;
     return { title: who === "you" ? `You shared an image${name}` : `${who} shared an image${name}`, detail };
   }
   if (e.kind === "shared_video") {
-    const who = eventSender(e, p);
+    // same sender shape as every user-authored event
+    const handle = p.handle || (p._sender && p._sender.handle) || "";
+    const platform = (p._sender && p._sender.platform) || e.source;
+    const who = handle ? personName(platform, handle) : "someone";
     const name = p.filename ? ` — ${p.filename}` : "";
     const detail = `${p.description || p.caption || ""}${p.transcript ? (p.description || p.caption ? " · " : "") + p.transcript : ""}`;
     return { title: who === "you" ? `You shared a video${name}` : `${who} shared a video${name}`, detail };
   }
   if (e.kind === "shared_audio") {
-    const who = eventSender(e, p);
+    const handle = p.handle || (p._sender && p._sender.handle) || "";
+    const platform = (p._sender && p._sender.platform) || e.source;
+    const who = handle ? personName(platform, handle) : "someone";
     const name = p.filename ? ` — ${p.filename}` : "";
     // a transcript is spoken words — quoted like chat, never raw
     const words = p.transcript ? quote(p.transcript, 200) : p.description || "";
     return { title: who === "you" ? `You shared a voice note${name}` : `${who} shared a voice note${name}`, detail: words };
   }
   if (e.kind === "shared_doc") {
-    const who = eventSender(e, p);
+    const handle = p.handle || (p._sender && p._sender.handle) || "";
+    const platform = (p._sender && p._sender.platform) || e.source;
+    const who = handle ? personName(platform, handle) : "someone";
     const name = p.filename ? ` — ${p.filename}` : "";
     // file content is arbitrary text — plainText collapses any JSON blob a
     // config file might contain before it renders
@@ -602,9 +556,9 @@ export function describeObservation(o) {
 // stays in front and nothing internal leaks through.
 export function describeRecall(r) {
   const m = /^\[related memory — (.*)\]\s*(.*)$/s.exec(r.line || "");
-  const where = (m ? m[1] : "").replace(/@?id:-?\d+\s+on\s+/gi, "").trim();
-  const text = plainText(m ? m[2] : r.line || "");
-  return where ? `${plainText(where)}: ${quote(text, 220)}` : quote(text, 220);
+  const where = m ? m[1] : "";
+  const text = m ? m[2] : r.line || "";
+  return where ? `${where}: ${quote(text, 220)}` : quote(text, 220);
 }
 
 // The remembered-items list: the backend authors one plain sentence per item
@@ -850,11 +804,9 @@ export function isDiff(text) {
 // the field rather than the content: an opaque token is indistinguishable
 // from any other string until its key names it. The card points at the
 // decision record's exact copy instead of printing the token.
-export function isIdKey(key, value) {
+export function isIdKey(key) {
   const k = String(key);
-  if (k === "id" || k.endsWith("_id") || k === "chat_refs") return true;
-  if (k === "chat_ref" && (value === ID_REFERRAL || isOpaqueTelegramId(value, { key: "chat_ref" }))) return true;
-  return false;
+  return k === "id" || k.endsWith("_id");
 }
 
 // true when a value carries anything — an empty id is still just "(empty)"

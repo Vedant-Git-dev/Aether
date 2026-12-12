@@ -13,7 +13,7 @@ export function SettingsWorkspace({ rail, mobileNav, children }) {
         {mobileNav ? (
           <div
             data-testid="settings-mobile-nav"
-            className="aether-chrome sticky top-[64px] z-20 border-b border-[var(--aether-hairline)] px-4 py-2.5 min-[900px]:top-[52px] min-[900px]:hidden"
+            className="aether-chrome sticky top-[52px] z-20 border-b border-[var(--aether-hairline)] px-4 py-2.5 min-[900px]:hidden"
           >
             {mobileNav}
           </div>
@@ -46,7 +46,7 @@ export function SettingsSearch({ query, onQuery, testId = "settings-search", cla
 
   return (
     <label
-      className={`settings-search flex h-11 items-center gap-2 rounded-lg px-2.5 min-[901px]:h-9 ${className}`}
+      className={`settings-search flex h-9 items-center gap-2 rounded-lg px-2.5 ${className}`}
     >
       <Icon name="search" className="h-3.5 w-3.5 shrink-0 text-ink-3" />
       <input
@@ -212,7 +212,7 @@ export function SettingsRow({
 export function QuietInput({ className = "", ...rest }) {
   return (
     <input
-      className={`quiet-field w-40 px-2.5 py-1.5 text-center text-[13px] max-[900px]:min-h-11 ${className}`}
+      className={`quiet-field w-40 px-2.5 py-1.5 text-center text-[13px] ${className}`}
       {...rest}
     />
   );
@@ -222,7 +222,7 @@ export function QuietSelect({ className = "", children, ...rest }) {
   return (
     <span className="relative inline-flex items-center">
       <select
-        className={`quiet-field quiet-select px-7 py-1.5 text-center text-[13px] max-[900px]:min-h-11 ${className}`}
+        className={`quiet-field quiet-select px-7 py-1.5 text-center text-[13px] ${className}`}
         {...rest}
       >
         {children}

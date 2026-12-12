@@ -10,7 +10,7 @@ import EmptyState, { NoToken } from "../components/EmptyState.jsx";
 import { useToast } from "../components/Toasts.jsx";
 import { useData } from "../store.jsx";
 import { api, hasToken } from "../lib/api.js";
-import { maskHandle, personName, platformLabel } from "../lib/describe.js";
+import { personName, platformLabel } from "../lib/describe.js";
 
 // what each app's list governs, in the app's own words
 const APP_HINTS = {
@@ -207,7 +207,7 @@ export default function ContactsPage() {
                       ) : null}
                     </div>
                     <div className="truncate text-[11.5px] text-ink-3">
-                      {platformLabel(entry.platform)} · {maskHandle(entry.platform, entry.handle)}
+                      {platformLabel(entry.platform)} · {entry.handle}
                     </div>
                   </div>
                   <Button data-testid="contact-remove" disabled={busy} onClick={() => removeEntry(entry)}>

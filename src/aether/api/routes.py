@@ -1,67 +1,52 @@
-"""REST endpoints. Private routes are reached only through the panel guard,
-which admits a bearer bound to a live panel session and marks the request as
-the owner. No query parameter, header or cookie authenticates anything here.
-The workbench transfer pair is the one deliberate exception: a runner holds a
-single-use, short-lived URL whose unguessable token is the entire
-authentication.
+"""REST endpoints. `settings` and component instances are read from
+`request.app.state`, which the lifespan in main.py populates before the
+server accepts traffic. Everything except /healthz is token-guarded —
+the panel sends its token with every call. The one other exception is
+the workbench transfer pair: a runner holds a single-use, short-lived
+URL whose unguessable token is the entire authentication, so those
+routes (and only those) are open by design.
 """
 
 from __future__ import annotations
 
 import asyncio
 import base64
+import hmac
 import logging
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
 from .. import restart
-from ..agent.tools import (
-    sanitize_event_payload,
-    sanitize_params,
-    sanitize_person_payload,
-    sanitize_trace_payload,
-    with_plain_calls,
-)
+from ..agent.tools import with_plain_calls, with_plain_event
 from ..apps_catalog import CATALOG, recipe_for
-from ..authz.audit import AuditPayloadUnreadable
 from ..config import is_legacy_composio_server
 from ..connectors.base import Attachment, InboundMessage, classify_attachment
 from ..memory.crypto import CryptoError
-from ..message_catalog import render
 from ..origin import panel_action
 from ..proactive import DONE
-from ..providers.oauth import app_return
 from ..providers.types import ProviderError
-from ..settings_catalog import (
-    CredentialSpec,
-    credential_for,
-    known_field_path,
-    settings_feed,
-)
+from ..settings_catalog import ALL_FIELD_PATHS, credential_for, settings_feed
 from ..workspace import SecretRejected, WorkspaceEntry, WorkspaceWriteError, parse_entries
 from ..workspace.transfer import export_bundle, import_bundle
-from .uploads import read_upload
 
 log = logging.getLogger("aether.api")
 
 router = APIRouter()
 
+# a full-screen PNG is a few MB; anything past this is not a screenshot
+MAX_CAPTURE_BYTES = 20 * 1024 * 1024
+
 # hard cap for one panel list page
 PANEL_PAGE_SIZE = 100
 
 
-def _authorized(request: Request) -> bool:
-    return bool(getattr(request.state, "vault_owner", False))
-
-
-def _service(request: Request, name: str):
-    if getattr(request.state, "vault_owner", False):
-        return getattr(request.state, name, None)
-    return getattr(request.app.state, name, None)
+def _authorized(request: Request, token: str | None) -> bool:
+    candidate = token or request.headers.get("x-aether-token", "")
+    return bool(candidate) and hmac.compare_digest(candidate, request.app.state.settings.api_token)
 
 
 def _page_limit(requested: int | None, default: int = 50) -> int:
@@ -72,7 +57,7 @@ def _page_limit(requested: int | None, default: int = 50) -> int:
 def _conditional(request: Request, etag: str) -> Response | None:
     """A 304 with no body when the caller already has this exact list."""
     if request.headers.get("if-none-match") == etag:
-        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-store"})
+        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"})
     return None
 
 
@@ -128,10 +113,15 @@ class MemoryForgetBody(BaseModel):
 
 
 @router.post("/api/screen-capture", status_code=202)
-async def screen_capture(request: Request) -> dict:
+async def screen_capture(
+    request: Request,
+    token: str | None = None,
+    file: UploadFile = File(...),
+    note: str = Form(""),
+) -> dict:
     """The companion's upload point. Perception-only: the screenshot becomes
     a described, encrypted memory event — no action tools come from it."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
     screen_vision = getattr(request.app.state, "screen_vision", None)
     if screen_vision is None:
@@ -139,7 +129,11 @@ async def screen_capture(request: Request) -> dict:
             status_code=503,
             detail="screen vision is not configured (no vision-capable provider)",
         )
-    png, _, _, note = await read_upload(request)
+    png = await file.read(MAX_CAPTURE_BYTES + 1)
+    if len(png) > MAX_CAPTURE_BYTES:
+        raise HTTPException(status_code=413, detail="screenshot too large")
+    if not png:
+        raise HTTPException(status_code=400, detail="empty upload")
     result = await screen_vision.record(png, note)
     if result is None:  # defensive — record() only returns None pre-check
         raise HTTPException(status_code=503, detail="no vision provider")
@@ -151,10 +145,10 @@ async def screen_capture(request: Request) -> dict:
 
 
 @router.get("/api/screen-request")
-async def take_screen_request(request: Request) -> dict:
+async def take_screen_request(request: Request, token: str | None = None) -> dict:
     """The companion's poll: is the agent asking for a screenshot? Consumes
     the request (one capture per ask)."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
     box = getattr(request.app.state, "capture_box", None)
     if box is None:
@@ -191,12 +185,12 @@ _INLINE_MEDIA_TYPES = frozenset(
 
 
 @router.get("/api/media/{media_id}")
-async def get_media(request: Request, media_id: int) -> Response:
+async def get_media(request: Request, media_id: int, token: str | None = None) -> Response:
     """One stored file, for the panel to render. A gone blob is the same
     plain note every consumer degrades to — 404, not a broken element."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    store = _service(request, "media_store")
+    store = getattr(request.app.state, "media_store", None)
     record = await store.get(media_id) if store is not None else None
     if record is None:
         raise HTTPException(status_code=404, detail="that file is no longer stored")
@@ -216,17 +210,28 @@ async def get_media(request: Request, media_id: int) -> Response:
 
 
 @router.post("/api/media", status_code=202)
-async def upload_media(request: Request) -> dict:
+async def upload_media(
+    request: Request,
+    token: str | None = None,
+    file: UploadFile = File(...),
+    note: str = Form(""),
+) -> dict:
     """The panel's upload point — a REST sibling of the chat surfaces, not
     a chat channel itself (no chat UI; the ws hub stays text-only). The
     bytes ride an inbound to the loop, where the normal sharing path
     stores and describes them like any attachment."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
     agent = getattr(request.app.state, "agent", None)
     if agent is None:
         raise HTTPException(status_code=503, detail="the agent is not running")
-    data, filename, declared, note = await read_upload(request)
+    data = await file.read(MAX_CAPTURE_BYTES + 1)
+    if len(data) > MAX_CAPTURE_BYTES:
+        raise HTTPException(status_code=413, detail="file too large")
+    if not data:
+        raise HTTPException(status_code=400, detail="empty upload")
+    filename = file.filename or "file"
+    declared = file.content_type or ""
     kind = classify_attachment(filename, declared)
     agent.submit_message(
         InboundMessage(
@@ -246,25 +251,26 @@ async def list_approvals(
     response: Response,
     limit: int = 50,
     offset: int = 0,
+    token: str | None = None,
 ) -> Any:
     """Pending approvals for the web panel — the same rows the chat
     surfaces show buttons for. Paginated, capped, and revalidated by ETag."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    approvals = _service(request, "approvals")
+    approvals = request.app.state.approvals
     page = _page_limit(limit)
     pending = await approvals.list_pending(limit=page, offset=offset)
     etag = f'W/"approvals-{max((a.id for a in pending), default=0)}-{len(pending)}-{offset}"'
     if (not_modified := _conditional(request, etag)) is not None:
         return not_modified
     response.headers["ETag"] = etag
-    response.headers["Cache-Control"] = "no-store"
+    response.headers["Cache-Control"] = "no-cache"
     return {
         "pending": [
             {
                 "id": a.id,
                 "tool_name": a.tool_name,
-                "params": sanitize_params(a.params),
+                "params": a.params,
                 # why the gate parked it — the card's plain-language reason
                 "rules_matched": a.rules_matched,
                 "note": a.note,
@@ -277,12 +283,14 @@ async def list_approvals(
 
 
 @router.post("/api/approvals/{approval_id}/decide")
-async def decide_approval(approval_id: int, body: DecisionBody, request: Request) -> dict:
+async def decide_approval(
+    approval_id: int, body: DecisionBody, request: Request, token: str | None = None
+) -> dict:
     """The web panel's approve/deny buttons — the same path a chat-surface
     tap takes: decide, then run a freshly approved call."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    agent = getattr(request.state, "agent", None) or getattr(request.app.state, "agent", None)
+    agent = getattr(request.app.state, "agent", None)
     if agent is None:
         raise HTTPException(status_code=503, detail="agent loop is not running")
     try:
@@ -300,17 +308,18 @@ async def events_feed(
     response: Response,
     limit: int = 50,
     offset: int = 0,
+    token: str | None = None,
 ) -> Any:
     """The newest events, decrypted for the owner's eyes only."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
     page = _page_limit(limit)
-    events = await _service(request, "events").recent(limit=page, offset=offset)
+    events = await request.app.state.events.recent(limit=page, offset=offset)
     etag = f'W/"events-{max((e.id for e in events), default=0)}-{len(events)}-{offset}"'
     if (not_modified := _conditional(request, etag)) is not None:
         return not_modified
     response.headers["ETag"] = etag
-    response.headers["Cache-Control"] = "no-store"
+    response.headers["Cache-Control"] = "no-cache"
     return {
         "events": [
             {
@@ -320,7 +329,11 @@ async def events_feed(
                 "at": e.occurred_at.isoformat(),
                 "salience": e.salience_score,
                 "memorable": e.memorable,
-                "payload": sanitize_event_payload(e.payload, source=e.source, kind=e.kind),
+                # agent-outcome rows written before `plain` existed get the
+                # backend's sentence at read time — old rows read like new
+                "payload": (
+                    with_plain_event(e.payload, kind=e.kind) if e.source == "agent" else e.payload
+                ),
             }
             for e in events  # recent() is newest first — the feed's order
         ]
@@ -368,14 +381,14 @@ _BUILTIN_RULES = [
 
 
 @router.get("/api/policy")
-async def policy_feed(request: Request) -> dict:
+async def policy_feed(request: Request, token: str | None = None) -> dict:
     """Read-only view of the authorization policy: the user's own rules from
     config.yaml (evaluated first, in order) followed by the built-in ladder
     every call falls through to. No edit path — config.yaml is the source
     of truth."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    authz = _service(request, "config").authz
+    authz = request.app.state.config.authz
     return {
         "rules": [
             {
@@ -392,12 +405,12 @@ async def policy_feed(request: Request) -> dict:
 
 
 @router.get("/api/config")
-async def config_feed(request: Request) -> dict:
+async def config_feed(request: Request, token: str | None = None) -> dict:
     """Read-only: the live configuration (config.yaml merged with chat-made
     overrides) plus the override rows themselves. No edit path — changes
     come from chat (/config) through the same approval gate as every other
     tool call, never from the panel."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
     manager = getattr(request.app.state, "config_manager", None)
     if manager is None:
@@ -421,12 +434,12 @@ async def _contacts_state(request: Request) -> dict:
     shown list merges its own slice with any same-platform strays from the
     cross-app bucket, every entry tagged with the list it lives in so
     Remove targets the right one."""
-    contacts = _service(request, "config").contacts
+    contacts = request.app.state.config.contacts
     # connected apps: the direct providers plus the enabled messaging
     # toggles; an app with its own list or switch shows even when
     # disconnected, so nothing configured hides
     connected: set[str] = set()
-    runtime = _service(request, "provider_runtime")
+    runtime = getattr(request.app.state, "provider_runtime", None)
     if runtime is not None:
         try:
             feed = await runtime.feed()
@@ -437,7 +450,7 @@ async def _contacts_state(request: Request) -> dict:
             key = str(app.get("key", "")).lower()
             if app.get("status") == "active" and key in type(contacts).model_fields:
                 connected.add(key)
-    messaging = _service(request, "config").messaging
+    messaging = request.app.state.config.messaging
     connected |= {p for p in ("telegram", "discord") if getattr(messaging, p).enabled}
 
     apps: list[dict] = []
@@ -479,13 +492,13 @@ async def _panel_config_write(
     when the manager won't take it, record the landing in the audit chain,
     and answer with the manager's reply plus the fresh state (whose builder
     the caller picks) so the page updates in one round-trip."""
-    manager = _service(request, "config_manager")
+    manager = getattr(request.app.state, "config_manager", None)
     if manager is None:
         raise HTTPException(status_code=503, detail="config management is not wired")
     ok, note = await manager.set_verdict(op=op, path=path, value=value, source="panel")
     if not ok:
         raise HTTPException(status_code=400, detail=note)
-    audit = _service(request, "audit")
+    audit = getattr(request.app.state, "audit", None)
     if audit is not None:
         await audit.append(
             actor="owner",
@@ -500,19 +513,19 @@ async def _panel_config_write(
 
 
 @router.get("/api/contacts")
-async def contacts_feed(request: Request) -> dict:
+async def contacts_feed(request: Request, token: str | None = None) -> dict:
     """The live allowlist and its mode — the same list chat's /config edits,
     read here for the Contacts page."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
     return await _contacts_state(request)
 
 
 @router.post("/api/contacts/allowlist")
-async def add_contact(body: ContactBody, request: Request) -> dict:
+async def add_contact(body: ContactBody, request: Request, token: str | None = None) -> dict:
     """Allow one more person — the same write '/config add
     contacts.allowlist' makes, just typed into the panel."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
     handle = body.handle.strip()
     if not handle:
@@ -527,10 +540,10 @@ async def add_contact(body: ContactBody, request: Request) -> dict:
 
 
 @router.delete("/api/contacts/allowlist")
-async def remove_contact(body: ContactBody, request: Request) -> dict:
+async def remove_contact(body: ContactBody, request: Request, token: str | None = None) -> dict:
     """Take one person off the list — the platform and handle must name the
     exact entry shown, the same way '/config remove' does."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
     _, state = await _panel_config_write(
         request,
@@ -542,10 +555,12 @@ async def remove_contact(body: ContactBody, request: Request) -> dict:
 
 
 @router.put("/api/contacts/mode")
-async def set_contacts_mode(body: ContactModeBody, request: Request) -> dict:
+async def set_contacts_mode(
+    body: ContactModeBody, request: Request, token: str | None = None
+) -> dict:
     """Switch between 'only the allowlist' (enforce) and 'everyone' (off) —
     applies to the next message Aether sees, exactly as the chat path does."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
     if body.mode not in ("enforce", "off"):
         raise HTTPException(status_code=400, detail="it must be one of: enforce, off")
@@ -562,11 +577,13 @@ def _app_contacts_path(key: str, setting: str) -> str:
 
 
 @router.put("/api/contacts/apps/{key}/mode")
-async def set_app_contacts_mode(key: str, body: ContactModeBody, request: Request) -> dict:
+async def set_app_contacts_mode(
+    key: str, body: ContactModeBody, request: Request, token: str | None = None
+) -> dict:
     """One app's own switch: 'only its list' (enforce), 'everyone' (off), or
     'default' — back to following the section default, the same reset
     '/config reset contacts.gmail.mode' makes."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
     path = _app_contacts_path(key, "mode")
     if body.mode == "default":
@@ -579,10 +596,12 @@ async def set_app_contacts_mode(key: str, body: ContactModeBody, request: Reques
 
 
 @router.post("/api/contacts/apps/{key}/allowlist")
-async def add_app_contact(key: str, body: ContactBody, request: Request) -> dict:
+async def add_app_contact(
+    key: str, body: ContactBody, request: Request, token: str | None = None
+) -> dict:
     """Allow one more person on this app's own list — the card fixes the
     platform, so only the handle is typed."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
     handle = body.handle.strip()
     if not handle:
@@ -597,10 +616,12 @@ async def add_app_contact(key: str, body: ContactBody, request: Request) -> dict
 
 
 @router.delete("/api/contacts/apps/{key}/allowlist")
-async def remove_app_contact(key: str, body: ContactBody, request: Request) -> dict:
+async def remove_app_contact(
+    key: str, body: ContactBody, request: Request, token: str | None = None
+) -> dict:
     """Take one person off this app's own list — the entry must live in
     this app's slice, exactly as the card showed it."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
     # the entry's own platform as the card showed it; the app key is the
     # fallback so a starry default can't miss the slice the row lives in
@@ -629,46 +650,45 @@ async def remove_app_contact(key: str, body: ContactBody, request: Request) -> d
 async def _settings_state(request: Request) -> dict:
     """The editable feed: the catalog's groups over the live config, every
     field with its effective value, plus the credential paste fields with
-    their set flags and last-changed times — names and times only, values
-    never ride back out."""
-    manager = _service(request, "config_manager")
+    their set flags — names only, values never ride back out."""
+    manager = getattr(request.app.state, "config_manager", None)
     if manager is None:
         raise HTTPException(status_code=503, detail="config management is not wired")
     effective = await manager.effective()
     changed = {row["path"] for row in effective.get("overrides", [])}
-    resolver = _service(request, "resolver")
+    resolver = getattr(request.app.state, "resolver", None)
     known = await resolver.known_names() if resolver is not None else set()
-    stamps = await resolver.stamps() if resolver is not None else {}
-    return settings_feed(_service(request, "config"), changed, known, stamps)
+    return settings_feed(request.app.state.config, changed, known)
 
 
-def _known_setting(request: Request, path: str) -> None:
+def _known_setting(path: str) -> None:
     """The path must name a field the catalog knows — a stranger in the URL
     can't mint a ConfigManager path the page never offered. Checked against
-    the catalog and the live config's own items, not a freshly rebuilt feed —
-    the live feed only needs building once, after the write, for the
-    response."""
-    if not known_field_path(path, _service(request, "config")):
+    the static catalog, not a freshly rebuilt feed — the live feed only
+    needs building once, after the write, for the response."""
+    if path not in ALL_FIELD_PATHS:
         raise HTTPException(status_code=404, detail="that isn't a setting the page knows")
 
 
 @router.get("/api/settings/fields")
-async def settings_fields(request: Request) -> dict:
+async def settings_fields(request: Request, token: str | None = None) -> dict:
     """Everything editable, grouped, with the right control per kind and
     the plain-words note for when each change bites."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
     return await _settings_state(request)
 
 
 @router.put("/api/settings/fields/{path}")
-async def set_setting(path: str, body: SettingsValueBody, request: Request) -> dict:
+async def set_setting(
+    path: str, body: SettingsValueBody, request: Request, token: str | None = None
+) -> dict:
     """One setting saved — validated and live-applied by the manager, whose
     plain reply (the restart words for a model change, the when-it-bites
     note otherwise) rides back as the page's toast."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    _known_setting(request, path)
+    _known_setting(path)
     reply, feed = await _panel_config_write(
         request, op="set", path=path, value=body.value, refresh=_settings_state
     )
@@ -676,12 +696,12 @@ async def set_setting(path: str, body: SettingsValueBody, request: Request) -> d
 
 
 @router.delete("/api/settings/fields/{path}")
-async def reset_setting(path: str, request: Request) -> dict:
+async def reset_setting(path: str, request: Request, token: str | None = None) -> dict:
     """One setting back to what config.yaml says — the same reset chat's
     '/config reset' makes."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    _known_setting(request, path)
+    _known_setting(path)
     reply, feed = await _panel_config_write(
         request, op="reset", path=path, value=None, refresh=_settings_state
     )
@@ -689,7 +709,9 @@ async def reset_setting(path: str, request: Request) -> dict:
 
 
 @router.get("/api/settings/models")
-async def settings_models(request: Request, refresh: bool = False) -> dict:
+async def settings_models(
+    request: Request, token: str | None = None, refresh: bool = False
+) -> dict:
     """The models each configured key can reach, grouped by provider —
     what the Settings page's model dropdowns render. Fetched live from
     the providers' own model lists (cached by key until the key changes
@@ -697,7 +719,7 @@ async def settings_models(request: Request, refresh: bool = False) -> dict:
     inline note on its group, never a broken whole. A key's value never
     rides anywhere: the feed carries provider names, model ids, and
     plain-words errors only."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
     catalog = getattr(request.app.state, "model_catalog", None)
     if catalog is None:
@@ -705,49 +727,46 @@ async def settings_models(request: Request, refresh: bool = False) -> dict:
     return await catalog.feed(refresh=refresh)
 
 
-async def apply_credential(
-    request: Request, spec: CredentialSpec, value: str = "", *, remove: bool = False
+@router.put("/api/settings/credentials/{name}")
+async def set_credential(
+    name: str, body: CredentialBody, request: Request, token: str | None = None
 ) -> dict:
-    """Store one pasted credential, or forget one — write-only either way:
-    the value is consumed here, never echoed, never audited, never logged,
-    and the record carries the name and the action alone. The panel guard
-    calls this under a granted credential lease; the plain route calls it
-    with whatever store the app has wired, so both paths seal identically.
-
-    A stored value for an enabled chat surface is followed by the same-value
-    toggle write, which is what makes the surface reconnect with the fresh
-    token now (the manager's connector diff reads tokens on every write). A
-    provider key is read when the LLM layer is built, so either direction
-    arms the same graceful restart a model change does — the fresh boot asks
-    the resolver and the change is live."""
-    secrets = _service(request, "secrets")
+    """One pasted credential into the encrypted store — write-only: the
+    value is consumed here, never echoed, never audited, never logged. When
+    it belongs to an enabled chat surface, the same-value toggle write that
+    follows is what makes the surface reconnect with the fresh token now
+    (the manager's connector diff reads tokens on every write). A provider
+    key is read when the LLM layer is built, so a paste arms the same
+    graceful restart a model change does — the fresh boot asks the resolver
+    and the key is live."""
+    if not _authorized(request, token):
+        raise HTTPException(status_code=401, detail="bad or missing token")
+    spec = credential_for(name)
+    if spec is None:
+        raise HTTPException(status_code=404, detail="no credential is named that")
+    secrets = getattr(request.app.state, "secrets", None)
     if secrets is None:
         raise HTTPException(status_code=503, detail="the secret store is not wired")
-    if remove:
-        await secrets.remove(spec.name)
-    else:
-        await secrets.set(spec.name, value)
-    audit = _service(request, "audit")
+    value = body.value.strip()
+    if not value:
+        raise HTTPException(status_code=400, detail="paste a value first")
+    await secrets.set(name, value)
+    audit = getattr(request.app.state, "audit", None)
     if audit is not None:
         # the chat paste's exact discipline: the name only, never the value
         await audit.append(
             actor="owner",
-            tool_name="remove_app_secret" if remove else "store_app_secret",
+            tool_name="store_app_secret",
             decision="allow",
             rules_matched="builtin:internal",
-            params={"name": spec.name},
-            outcome=(
-                "removed — the value was never recorded"
-                if remove
-                else "stored encrypted — value never recorded"
-            ),
+            params={"name": name},
+            outcome="stored encrypted — value never recorded",
         )
-    config = _service(request, "config")
-    if not remove and spec.platform:
-        toggle = getattr(config.messaging, spec.platform, None)
+    if spec.platform:
+        toggle = getattr(request.app.state.config.messaging, spec.platform, None)
         if toggle is not None and toggle.enabled:
             # no audit row for this one — the paste above is the record
-            manager = _service(request, "config_manager")
+            manager = getattr(request.app.state, "config_manager", None)
             if manager is not None:
                 await manager.set_verdict(
                     op="set",
@@ -759,56 +778,30 @@ async def apply_credential(
     if spec.llm_key and restart.request():
         # the response is still the fresh feed; the extra note is what the
         # page's toast says instead of the bare "stored" — the window
-        # where the change has not loaded yet is visible, not mysterious
-        feed["reply"] = render(
-            "settings.credential.restart_removed" if remove else "settings.credential.restart"
-        )
+        # where the saved key has not loaded yet is visible, not mysterious
+        feed["reply"] = "stored — restarting myself to put it to work, back in a few seconds"
     return feed
 
 
-@router.put("/api/settings/credentials/{name}")
-async def set_credential(name: str, body: CredentialBody, request: Request) -> dict:
-    """One pasted credential into the encrypted store."""
-    if not _authorized(request):
-        raise HTTPException(status_code=401, detail="bad or missing token")
-    spec = credential_for(name)
-    if spec is None:
-        raise HTTPException(status_code=404, detail="no credential is named that")
-    value = body.value.strip()
-    if not value:
-        raise HTTPException(status_code=400, detail="paste a value first")
-    return await apply_credential(request, spec, value)
-
-
-@router.delete("/api/settings/credentials/{name}")
-async def remove_credential(name: str, request: Request) -> dict:
-    """Forget one stored credential — the row is the only copy, so removing
-    it is what stops the value being used, and the record says so."""
-    if not _authorized(request):
-        raise HTTPException(status_code=401, detail="bad or missing token")
-    spec = credential_for(name)
-    if spec is None:
-        raise HTTPException(status_code=404, detail="no credential is named that")
-    return await apply_credential(request, spec, remove=True)
-
-
 @router.get("/api/settings/personality")
-async def get_personality(request: Request) -> dict:
+async def get_personality(request: Request, token: str | None = None) -> dict:
     """The owner's custom behavior instructions — appended to the real
     system prompt on every turn, not cosmetic."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    agent_settings = _service(request, "agent_settings")
+    agent_settings = getattr(request.app.state, "agent_settings", None)
     if agent_settings is None:
         raise HTTPException(status_code=503, detail="agent settings store is not wired")
     return {"text": await agent_settings.get_personality()}
 
 
 @router.put("/api/settings/personality")
-async def set_personality(body: PersonalityBody, request: Request) -> dict:
-    if not _authorized(request):
+async def set_personality(
+    body: PersonalityBody, request: Request, token: str | None = None
+) -> dict:
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    agent_settings = _service(request, "agent_settings")
+    agent_settings = getattr(request.app.state, "agent_settings", None)
     if agent_settings is None:
         raise HTTPException(status_code=503, detail="agent settings store is not wired")
     saved = await agent_settings.set_personality(body.text)
@@ -816,7 +809,7 @@ async def set_personality(body: PersonalityBody, request: Request) -> dict:
 
 
 @router.get("/api/settings/apps")
-async def apps_feed(request: Request) -> dict:
+async def apps_feed(request: Request, token: str | None = None) -> dict:
     """Read-only view of what's actually connected: the native messaging
     toggles (and whether each one's keys are in place), the MCP servers
     with their live connection state, screen-vision availability, and the
@@ -824,14 +817,12 @@ async def apps_feed(request: Request) -> dict:
     panel can show what chat's /apps walk can add; direct apps come from
     /api/providers. No edit path — connecting happens in chat or the
     provider cards, where keys are pasted and consumed."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    config = getattr(request.state, "provider_config", None)
-    if config is None:
-        config = request.app.state.config
+    config = request.app.state.config
 
     # which key names exist right now — names only, never values
-    resolver = _service(request, "resolver")
+    resolver = getattr(request.app.state, "resolver", None)
     known = await resolver.known_names() if resolver is not None else set()
 
     def _has_token(platform: str) -> bool:
@@ -881,33 +872,26 @@ async def audit_feed(
     response: Response,
     limit: int = 100,
     offset: int = 0,
+    token: str | None = None,
 ) -> Any:
     """Recent audit entries plus the live chain verification — the panel
     shows both, so tampering is visible in the same view as the history.
     The full chain walk happens only when this explicit read asks for it."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    audit = _service(request, "audit")
-    if audit is None:
-        raise HTTPException(status_code=503, detail="audit unavailable")
+    audit = request.app.state.audit
     page = _page_limit(limit, default=100)
+    rows = await audit.recent(limit=page, offset=offset)
     chain = await audit.verify_chain()
-    problem = chain.problem
-    try:
-        rows = await audit.recent(limit=page, offset=offset)
-    except AuditPayloadUnreadable as exc:
-        rows = []
-        problem = problem or str(exc)
-    ok = chain.ok and problem is None
     head_seq = max((r["seq"] for r in rows), default=0)
     etag = (
-        f'W/"audit-{head_seq}-{len(rows)}-{offset}-{int(ok)}-'
+        f'W/"audit-{head_seq}-{len(rows)}-{offset}-{int(chain.ok)}-'
         f'{chain.entries}-{chain.first_bad_seq or 0}"'
     )
     if (not_modified := _conditional(request, etag)) is not None:
         return not_modified
     response.headers["ETag"] = etag
-    response.headers["Cache-Control"] = "no-store"
+    response.headers["Cache-Control"] = "no-cache"
     return {
         "entries": [
             {
@@ -923,11 +907,12 @@ async def audit_feed(
             for r in rows
         ],
         "chain": {
-            "ok": ok,
+            "ok": chain.ok,
             "entries": chain.entries,
             "first_bad_seq": chain.first_bad_seq,
-            "problem": problem,
-            "head_hash": chain.head_hash,
+            "problem": chain.problem,
+            # rows are newest-first, so the first row's hash is the current chain head
+            "head_hash": rows[0]["entry_hash"] if rows else None,
         },
     }
 
@@ -938,12 +923,13 @@ async def traces_feed(
     response: Response,
     limit: int = 30,
     offset: int = 0,
+    token: str | None = None,
 ) -> Any:
     """Recent decision traces (the "why" to the audit's "what") for the
     web panel — summaries; the full payload comes per trace."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    traces = _service(request, "traces")
+    traces = getattr(request.app.state, "traces", None)
     if traces is None:
         raise HTTPException(status_code=503, detail="decision traces not wired")
     page = _page_limit(limit, default=30)
@@ -952,7 +938,7 @@ async def traces_feed(
     if (not_modified := _conditional(request, etag)) is not None:
         return not_modified
     response.headers["ETag"] = etag
-    response.headers["Cache-Control"] = "no-store"
+    response.headers["Cache-Control"] = "no-cache"
     return {
         "traces": [
             {
@@ -967,12 +953,12 @@ async def traces_feed(
 
 
 @router.get("/api/traces/{trace_id}")
-async def trace_detail(trace_id: int, request: Request) -> dict:
+async def trace_detail(trace_id: int, request: Request, token: str | None = None) -> dict:
     """One decision trace, decrypted for the owner's eyes: what triggered
     the act, the gate's ruling on every call, and what came back."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    traces = _service(request, "traces")
+    traces = getattr(request.app.state, "traces", None)
     if traces is None:
         raise HTTPException(status_code=503, detail="decision traces not wired")
     trace = await traces.get(trace_id)
@@ -983,75 +969,87 @@ async def trace_detail(trace_id: int, request: Request) -> dict:
         "kind": trace.kind,
         "label": trace.label,
         "at": trace.created_at.isoformat(),
-        "payload": sanitize_trace_payload(with_plain_calls(trace.payload)),
+        # calls recorded before `plain` existed get the backend's sentence
+        # at read time — old traces read exactly like new ones
+        "payload": with_plain_calls(trace.payload),
     }
 
 
 @router.get("/api/memory")
 async def memory_feed(
-    request: Request, limit: int = 50, offset: int = 0, labels: bool = False
+    request: Request, limit: int = 50, offset: int = 0, token: str | None = None
 ) -> dict:
     """Everyone Aether has resolved a cross-platform identity for, with
     their linked handles and most recent relationship note."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    entities = _service(request, "entities")
+    entities = getattr(request.app.state, "entities", None)
     if entities is None:
         raise HTTPException(status_code=503, detail="entity store is not wired")
     page = _page_limit(limit)
     people = await entities.list_people(limit=page, offset=offset)
-    if labels:
-        return {
-            "people": [
-                {key: entry[key] for key in ("display_name", "handles")}
-                for entry in (sanitize_person_payload(person, None) for person in people)
-            ]
-        }
-    notes = await entities.latest_notes([person.id for person in people])
-    return {"people": [sanitize_person_payload(person, notes.get(person.id)) for person in people]}
+    out = []
+    for person in people:
+        notes = await entities.notes_for(person.id, limit=1)
+        out.append(
+            {
+                "id": person.id,
+                "display_name": person.display_name,
+                "confidence": person.confidence,
+                "handles": [{"platform": p, "handle": h} for p, h in person.handles],
+                "latest_note": (
+                    {"at": notes[0].created_at.isoformat(), "payload": notes[0].payload}
+                    if notes
+                    else None
+                ),
+            }
+        )
+    return {"people": out}
 
 
 def _memory_control(request: Request):
-    control = _service(request, "memory_control")
+    control = getattr(request.app.state, "memory_control", None)
     if control is None:
         raise HTTPException(status_code=503, detail="memory control is not wired")
     return control
 
 
 @router.get("/api/memory/overview")
-async def memory_overview(request: Request) -> dict:
+async def memory_overview(request: Request, token: str | None = None) -> dict:
     """What memory holds right now, and which parts are on — one status read."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
     return await _memory_control(request).overview()
 
 
 @router.get("/api/memory/items")
-async def memory_items(request: Request, q: str = "", limit: int = 30) -> dict:
+async def memory_items(
+    request: Request, q: str = "", limit: int = 30, token: str | None = None
+) -> dict:
     """The remembered items, newest first — or what a search finds.
 
     Each row is one plain sentence the backend authored; `kind` and `source`
     are for the panel's own vocabulary, never shown raw.
     """
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
     items = await _memory_control(request).items(query=q, limit=min(limit, 100))
     return {"items": items}
 
 
 @router.get("/api/memory/claims")
-async def memory_claims(request: Request, limit: int = 50) -> dict:
+async def memory_claims(request: Request, limit: int = 50, token: str | None = None) -> dict:
     """The active claims, open promises and saved summaries, each forgettable."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
     claims = await _memory_control(request).claims(limit=min(limit, 100))
     return {"claims": claims}
 
 
 @router.post("/api/memory/forget")
-async def memory_forget(body: MemoryForgetBody, request: Request) -> dict:
+async def memory_forget(body: MemoryForgetBody, request: Request, token: str | None = None) -> dict:
     """Forget one item for good. Audited; the tombstone keeps it gone."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
     control = _memory_control(request)
     forget = {
@@ -1077,12 +1075,14 @@ async def memory_forget(body: MemoryForgetBody, request: Request) -> dict:
 
 
 @router.get("/api/tasks")
-async def tasks_feed(request: Request, limit: int = 50, offset: int = 0) -> dict:
+async def tasks_feed(
+    request: Request, limit: int = 50, offset: int = 0, token: str | None = None
+) -> dict:
     """Scheduled actions — persisted, survive restarts, run through the
     same authorization gate as everything else when they fire."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    scheduler = _service(request, "scheduler")
+    scheduler = getattr(request.app.state, "scheduler", None)
     if scheduler is None:
         raise HTTPException(status_code=503, detail="scheduler is not wired")
     page = _page_limit(limit)
@@ -1103,14 +1103,16 @@ async def tasks_feed(request: Request, limit: int = 50, offset: int = 0) -> dict
 
 
 @router.get("/api/alerts")
-async def alerts_feed(request: Request, limit: int = 50, offset: int = 0) -> dict:
+async def alerts_feed(
+    request: Request, limit: int = 50, offset: int = 0, token: str | None = None
+) -> dict:
     """Alerts and reminders, newest first, with the plain condition and
     time the backend already authored. The status word is vocabulary, not
     free text; nothing internal is rendered here."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    engine = _service(request, "alerts")
-    store = _service(request, "alerts_store")
+    engine = getattr(request.app.state, "alerts", None)
+    store = getattr(request.app.state, "alerts_store", None)
     if engine is None or store is None:
         raise HTTPException(status_code=503, detail="alerts are not wired")
     page = _page_limit(limit)
@@ -1140,12 +1142,14 @@ class AlertToggleBody(BaseModel):
 
 
 @router.patch("/api/alerts/{alert_id}")
-async def update_alert_feed(alert_id: int, body: AlertToggleBody, request: Request) -> dict:
+async def update_alert_feed(
+    alert_id: int, body: AlertToggleBody, request: Request, token: str | None = None
+) -> dict:
     """Pause or resume one alert from the panel. The click is the owner's
     own act, so it carries the same provenance a chat message does."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    engine = _service(request, "alerts")
+    engine = getattr(request.app.state, "alerts", None)
     if engine is None:
         raise HTTPException(status_code=503, detail="alerts are not wired")
     outcome = await engine.set_enabled(alert_id, body.enabled, panel_action())
@@ -1153,11 +1157,11 @@ async def update_alert_feed(alert_id: int, body: AlertToggleBody, request: Reque
 
 
 @router.delete("/api/alerts/{alert_id}")
-async def delete_alert_feed(alert_id: int, request: Request) -> dict:
+async def delete_alert_feed(alert_id: int, request: Request, token: str | None = None) -> dict:
     """Remove one alert from the panel."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    engine = _service(request, "alerts")
+    engine = getattr(request.app.state, "alerts", None)
     if engine is None:
         raise HTTPException(status_code=503, detail="alerts are not wired")
     outcome = await engine.remove(alert_id, panel_action())
@@ -1169,24 +1173,26 @@ _WORKSPACE_FILES = ("identity", "soul", "agents", "user", "memory")
 
 # the verdict buttons a finished row offers — the same options the chat
 # surfaces got, decided in one place so the panel can't drift from them
-def _verdict_options(task, *, can_dispatch: bool = True) -> list[str]:
+def _verdict_options(task) -> list[str]:
     if task.status != DONE or task.feedback is not None:
         return []  # no verdict applies to work that never finished or moved on
     return (
-        (["approve", "revise", "discard"] if can_dispatch else ["revise", "discard"])
+        ["approve", "revise", "discard"]
         if (task.plan or {}).get("approval_id") is not None
         else ["approve", "discard"]
     )
 
 
 @router.get("/api/proactive/tasks")
-async def proactive_tasks_feed(request: Request, limit: int = 50, offset: int = 0) -> dict:
+async def proactive_tasks_feed(
+    request: Request, limit: int = 50, offset: int = 0, token: str | None = None
+) -> dict:
     """The background worker's task rows — the same list a chat-surface
     result notification summarizes, newest first. A row's `options` are
     the one-tap verdicts that still apply to it."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    store = _service(request, "proactive_store")
+    store = getattr(request.app.state, "proactive_store", None)
     if store is None:
         raise HTTPException(status_code=503, detail="proactive worker is not wired")
     page = _page_limit(limit)
@@ -1204,9 +1210,7 @@ async def proactive_tasks_feed(request: Request, limit: int = 50, offset: int = 
                 "provider": t.provider,
                 "day": t.day,
                 "created_at": t.created_at.isoformat(),
-                "options": _verdict_options(
-                    t, can_dispatch=not getattr(request.state, "local_proactive_feedback", False)
-                ),
+                "options": _verdict_options(t),
             }
             for t in tasks
         ]
@@ -1214,34 +1218,32 @@ async def proactive_tasks_feed(request: Request, limit: int = 50, offset: int = 
 
 
 @router.post("/api/proactive/tasks/{task_id}/decide")
-async def decide_proactive_task(task_id: int, body: TaskVerdictBody, request: Request) -> dict:
+async def decide_proactive_task(
+    task_id: int, body: TaskVerdictBody, request: Request, token: str | None = None
+) -> dict:
     """The panel's one-tap verdicts on a finished task's result — the same
     path a chat-surface button takes. `note` is the plain-words
     acknowledgment (or why the tap didn't apply); None means the
     carried-out action's own words are the acknowledgment."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    worker = _service(request, "proactive_worker")
+    worker = getattr(request.app.state, "proactive_worker", None)
     if worker is None:
         raise HTTPException(status_code=503, detail="proactive worker is not wired")
     if body.verdict not in ("approve", "revise", "discard"):
         raise HTTPException(status_code=400, detail="unknown verdict")
-    if getattr(request.state, "local_proactive_feedback", False):
-        task = await _service(request, "proactive_store").get(task_id, for_update=True)
-        if task is not None and body.verdict not in _verdict_options(task, can_dispatch=False):
-            raise HTTPException(status_code=409, detail="This decision is no longer available.")
     note = await worker.decide_task(task_id, body.verdict)
     return {"ok": True, "note": note}
 
 
 @router.get("/api/profile")
-async def profile_feed(request: Request) -> dict:
+async def profile_feed(request: Request, token: str | None = None) -> dict:
     """Who the user is, as they have signed off on it: the confirmed
     profile plus the pending entries waiting for one yes — the same
     batch the chat confirmation message lists."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    workspace = _service(request, "workspace")
+    workspace = getattr(request.app.state, "workspace", None)
     if workspace is None:
         raise HTTPException(status_code=503, detail="workspace is not enabled")
     return {
@@ -1251,13 +1253,15 @@ async def profile_feed(request: Request) -> dict:
 
 
 @router.post("/api/profile/confirm")
-async def confirm_profile_entries(body: ProfileConfirmBody, request: Request) -> dict:
+async def confirm_profile_entries(
+    body: ProfileConfirmBody, request: Request, token: str | None = None
+) -> dict:
     """The panel's "yes" on pending profile entries — the same flip the
     chat confirmation makes. Entries that aren't pending are left
     alone, so a stale tap confirms nothing."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    workspace = _service(request, "workspace")
+    workspace = getattr(request.app.state, "workspace", None)
     if workspace is None:
         raise HTTPException(status_code=503, detail="workspace is not enabled")
     confirmed = await workspace.confirm_profile(body.ids)
@@ -1276,13 +1280,13 @@ def _entry_dict(entry: WorkspaceEntry) -> dict:
 
 
 @router.get("/api/workspace")
-async def workspace_feed(request: Request) -> dict:
+async def workspace_feed(request: Request, token: str | None = None) -> dict:
     """Read-only view of the human-editable workspace: each curated file's
     parsed entries, so the panel can show generated vs human-authored
     content distinctly, plus whether first-run setup is still pending."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    workspace = _service(request, "workspace")
+    workspace = getattr(request.app.state, "workspace", None)
     if workspace is None:
         raise HTTPException(status_code=503, detail="workspace is not enabled")
     needs_bootstrap, raw = await workspace.feed()
@@ -1299,13 +1303,15 @@ async def workspace_feed(request: Request) -> dict:
 
 
 @router.put("/api/workspace/{file}")
-async def workspace_write(file: str, body: WorkspaceTextBody, request: Request) -> dict:
+async def workspace_write(
+    file: str, body: WorkspaceTextBody, request: Request, token: str | None = None
+) -> dict:
     """Save a direct edit to one of the curated workspace files — the
     control center's save path for human-authored content. Goes through
     the same secret guard as the agent's own writes."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    workspace = _service(request, "workspace")
+    workspace = getattr(request.app.state, "workspace", None)
     if workspace is None:
         raise HTTPException(status_code=503, detail="workspace is not enabled")
     try:
@@ -1320,11 +1326,13 @@ async def workspace_write(file: str, body: WorkspaceTextBody, request: Request) 
 
 
 @router.get("/api/workspace/daily")
-async def workspace_daily_feed(request: Request, date: str | None = None) -> dict:
+async def workspace_daily_feed(
+    request: Request, date: str | None = None, token: str | None = None
+) -> dict:
     """One day's working notes — defaults to today."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    workspace = _service(request, "workspace")
+    workspace = getattr(request.app.state, "workspace", None)
     if workspace is None:
         raise HTTPException(status_code=503, detail="workspace is not enabled")
     resolved = date or workspace.today()
@@ -1336,13 +1344,15 @@ async def workspace_daily_feed(request: Request, date: str | None = None) -> dic
 
 
 @router.get("/api/workspace/search")
-async def workspace_search_feed(request: Request, query: str = "", limit: int = 10) -> dict:
+async def workspace_search_feed(
+    request: Request, query: str = "", limit: int = 10, token: str | None = None
+) -> dict:
     """Deterministic keyword search across the whole workspace — identity,
     soul, agent instructions, user preferences, long-term memory, and
     recent daily notes."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    workspace = _service(request, "workspace")
+    workspace = getattr(request.app.state, "workspace", None)
     if workspace is None:
         raise HTTPException(status_code=503, detail="workspace is not enabled")
     hits = await workspace.search(query, limit=min(limit, 50))
@@ -1353,12 +1363,14 @@ async def workspace_search_feed(request: Request, query: str = "", limit: int = 
 
 
 @router.post("/api/workspace/export")
-async def workspace_export(body: WorkspaceExportBody, request: Request) -> Response:
+async def workspace_export(
+    body: WorkspaceExportBody, request: Request, token: str | None = None
+) -> Response:
     """Seal the workspace under a passphrase and stream it back. The
     plaintext exists only in this process; the response is already sealed."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    workspace = _service(request, "workspace")
+    workspace = getattr(request.app.state, "workspace", None)
     if workspace is None:
         raise HTTPException(status_code=503, detail="workspace is not enabled")
     try:
@@ -1377,12 +1389,14 @@ async def workspace_export(body: WorkspaceExportBody, request: Request) -> Respo
 
 
 @router.post("/api/workspace/import")
-async def workspace_import(body: WorkspaceImportBody, request: Request) -> dict:
+async def workspace_import(
+    body: WorkspaceImportBody, request: Request, token: str | None = None
+) -> dict:
     """Open a passphrase-protected export and write its files back. A wrong
     passphrase and a corrupt file read the same: one plain refusal."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    workspace = _service(request, "workspace")
+    workspace = getattr(request.app.state, "workspace", None)
     if workspace is None:
         raise HTTPException(status_code=503, detail="workspace is not enabled")
     try:
@@ -1473,6 +1487,11 @@ class ProviderClientBody(BaseModel):
     client_secret: str
 
 
+class ProviderPickerBody(BaseModel):
+    api_key: str
+    app_id: str
+
+
 class ProviderPickedFile(BaseModel):
     id: str = ""
     name: str = ""
@@ -1484,22 +1503,22 @@ class ProviderPickedBody(BaseModel):
 
 
 def _provider_runtime(request: Request):
-    runtime = _service(request, "provider_runtime")
+    runtime = getattr(request.app.state, "provider_runtime", None)
     if runtime is None:
         raise HTTPException(status_code=503, detail="provider connections are not wired")
     return runtime
 
 
 @router.get("/api/providers")
-async def providers_feed(request: Request) -> dict:
-    if not _authorized(request):
+async def providers_feed(request: Request, token: str | None = None) -> dict:
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
     return await _provider_runtime(request).feed()
 
 
 @router.get("/api/providers/{provider}/setup")
-async def provider_setup(provider: str, request: Request) -> dict:
-    if not _authorized(request):
+async def provider_setup(provider: str, request: Request, token: str | None = None) -> dict:
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
     try:
         return await _provider_runtime(request).setup_recipe(provider)
@@ -1512,10 +1531,11 @@ async def provider_client(
     provider: str,
     body: ProviderClientBody,
     request: Request,
+    token: str | None = None,
 ) -> dict:
     """Write-only client setup. The values are encrypted in the secret
     store; this response only says whether the provider is configured."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
     try:
         return await _provider_runtime(request).save_client(
@@ -1525,22 +1545,29 @@ async def provider_client(
         raise HTTPException(status_code=400, detail=exc.plain) from exc
 
 
-class DriveFilesBody(BaseModel):
-    query: str = ""
-    limit: int = 25
-
-
-@router.post("/api/providers/drive/files")
-async def provider_drive_files(body: DriveFilesBody, request: Request) -> dict:
-    """Files this Drive connection can already see, read on the server with
-    the granted scope. The search text rides the body, so an access line can
-    never capture it, and no remote picker script ever runs in the page."""
-    if not _authorized(request):
+@router.get("/api/providers/{provider}/picker")
+async def provider_picker(provider: str, request: Request, token: str | None = None) -> dict:
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
     try:
-        return await _provider_runtime(request).drive_files(
-            "drive", query=body.query, limit=body.limit
-        )
+        return await _provider_runtime(request).picker_recipe(provider)
+    except ProviderError as exc:
+        raise HTTPException(status_code=404, detail=exc.plain) from exc
+
+
+@router.put("/api/providers/{provider}/picker")
+async def provider_picker_setup(
+    provider: str,
+    body: ProviderPickerBody,
+    request: Request,
+    token: str | None = None,
+) -> dict:
+    """Write-only picker setup. The values are public browser identifiers,
+    but the reply never echoes them."""
+    if not _authorized(request, token):
+        raise HTTPException(status_code=401, detail="bad or missing token")
+    try:
+        return await _provider_runtime(request).save_picker(provider, body.api_key, body.app_id)
     except ProviderError as exc:
         raise HTTPException(status_code=400, detail=exc.plain) from exc
 
@@ -1550,8 +1577,9 @@ async def provider_picked(
     app: str,
     body: ProviderPickedBody,
     request: Request,
+    token: str | None = None,
 ) -> dict:
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
     try:
         return await _provider_runtime(request).record_picker_selection(
@@ -1566,24 +1594,22 @@ async def provider_connect(
     app: str,
     request: Request,
     mode: str | None = None,
-    surface: str = "panel",
+    token: str | None = None,
 ) -> dict:
-    """Start a provider sign-in. A sign-in started from the packaged shell
-    returns to the app's one-use return link instead of the web page."""
-    if not _authorized(request):
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
-    if surface not in ("panel", "app"):
-        raise HTTPException(status_code=400, detail="unknown sign-in surface")
     try:
-        result = await _provider_runtime(request).connect(app, auth_mode=mode, surface=surface)
+        result = await _provider_runtime(request).connect(app, auth_mode=mode)
     except ProviderError as exc:
         raise HTTPException(status_code=400, detail=exc.plain) from exc
     return result.__dict__
 
 
 @router.post("/api/providers/{app}/token")
-async def provider_connect_token(app: str, body: ProviderTokenBody, request: Request) -> dict:
-    if not _authorized(request):
+async def provider_connect_token(
+    app: str, body: ProviderTokenBody, request: Request, token: str | None = None
+) -> dict:
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
     expires_at = None
     if body.expires_at:
@@ -1611,8 +1637,8 @@ async def provider_connect_token(app: str, body: ProviderTokenBody, request: Req
 
 
 @router.post("/api/providers/{app}/disconnect")
-async def provider_disconnect(app: str, request: Request) -> dict:
-    if not _authorized(request):
+async def provider_disconnect(app: str, request: Request, token: str | None = None) -> dict:
+    if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
     try:
         await _provider_runtime(request).disconnect(app)
@@ -1638,7 +1664,7 @@ async def provider_oauth_callback(
             media_type="text/plain",
         )
     try:
-        connection, return_mode = await _provider_runtime(request).handle_callback(
+        connection = await _provider_runtime(request).handle_callback(
             provider, code=code, state=state
         )
     except ProviderError as exc:
@@ -1653,6 +1679,4 @@ async def provider_oauth_callback(
             await agent.announce_provider_connection(connection.app, connection.account_label)
         except Exception:
             log.exception("provider connection announcement failed")
-    if return_mode == "app":
-        return app_return(connected=True)
     return RedirectResponse(url="/#/apps", status_code=303)

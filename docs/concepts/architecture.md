@@ -29,10 +29,25 @@ pool. There is no queue broker, no separate worker service, and no cache tier.
 
 `src/aether/main.py` wires the process in this order:
 
-1. Validate the serving bootstrap and guard against legacy deployment inputs.
-2. Open Postgres, apply migrations and check the storage schema.
-3. Start the vault runtime, public health and panel shell, and configured encrypted ingress.
-4. Open configuration, credentials and data under the current authorized task's lease.
+1. Validate settings. Refuse to boot without a database URL or an encryption key.
+2. Build the content cipher and the provider-token keyring.
+3. Open the Postgres pool and apply forward-only migrations.
+4. Build the secret resolver, then the model catalog.
+5. Merge stored config overrides onto `config.yaml`.
+6. Compile the policy. A bad regex stops boot.
+7. Build counters, web tools, the workbench ladder, and media helpers.
+8. Build the audit log, event store, approvals, and agent settings.
+9. Start the MCP host and populate the tool registry.
+10. Build direct provider connections and register their tools.
+11. Build the LLM provider registry and the perception seams.
+12. Build the workspace, chat hub, agent loop, and native tools.
+13. Build the background worker and its skills.
+14. Start messaging connectors.
+15. Start the agent loop, the scheduler worker, and the background worker.
+
+> [!NOTE]
+> A missing **optional** component logs why and the rest keeps starting. A missing
+> **core** component stops boot with the reason.
 
 ---
 
@@ -54,24 +69,6 @@ pool. There is no queue broker, no separate worker service, and no cache tier.
 handles commands before ingest, calls the model, and executes proposed tools through the
 policy gate. A turn has a hard timeout (`agent.turn_timeout_seconds`). Chat commands are
 answered before any model call.
-
-Telegram and Discord direct messages enter through the sealed ingress queue. An
-admission receipt acknowledges the incoming message. A reminder confirmation
-uses the committed reminder record, including its local due time and authorized
-destination. The scheduler records a separate receipt when the transport
-acknowledges delivery. If that acknowledgment is unavailable, the delivery
-record remains unconfirmed for review.
-
-Recent history is scoped to the authenticated bot conversation and remains
-available with semantic search off. When the owner enables a supported memory
-search model and grants **Search chat by meaning** in Vault access, Aether
-sends eligible bot message snippets and recall queries to the selected embedding provider. The
-encrypted index is built separately from replying. Keyword recall remains
-available while indexing is pending. The Memory page reports indexing coverage.
-Changing the model creates a separate embedding generation. Turning the model
-off stops new semantic processing and leaves existing stored memory available
-for keyword recall.
-
 
 Native tools live in `src/aether/agent/tools.py`; each one's policy is declared in
 its own manifest under `src/aether/tools/manifests/` (risk, allow or ask, owner-only
@@ -112,7 +109,7 @@ provider tools, and MCP tools all route through it.
 `src/aether/providers/` holds the direct app integrations: Google (Gmail, Calendar,
 Drive, Docs), GitHub, and LinkedIn. Each declares its tools, their effect (`read`,
 `write`, or `destructive`), its OAuth scopes, and its poll. Tokens live in their own
-encrypted provider category under a phone-authorized lease.
+encrypted store under a separate keyring.
 
 ### Memory
 
@@ -250,11 +247,7 @@ the channel layer and never stored, traced or recalled.
 #### Workspace
 
 `src/aether/workspace/` is a separate, smaller Markdown layer for identity, tone,
-preferences, and curated memory. The first model request in an authorized
-Telegram or Discord owner DM includes the current workspace preferences and
-confirmed profile facts. The reply reports an explicit save after its workspace
-write commits. Replaced entries stay in the panel's Markdown history, while
-current entries guide new conversations. Daily notes can be looked up as needed.
+preferences, and curated memory. It is not the event store.
 
 ### Media
 
@@ -370,9 +363,16 @@ provider names, and local-day counters.
 
 ## Encryption
 
-Each encrypted value is bound to its table, column and row. The phone grants
-category keys for a particular task and key version. Providers and media use their
-own vault categories. [Storage and rotation](sealed-storage.md#key-rotation)
+`src/aether/memory/crypto.py` derives a key from the base64 value in
+`AETHER_ENCRYPTION_KEY`. Each encrypted value is bound to its table, column, and row id,
+so a ciphertext moved to another row fails to decrypt rather than silently decoding.
+
+Provider OAuth tokens use a separate keyring (`providers/crypto.py`). This lets you
+rotate the token key without re-encrypting message history. The rotation tool is
+`python -m aether.providers.rotate_tokens`.
+
+See the [configuration reference](../reference/configuration.md#content-key-rotation) for the key
+variables and rotation steps.
 
 ## Concurrency and restart behavior
 

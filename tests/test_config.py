@@ -9,8 +9,7 @@ def test_defaults_without_file(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)  # no config.yaml here
     cfg = load_config()
     assert cfg.llm.provider == "anthropic"
-    # no model is named by default: it comes from the keys this instance holds
-    assert cfg.llm.model == ""
+    assert cfg.llm.model == "claude-opus-5"
     assert cfg.agent.tick_seconds == 30.0
     assert cfg.salience.threshold == 6.0
     assert cfg.mcp_servers == []
@@ -86,7 +85,7 @@ def test_contacts_allowlist_shape() -> None:
 
 # ---------------------------------------------------------------------------
 # Settings: representative env names load, including the code-default switches
-# (PORT and provider endpoints)
+# (PORT, the dev key, provider endpoints)
 # ---------------------------------------------------------------------------
 
 
@@ -96,6 +95,7 @@ def test_settings_reads_representative_env_names(monkeypatch) -> None:
     for name in (
         "AETHER_ENCRYPTION_KEY",
         "AETHER_TOKEN",
+        "AETHER_DEV_EPHEMERAL_KEY",
         "DATABASE_URL",
         "PORT",
         "ANTHROPIC_API_KEY",
@@ -110,6 +110,7 @@ def test_settings_reads_representative_env_names(monkeypatch) -> None:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("AETHER_ENCRYPTION_KEY", "key")
     monkeypatch.setenv("AETHER_TOKEN", "tok")
+    monkeypatch.setenv("AETHER_DEV_EPHEMERAL_KEY", "1")
     monkeypatch.setenv("DATABASE_URL", "postgresql://x")
     monkeypatch.setenv("PORT", "9000")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "ak")
@@ -118,6 +119,7 @@ def test_settings_reads_representative_env_names(monkeypatch) -> None:
     s = Settings.without_env_file()
     assert s.encryption_key == "key"
     assert s.api_token == "tok"
+    assert s.dev_ephemeral_key is True
     assert s.database_url == "postgresql://x"
     assert s.port == 9000
     assert s.anthropic_api_key == "ak"

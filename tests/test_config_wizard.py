@@ -133,8 +133,7 @@ async def test_menu_answers_are_coerced_like_the_one_line_grammar() -> None:
 
 
 async def test_llm_questions_warn_about_the_restart() -> None:
-    # a model is named here because nothing names one by default
-    wizard, _, _ = _wizard(AppConfig(llm={"model": "claude-opus-5"}))
+    wizard, _, _ = _wizard()
     _, setting, question = await _say(wizard, "2", "1", "2")
     assert setting.startswith("llm today:")
     assert "2 — model · claude-opus-5 — the model I think with" in setting

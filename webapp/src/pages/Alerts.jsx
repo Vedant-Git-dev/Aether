@@ -4,58 +4,13 @@ import PageHead from "../components/PageHead.jsx";
 import { Button, Card, SectionLabel } from "../components/ui.jsx";
 import EmptyState, { NoToken } from "../components/EmptyState.jsx";
 import { useToast } from "../components/Toasts.jsx";
-import { useIsMobile } from "../hooks/useMediaQuery.js";
-import { api, cachedPage, currentGeneration, hasToken, isReady } from "../lib/api.js";
+import { api, hasToken } from "../lib/api.js";
 import { useBusyAction } from "../lib/busy.js";
 import { fmtTime } from "../lib/format.js";
 import { statusColor } from "../lib/status.js";
 import { describeAlertStyle } from "../lib/describe.js";
 
-function AlertCard({ row, actionsReady, onToggle, onDelete }) {
-  return (
-    <div data-testid="alert-row" className="p-4">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <div className="text-[13.5px] font-medium text-ink">{row.title || "Untitled"}</div>
-          <div className="mt-0.5 text-[12px] leading-relaxed text-ink-2">
-            {row.kind === "reminder" ? row.when : row.condition}
-          </div>
-        </div>
-        <span className={`shrink-0 text-[11.5px] font-medium capitalize ${statusColor(row.status)}`}>
-          {row.status}
-        </span>
-      </div>
-      <dl className="mt-2 grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-[11.5px]">
-        <dt className="text-ink-3">Style</dt>
-        <dd className="text-ink-2">{describeAlertStyle(row.style)}</dd>
-        <dt className="text-ink-3">Last spoken</dt>
-        <dd className="font-mono tabular-nums text-ink-3">
-          {row.last_notified_at ? fmtTime(row.last_notified_at) : "—"}
-        </dd>
-      </dl>
-      <div className="mt-3 flex flex-wrap items-center gap-1.5">
-        <Button
-          kind="neutral"
-          data-testid={`alert-toggle-${row.id}`}
-          disabled={!actionsReady}
-          onClick={() => onToggle(row)}
-        >
-          {row.status === "active" ? "Pause" : "Resume"}
-        </Button>
-        <Button
-          kind="deny"
-          data-testid={`alert-remove-${row.id}`}
-          disabled={!actionsReady}
-          onClick={() => onDelete(row)}
-        >
-          Remove
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-function Rows({ rows, actionsReady, onToggle, onDelete }) {
+function Rows({ rows, busy, onToggle, onDelete }) {
   return (
     <table className="w-full min-w-[760px] text-sm">
       <thead>
@@ -86,18 +41,12 @@ function Rows({ rows, actionsReady, onToggle, onDelete }) {
               <div className="flex flex-wrap items-center gap-1.5">
                 <Button
                   kind="neutral"
-                  data-testid={`alert-toggle-${row.id}`}
-                  disabled={!actionsReady}
+                  disabled={Boolean(busy[row.id])}
                   onClick={() => onToggle(row)}
                 >
                   {row.status === "active" ? "Pause" : "Resume"}
                 </Button>
-                <Button
-                  kind="deny"
-                  data-testid={`alert-remove-${row.id}`}
-                  disabled={!actionsReady}
-                  onClick={() => onDelete(row)}
-                >
+                <Button kind="deny" disabled={Boolean(busy[row.id])} onClick={() => onDelete(row)}>
                   Remove
                 </Button>
               </div>
@@ -111,69 +60,53 @@ function Rows({ rows, actionsReady, onToggle, onDelete }) {
 
 export default function AlertsPage() {
   const toast = useToast();
-  const isMobile = useIsMobile();
-  const [rows, setRows] = useState(() => cachedPage("/api/alerts")?.alerts ?? null);
+  const [rows, setRows] = useState(null);
   const [error, setError] = useState("");
-  const [fresh, setFresh] = useState(false);
-  const [attempt, setAttempt] = useState(0);
   const [busy, runBusy] = useBusyAction();
-  const actionsReady = fresh && !Object.values(busy).some(Boolean);
 
-  useEffect(() => {
-    if (!isReady()) return;
-    const controller = new AbortController();
-    setError("");
-    api("/api/alerts", { signal: controller.signal })
+  const load = () =>
+    api("/api/alerts")
       .then((d) => {
         setRows(d.alerts);
-        setFresh(true);
+        setError("");
       })
-      .catch((e) => { if (e.message) setError(e.message); });
-    return () => controller.abort();
-  }, [attempt]);
+      .catch((e) => setError(e.message));
 
-  const change = (row, options) => {
-    if (!actionsReady) return;
-    setFresh(false);
-    return runBusy(row.id, options.method, async () => {
-      const generation = currentGeneration();
+  useEffect(() => {
+    if (!hasToken()) return;
+    load();
+  }, []);
+
+  const toggle = (row) =>
+    runBusy(row.id, "toggle", async () => {
       try {
-        const d = await api(`/api/alerts/${row.id}`, options);
+        const d = await api(`/api/alerts/${row.id}`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ enabled: row.status !== "active" }),
+        });
         toast(d.message);
       } catch (err) {
-        if (err.name !== "StaleResponse") toast(err.message, "err");
+        toast(err.message, "err");
       } finally {
-        if (generation === currentGeneration()) setAttempt((value) => value + 1);
+        load();
       }
     });
-  };
 
-  const toggle = (row) => change(row, {
-    method: "PATCH",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ enabled: row.status !== "active" }),
-  });
-  const remove = (row) => change(row, { method: "DELETE" });
+  const remove = (row) =>
+    runBusy(row.id, "delete", async () => {
+      try {
+        const d = await api(`/api/alerts/${row.id}`, { method: "DELETE" });
+        toast(d.message);
+      } catch (err) {
+        toast(err.message, "err");
+      } finally {
+        load();
+      }
+    });
 
   const alerts = (rows || []).filter((row) => row.kind !== "reminder");
   const reminders = (rows || []).filter((row) => row.kind === "reminder");
-
-  const section = (list) =>
-    isMobile ? (
-      <div className="divide-y divide-[var(--aether-hairline)]">
-        {list.map((row) => (
-          <AlertCard
-            key={row.id}
-            row={row}
-            actionsReady={actionsReady}
-            onToggle={toggle}
-            onDelete={remove}
-          />
-        ))}
-      </div>
-    ) : (
-      <Rows rows={list} actionsReady={actionsReady} onToggle={toggle} onDelete={remove} />
-    );
 
   return (
     <div>
@@ -184,7 +117,7 @@ export default function AlertsPage() {
       />
       {!hasToken() ? (
         <Card><NoToken /></Card>
-      ) : error && rows === null ? (
+      ) : error ? (
         <Card><EmptyState title="Could not load alerts." sub={error} /></Card>
       ) : rows === null ? (
         <Card><div className="px-4 py-10 text-center text-[13px] text-ink-3">Loading…</div></Card>
@@ -198,29 +131,23 @@ export default function AlertsPage() {
       ) : (
         <>
           <SectionLabel className="mb-2">Alerts</SectionLabel>
-          <Card className={isMobile ? "" : "overflow-x-auto"}>
+          <Card className="overflow-x-auto">
             {alerts.length === 0 ? (
               <EmptyState title="No alerts." sub="Aether isn't keeping an eye on anything yet." />
             ) : (
-              section(alerts)
+              <Rows rows={alerts} busy={busy} onToggle={toggle} onDelete={remove} />
             )}
           </Card>
 
           <SectionLabel className="mt-8 mb-2">Reminders</SectionLabel>
-          <Card className={isMobile ? "" : "overflow-x-auto"}>
+          <Card className="overflow-x-auto">
             {reminders.length === 0 ? (
               <EmptyState title="No reminders." sub="A time you asked Aether to remind you of will appear here." />
             ) : (
-              section(reminders)
+              <Rows rows={reminders} busy={busy} onToggle={toggle} onDelete={remove} />
             )}
           </Card>
         </>
-      )}
-      {error && (
-        <div className="mt-3 flex flex-wrap items-center gap-2 text-sm text-ink-2" role="status">
-          {rows !== null && "Could not check for updated alerts."}
-          <Button onClick={() => setAttempt((value) => value + 1)}>Try again</Button>
-        </div>
       )}
     </div>
   );

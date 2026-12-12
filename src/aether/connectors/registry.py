@@ -26,7 +26,6 @@ from ..tools.grants import (
 )
 from ..tools.model import MAX_SUMMARY, ToolSpec
 from ..tools.result import ToolOutcome
-from ..vault.egress import require_unscoped
 from .base import UnknownToolError
 from .mail_allowlist import MailAllowlist
 from .mcp_host import MCPHost
@@ -152,7 +151,6 @@ class ToolRegistry:
         grants: CapabilityGrants | None = None,
         health: BackendHealth | None = None,
         max_loaded: int = 8,
-        local_tools: frozenset[str] = frozenset(),
     ) -> None:
         self._tools: dict[str, RegisteredTool] = {}
         self._aliases: dict[str, str] = {}
@@ -162,7 +160,6 @@ class ToolRegistry:
         self.grants = grants or ALL_GRANTED
         self.health = health or ALL_HEALTHY
         self.max_loaded = max_loaded
-        self._local_tools = set(local_tools)
 
     # -- registration ----------------------------------------------------------
 
@@ -182,9 +179,7 @@ class ToolRegistry:
         if owner is not None and owner != spec.id:
             raise ValueError(f"{spec.capability}.{spec.intent} is already served by {owner!r}")
 
-    def add_native(
-        self, spec: ToolSpec | WireSpec, handler: NativeHandler, *, scoped: bool = False
-    ) -> None:
+    def add_native(self, spec: ToolSpec | WireSpec, handler: NativeHandler) -> None:
         """Register one native tool.
 
         A ``ToolSpec`` carries the full identity; a bare ``WireSpec`` is
@@ -193,11 +188,7 @@ class ToolRegistry:
         """
         if isinstance(spec, WireSpec):
             spec = self._from_wire(spec)
-        if self._local_tools and spec.id not in self._local_tools and not scoped:
-            return
         self._claim(spec, kind="native")
-        if scoped:
-            self._local_tools.add(spec.id)
         self._tools[spec.id] = RegisteredTool(spec, "native", handler)
         self._intents[(spec.capability, spec.intent)] = spec.id
         self._index_aliases(spec)
@@ -350,31 +341,6 @@ class ToolRegistry:
 
     def core_specs(self) -> list[WireSpec]:
         return [spec.wire() for spec in self.visible() if spec.core]
-
-    def local_schemas(self) -> list[WireSpec]:
-        return self.schemas(self._local_tools)
-
-    def local_aliases(self) -> dict[str, str]:
-        return {
-            alias: tool.spec.wire_name
-            for alias, name in self._aliases.items()
-            if name in self._local_tools
-            and (tool := self._tools.get(name)) is not None
-            and self.available(name)
-        }
-
-    def validate_arguments(self, name: str, args: dict) -> None:
-        tool = self.resolve(name)
-        if tool is None or not self.available(name):
-            raise ValueError("action is unavailable")
-        properties = tool.spec.json_schema().get("properties", {})
-        if set(args) - properties.keys() or any(
-            "enum" in properties[key] and value not in properties[key]["enum"]
-            for key, value in args.items()
-        ):
-            raise ValueError("invalid arguments")
-        if tool.spec.input_model is not None:
-            tool.spec.input_model.model_validate(args, strict=True)
 
     def schemas(self, ids: set[str]) -> list[WireSpec]:
         """The loaded ids' schemas, in registration order.
@@ -596,8 +562,6 @@ class ToolRegistry:
         # the model reached it through the prompt or a stale approval.
         if not self.available(tool.spec.id):
             raise UnknownToolError(f"tool not available: {name}")
-        if tool.kind != "native" or tool.spec.id not in self._local_tools:
-            require_unscoped()
         wire_name = tool.spec.wire_name
         if tool.kind in ("native", "provider"):
             assert tool.handler is not None

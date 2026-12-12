@@ -10,71 +10,8 @@ import yaml
 from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-LEGACY_SERVING_ENV = frozenset(
-    {
-        "AETHER_CONFIG",
-        "AETHER_CONFIG_B64",
-        "AETHER_DEV_EPHEMERAL_KEY",
-        "AETHER_TOKEN",
-        "ANTHROPIC_API_KEY",
-        "OPENAI_API_KEY",
-        "GEMINI_API_KEY",
-        "NVIDIA_API_KEY",
-        "GROQ_API_KEY",
-        "TAVILY_API_KEY",
-        "MODAL_TOKEN_ID",
-        "MODAL_TOKEN_SECRET",
-        "VERCEL_TOKEN",
-        "GITHUB_ACTIONS_TOKEN",
-        "GOOGLE_CLIENT_SECRET",
-        "GITHUB_CLIENT_SECRET",
-        "LINKEDIN_CLIENT_SECRET",
-    }
-)
 
-
-class BootstrapSettings(BaseSettings):
-    """Only the infrastructure inputs needed before scoped work is admitted."""
-
-    model_config = SettingsConfigDict(extra="ignore", populate_by_name=True)
-
-    database_url: str = ""
-    vault_request_signing_key: str = Field(
-        default="", validation_alias="AETHER_VAULT_REQUEST_SIGNING_KEY", repr=False
-    )
-    vault_delegate_origin: str = Field(default="", validation_alias="AETHER_VAULT_DELEGATE_ORIGIN")
-    vault_delegate_signer: str = Field(default="", validation_alias="AETHER_VAULT_DELEGATE_SIGNER")
-    vault_delegate_recipient: str = Field(
-        default="", validation_alias="AETHER_VAULT_DELEGATE_RECIPIENT"
-    )
-    vault_pending_wait_seconds: int = Field(
-        default=15, ge=0, le=30, validation_alias="AETHER_VAULT_PENDING_WAIT_SECONDS"
-    )
-    vault_fcm_service_account: str = Field(
-        default="", validation_alias="AETHER_VAULT_FCM_SERVICE_ACCOUNT", repr=False
-    )
-    vault_wake_relay_origin: str | None = Field(
-        default=None, validation_alias="AETHER_VAULT_WAKE_RELAY_ORIGIN"
-    )
-    vault_wake_relay_url: str | None = Field(
-        default=None, validation_alias="AETHER_VAULT_WAKE_RELAY_URL"
-    )
-    vault_serve_wake_relay: bool = Field(
-        default=False, validation_alias="AETHER_VAULT_SERVE_WAKE_RELAY"
-    )
-    vault_ingress_quota_bytes: int = Field(
-        default=64 * 1024 * 1024, gt=0, validation_alias="AETHER_VAULT_INGRESS_QUOTA_BYTES"
-    )
-    vault_ingress_identity_key: str = Field(
-        default="", validation_alias="AETHER_VAULT_INGRESS_IDENTITY_KEY", repr=False
-    )
-    telegram_bot_token: str = Field(default="", repr=False)
-    telegram_ingress_owners: frozenset[int] = Field(default_factory=frozenset, repr=False)
-    discord_bot_token: str = Field(default="", repr=False)
-    discord_ingress_owners: frozenset[int] = Field(default_factory=frozenset, repr=False)
-
-
-class Settings(BootstrapSettings):
+class Settings(BaseSettings):
     """Secrets, loaded from the environment (and an optional .env file).
 
     Aether-specific secrets carry the AETHER_ prefix; everything shared
@@ -112,7 +49,9 @@ class Settings(BootstrapSettings):
         default="", validation_alias="AETHER_TOKEN_ENCRYPTION_KEY_PREVIOUS_ID"
     )
     api_token: str = Field(default="", validation_alias="AETHER_TOKEN")
+    dev_ephemeral_key: bool = Field(default=False, validation_alias="AETHER_DEV_EPHEMERAL_KEY")
 
+    database_url: str = ""
     port: int = 8000
 
     # LLM provider credentials
@@ -124,6 +63,10 @@ class Settings(BootstrapSettings):
     nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
     groq_api_key: str = ""
     groq_base_url: str = "https://api.groq.com/openai/v1"
+
+    # Messaging connectors
+    telegram_bot_token: str = ""
+    discord_bot_token: str = ""
 
     # this deployment's public address (https://your-app.onrender.com) —
     # where externally-hosted flows would call back; reserved for a future
@@ -181,12 +124,7 @@ class DatabaseConfig(BaseModel):
 
 class LLMConfig(BaseModel):
     provider: Literal["anthropic", "openai", "gemini", "ollama", "nvidia", "groq"] = "anthropic"
-    # no model is named here: a model comes from the keys this instance holds,
-    # chosen from the live catalog in Settings, written as "provider/id" or
-    # through the fallback above for a bare id. Until one is chosen the field
-    # is empty, and every reader treats that as "nothing to think with yet"
-    # rather than inventing a model no key of yours may reach.
-    model: str = ""
+    model: str = "claude-opus-5"
     # each medium's perception, tri-state: None (default) = that medium is
     # off, "default"/"base" = the main model takes it, or a specific model
     # id. The knob is the routing truth — whether the chosen model truly
@@ -201,8 +139,6 @@ class LLMConfig(BaseModel):
     # choice, and an explicit "off" is an honest off rather than a feature
     # that runs with no key and silently finds nothing.
     embedding_model: str | None = MODEL_OFF
-    embedding_custom_model: str = ""
-    embedding_custom_dimensions: int = Field(default=768, ge=1, le=4096)
     max_tokens: int = 16000
 
     @field_validator(

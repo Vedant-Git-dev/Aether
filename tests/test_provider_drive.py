@@ -25,7 +25,7 @@ from aether.providers.google import (
     read_document,
 )
 from aether.providers.runtime import ProviderRuntime
-from aether.providers.types import ProviderAuthError, ProviderConnection, ProviderError
+from aether.providers.types import ProviderAuthError, ProviderConnection
 from aether.secret_env import EnvResolver
 
 
@@ -347,39 +347,24 @@ async def test_drive_and_docs_use_their_own_api_bases() -> None:
 
 
 @pytest.mark.asyncio
-async def test_drive_files_lists_through_the_granted_scope() -> None:
-    seen: list[str] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(str(request.url))
-        return httpx.Response(
-            200,
-            json={
-                "files": [
-                    {
-                        "id": "doc-1",
-                        "name": "Project notes",
-                        "mimeType": "application/vnd.google-apps.document",
-                        "modifiedTime": "2026-10-29T10:00:00Z",
-                        "webViewLink": "https://docs.google.com/document/d/doc-1/edit",
-                    }
-                ]
-            },
-        )
-
+async def test_picker_recipe_starts_unconfigured_then_saves_public_values() -> None:
+    secrets = _Secrets()
     registry = ToolRegistry()
-    runtime, _store = _runtime(_connection((DRIVE_FILE,)), registry, handler=handler)
-    result = await runtime.drive_files("drive", query="name contains 'notes'", limit=10)
-    assert result["files"][0]["id"] == "doc-1"
-    assert len(seen) == 1 and seen[0].startswith("https://www.googleapis.com/drive/v3/files")
-    assert "pageSize=10" in seen[0]
-    assert "q=" in seen[0]
+    runtime, _store = _runtime(_connection((DRIVE_FILE,)), registry, secrets=secrets)
 
+    recipe = await runtime.picker_recipe("google")
+    assert recipe["configured"] is False
+    assert recipe["client_id"] == "client-id.apps.googleusercontent.com"
+    assert recipe["scope"] == DRIVE_FILE
 
-@pytest.mark.asyncio
-async def test_drive_files_needs_the_drive_connection() -> None:
-    with pytest.raises(ProviderError):
-        await _runtime(None, ToolRegistry())[0].drive_files("drive")
+    saved = await runtime.save_picker("google", "api-key", "123456")
+    assert saved["configured"] is True
+    assert saved["api_key"] == "api-key"
+    assert saved["app_id"] == "123456"
+    assert secrets.values == {
+        "GOOGLE_PICKER_API_KEY": "api-key",
+        "GOOGLE_PICKER_APP_ID": "123456",
+    }
 
 
 @pytest.mark.asyncio

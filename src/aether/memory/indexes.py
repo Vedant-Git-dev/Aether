@@ -23,8 +23,7 @@ from typing import Any
 
 import asyncpg
 
-from .crypto import CryptoError
-from .event_rows import EventRows
+from .crypto import Cipher, CryptoError
 
 log = logging.getLogger("aether.memory.indexes")
 
@@ -94,29 +93,20 @@ def decode_extra(extra: Any) -> dict[str, Any]:
     }
 
 
-def decode_event_row(rows: EventRows, row: asyncpg.Record) -> IndexedEvent:
-    """One events row, sealed only. Raises on unreadable content so callers
-    can skip and count it. Takes the internal row interface, never a Cipher."""
+def decode_event_row(cipher: Cipher, row: asyncpg.Record) -> IndexedEvent:
+    """One events row, sealed only. Raises CryptoError on unreadable content
+    so callers can skip and count it."""
     event_id = int(row["id"])
-    payload = rows.open(row["payload_enc"], column="payload_enc", row_id=event_id)
-    meta = open_event_metadata(rows, row)
-    return indexed_event(row, meta, payload)
-
-
-def open_event_metadata(rows: EventRows, row: asyncpg.Record) -> dict:
-    event_id = int(row["id"])
+    payload = cipher.decrypt_json(row["payload_enc"], aad=f"events:payload_enc:{event_id}")
     if not row.get("meta_enc"):
         raise CryptoError(f"event {event_id} has no sealed metadata")
-    return rows.open(row["meta_enc"], column="meta_enc", row_id=event_id)
-
-
-def indexed_event(row: asyncpg.Record, meta: dict, payload: dict) -> IndexedEvent:
+    meta = cipher.decrypt_json(row["meta_enc"], aad=f"events:meta_enc:{event_id}")
     extra = dict(meta.get("extra") or {})
     return IndexedEvent(
-        id=int(row["id"]),
+        id=event_id,
         source=str(meta.get("source", "")),
         kind=str(meta.get("kind", "")),
-        occurred_at=event_time(meta.get("occurred_at"), row.get("created_at")),
+        occurred_at=_parse_time(meta.get("occurred_at"), row.get("created_at")),
         salience_score=float(meta.get("salience", 0.0)),
         memorable=bool(meta.get("memorable", False)),
         payload=payload,
@@ -136,7 +126,7 @@ def _optional_time(value: Any) -> datetime | None:
     return None
 
 
-def event_time(value: Any, fallback: datetime) -> datetime:
+def _parse_time(value: Any, fallback: datetime) -> datetime:
     if isinstance(value, datetime):
         return value
     if isinstance(value, str) and value:
@@ -171,15 +161,6 @@ class MemoryIndex:
         self.skipped = 0
 
     # -- lookups ------------------------------------------------------------
-
-    def clear(self) -> None:
-        self._events.clear()
-        self._order.clear()
-        self._by_entity.clear()
-        self._max_id = 0
-        self._covers_from = None
-        self._scan_from = None
-        self.skipped = 0
 
     def __len__(self) -> int:
         return len(self._events)
@@ -325,21 +306,23 @@ class MemoryIndex:
 
     # -- building from the database ----------------------------------------
 
-    async def rebuild(
-        self, pool: asyncpg.Pool, event_rows: EventRows, *, hot_limit: int = 2_000
-    ) -> int:
+    async def rebuild(self, pool: asyncpg.Pool, cipher: Cipher, *, hot_limit: int = 2_000) -> int:
         """Load the newest events by sequence — the boot pass. Returns how
         many rows were read (undecryptable ones are skipped and counted)."""
         rows = await pool.fetch(
             f"SELECT {_EVENT_COLUMNS} FROM events ORDER BY id DESC LIMIT $1", hot_limit
         )
-        self.clear()
+        self._events.clear()
+        self._order.clear()
+        self._by_entity.clear()
+        self._max_id = 0
+        self._covers_from = None
+        self._scan_from = None
+        self.skipped = 0
         for row in reversed(rows):
             try:
-                self.upsert(decode_event_row(event_rows, row))
+                self.upsert(decode_event_row(cipher, row))
             except Exception:
-                if event_rows.scoped:
-                    raise
                 self.skipped += 1
                 log.warning("event %s undecryptable — left out of the index", row["id"])
         self._trim(hot_limit)
@@ -354,7 +337,7 @@ class MemoryIndex:
     async def ensure_since(
         self,
         pool: asyncpg.Pool,
-        event_rows: EventRows,
+        cipher: Cipher,
         since: datetime,
         *,
         batch: int = 500,
@@ -381,7 +364,7 @@ class MemoryIndex:
             oldest: datetime | None = None
             for row in reversed(rows):
                 try:
-                    event = decode_event_row(event_rows, row)
+                    event = decode_event_row(cipher, row)
                 except Exception:
                     self.skipped += 1
                     log.warning("event %s undecryptable — left out of the index", row["id"])

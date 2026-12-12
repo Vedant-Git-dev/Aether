@@ -7,11 +7,9 @@ provider's failure never breaks the list.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from types import SimpleNamespace
 
-from aether.llm import model_list
 from aether.llm.model_list import ModelCatalog
 
 
@@ -276,24 +274,3 @@ async def test_a_key_value_never_rides_the_feed_or_the_log(caplog) -> None:
     logged = " ".join(r.getMessage() for r in caplog.records)
     assert secret not in logged
     assert secret not in repr(feed)
-
-
-def _silent_client():
-    async def _list():
-        await asyncio.sleep(30)
-
-    return SimpleNamespace(models=SimpleNamespace(list=_list))
-
-
-async def test_a_provider_that_never_answers_is_left_out_with_its_note(monkeypatch) -> None:
-    # a vault lease is held while this runs, so one provider's silence is
-    # bounded: it is left out with its own note, exactly like a refusal
-    monkeypatch.setattr(model_list, "_FETCH_TIMEOUT", 0.05)
-    catalog = ModelCatalog(
-        FakeResolver({"OPENAI_API_KEY": "sk-o"}),
-        client_for=_client_for({"openai": _silent_client()}, calls=[]),
-    )
-    feed = await catalog.feed()
-    assert [g["provider"] for g in feed["providers"]] == ["openai"]
-    assert feed["providers"][0]["models"] == []
-    assert "couldn't be reached" in feed["providers"][0]["error"]

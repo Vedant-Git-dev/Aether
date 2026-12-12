@@ -17,7 +17,6 @@ import {
   ID_REFERRAL,
   isDiff,
   isIdKey,
-  isOpaqueTelegramId,
   isPath,
   isUrl,
   readableDate,
@@ -63,7 +62,7 @@ function PreviewValue({ text, render }) {
         <button
           type="button"
           data-testid="approval-expand"
-          className="text-accent hover:underline max-[900px]:inline-flex max-[900px]:min-h-11 max-[900px]:items-center"
+          className="text-accent hover:underline"
           onClick={() => setExpanded(!expanded)}
         >
           {expanded ? "Show less" : "Read full text"}
@@ -179,7 +178,7 @@ function Value({ value }) {
           <div key={k} className="contents">
             <dt className="whitespace-nowrap text-ink-3">{fieldLabel(k)}</dt>
             <dd className="min-w-0">
-              {isIdKey(k, v) && hasContent(v) ? (
+              {isIdKey(k) && hasContent(v) ? (
                 <span data-testid="approval-reference" className="text-ink-3">
                   {ID_REFERRAL}
                 </span>
@@ -194,8 +193,6 @@ function Value({ value }) {
   }
   if (typeof value === "boolean")
     return <span className="text-ink-2">{value ? "yes" : "no"}</span>;
-  if (typeof value === "string" && isOpaqueTelegramId(value))
-    return <span className="text-ink-3">{ID_REFERRAL}</span>;
   return <TextValue text={String(value)} />;
 }
 
@@ -223,7 +220,7 @@ export default function ApprovalCard({ a, ui, onDecide }) {
                 <div key={k} className="contents">
                   <dt className="whitespace-nowrap text-ink-3">{fieldLabel(k)}</dt>
                   <dd className="min-w-0">
-                    {isIdKey(k, v) && hasContent(v) ? (
+                    {isIdKey(k) && hasContent(v) ? (
                       <span data-testid="approval-reference" className="text-ink-3">
                         {ID_REFERRAL}
                       </span>

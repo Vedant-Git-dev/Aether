@@ -190,13 +190,31 @@ def startup_problems(
     *,
     require_keys: bool = True,
 ) -> list[str]:
-    """Validate database and processor settings for explicit configuration checks."""
+    """Every reason boot must refuse, as plain sentences with the fix.
+
+    ``require_keys=False`` is the phase before the encrypted secret store
+    is open: it checks only values that cannot be pasted after boot
+    (database, content key, panel token, a non-empty model). The second
+    phase passes the resolved settings, so a key pasted in the panel
+    counts exactly like one in .env.
+    """
     problems: list[str] = []
 
     if is_missing(settings.database_url):
         problems.append(
             "DATABASE_URL is not set. Put a Postgres connection string in .env "
             "(a free Neon database works)."
+        )
+    if is_missing(settings.encryption_key) and not settings.dev_ephemeral_key:
+        problems.append(
+            "AETHER_ENCRYPTION_KEY is not set. Generate one with: "
+            'python -c "from aether.memory.crypto import generate_key_b64; '
+            'print(generate_key_b64())"'
+        )
+    if is_missing(settings.api_token):
+        problems.append(
+            "AETHER_TOKEN is not set. Generate one with: "
+            'python -c "import secrets; print(secrets.token_urlsafe(48))"'
         )
     if is_missing(config.llm.model):
         problems.append("llm.model is empty. Set it to a model id for the chosen provider.")

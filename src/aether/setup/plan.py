@@ -7,24 +7,24 @@ shell scripts used is still accepted, so existing CI files keep working.
 
 from __future__ import annotations
 
-import json
-import tempfile
+import contextlib
+import os
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
-from ..config_validation import is_placeholder
-from ..llm.embedding_models import DEFAULT_EMBEDDING_MODEL, embedding_model
-
-# Releases that changed saved setup answers, in migration order.
-SETUP_RELEASES = ("0.2.0", "0.2.1")
-
-# Only hosting settings are written to deployment artifacts.
-_DEPLOYMENT_FIELDS = {
+# The canonical answers file keys, in the order they are asked.
+_FIELD_TO_ENV = {
     "database_mode": "DATABASE_MODE",
+    "llm_provider": "LLM_PROVIDER",
+    "llm_model": "LLM_MODEL",
+    "semantic_memory": "SEMANTIC_MEMORY",
     "setup_target": "SETUP_TARGET",
+    "services": "SERVICES",
+    "apps": "APPS",
+    "channels": "CHANNELS",
     "plan": "PLAN",
     "service_name": "SERVICE_NAME",
     "region": "REGION",
@@ -33,18 +33,6 @@ _DEPLOYMENT_FIELDS = {
     "uptime_mode": "UPTIME_MODE",
     "alert_email": "ALERT_EMAIL",
     "local_copy": "LOCAL_COPY",
-    "public_origin": "PUBLIC_ORIGIN",
-    "embedding_model": "AETHER_SETUP_EMBEDDING_MODEL",
-    "embedding_custom_model": "AETHER_SETUP_EMBEDDING_CUSTOM_MODEL",
-}
-_FIELD_TO_ENV = {
-    **_DEPLOYMENT_FIELDS,
-    "llm_provider": "LLM_PROVIDER",
-    "llm_model": "LLM_MODEL",
-    "semantic_memory": "SEMANTIC_MEMORY",
-    "services": "SERVICES",
-    "apps": "APPS",
-    "channels": "CHANNELS",
     "image_provider": "IMAGE_PROVIDER",
     "workbench_provider": "WORKBENCH_PROVIDER",
 }
@@ -52,46 +40,32 @@ _ENV_TO_FIELD = {v: k for k, v in _FIELD_TO_ENV.items()}
 
 # Secrets may live in an answers file (keep it owner-only) or in the
 # environment. They are never written to answers.toml by the wizard.
-VAULT_DELEGATE_KEYS = (
-    "AETHER_VAULT_DELEGATE_ORIGIN",
-    "AETHER_VAULT_DELEGATE_SIGNER",
-    "AETHER_VAULT_DELEGATE_RECIPIENT",
-)
-BOOTSTRAP_KEYS = (
+SECRET_KEYS = (
+    "RENDER_API_KEY",
     "DATABASE_URL",
-    "AETHER_VAULT_REQUEST_SIGNING_KEY",
-    *VAULT_DELEGATE_KEYS,
-    "AETHER_VAULT_PENDING_WAIT_SECONDS",
-    "AETHER_VAULT_FCM_SERVICE_ACCOUNT",
-    "AETHER_VAULT_INGRESS_QUOTA_BYTES",
-    "AETHER_VAULT_INGRESS_IDENTITY_KEY",
-    "TELEGRAM_BOT_TOKEN",
-    "TELEGRAM_INGRESS_OWNERS",
-    "DISCORD_BOT_TOKEN",
-    "DISCORD_INGRESS_OWNERS",
+    "AETHER_ENCRYPTION_KEY",
+    "AETHER_TOKEN",
+    "TOKEN_ENC_KEY",
+    "TOKEN_ENC_KEY_ID",
+    "ANTHROPIC_KEY",
+    "OPENAI_KEY",
+    "GEMINI_KEY",
+    "NVIDIA_KEY",
+    "TAVILY_KEY",
+    "GROQ_KEY",
+    "MODAL_TOKEN_ID",
+    "MODAL_TOKEN_SECRET",
+    "VERCEL_TOKEN",
+    "GOOGLE_CLIENT_ID",
+    "GOOGLE_CLIENT_SECRET",
+    "GOOGLE_PICKER_KEY",
+    "GOOGLE_PICKER_APP_ID",
+    "LINKEDIN_CLIENT_ID",
+    "LINKEDIN_CLIENT_SECRET",
+    "TELEGRAM_TOKEN",
+    "DISCORD_TOKEN",
+    "UPTIME_API_KEY",
 )
-SECRET_KEYS = (*BOOTSTRAP_KEYS, "RENDER_API_KEY", "UPTIME_API_KEY")
-BOT_CHANNELS = ("telegram", "discord")
-
-
-def bot_owner_ids(value: str) -> list[int]:
-    try:
-        parsed = json.loads(value)
-    except (ValueError, TypeError):
-        return []
-    owners = parsed if isinstance(parsed, list) else [parsed]
-    if any(type(owner) is not int or owner <= 0 for owner in owners):
-        return []
-    return sorted(set(owners))
-
-
-def configured_bot_channels(secrets: Mapping[str, str]) -> list[str]:
-    return [
-        channel
-        for channel in BOT_CHANNELS
-        if not is_placeholder(secrets.get(f"{channel.upper()}_BOT_TOKEN"))
-        and bot_owner_ids(secrets.get(f"{channel.upper()}_INGRESS_OWNERS", ""))
-    ]
 
 
 def _as_list(value: Any) -> list[str]:
@@ -117,9 +91,7 @@ class SetupPlan:
     database_mode: str = "neon"
     llm_provider: str = "anthropic"
     llm_model: str = "claude-opus-5"
-    semantic_memory: bool | None = None
-    embedding_model: str = ""
-    embedding_custom_model: str = ""
+    semantic_memory: bool = True
     setup_target: str = "local"
     services: list[str] = field(default_factory=list)
     apps: list[str] = field(default_factory=list)
@@ -132,17 +104,8 @@ class SetupPlan:
     uptime_mode: str = "skip"
     alert_email: str = ""
     local_copy: bool = False
-    public_origin: str = ""
     image_provider: str = "none"
     workbench_provider: str = "none"
-
-    @property
-    def effective_embedding_model(self) -> str:
-        if self.semantic_memory is False or self.embedding_model == "off":
-            return "off"
-        if self.embedding_model:
-            return embedding_model(self.embedding_model)
-        return embedding_model(DEFAULT_EMBEDDING_MODEL) if self.semantic_memory else ""
 
     def as_dict(self) -> dict[str, Any]:
         return {item.name: getattr(self, item.name) for item in fields(self)}
@@ -151,29 +114,34 @@ class SetupPlan:
         """Serialize to the small TOML subset answers use (strings/lists/bool)."""
         lines = [
             "# Aether setup answers. Generated by the setup wizard; no secrets here.",
-            f'setup_version = "{SETUP_RELEASES[-1]}"',
             "",
         ]
-        for name in _DEPLOYMENT_FIELDS:
-            value = (
-                self.effective_embedding_model if name == "embedding_model" else getattr(self, name)
-            )
-            rendered = str(value).lower() if isinstance(value, bool) else _toml_string(value)
-            lines.append(f"{name} = {rendered}")
+        for item in fields(self):
+            value = getattr(self, item.name)
+            if isinstance(value, list):
+                rendered = ", ".join(_toml_string(part) for part in value)
+                lines.append(f"{item.name} = [{rendered}]")
+            elif isinstance(value, bool):
+                lines.append(f"{item.name} = {'true' if value else 'false'}")
+            else:
+                lines.append(f"{item.name} = {_toml_string(str(value))}")
         return "\n".join(lines) + "\n"
 
     def to_env(self) -> str:
         """Serialize to the legacy KEY=value answers the deploy engine reads."""
         lines = ["# Aether setup answers (legacy KEY=value form)."]
-        for name, env_key in _DEPLOYMENT_FIELDS.items():
-            value = (
-                self.effective_embedding_model if name == "embedding_model" else getattr(self, name)
-            )
-            if isinstance(value, bool):
-                value = "yes" if value else "no"
-            if "\n" in value or "\r" in value:
-                raise ValueError("Deployment settings must be single-line values.")
-            lines.append(f"{env_key}={value}")
+        for item in fields(self):
+            env_key = _FIELD_TO_ENV.get(item.name)
+            if env_key is None:
+                continue
+            value = getattr(self, item.name)
+            if isinstance(value, list):
+                rendered = ",".join(str(part) for part in value)
+            elif isinstance(value, bool):
+                rendered = "yes" if value else "no"
+            else:
+                rendered = str(value)
+            lines.append(f"{env_key}={rendered}")
         return "\n".join(lines) + "\n"
 
 
@@ -202,7 +170,7 @@ def plan_from_mapping(data: Mapping[str, Any]) -> SetupPlan:
 
 def secrets_from_mapping(data: Mapping[str, Any]) -> dict[str, str]:
     return {
-        key.upper(): str(value)
+        key: str(value)
         for key, value in data.items()
         if key.upper() in SECRET_KEYS and str(value).strip()
     }
@@ -254,18 +222,10 @@ def write_secrets(path: str | Path, secrets: Mapping[str, str]) -> Path:
     """Write the owner-only secrets file atomically (chmod 600 on POSIX)."""
     file = Path(path)
     file.parent.mkdir(parents=True, exist_ok=True)
-    if any("\n" in value or "\r" in value for value in secrets.values()):
-        raise ValueError("Deployment credentials must be single-line values.")
-    with tempfile.NamedTemporaryFile(
-        dir=file.parent, prefix=".deployment-", mode="w", encoding="utf-8", delete=False
-    ) as stream:
-        tmp = Path(stream.name)
-        try:
-            for key, value in secrets.items():
-                if value:
-                    stream.write(f"{key}={value}\n")
-            stream.close()
-            tmp.replace(file)
-        finally:
-            tmp.unlink(missing_ok=True)
+    tmp = file.with_name(f".{file.name}.tmp")
+    body = "\n".join(f"{key}={value}" for key, value in secrets.items() if value)
+    tmp.write_text(body + ("\n" if body else ""), encoding="utf-8")
+    with contextlib.suppress(OSError):
+        os.chmod(tmp, 0o600)
+    tmp.replace(file)
     return file

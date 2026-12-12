@@ -9,8 +9,7 @@ from typing import Any
 from google import genai
 from google.genai import types as gtypes
 
-from ..vault.egress import require_model_access
-from .base import ProviderError, ProviderResponseError
+from .base import ProviderError
 from .types import (
     AudioBlock,
     ImageBlock,
@@ -156,25 +155,19 @@ def messages_to_gemini(messages: list[Message]) -> list[dict[str, Any]]:
     return out
 
 
-def _has_open_object(schema: dict[str, Any]) -> bool:
-    properties = schema.get("properties", {})
-    if schema.get("type") == "object" and not properties:
-        return True
-    subschemas = [*properties.values(), schema.get("items"), *schema.get("anyOf", ())]
-    return any(isinstance(child, dict) and _has_open_object(child) for child in subschemas)
-
-
 def tools_to_gemini(tools: list[WireSpec]) -> list[dict[str, Any]]:
-    declarations = []
-    for tool in tools:
-        declaration: dict[str, Any] = {"name": tool.name, "description": tool.description}
-        schema = tool.input_schema
-        if schema.get("properties") and _has_open_object(schema):
-            declaration["parameters_json_schema"] = schema
-        else:
-            declaration["parameters"] = _schema_to_gemini(schema)
-        declarations.append(declaration)
-    return [{"function_declarations": declarations}]
+    return [
+        {
+            "function_declarations": [
+                {
+                    "name": t.name,
+                    "description": t.description,
+                    "parameters": _schema_to_gemini(t.input_schema),
+                }
+                for t in tools
+            ]
+        }
+    ]
 
 
 def turn_from_gemini(response: Any) -> Turn:
@@ -184,16 +177,10 @@ def turn_from_gemini(response: Any) -> Turn:
     provider_extra keyed by call id, for the request mapper to echo back."""
     candidates = getattr(response, "candidates", None) or []
     if not candidates:
-        feedback = getattr(response, "prompt_feedback", None)
-        reason = getattr(feedback, "block_reason", None)
-        raise ProviderResponseError(
-            "gemini: response contained no candidates",
-            blocked=bool(reason and reason != "BLOCKED_REASON_UNSPECIFIED"),
-        )
+        raise ProviderError("gemini: response contained no candidates")
     candidate = candidates[0]
     parts = getattr(getattr(candidate, "content", None), "parts", None) or []
     text_parts: list[str] = []
-    thinking: list[str] = []
     calls: list[ToolCall] = []
     signatures: dict[str, str] = {}
     for i, part in enumerate(parts):
@@ -213,7 +200,7 @@ def turn_from_gemini(response: Any) -> Turn:
             continue
         text = getattr(part, "text", None)
         if isinstance(text, str):
-            (thinking if getattr(part, "thought", False) else text_parts).append(text)
+            text_parts.append(text)
     finish = str(getattr(candidate, "finish_reason", "") or "")
     if finish.endswith("MAX_TOKENS"):
         reason = "max_output_tokens"
@@ -225,8 +212,6 @@ def turn_from_gemini(response: Any) -> Turn:
         tool_calls=calls,
         stop_reason=reason,
         provider_extra=signatures or None,
-        thinking="\n\n".join(thinking),
-        thinking_is_summary=True,
         usage=Usage(
             input_tokens=_count(meta, "prompt_token_count"),
             output_tokens=_count(meta, "candidates_token_count"),
@@ -260,7 +245,7 @@ class GeminiProvider:
         self,
         client: genai.Client,
         model: str,
-        max_tokens: int | None = 16000,
+        max_tokens: int = 16000,
         supports_vision: bool = True,
     ) -> None:
         self.client = client
@@ -283,14 +268,10 @@ class GeminiProvider:
         messages: list[Message],
         tools: list[WireSpec],
     ) -> Turn:
-        require_model_access(self, tools)
         config_kwargs: dict[str, Any] = {
             "system_instruction": system,
+            "max_output_tokens": self.max_tokens,
         }
-        if self.model.removeprefix("models/").startswith(("gemini-2.5-", "gemini-3")):
-            config_kwargs["thinking_config"] = gtypes.ThinkingConfig(include_thoughts=True)
-        if self.max_tokens is not None:
-            config_kwargs["max_output_tokens"] = self.max_tokens
         if tools:
             config_kwargs["tools"] = tools_to_gemini(tools)
         # free-tier 429s carry a "Please retry in Xs" hint — wait it out a

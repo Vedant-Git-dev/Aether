@@ -78,7 +78,6 @@
 body {
   margin: 0;
   min-height: 100vh;
-  min-height: 100dvh;
   background-color: var(--color-surface);
   color: var(--color-ink);
   font: 14px/1.5 var(--font-sans);
@@ -86,25 +85,6 @@ body {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
   -webkit-tap-highlight-color: transparent;
-}
-
-.aether-bottom-nav {
-  padding-bottom: env(safe-area-inset-bottom, 0px);
-  padding-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px);
-}
-
-@media (max-width: 900px) {
-  /* iOS zooms the page when a control smaller than 16px takes focus */
-  input,
-  select,
-  textarea {
-    font-size: 16px;
-  }
-
-  .aether-tab,
-  .segmented > button {
-    min-height: 44px;
-  }
 }
 
 /* The shared shell and surface language: flat solids, one hairline, and a
@@ -353,9 +333,9 @@ input[type="number"]::-webkit-inner-spin-button {
 .aether-switch:checked { background: var(--aether-switch-on); }
 .aether-switch:checked::after { transform: translateX(16px); }
 .aether-switch:disabled { opacity: 0.4; cursor: default; }
-.aether-switch[data-on="1"] { background: var(--aether-switch-on); }
-.aether-switch[data-on="1"]::after { transform: translateX(16px); }
 .aether-switch-button { padding: 0; border: 1px solid transparent; }
+.aether-switch-button[aria-checked="true"] { background: var(--aether-switch-on); }
+.aether-switch-button[aria-checked="true"]::after { transform: translateX(16px); }
 [data-theme="dark"] .aether-switch::after { background: #f5f6f9; }
 
 /* the segmented control used for appearance choices */

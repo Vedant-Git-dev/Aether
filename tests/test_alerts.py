@@ -29,7 +29,6 @@ from aether.alerts.spec import (
     alert_matches,
     event_fields,
     has_criteria,
-    next_reminder,
 )
 from aether.alerts.store import AlertStore
 from aether.authz.audit import AuditLog
@@ -413,14 +412,6 @@ class FakeStore:
         row = await self.get(alert_id)
         if row is not None:
             row.status = PAUSED
-
-    async def settle_reminder(self, alert: Alert, now: datetime) -> None:
-        await self.mark_notified([alert.id])
-        following = next_reminder(alert.spec, now)
-        if following is None:
-            await self.complete(alert.id)
-        else:
-            alert.spec = following
 
 
 @dataclass

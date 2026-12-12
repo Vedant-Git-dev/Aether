@@ -20,7 +20,11 @@ from pathlib import Path
 
 MIN_PYTHON = (3, 12)
 
-# Dependencies for the wizard and its hosting probes.
+# Distribution name -> import name. The wizard's own dependencies plus the
+# clients its live checks need (httpx for Render and the bot APIs, asyncpg for
+# the database, and the provider SDKs for the model-list and embedding calls).
+# They are all declared in pyproject.toml, so installing the project satisfies
+# them; the preflight installs just these when the project is not installed.
 SETUP_PACKAGES: dict[str, str] = {
     "rich": "rich",
     "prompt_toolkit": "prompt_toolkit",
@@ -29,17 +33,31 @@ SETUP_PACKAGES: dict[str, str] = {
     "pydantic": "pydantic",
     "pydantic-settings": "pydantic_settings",
     "pyyaml": "yaml",
-    "cryptography>=44": "cryptography",
-    "joserfc>=1.7.4": "joserfc",
-    "rfc8785>=0.1.4": "rfc8785",
+    "anthropic": "anthropic",
+    "openai": "openai",
+    "google-genai": "google.genai",
 }
 
-DEPLOY_COMMANDS: tuple[str, ...] = ("curl",)
-SYSTEM_PACKAGES: dict[str, str] = {"curl": "curl"}
+# External commands the POSIX deploy engine cannot run without. `curl` posts
+# to the Render API; `base64` generates AETHER_ENCRYPTION_KEY / AETHER_TOKEN
+# and encodes config.yaml into AETHER_CONFIG_B64. Windows does both with
+# PowerShell's [Convert]::ToBase64String, so it only needs curl.exe.
+DEPLOY_COMMANDS: tuple[str, ...] = ("curl", "base64")
+DEPLOY_COMMANDS_WINDOWS: tuple[str, ...] = ("curl",)
+
+# The distro package that provides a command, when it is not the command name.
+SYSTEM_PACKAGES: dict[str, str] = {"base64": "coreutils", "curl": "curl"}
 
 
 def deploy_commands(platform: str | None = None) -> tuple[str, ...]:
-    """Return the transport command used by the deploy launchers."""
+    """The commands the deploy engine uses on this platform.
+
+    ``base64`` is POSIX-only. On Windows the batch engine routes every
+    encode and key/token generation through PowerShell, so requiring a
+    ``base64`` executable there would refuse a machine that can deploy.
+    """
+    if (platform or sys.platform).startswith("win"):
+        return DEPLOY_COMMANDS_WINDOWS
     return DEPLOY_COMMANDS
 
 
@@ -290,9 +308,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     out = print
     if args.bootstrap:
-        if not python_ok():
-            _report(Missing(python_too_old=True), out)
-            return 1
         interpreter = bootstrap_venv(args.bootstrap, out=out)
         if interpreter is None:
             return 1

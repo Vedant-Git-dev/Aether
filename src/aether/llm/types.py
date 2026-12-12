@@ -75,7 +75,6 @@ class ToolResult:
     # The model never sees it; the trace records it and callers branch on it
     # instead of matching prefixes of `content`.
     status: str = "ok"
-    data: dict[str, Any] = field(default_factory=dict)
 
 
 Block = TextBlock | ImageBlock | VideoBlock | AudioBlock | ToolCall | ToolResult
@@ -221,5 +220,3 @@ class Turn:
     stop_reason: str = "end_turn"  # end_turn | tool_use | max_output_tokens | error
     provider_extra: Any = None
     usage: Usage = field(default_factory=Usage)
-    thinking: str = ""
-    thinking_is_summary: bool = False
