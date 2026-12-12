@@ -157,7 +157,7 @@ The multi-select questions start with nothing selected; use Space to add.
 7. **Chat channels** (multi-select) - from `src/aether/apps_catalog.py`:
    telegram, discord. At least one is required.
 8. **Render details** - only for the Render target: plan, the Render API key,
-   service name, region, deploy source, and uptime monitoring (on asks for an
+   service name, region, and uptime monitoring (on asks for an
    alert email). The API key is checked with a workspace read. The service name
    is refused when `<name>.onrender.com` already answers or when the workspace
    already has a service with that name.
@@ -195,8 +195,6 @@ channels = ["telegram"]
 plan = "free"
 service_name = "aether"
 region = "oregon"
-deploy_source = "fork"
-repo_url = "https://github.com/you/Aether"
 uptime_mode = "email"
 alert_email = "you@example.com"
 workbench_provider = "none"
@@ -232,8 +230,7 @@ if it is already current. If the installation is ahead of the latest release,
 it waits for a newer release.
 
 - **Render** deploys the exact release commit using the saved Render API key.
-  If you deployed from a fork, sync the release tag to your fork first. The
-  installer disables push-triggered deploys when it creates or updates a service.
+  The installer disables push-triggered deploys when it creates or updates a service.
 - **Local** updates the checkout, rebuilds the panel, and refreshes the Python
   installation. Activate the same Python environment you use to run Aether, then
   restart Aether after the update completes.
@@ -287,25 +284,6 @@ Sources for these numbers: Render's free-tier documentation and pricing page,
 the compute-plans reference, the persistent-disks documentation, Neon's pricing
 page, and UptimeRobot's API and pricing pages (links under References).
 
-## Private repository or fork
-
-Render deploys a private repo or a fork through your Git provider connection. The
-script prints this and opens the Blueprint page:
-
-1. Push the repository (or your fork) to GitHub.
-2. In Render, choose **New > Blueprint** (or **New > Web Service**).
-3. When Render asks for a Git provider, authorize GitHub and grant it access to
-   the repository.
-4. Pick the repository and branch. Render reads `render.yaml` from the root.
-5. Paste the `sync: false` values when prompted.
-
-Both deploy-source choices use the Render API. The **public** choice uses
-`https://github.com/Vedant-Git-dev/Aether`; the **fork** choice asks for your own
-URL. The chosen repository must be connected to your Render account (Render's
-GitHub app installed), because the API cannot attach a repository Render has not
-been granted access to. The dashboard route is only the fallback when no Render
-API key is given.
-
 ## Configuration without committing it
 
 `config.yaml` is gitignored and holds no secrets. Aether reads structure from
@@ -345,8 +323,6 @@ the Blueprint.
   no OAuth app or GitHub Actions queue needs the URL. The wizard refuses a name
   whose `onrender.com` subdomain already answers, and also a name the workspace
   already uses, so the exact name is available to the create call.
-- For manual deployment, connect the repository as a Blueprint in the Render
-  Dashboard. Render reads `render.yaml` and prompts for the `sync: false` secrets.
 - On failure the deploy engine prints the deploy status and recent Render events and
   links to the build log.
 

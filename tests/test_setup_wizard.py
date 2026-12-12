@@ -486,11 +486,9 @@ def test_dependent_questions_appear_only_when_relevant() -> None:
     stages = {stage.key: stage for stage in build_flow(ctx)}
     assert stages["image_provider"].visible(ctx) is False
     assert stages["workbench_provider"].visible(ctx) is False
-    assert stages["repo_url"].visible(ctx) is False
     ctx.plan.setup_target = "render"
-    assert stages["repo_url"].visible(ctx) is False
-    ctx.plan.deploy_source = "fork"
-    assert stages["repo_url"].visible(ctx) is True
+    assert "deploy_source" not in stages
+    assert "repo_url" not in stages
     ctx.plan.services = ["Image generation", "Background jobs"]
     assert stages["image_provider"].visible(ctx) is True
     assert stages["workbench_provider"].visible(ctx) is True

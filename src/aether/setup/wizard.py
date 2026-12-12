@@ -184,12 +184,6 @@ def required_errors(ctx: SetupContext) -> list[str]:
             ctx.plan.service_name,
             lambda value: render_service_name_error(value, ctx.secret("RENDER_API_KEY")),
         )
-        if ctx.plan.deploy_source == "fork":
-            url = (ctx.plan.repo_url or "").strip()
-            if is_missing(url) or "CHANGE_ME" in url or not url.startswith("https://github.com/"):
-                problems.append(
-                    "REPO_URL must be your fork's https://github.com/<owner>/<repo> URL"
-                )
         if ctx.plan.uptime_mode == "email":
             email = (ctx.plan.alert_email or "").strip()
             if is_missing(email) or "@" not in email:

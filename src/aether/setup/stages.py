@@ -3,7 +3,7 @@
 Each question is a :class:`Stage`: it knows how to run interactively, how to
 fill itself in non-interactive mode, when it applies, and how to clear itself
 when the user goes back. The wizard walks the list and calls a stage only when
-it applies, so dependent questions (image provider, fork URL, uptime email)
+it applies, so dependent questions (image provider and uptime email)
 appear exactly when the earlier answers make them relevant.
 
 Copy rule: a question carries a prompt and at most a one-line hint. Results
@@ -609,25 +609,6 @@ def build_flow(ctx: SetupContext) -> list[Stage]:
             _state_choices([(region, region) for region in catalogs.REGIONS]),
             attribute="region",
             visible=render,
-        ),
-        choice_stage(
-            "deploy_source",
-            "Deploy source",
-            _state_choices(catalogs.DEPLOY_SOURCES),
-            attribute="deploy_source",
-            visible=render,
-        ),
-        text_stage(
-            "repo_url",
-            "Your fork URL",
-            attribute="repo_url",
-            visible=lambda c: render(c) and c.plan.deploy_source == "fork",
-            required=True,
-            validate=lambda value: (
-                None
-                if value.startswith("https://github.com/") and "CHANGE_ME" not in value
-                else "use your fork's https://github.com/<owner>/<repo> URL."
-            ),
         ),
         _uptime_stage(),
         _alert_email_stage(),

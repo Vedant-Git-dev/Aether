@@ -59,8 +59,6 @@ set "CHANNELS="
 set "PLAN="
 set "SERVICE_NAME="
 set "REGION="
-set "DEPLOY_SOURCE="
-set "REPO_URL="
 set "UPTIME_MODE="
 set "ALERT_EMAIL="
 set "LOCAL_COPY="
@@ -184,8 +182,6 @@ set "N=0"
 %PS% catalog services -RepoRoot "%REPO_ROOT%" > "%TMPBASE%/services.txt"
 set "DEFAULT_MODEL="
 for /f "usebackq delims=" %%A in (`%PS% catalog defaultmodel -RepoRoot "%REPO_ROOT%"`) do set "DEFAULT_MODEL=%%A"
-set "UPSTREAM_REPO="
-for /f "usebackq delims=" %%A in (`%PS% catalog upstream -RepoRoot "%REPO_ROOT%"`) do set "UPSTREAM_REPO=%%A"
 REM Q prefixes question-time echoes; in a non-interactive run they go to nul.
 set "Q="
 if "%NON_INTERACTIVE%"=="1" set "Q=>nul "
@@ -361,19 +357,6 @@ if "!SUBCODE!"=="403" echo [warn] https://!SERVICE_NAME!.onrender.com already an
 if "!SUBCODE!"=="503" echo [warn] https://!SERVICE_NAME!.onrender.com already answers; Render may append a suffix.
 call :pick_fixed REGION "7b. Render region" 1 "oregon|ohio|virginia|frankfurt|singapore"
 %Q%echo.
-%Q%echo   7c. Deploy source
-%Q%echo     public - deploy the upstream repo (https://github.com/Vedant-Git-dev/Aether)
-%Q%echo     fork   - deploy your own fork (required for full API automation)
-call :pick_fixed DEPLOY_SOURCE "  Deploy source" 1 "public|fork"
-if /i "!DEPLOY_SOURCE!"=="fork" (
-  call :ask_line REPO_URL "  Your fork URL" "https://github.com/CHANGE_ME/Aether"
-  %Q%echo   When Render asks, authorize the GitHub app so it can see your fork.
-  %Q%echo   Dashboard: New, Blueprint, connect GitHub, pick the fork.
-) else (
-  set "REPO_URL=https://github.com/Vedant-Git-dev/Aether"
-)
-
-%Q%echo.
 %Q%echo   8. Uptime monitoring
 %Q%echo     api     - create a keyword monitor with your UptimeRobot API key
 %Q%echo     email   - no API key: UptimeRobot emails a one-click confirm link
@@ -397,7 +380,6 @@ call :pick_fixed LOCAL_COPY "9. Also set up a local copy for testing?" 1 "no|yes
 %Q%echo   plan:            !PLAN!
 %Q%echo   service name:    !SERVICE_NAME!
 %Q%echo   region:          !REGION!
-%Q%echo   deploy source:   !DEPLOY_SOURCE! (!REPO_URL!)
 %Q%echo   uptime:          !UPTIME_MODE!
 %Q%echo   local copy:      !LOCAL_COPY!
 if "%NON_INTERACTIVE%"=="0" if "%DRY_RUN%"=="0" (
@@ -445,10 +427,9 @@ exit /b !errorlevel!
 %Q%echo   Render dashboard: https://dashboard.render.com
 %Q%echo.
 %Q%echo A Render API key lets this script create and configure everything.
-%Q%echo Without one, a Blueprint and dashboard walkthrough are used.
 call :open_url "https://dashboard.render.com/u/settings#api-keys"
 %Q%echo Dashboard, top right, Account Settings, API Keys, Create API Key.
-call :ask_secret RENDER_API_KEY "Render API key (Enter to skip and use the dashboard)"
+call :ask_secret RENDER_API_KEY "Render API key"
 if not "!RENDER_API_KEY!"=="" if "%NON_INTERACTIVE%"=="0" echo   Render API key set.
 
 if /i "!DATABASE_MODE!"=="neon" (
@@ -597,8 +578,6 @@ set "NAMES=%TMPBASE%/names.txt"
 >> "%NAMES%" echo PLAN
 >> "%NAMES%" echo SERVICE_NAME
 >> "%NAMES%" echo REGION
->> "%NAMES%" echo DEPLOY_SOURCE
->> "%NAMES%" echo REPO_URL
 >> "%NAMES%" echo UPTIME_MODE
 >> "%NAMES%" echo ALERT_EMAIL
 >> "%NAMES%" echo LOCAL_COPY
@@ -778,13 +757,6 @@ function Get-Catalog([string]$kind) {
       $d = [regex]::Match($t, '(?m)^\s+model:\s*(\S+)')
       if ($d.Success) { return $d.Groups[1].Value }
     }
-    "upstream" {
-      try { $u = (git -C $RepoRoot config --get remote.origin.url 2>$null) } catch { $u = "" }
-      if ($u) { return ($u -replace '^git@github.com:', 'https://github.com/' -replace '\.git$', '') }
-      $m = [regex]::Match((Get-Text "docs/quickstart.md"), 'https://github\.com/[^\s)]+/Aether[^\s)]*')
-      if ($m.Success) { return $m.Value }
-      return "https://github.com/Vedant-Git-dev/Aether"
-    }
   }
   return @()
 }
@@ -836,8 +808,6 @@ function Invoke-Run {
   $plan = G "PLAN" "free"
   $region = G "REGION" "oregon"
   $name = G "SERVICE_NAME" "aether"
-  $repo = G "REPO_URL"
-  $repo = $repo -replace '^git@github.com:', 'https://github.com/' -replace '\.git$', ''
   $uptimeMode = G "UPTIME_MODE" "skip"
   $email = G "ALERT_EMAIL"
   $token = G "AETHER_TOKEN"
@@ -936,181 +906,119 @@ providers:
     return Invoke-RestMethod -Method $method -Uri $uri -Headers $headers
   }
 
-  if ($renderKey) {
-    Out "Using the Render API (own fork detected)."
-    $owner = "tea-dryrun"
-    if (-not $dry) {
-      $owners = @(Api "GET" "/owners?limit=1")
-      $owner = $owners[0].owner.id
-      if (-not $owner) { $owner = $owners[0].id }
-      if ($savedSid) {
-        try { $e0 = Api "GET" "/services/$savedSid"; if ($e0.id) { $sid = $e0.id } } catch { }
-      }
-      if (-not $sid) {
-        $list = @(Api "GET" ("/services?name=" + [uri]::EscapeDataString($name) + "&limit=20"))
-        foreach ($row in $list) { if ($row.service.name -eq $name) { $sid = $row.service.id } }
-      }
+  if (-not $renderKey) { throw "A Render API key is required." }
+  $repo = "https://github.com/Vedant-Git-dev/Aether"
+  Out "Using the Render API."
+  $owner = "tea-dryrun"
+  if (-not $dry) {
+    $owners = @(Api "GET" "/owners?limit=1")
+    $owner = $owners[0].owner.id
+    if (-not $owner) { $owner = $owners[0].id }
+    if ($savedSid) {
+      try { $e0 = Api "GET" "/services/$savedSid"; if ($e0.id) { $sid = $e0.id } } catch { }
     }
+    if (-not $sid) {
+      $list = @(Api "GET" ("/services?name=" + [uri]::EscapeDataString($name) + "&limit=20"))
+      foreach ($row in $list) { if ($row.service.name -eq $name) { $sid = $row.service.id } }
+    }
+  }
 
-    if ($sid) {
-      Out "Found existing service $sid (updating, not creating)."
-      if (-not $dry) {
-        # the content key is not rotatable in place: keep the deployed one
-        # unless the operator explicitly asks to rotate it
-        if ($rotateEnc -ne "1") {
-          try {
-            $cur = Api "GET" "/services/$sid/env-vars/AETHER_ENCRYPTION_KEY"
-            if ($cur.value -and $cur.value -ne $enc) {
-              Out "[warn] keeping the deployed encryption key so existing data stays readable."
-              Out "  Pass --rotate-encryption-key to replace it (old rows become unreadable)."
-              $enc = $cur.value
-              $envp["AETHER_ENCRYPTION_KEY"] = $enc
-            }
-          } catch {
-            Out "[warn] could not read the deployed encryption key."
-            Out "  If this service already has data, stop and restore the original key."
+  if ($sid) {
+    Out "Found existing service $sid (updating, not creating)."
+    if (-not $dry) {
+      $svc = Api "GET" "/services/$sid"
+      if (($svc.repo -replace '\.git/?$|/$', '') -ne $repo) {
+        throw "Check the existing Render service settings and rerun the installer."
+      }
+      # the content key is not rotatable in place: keep the deployed one
+      # unless the operator explicitly asks to rotate it
+      if ($rotateEnc -ne "1") {
+        try {
+          $cur = Api "GET" "/services/$sid/env-vars/AETHER_ENCRYPTION_KEY"
+          if ($cur.value -and $cur.value -ne $enc) {
+            Out "[warn] keeping the deployed encryption key so existing data stays readable."
+            Out "  Pass --rotate-encryption-key to replace it (old rows become unreadable)."
+            $enc = $cur.value
+            $envp["AETHER_ENCRYPTION_KEY"] = $enc
           }
+        } catch {
+          Out "[warn] could not read the deployed encryption key."
+          Out "  If this service already has data, stop and restore the original key."
         }
-        Api "PATCH" "/services/$sid" (@{ autoDeployTrigger = "off" } | ConvertTo-Json) | Out-Null
-        $svc = Api "GET" "/services/$sid"
-        $url = $svc.serviceDetails.url
-        foreach ($k in $envp.Keys) {
-          Api "PUT" "/services/$sid/env-vars/$k" (@{ value = $envp[$k] } | ConvertTo-Json) | Out-Null
-        }
+      }
+      Api "PATCH" "/services/$sid" (@{ autoDeployTrigger = "off" } | ConvertTo-Json) | Out-Null
+      $url = $svc.serviceDetails.url
+      foreach ($k in $envp.Keys) {
+        Api "PUT" "/services/$sid/env-vars/$k" (@{ value = $envp[$k] } | ConvertTo-Json) | Out-Null
+      }
+      $dep = Api "POST" "/services/$sid/deploys" (@{ clearCache = "do_not_clear" } | ConvertTo-Json)
+      $depId = $dep.id
+    } else {
+      $url = "https://$name.onrender.com"
+    }
+  } else {
+    $sd = [ordered]@{
+      runtime = "python"; plan = $plan; region = $region; healthCheckPath = "/healthz"
+      envSpecificDetails = [ordered]@{ buildCommand = $buildCmd; startCommand = "aether" }
+    }
+    $arr = @()
+    foreach ($k in $envp.Keys) { $arr += @{ key = $k; value = $envp[$k] } }
+    if ($plan -ne "free") {
+      $sd["disk"] = @{ name = "workspace"; mountPath = "/opt/render/project/src/aether-workspace"; sizeGB = 1 }
+    }
+    if ($dry) {
+      Out "  [dry-run] would POST /services to create '$name' on plan '$plan' in $region"
+      $sid = "srv-dryrun"
+      $url = "https://$name.onrender.com"
+    } else {
+      $payload = @{ type = "web_service"; name = $name; ownerId = $owner; repo = $repo; autoDeployTrigger = "off"; envVars = $arr; serviceDetails = $sd } | ConvertTo-Json -Depth 12
+      Out "Creating Render service '$name'..."
+      try {
+        $resp = Api "POST" "/services" $payload
+        $sid = $resp.service.id
+        OpenUrl "https://dashboard.render.com/web/$sid"
+      } catch {
+        throw "Render service creation failed: $($_.Exception.Message)"
+      }
+      $svc = Api "GET" "/services/$sid"
+      $url = $svc.serviceDetails.url
+      if (-not $url) { $url = "https://$name.onrender.com" }
+      Api "PUT" "/services/$sid/env-vars/AETHER_PUBLIC_URL" (@{ value = $url } | ConvertTo-Json) | Out-Null
+      if ($needsPublic) {
         $dep = Api "POST" "/services/$sid/deploys" (@{ clearCache = "do_not_clear" } | ConvertTo-Json)
         $depId = $dep.id
       } else {
-        $url = "https://$name.onrender.com"
-      }
-    } else {
-      $sd = [ordered]@{
-        runtime = "python"; plan = $plan; region = $region; healthCheckPath = "/healthz"
-        envSpecificDetails = [ordered]@{ buildCommand = $buildCmd; startCommand = "aether" }
-      }
-      $arr = @()
-      foreach ($k in $envp.Keys) { $arr += @{ key = $k; value = $envp[$k] } }
-      if ($plan -ne "free") {
-        $sd["disk"] = @{ name = "workspace"; mountPath = "/opt/render/project/src/aether-workspace"; sizeGB = 1 }
-      }
-      if ($dry) {
-        Out "  [dry-run] would POST /services to create '$name' on plan '$plan' in $region"
-        $sid = "srv-dryrun"
-        $url = "https://$name.onrender.com"
-      } else {
-        $payload = @{ type = "web_service"; name = $name; ownerId = $owner; repo = $repo; autoDeployTrigger = "off"; envVars = $arr; serviceDetails = $sd } | ConvertTo-Json -Depth 12
-        Out "Creating Render service '$name'..."
-        try {
-          $resp = Api "POST" "/services" $payload
-          $sid = $resp.service.id
-          OpenUrl "https://dashboard.render.com/web/$sid"
-        } catch {
-          throw "Render service creation failed: $($_.Exception.Message)"
-        }
-        $svc = Api "GET" "/services/$sid"
-        $url = $svc.serviceDetails.url
-        if (-not $url) { $url = "https://$name.onrender.com" }
-        Api "PUT" "/services/$sid/env-vars/AETHER_PUBLIC_URL" (@{ value = $url } | ConvertTo-Json) | Out-Null
-        if ($needsPublic) {
+        $first = @(Api "GET" "/services/$sid/deploys?limit=1")
+        if ($first.Count -and $first[0].deploy.id) {
+          $depId = $first[0].deploy.id
+        } else {
           $dep = Api "POST" "/services/$sid/deploys" (@{ clearCache = "do_not_clear" } | ConvertTo-Json)
           $depId = $dep.id
-        } else {
-          $first = @(Api "GET" "/services/$sid/deploys?limit=1")
-          if ($first.Count -and $first[0].deploy.id) {
-            $depId = $first[0].deploy.id
-          } else {
-            $dep = Api "POST" "/services/$sid/deploys" (@{ clearCache = "do_not_clear" } | ConvertTo-Json)
-            $depId = $dep.id
-          }
         }
       }
     }
+  }
 
-    if (-not $dry) {
-      Out "Waiting for the deploy (the first build takes a few minutes)..."
-      $status = ""; $tries = 0
-      while ($tries -lt 120) {
-        try {
-          if ($depId) { $d = Api "GET" "/services/$sid/deploys/$depId"; $status = $d.status }
-          else { $d = @(Api "GET" "/services/$sid/deploys?limit=1")[0]; $status = $d.deploy.status }
-        } catch { $status = "" }
-        if ($status -eq "live") { break }
-        if ($status -in @("build_failed", "update_failed", "pre_deploy_failed", "canceled", "deactivated")) { break }
-        if ($status) { Out "  ... $status" }
-        Start-Sleep -Seconds 10
-        $tries++
-      }
-      if ($status -eq "live") { Out "[ ok ] deploy is live" }
-      else {
-        Out "[warn] deploy ended with status: $status"
-        try { (Api "GET" "/services/$sid/events?limit=30") | ForEach-Object { if ($_.event) { Out ("  " + $_.event) } } } catch { }
-        throw "Render deployment failed. See https://dashboard.render.com/web/$sid/deploys."
-      }
+  if (-not $dry) {
+    Out "Waiting for the deploy (the first build takes a few minutes)..."
+    $status = ""; $tries = 0
+    while ($tries -lt 120) {
+      try {
+        if ($depId) { $d = Api "GET" "/services/$sid/deploys/$depId"; $status = $d.status }
+        else { $d = @(Api "GET" "/services/$sid/deploys?limit=1")[0]; $status = $d.deploy.status }
+      } catch { $status = "" }
+      if ($status -eq "live") { break }
+      if ($status -in @("build_failed", "update_failed", "pre_deploy_failed", "canceled", "deactivated")) { break }
+      if ($status) { Out "  ... $status" }
+      Start-Sleep -Seconds 10
+      $tries++
     }
-  } else {
-    Out "[warn] No Render API key: creating the service with a Blueprint."
-    $disk = if ($plan -ne "free") { "    disk:`n      name: workspace`n      mountPath: /opt/render/project/src/aether-workspace`n      sizeGB: 1`n" } else { "" }
-    $need = @("DATABASE_URL", "AETHER_ENCRYPTION_KEY", "AETHER_TOKEN", "AETHER_CONFIG_B64")
-    $keys = @("PYTHON_VERSION", "NODE_VERSION")
-    switch (G "LLM_PROVIDER") {
-      "anthropic" { $keys += "ANTHROPIC_API_KEY" }
-      "openai" { $keys += "OPENAI_API_KEY" }
-      "gemini" { $keys += "GEMINI_API_KEY" }
-      "nvidia" { $keys += "NVIDIA_API_KEY" }
-      "groq" { $keys += "GROQ_API_KEY" }
+    if ($status -eq "live") { Out "[ ok ] deploy is live" }
+    else {
+      Out "[warn] deploy ended with status: $status"
+      try { (Api "GET" "/services/$sid/events?limit=30") | ForEach-Object { if ($_.event) { Out ("  " + $_.event) } } } catch { }
+      throw "Render deployment failed. See https://dashboard.render.com/web/$sid/deploys."
     }
-    if (HasList $services "web search") { $keys += "TAVILY_API_KEY" }
-    if (HasList $services "voice-note transcription") { $keys += "GROQ_API_KEY" }
-    $keys += "GEMINI_API_KEY"
-    if (HasList $services "background jobs") {
-      if ($wb -eq "modal") { $keys += @("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET") }
-      elseif ($wb -eq "vercel") { $keys += @("VERCEL_TOKEN", "VERCEL_TEAM_ID", "VERCEL_PROJECT_ID") }
-      elseif ($wb -eq "github_actions") { $keys += "GITHUB_ACTIONS_TOKEN" }
-    }
-    $keys += @("AETHER_TOKEN_ENCRYPTION_KEY", "AETHER_TOKEN_ENCRYPTION_KEY_ID")
-    if ($apps -match 'gmail|calendar|drive|docs') { $keys += @("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET") }
-    if ($apps -match 'drive|docs') { $keys += @("GOOGLE_PICKER_API_KEY", "GOOGLE_PICKER_APP_ID") }
-    if ($apps -match 'github') { $keys += @("GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET") }
-    if ($apps -match 'linkedin') { $keys += @("LINKEDIN_CLIENT_ID", "LINKEDIN_CLIENT_SECRET") }
-    if ($channels -match 'telegram') { $keys += "TELEGRAM_BOT_TOKEN" }
-    if ($channels -match 'discord') { $keys += "DISCORD_BOT_TOKEN" }
-    $all = @($need + $keys) | Select-Object -Unique
-    $y = @()
-    $y += "# Generated by scripts/install.bat for Aether. No secrets live here."
-    $y += "services:"
-    $y += "  - type: web"
-    $y += "    name: $name"
-    $y += "    runtime: python"
-    $y += "    autoDeployTrigger: 'off'"
-    $y += "    plan: $plan"
-    $y += "    region: $region"
-    $y += "    buildCommand: '$buildCmd'"
-    $y += "    startCommand: 'aether'"
-    $y += "    healthCheckPath: /healthz"
-    if ($plan -ne "free") { $y += "    disk:"; $y += "      name: workspace"; $y += "      mountPath: /opt/render/project/src/aether-workspace"; $y += "      sizeGB: 1" }
-    $y += "    envVars:"
-    $y += "      - key: PYTHON_VERSION"
-    $y += "        value: '3.12.11'"
-    $y += "      - key: NODE_VERSION"
-    $y += "        value: '22.12.0'"
-    foreach ($k in $all) {
-      if ($k -eq "PYTHON_VERSION" -or $k -eq "NODE_VERSION") { continue }
-      $y += "      - key: $k"
-      $y += "        sync: false"
-    }
-    $y += "      - key: AETHER_PUBLIC_URL"
-    $y += "        fromService:"
-    $y += "          name: $name"
-    $y += "          type: web"
-    $y += "          envVarKey: RENDER_EXTERNAL_URL"
-    $bp = Join-Path $StateDir "render.yaml"
-    [IO.File]::WriteAllLines($bp, $y, (New-Object Text.UTF8Encoding($false)))
-    Out "[ ok ] Blueprint written to $bp"
-    Out "  1. Push $bp as render.yaml to the repo ($repo)."
-    Out "  2. Open https://dashboard.render.com/blueprints and connect it."
-    Out "  3. Render prompts only for the variables this plan uses."
-    OpenUrl "https://dashboard.render.com/blueprints"
-    Out "  AETHER_CONFIG_B64 (not secret): $b64"
-    $url = "https://$name.onrender.com"
   }
 
   function Solve-Pow([string]$nonce, [int]$difficulty) {

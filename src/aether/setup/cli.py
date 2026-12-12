@@ -44,9 +44,6 @@ def _print_plan(console: Console, plan: SetupPlan) -> None:
     if plan.setup_target == "render":
         console.print(f"  plan:        {escape(plan.plan)}")
         console.print(f"  service:     {escape(plan.service_name)} ({escape(plan.region)})")
-        console.print(
-            f"  deploy:      {escape(plan.deploy_source)} ({escape(plan.repo_url or 'upstream')})"
-        )
         console.print(f"  uptime:      {escape(plan.uptime_mode)}")
 
 

@@ -50,8 +50,7 @@ CHANNELS=""
 PLAN=""
 SERVICE_NAME=""
 REGION=""
-DEPLOY_SOURCE=""
-REPO_URL=""
+readonly AETHER_REPOSITORY="https://github.com/Vedant-Git-dev/Aether"
 UPTIME_MODE=""
 ALERT_EMAIL=""
 LOCAL_COPY=""
@@ -146,7 +145,7 @@ open_url() {
   #
   # The launcher is detached on purpose. xdg-open and gio open run the browser
   # in the foreground, and the browser inherits this script's stdin. When the
-  # browser does not fork (or there is no running instance to hand off to),
+  # browser keeps running (or there is no running instance to hand off to),
   # open_url blocks until the browser exits and the terminal's keyboard input
   # goes to the browser instead of this script, which looks like a frozen
   # script that ignores what you type. Backgrounding the launcher and giving it
@@ -518,16 +517,6 @@ index_of() {
 # The questions (same order as install.bat and docs/start/setup-wizard.md)
 # ---------------------------------------------------------------------------
 
-discover_upstream_repo() {
-  git -C "$REPO_ROOT" config --get remote.origin.url 2>/dev/null \
-    | sed 's#^git@github.com:#https://github.com/#' \
-    | sed 's#\.git$##'
-}
-
-UPSTREAM_REPO=$(discover_upstream_repo)
-[ -n "$UPSTREAM_REPO" ] || UPSTREAM_REPO=$(grep -o 'https://github.com/[^ ]*/Aether[^ )]*' "$REPO_ROOT/docs/quickstart.md" | head -n 1)
-[ -n "$UPSTREAM_REPO" ] || UPSTREAM_REPO="https://github.com/Vedant-Git-dev/Aether"
-
 map_indices() {
   # map_indices "1,3" option1 option2 option3 -> "option1,option3"
   local csv="$1"; shift
@@ -659,20 +648,6 @@ CHANNEL_LIST
     done
   fi
   menu_single REGION "7b. Render region" 1 oregon ohio virginia frankfurt singapore
-  hint ""
-  hint "  7c. Deploy source"
-  hint "    public - deploy the upstream repo (https://github.com/Vedant-Git-dev/Aether)"
-  hint "    fork   - deploy your own fork (required for full API automation and commits)"
-  menu_single DEPLOY_SOURCE "  Deploy source" 1 "public" "fork"
-  if [ "$DEPLOY_SOURCE" = "fork" ]; then
-    ask_line REPO_URL "  Your fork URL" "https://github.com/CHANGE_ME/Aether"
-    hint "  Dashboard: New, Blueprint, connect GitHub, pick the fork."
-  else
-    REPO_URL="https://github.com/Vedant-Git-dev/Aether"
-  fi
-  REPO_URL="${REPO_URL%.git}"
-  REPO_URL=$(printf '%s' "$REPO_URL" | sed 's#^git@github.com:#https://github.com/#')
-
   # 8. Uptime monitoring
   hint ""
   hint "  8. Uptime monitoring (keeps the free instance awake and alerts you)"
@@ -700,7 +675,6 @@ CHANNEL_LIST
   hint "  plan:            $PLAN"
   hint "  service name:    $SERVICE_NAME"
   hint "  region:          $REGION"
-  hint "  deploy source:   $DEPLOY_SOURCE ($REPO_URL)"
   hint "  uptime:          $UPTIME_MODE"
   hint "  local copy:      $LOCAL_COPY"
   if [ "$NON_INTERACTIVE" -eq 0 ] && [ "$DRY_RUN" -eq 0 ]; then
@@ -758,15 +732,11 @@ gather_credentials() {
   hint "  Render dashboard: https://dashboard.render.com"
   hint ""
   hint "A Render API key lets this script create and configure everything."
-  hint "Without one, the script writes a Blueprint and walks you through the"
-  hint "dashboard instead."
   open_url "https://dashboard.render.com/u/settings#api-keys"
   hint "  Render Dashboard, top right, Account Settings, API Keys, Create API Key."
-  ask_secret RENDER_API_KEY "Render API key (or press Enter to skip and use the dashboard)"
+  ask_secret RENDER_API_KEY "Render API key"
   if [ -n "$RENDER_API_KEY" ]; then
     hint "  Render API key set: $(mask "$RENDER_API_KEY")"
-  else
-    hint "  No Render API key: the dashboard walkthrough will be used."
   fi
 
   # --- Database ----------------------------------------------------------
@@ -1093,7 +1063,7 @@ create_render_service() {
   fi
   details="$details}"
   local payload
-  payload="{\"type\":\"web_service\",\"name\":\"$(json_escape "$SERVICE_NAME")\",\"ownerId\":\"$owner\",\"repo\":\"$(json_escape "$REPO_URL")\",\"autoDeployTrigger\":\"off\",\"envVars\":[$ENV_JSON],\"serviceDetails\":$details}"
+  payload="{\"type\":\"web_service\",\"name\":\"$(json_escape "$SERVICE_NAME")\",\"ownerId\":\"$owner\",\"repo\":\"$(json_escape "$AETHER_REPOSITORY")\",\"autoDeployTrigger\":\"off\",\"envVars\":[$ENV_JSON],\"serviceDetails\":$details}"
 
   if [ "$DRY_RUN" -eq 1 ]; then
     say "  [dry-run] would POST /services to create '$SERVICE_NAME' on plan '$PLAN' in $REGION"
@@ -1182,100 +1152,6 @@ show_deploy_logs() {
   say "  Recent Render events:"
   printf '%s\n' "$body" | tr ',' '\n' | grep -E '"message"|"type"' | sed 's/^[[:space:]]*//' | head -n 30 || true
   say "  Full build log: https://dashboard.render.com/web/$SERVICE_ID/deploys"
-}
-
-# --- Blueprint (no API key) -------------------------------------------
-
-write_blueprint() {
-  build_env_vars
-  local path="$STATE_DIR/render.yaml"
-  local disk="" envlines="" k seen="" keys
-  if [ "$PLAN" != "free" ]; then
-    disk=$'    disk:\n      name: workspace\n      mountPath: '"$DISK_MOUNT"$'\n      sizeGB: 1\n'
-  fi
-  keys="DATABASE_URL AETHER_ENCRYPTION_KEY AETHER_TOKEN AETHER_CONFIG_B64"
-  case "$LLM_PROVIDER" in
-    anthropic) keys="$keys ANTHROPIC_API_KEY" ;;
-    openai) keys="$keys OPENAI_API_KEY" ;;
-    gemini) keys="$keys GEMINI_API_KEY" ;;
-    nvidia) keys="$keys NVIDIA_API_KEY" ;;
-    groq) keys="$keys GROQ_API_KEY" ;;
-  esac
-  if has_service "web search"; then keys="$keys TAVILY_API_KEY"; fi
-  if has_service "voice-note transcription"; then keys="$keys GROQ_API_KEY"; fi
-  keys="$keys GEMINI_API_KEY"
-  if has_service "background jobs"; then
-    case "$WORKBENCH_PROVIDER" in
-      modal) keys="$keys MODAL_TOKEN_ID MODAL_TOKEN_SECRET" ;;
-      vercel) keys="$keys VERCEL_TOKEN VERCEL_TEAM_ID VERCEL_PROJECT_ID" ;;
-      github_actions) keys="$keys GITHUB_ACTIONS_TOKEN" ;;
-    esac
-  fi
-  keys="$keys AETHER_TOKEN_ENCRYPTION_KEY AETHER_TOKEN_ENCRYPTION_KEY_ID"
-  if has_app gmail || has_app calendar || has_app drive || has_app docs; then
-    keys="$keys GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET"
-    if has_app drive || has_app docs; then keys="$keys GOOGLE_PICKER_API_KEY GOOGLE_PICKER_APP_ID"; fi
-  fi
-  if has_app github; then keys="$keys GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET"; fi
-  if has_app linkedin; then keys="$keys LINKEDIN_CLIENT_ID LINKEDIN_CLIENT_SECRET"; fi
-  if has_channel telegram; then keys="$keys TELEGRAM_BOT_TOKEN"; fi
-  if has_channel discord; then keys="$keys DISCORD_BOT_TOKEN"; fi
-  envlines="      - key: PYTHON_VERSION
-        value: '$PYTHON_VERSION_PIN'
-      - key: NODE_VERSION
-        value: '$NODE_VERSION_PIN'
-"
-  for k in $keys; do
-    case " $seen " in *" $k "*) continue ;; esac
-    seen="$seen $k"
-    envlines="$envlines      - key: $k
-        sync: false
-"
-  done
-  {
-    printf '%s\n' \
-      "# Generated by scripts/install.sh for Aether. No secrets live here." \
-      "# Commit this as render.yaml in your fork, or create a Blueprint from" \
-      "# the repo. Values marked sync: false are entered in the Render" \
-      "# Dashboard and stored there." \
-      "services:" \
-      "  - type: web" \
-      "    name: $SERVICE_NAME" \
-      "    runtime: python" \
-      "    autoDeployTrigger: 'off'" \
-      "    plan: $PLAN" \
-      "    region: $REGION"
-    printf "    buildCommand: '%s'\n" "$BUILD_COMMAND"
-    printf "    startCommand: '%s'\n" "$START_COMMAND"
-    printf '    healthCheckPath: %s\n' "$HEALTH_PATH"
-    [ -n "$disk" ] && printf '%s' "$disk"
-    printf '    envVars:\n'
-    printf '%s' "$envlines"
-    printf '      - key: AETHER_PUBLIC_URL\n        fromService:\n          name: %s\n          type: web\n          envVarKey: RENDER_EXTERNAL_URL\n' "$SERVICE_NAME"
-  } > "$path"
-  ok "Blueprint written to $path"
-  say ""
-  say "Dashboard route:"
-  say "  1. Push $path as render.yaml to the repo ($REPO_URL)."
-  say "  2. Open https://dashboard.render.com/blueprints and connect it."
-  say "  3. Render prompts only for the variables this plan uses."
-  say "     The generated secrets are in $SECRETS_FILE (chmod 600)."
-  open_url "https://dashboard.render.com/blueprints"
-  say ""
-  say "  The non-secret AETHER_CONFIG_B64 value to paste is printed now:"
-  printf '%s\n' "  AETHER_CONFIG_B64=$CONFIG_B64"
-  SERVICE_URL="https://$SERVICE_NAME.onrender.com"
-  save_state SERVICE_URL "$SERVICE_URL"
-}
-
-deploy_dashboard_route() {
-  # When there is no API key, we cannot create or poll the service. Walk through
-  # the dashboard, then continue with verification against the predicted URL.
-  warn "No Render API key: creating the service in the dashboard."
-  write_blueprint
-  say ""
-  say "After the dashboard deploy finishes, this script will verify the URL:"
-  say "  $SERVICE_URL"
 }
 
 keep_deployed_encryption_key() {
@@ -1550,7 +1426,7 @@ local_copy_steps() {
   hr
   say "Local copy for testing"
   hr
-  say "  git clone $REPO_URL && cd Aether"
+  say "  git clone $AETHER_REPOSITORY && cd Aether"
   say "  python -m venv .venv && source .venv/bin/activate"
   say "  pip install -e \".[dev]\""
   say "  cd webapp && npm ci && npm run build && cd .."
@@ -1712,61 +1588,54 @@ main() {
   hr
   say "Deploying to Render"
   hr
-  if [ -n "$RENDER_API_KEY" ]; then
-    say "  Using the Render API."
-    # Reuse the id from a previous run when it still exists. Render may append
-    # a suffix to the onrender.com subdomain, so name lookup can miss it.
-    if [ -n "$SERVICE_ID" ] && [ "$DRY_RUN" -eq 0 ]; then
-      if ! render_api GET "/services/$SERVICE_ID" | grep -q '"id"'; then
-        SERVICE_ID=""
-      fi
-    fi
-    [ -n "$SERVICE_ID" ] || SERVICE_ID=$(find_render_service)
-    if [ -n "$SERVICE_ID" ]; then
-      ok "found existing service $SERVICE_ID (updating, not creating)"
-      if [ "$DRY_RUN" -eq 0 ]; then
-        local service
-        service=$(render_api PATCH "/services/$SERVICE_ID" '{"autoDeployTrigger":"off"}')
-        [ "$(json_field autoDeployTrigger "$service")" = off ] || die "could not disable Render auto-deploy"
-      fi
-      SERVICE_URL=$(render_service_url)
-      save_state SERVICE_URL "$SERVICE_URL"
-      keep_deployed_encryption_key
-      build_env_vars
-      update_existing_env
-      trigger_render_deploy
-    else
-      create_render_service
-      local real_url
-      real_url=$(render_service_url)
-      if [ -n "$real_url" ] && [ "$real_url" != "$SERVICE_URL" ]; then
-        SERVICE_URL="$real_url"
-        update_render_public_url
-        if needs_public_url; then
-          trigger_render_deploy
-        else
-          say "  No direct apps or GitHub Actions queue: the URL is stored; no second deploy needed."
-        fi
-      elif [ -n "$real_url" ]; then
-        SERVICE_URL="$real_url"
-      fi
-      save_state SERVICE_URL "$SERVICE_URL"
-      if [ "$DRY_RUN" -eq 0 ] && [ -z "$DEPLOY_ID" ]; then
-        DEPLOY_ID=$(render_api GET "/services/$SERVICE_ID/deploys?limit=1" | json_id dep)
-        [ -n "$DEPLOY_ID" ] || trigger_render_deploy
-      fi
-    fi
-    poll_render_deploy || return 1
-  else
-    deploy_dashboard_route
-    say ""
-    if [ "$NON_INTERACTIVE" -eq 0 ]; then
-      say "Once the dashboard deploy is live, press Enter to continue to verification."
-      IFS= read -r _ || true
-    else
-      say "After the dashboard deploy finishes, verification uses: $SERVICE_URL"
+  [ -n "$RENDER_API_KEY" ] || die "A Render API key is required."
+  say "  Using the Render API."
+  # Reuse the id from a previous run when it still exists. Render may append
+  # a suffix to the onrender.com subdomain, so name lookup can miss it.
+  if [ -n "$SERVICE_ID" ] && [ "$DRY_RUN" -eq 0 ]; then
+    if ! render_api GET "/services/$SERVICE_ID" | grep -q '"id"'; then
+      SERVICE_ID=""
     fi
   fi
+  [ -n "$SERVICE_ID" ] || SERVICE_ID=$(find_render_service)
+  if [ -n "$SERVICE_ID" ]; then
+    ok "found existing service $SERVICE_ID (updating, not creating)"
+    if [ "$DRY_RUN" -eq 0 ]; then
+      local service source
+      source=$(json_field repo "$(render_api GET "/services/$SERVICE_ID")")
+      source=$(printf '%s' "${source%/}" | tr '[:upper:]' '[:lower:]')
+      [ "${source%.git}" = "https://github.com/vedant-git-dev/aether" ] || die "Check the existing Render service settings and rerun the installer."
+      service=$(render_api PATCH "/services/$SERVICE_ID" '{"autoDeployTrigger":"off"}')
+      [ "$(json_field autoDeployTrigger "$service")" = off ] || die "could not disable Render auto-deploy"
+    fi
+    SERVICE_URL=$(render_service_url)
+    save_state SERVICE_URL "$SERVICE_URL"
+    keep_deployed_encryption_key
+    build_env_vars
+    update_existing_env
+    trigger_render_deploy
+  else
+    create_render_service
+    local real_url
+    real_url=$(render_service_url)
+    if [ -n "$real_url" ] && [ "$real_url" != "$SERVICE_URL" ]; then
+      SERVICE_URL="$real_url"
+      update_render_public_url
+      if needs_public_url; then
+        trigger_render_deploy
+      else
+        say "  No direct apps or GitHub Actions queue: the URL is stored; no second deploy needed."
+      fi
+    elif [ -n "$real_url" ]; then
+      SERVICE_URL="$real_url"
+    fi
+    save_state SERVICE_URL "$SERVICE_URL"
+    if [ "$DRY_RUN" -eq 0 ] && [ -z "$DEPLOY_ID" ]; then
+      DEPLOY_ID=$(render_api GET "/services/$SERVICE_ID/deploys?limit=1" | json_id dep)
+      [ -n "$DEPLOY_ID" ] || trigger_render_deploy
+    fi
+  fi
+  poll_render_deploy || return 1
 
   print_redirect_uris
 

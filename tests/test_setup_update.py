@@ -35,7 +35,12 @@ def saved_install(tmp_path):
 
 
 @pytest.mark.parametrize("current", [CURRENT, LATEST])
-def test_installer_updates_render_in_place_or_reports_latest(saved_install, monkeypatch, current):
+@pytest.mark.parametrize(
+    "source", ["https://github.com/Vedant-Git-dev/Aether.git", "https://github.com/test/aether"]
+)
+def test_installer_updates_render_in_place_or_reports_latest(
+    saved_install, monkeypatch, current, source
+):
     monkeypatch.setattr(update, "latest_release", lambda root: update.Release("0.10.1", LATEST))
     monkeypatch.setattr(update, "_has_commit", lambda root, sha: True)
     monkeypatch.setattr(
@@ -51,7 +56,7 @@ def test_installer_updates_render_in_place_or_reports_latest(saved_install, monk
         return {
             ("GET", SERVICE): {
                 "id": "srv-test",
-                "repo": "https://github.com/Vedant-Git-dev/Aether.git",
+                "repo": source,
                 "autoDeploy": "yes",
             },
             ("GET", f"{SERVICE}/deploys?limit=1"): [],
@@ -69,6 +74,16 @@ def test_installer_updates_render_in_place_or_reports_latest(saved_install, monk
     assert main(["--state-dir", str(saved_install)], stream=stream) == 0
 
     assert ("PATCH", SERVICE, {"autoDeployTrigger": "off"}) in calls
+    source_change = (
+        "PATCH",
+        SERVICE,
+        {
+            "repo": "https://github.com/Vedant-Git-dev/Aether",
+            "branch": "main",
+            "autoDeployTrigger": "off",
+        },
+    )
+    assert (source_change in calls) == (source == "https://github.com/test/aether")
     writes = [call for call in calls if call[0] == "POST"]
     if current == LATEST:
         assert not writes

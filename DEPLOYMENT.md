@@ -21,7 +21,6 @@ uses your saved Render API key and disables deploys on Git pushes. See the
 
 ## What you need
 
-- A GitHub repo with this code
 - A [Neon](https://neon.tech) account (free tier)
 - A [Render](https://render.com) account (free tier)
 - An uptime pinger account ([UptimeRobot](https://uptimerobot.com) or
@@ -70,30 +69,12 @@ dashboard alone.
 With the wizard's answers and your Render API key, the installer creates the
 web service, sets its environment variables, and waits for the initial deploy.
 
-For manual deployment, use the Blueprint in `render.yaml`.
+Check `https://<your-app>.onrender.com/healthz` and enter `AETHER_TOKEN` under
+**Settings > Access** in the panel.
 
-1. Render dashboard → **New → Blueprint**, pick your repo.
-2. Render reads `render.yaml`, asks for the env vars above, and deploys.
-   (Manual route works identically: New → Web Service, Python runtime,
-   build `cd webapp && npm ci && npm run build && cd .. && pip install .`
-   — Node is preinstalled on Render's Python runtime — start `aether`,
-   free plan.)
-3. Watch the deploy logs. First boot should end with
-   `aether running — surfaces: web…` and a `database ready` line.
-4. Visit `https://<your-app>.onrender.com/healthz` — `{"ok": true}`.
-
-Set `AETHER_TOKEN` in the web UI (top right) and you have web chat,
-the approvals panel, the audit view, and the events feed — the whole
-panel.
-
-**config.yaml on the server**: structure (MCP servers, messaging
-toggles, allowlist, authz rules) is read from `config.yaml` at the
-repo root. It holds no secrets, so commit yours before deploying —
-otherwise the hosted instance runs on defaults (web chat only, no
-external connectors). `config.yaml` is gitignored by default to keep
-*your* local copy out of the repo; `git add -f config.yaml` when you
-want the deployed instance to use it. The wizard writes a ready copy to
-`~/.aether-setup/config.generated.yaml`.
+The installer writes your selected settings to
+`~/.aether-setup/config.generated.yaml` and sends them to Render as
+`AETHER_CONFIG_B64`. Secrets go into their own Render environment variables.
 
 ## 4. Keeping it awake (the part free-tier guides skip)
 

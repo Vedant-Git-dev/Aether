@@ -19,7 +19,6 @@ from .panel import build_panel
 _UPSTREAM = "https://github.com/Vedant-Git-dev/Aether"
 _TAG = re.compile(r"refs/tags/v(\d+)\.(\d+)\.(\d+)(\^\{\})?")
 _SHA = re.compile(r"[0-9a-f]{40}")
-_GITHUB = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/?")
 _WORKING = {
     "created",
     "queued",
@@ -57,20 +56,16 @@ def _git(
     return result
 
 
-def _stable_tags(root: Path, repo: str) -> dict[tuple[int, ...], str]:
-    refs = {}
-    for line in _git(root, "ls-remote", "--tags", "--", repo, "refs/tags/v*").stdout.splitlines():
+def latest_release(root: Path) -> Release:
+    refs: dict[tuple[int, ...], str] = {}
+    tags = _git(root, "ls-remote", "--tags", "--", _UPSTREAM, "refs/tags/v*").stdout
+    for line in tags.splitlines():
         sha, _, ref = line.partition("\t")
         match = _TAG.fullmatch(ref)
         if match and _SHA.fullmatch(sha):
             version = tuple(map(int, match.groups()[:3]))
             if version not in refs or match[4]:
                 refs[version] = sha
-    return refs
-
-
-def latest_release(root: Path) -> Release:
-    refs = _stable_tags(root, _UPSTREAM)
     if not refs:
         raise UpdateError("The repository has no stable Aether release tags.")
     latest = max(refs)
@@ -161,7 +156,7 @@ def render_request(key: str, method: str, path: str, body: dict | None = None):
 
 
 def _needs_render_update(
-    root: Path, repo: str, current: str, release: Release, out: Callable[[str], None]
+    root: Path, current: str, release: Release, out: Callable[[str], None]
 ) -> bool:
     if current == release.commit:
         return _needs_update(root, current, release, out)
@@ -175,8 +170,7 @@ def _needs_render_update(
     with tempfile.TemporaryDirectory(prefix="aether-release-") as directory:
         history = Path(directory)
         _git(history, "init", "--bare")
-        _git(history, "fetch", "--no-tags", repo, current)
-        _git(history, "fetch", "--no-tags", _UPSTREAM, release.commit)
+        _git(history, "fetch", "--no-tags", _UPSTREAM, current, release.commit)
         return _needs_update(history, current, release, out)
 
 
@@ -236,8 +230,9 @@ def update_render(
             render_request(key, "PATCH", path, {"autoDeployTrigger": "off"})
             out("Automatic Render deploys are off.")
     repo = service.get("repo") or ""
-    if not _GITHUB.fullmatch(repo):
-        raise UpdateError("The Render service must be linked to a GitHub repository.")
+    if not repo:
+        raise UpdateError("Could not read the Render service's source settings.")
+    relink = repo.rstrip("/").removesuffix(".git").lower() != _UPSTREAM.lower()
     release = latest_release(root)
     latest = render_request(key, "GET", f"{path}/deploys?limit=1")
     if latest and latest[0]["deploy"]["status"] in _WORKING:
@@ -249,16 +244,16 @@ def update_render(
             "A Render deployment is already in progress. Rerun setup after it finishes."
         )
     live = render_request(key, "GET", f"{path}/deploys?status=live&limit=1")
+    needs_update = True
     if live:
         current = (live[0]["deploy"].get("commit") or {}).get("id", "")
-        if not _needs_render_update(root, repo, current, release, out):
-            return True
-    if repo.rstrip("/").removesuffix(".git").lower() != _UPSTREAM.lower():
-        version = tuple(map(int, release.version.split(".")))
-        if _stable_tags(root, repo).get(version) != release.commit:
-            raise UpdateError(
-                f"Sync the v{release.version} tag to the Render service's GitHub fork and rerun setup."
-            )
+        needs_update = _needs_render_update(root, current, release, out)
+    if relink and not dry_run:
+        render_request(
+            key, "PATCH", path, {"repo": _UPSTREAM, "branch": "main", "autoDeployTrigger": "off"}
+        )
+    if not needs_update:
+        return True
     if dry_run:
         out(f"Dry run. Setup would deploy Aether {release.version} to Render.")
         return True
