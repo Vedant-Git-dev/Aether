@@ -144,8 +144,7 @@ recall is off.
 ## Telegram does not send anything
 
 - The bot token is set in `.env` and `messaging.telegram.enabled` is `true`.
-- You have sent the bot at least one direct message since the process started. The
-  connector learns its reply chat from the first inbound message.
+- Set `messaging.telegram.owner_id` to your numeric user ID, restart and send the bot a private message from that account.
 - No other process is polling the same bot token. Telegram allows one `getUpdates`
   consumer; a second instance logs the conflict.
 
@@ -156,7 +155,7 @@ Approvals are still visible in the web panel while Telegram is unavailable.
 - The bot token is set and `messaging.discord.enabled` is `true`.
 - **Message Content** is enabled under the application's privileged intents.
 - You are sending a direct message, not a guild channel message.
-- You have sent the bot at least one DM since startup.
+- Set `messaging.discord.owner_id` to your numeric user ID, restart and send the bot a DM from that account.
 
 ## An MCP server did not connect
 

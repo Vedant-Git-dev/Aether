@@ -1,5 +1,5 @@
-"""Web chat: a WebSocket endpoint, persisted history, and a live hub."""
+"""Encrypted conversation history."""
 
-from .ws import ChatHistory, ChatHub, router
+from .ws import ChatHistory
 
-__all__ = ["ChatHistory", "ChatHub", "router"]
+__all__ = ["ChatHistory"]

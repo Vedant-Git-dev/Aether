@@ -14,6 +14,7 @@ from typing import Any
 import discord
 
 from ..authz.approvals import APPROVED, DENIED
+from ..origin import chat_origin
 from ..outbound import is_deliverable
 from .attachments import MAX_ATTACHMENT_BYTES, actual_size_exceeds_cap, reported_size_exceeds_cap
 from .base import (
@@ -41,7 +42,18 @@ UPLOAD_CAP_BYTES = 10 * 1024 * 1024
 MESSAGE_CAP_CHARS = 2000
 
 
-class ApprovalView(discord.ui.View):
+class BoundView(discord.ui.View):
+    binding: tuple[int, int, int] | None = None
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return self.binding is not None and self.binding == (
+            getattr(getattr(interaction, "user", None), "id", None),
+            getattr(interaction, "channel_id", None),
+            getattr(getattr(interaction, "message", None), "id", None),
+        )
+
+
+class ApprovalView(BoundView):
     """In-memory approve/deny buttons; they live exactly as long as the bot
     process. Approvals that outlive a restart surface in the web panel.
 
@@ -72,6 +84,8 @@ class ApprovalView(discord.ui.View):
 
     def _read_tap(self, read_full: Any) -> Any:
         async def tap(interaction: discord.Interaction) -> None:
+            if not await self.interaction_check(interaction):
+                return
             text = await read_full(self._approval_id)
             if text is None:
                 # the same plain words a stale decide tap gets — a tap that
@@ -88,6 +102,8 @@ class ApprovalView(discord.ui.View):
         return tap
 
     async def _finish(self, interaction: Any, decision: str) -> None:
+        if not await self.interaction_check(interaction):
+            return
         note = await self._decide_and_explain(self._approval_id, decision)
         for child in self.children:
             child.disabled = True
@@ -102,7 +118,7 @@ class ApprovalView(discord.ui.View):
             await interaction.response.edit_message(view=self)
 
 
-class ResultView(discord.ui.View):
+class ResultView(BoundView):
     """A background task's one-tap verdicts, built from the options the
     task actually offers — in-memory like the approval buttons, so a
     restart's tasks surface in the web panel instead."""
@@ -132,6 +148,8 @@ class ResultView(discord.ui.View):
 
     def _pressed(self, decision: str) -> Any:
         async def press(interaction: discord.Interaction) -> None:
+            if not await self.interaction_check(interaction):
+                return
             note = await self._decide_task(self._task_id, decision)
             for child in self.children:
                 # py-cord's stubs leave `disabled` off Item — the attribute
@@ -160,6 +178,7 @@ class DiscordConnector(MessagingConnector):
         self,
         *,
         token: str,
+        owner_id: int | None = None,
         enabled: bool = True,
         approvals: ApprovalDecider | None = None,
         on_decision: DecisionCallback | None = None,
@@ -177,6 +196,7 @@ class DiscordConnector(MessagingConnector):
             render_full=render_full,
         )
         self._token = token
+        self._owner_id = owner_id
         self._bot_factory = bot_factory or self._default_bot_factory
         self._bot: Any = None
         self._task: asyncio.Task[None] | None = None
@@ -233,10 +253,22 @@ class DiscordConnector(MessagingConnector):
     async def on_message(self, message: Any) -> None:
         if message.author.bot or not _is_dm(message.channel):
             return
-        attachments = await self._collect_attachments(message)
+        if (
+            not self._owner_id
+            or not message.author.id
+            or not getattr(message, "id", None)
+            or not message.channel.id
+        ):
+            return
+        chat_ref = str(message.channel.id)
+        origin = chat_origin(
+            self.name, message.author.id, chat_ref, str(message.id), self._owner_id
+        )
+        attachments = await self._collect_attachments(message) if origin else []
         if not message.content and not attachments:
             return
-        self._channel = message.channel
+        if origin:
+            self._channel = message.channel
         handle = message.author.name or str(message.author.id)
         reference = getattr(message, "reference", None)
         await self._emit_inbound(
@@ -244,7 +276,9 @@ class DiscordConnector(MessagingConnector):
                 surface="discord",
                 handle=handle,
                 text=message.content,
-                chat_ref=str(message.author.id),
+                chat_ref=chat_ref,
+                actor_id=message.author.id,
+                message_id=str(message.id),
                 # fetching the answered text costs an extra API round-trip —
                 # the id alone links a later "why?" back to its trace
                 reply_to_id=(
@@ -344,7 +378,14 @@ class DiscordConnector(MessagingConnector):
             return
         await self._send(text, ResultView(self._decide_task, task_id, options), attachment)
 
-    async def _send(self, text: str, view: Any, attachment: Attachment | None) -> Any:
+    async def _send(self, text: str, view: BoundView | None, attachment: Attachment | None) -> Any:
+        channel = self._channel
+        sent = await self._send_message(text, view, attachment)
+        if view is not None and self._owner_id and sent:
+            view.binding = (self._owner_id, channel.id, sent.id)
+        return sent
+
+    async def _send_message(self, text: str, view: Any, attachment: Attachment | None) -> Any:
         """One message out — the words plus a fresh single-use File when
         media rides along (a discord.File is consumed by the send, so
         every send builds its own). A file Discord cannot take is refused

@@ -136,3 +136,34 @@ def test_no_token_shows_the_honest_empty_state_not_a_crash(page, live_server) ->
     page.goto(f"{live_server}/#/tasks")
     page.wait_for_selector("text=No API token set")
     assert page.locator('[data-testid="proactive-row"]').count() == 0
+
+
+def test_reviewed_approval_reaches_only_its_card(page, live_server, token):
+    _set_token(page, token)
+    page.goto(f"{live_server}/#/tasks")
+    page.wait_for_selector('[data-testid="proactive-row"]')
+    card = page.get_by_test_id("approval-card").filter(has_text="Works for me.")
+    card.wait_for(state="visible")
+    with page.expect_response("**/api/approvals/1/decide") as result:
+        card.get_by_test_id("deny").click()
+    assert result.value.json() == {"ok": True, "status": "denied"}
+    card.wait_for(state="detached")
+    assert page.get_by_test_id("approval-card").filter(has_text="confirmed for 4pm").count() == 1
+
+
+def test_owner_ids_round_trip_in_settings(page, live_server, token):
+    _set_token(page, token)
+    page.goto(f"{live_server}/#/settings")
+    page.get_by_test_id("settings-field-agent.tick_seconds").wait_for()
+    for app, value in [("telegram", "123456789"), ("discord", "987654321012345679")]:
+        path = f"messaging.{app}.owner_id"
+        field = page.get_by_test_id(f"settings-field-{path}")
+        assert field.count() == 1
+        assert field.get_attribute("placeholder") == f"Enter {app.title()} owner ID"
+        assert field.evaluate("el => getComputedStyle(el).borderTopColor") != "rgba(0, 0, 0, 0)"
+        field.fill(value)
+        with page.expect_response(f"**/api/settings/fields/{path}") as result:
+            page.get_by_test_id(f"settings-save-{path}").click()
+        assert result.value.ok
+        page.reload()
+        assert field.input_value() == value

@@ -242,10 +242,14 @@ export default function SettingsPage() {
         </QuietSelect>
       );
     }
+    const ownerId = f.path.endsWith(".owner_id");
     return (
       <QuietInput
-        className={f.kind === "number" ? "w-24 tabular-nums" : "w-56"}
+        className={ownerId ? "quiet-field-edge w-56 tabular-nums placeholder:text-ink-2" : f.kind === "number" ? "w-24 tabular-nums" : "w-56"}
         type={f.kind === "number" ? "number" : "text"}
+        inputMode={ownerId ? "numeric" : undefined}
+        placeholder={ownerId ? `Enter ${f.label}` : undefined}
+        aria-label={f.label}
         {...shared}
       />
     );
@@ -661,7 +665,7 @@ export default function SettingsPage() {
         >
           <SettingsRow
             label="API token"
-            hint="Required to reach the chat, approvals, activity, audit and policy endpoints."
+            hint="Grants owner access to approvals, activity, audit and settings."
             hideHint={!showHints}
           >
             <div className="flex flex-wrap items-center justify-end gap-2">
@@ -688,14 +692,15 @@ export default function SettingsPage() {
     if (!view) return null;
     const surface = section.key === "messaging" || section.key === "mcp_servers";
     const emptySurface = surface && view.fields.length === 0;
-    const onCount = view.fields.filter((field) => Boolean(field.value)).length;
+    const toggles = view.fields.filter((field) => field.kind === "toggle");
+    const onCount = toggles.filter((field) => Boolean(field.value)).length;
     return (
       <SettingsSection
         key={section.key}
         id={section.key}
         title={section.title}
         note={view.group.note}
-        badge={surface && !emptySurface ? `${onCount} on` : null}
+        badge={surface && toggles.length > 0 ? `${onCount} on` : null}
       >
         {emptySurface ? (
           <div className="settings-row py-4 text-[12.5px] text-ink-3">
@@ -704,7 +709,10 @@ export default function SettingsPage() {
               : "No app servers are set up yet."}
           </div>
         ) : surface ? (
-          surfaceTable(view, section.key === "messaging" ? "Chat" : "App server")
+          <>
+            {surfaceTable({ ...view, fields: toggles }, section.key === "messaging" ? "Chat" : "App server")}
+            {view.fields.filter((f) => f.kind !== "toggle").map(fieldRow)}
+          </>
         ) : (
           view.fields.map(fieldRow)
         )}

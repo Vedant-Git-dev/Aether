@@ -41,6 +41,11 @@ def _print_plan(console: Console, plan: SetupPlan) -> None:
     console.print(f"  services:    {escape(', '.join(plan.services) or '(none)')}")
     console.print(f"  direct apps: {escape(', '.join(plan.apps) or '(none)')}")
     console.print(f"  channels:    {escape(', '.join(plan.channels) or '(none)')}")
+    for channel in ("telegram", "discord"):
+        if channel in plan.channels and not getattr(plan, f"{channel}_owner_id"):
+            console.print(
+                f"  {channel.title()} chat is off until you add your user ID in Settings > Chat surfaces."
+            )
     if plan.setup_target == "render":
         console.print(f"  plan:        {escape(plan.plan)}")
         console.print(f"  service:     {escape(plan.service_name)} ({escape(plan.region)})")

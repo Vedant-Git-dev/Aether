@@ -17,7 +17,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..config_validation import is_missing, is_placeholder
+from ..config_validation import is_missing, is_placeholder, owner_id_error
 from . import catalogs
 from .links import open_hint, open_link
 from .plan import SetupPlan
@@ -577,6 +577,20 @@ def build_flow(ctx: SetupContext) -> list[Stage]:
             channels,
             attribute="channels",
             min_selected=1,
+        ),
+        text_stage(
+            "telegram_owner_id",
+            "Your numeric Telegram user ID (Enter to enroll later in Settings)",
+            attribute="telegram_owner_id",
+            visible=lambda c: c.has_channel("telegram"),
+            validate=owner_id_error,
+        ),
+        text_stage(
+            "discord_owner_id",
+            "Your numeric Discord user ID (Enter to enroll later in Settings)",
+            attribute="discord_owner_id",
+            visible=lambda c: c.has_channel("discord"),
+            validate=owner_id_error,
         ),
         choice_stage(
             "plan",

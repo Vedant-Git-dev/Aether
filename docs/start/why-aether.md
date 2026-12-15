@@ -52,7 +52,7 @@ What is sealed, and what may stay plaintext, is in
 | **Web content** | Fetched pages and searches cannot change policy. They reach the profile only as a proposal you confirm. |
 | **Screen capture** | Perception only. A screenshot is described, and no action tools are registered for the screen. |
 | **Free-tier hosting** | Schedules persist and re-arm on boot, but do not fire while the process is asleep. |
-| **Single owner** | `AETHER_TOKEN` is shared by the API, web chat, and companion. Aether is not multi-tenant. |
+| **Single owner** | `AETHER_TOKEN` is shared by the API, panel approvals, and companion. Aether is not multi-tenant. |
 
 ## What we do not claim
 

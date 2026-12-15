@@ -237,6 +237,7 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
             "chat_token",
             "message_token",
             "key_token",
+            "started",
             "status",
             "checked",
             "created_at",

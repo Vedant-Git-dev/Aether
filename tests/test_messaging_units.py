@@ -250,35 +250,19 @@ class FakeTelegramApp:
         self.shutdown = True
 
 
-class FakeProcessedLedger:
-    """The in-memory double of ProcessedUpdates — a set is the whole
-    contract: the first sighting wins, every later delivery is a dup."""
-
-    def __init__(self, fail: bool = False) -> None:
-        self.seen: set[tuple[str, int]] = set()
-        self.fail = fail
-
-    async def record(self, source: str, update_id: int) -> bool:
-        if self.fail:
-            raise RuntimeError("ledger down")
-        key = (source, update_id)
-        if key in self.seen:
-            return False
-        self.seen.add(key)
-        return True
-
-
 def _tg_update(
     text: str,
     username: str = "vedant",
-    user_id: int = 1,
+    user_id: int = 42,
     chat_id: int = 42,
     reply_to=None,
     update_id: int | None = None,
 ):
     return SimpleNamespace(
         update_id=update_id,
-        effective_message=SimpleNamespace(text=text, chat_id=chat_id, reply_to_message=reply_to),
+        effective_message=SimpleNamespace(
+            text=text, message_id=update_id or 22, chat_id=chat_id, reply_to_message=reply_to
+        ),
         effective_user=SimpleNamespace(username=username, id=user_id),
     )
 
@@ -288,7 +272,6 @@ async def _started_telegram(
     decisions=None,
     inbound=None,
     task_decisions=None,
-    processed=None,
     render_full=None,
 ):
     app = FakeTelegramApp()
@@ -305,7 +288,7 @@ async def _started_telegram(
         on_inbound=inbound,
         on_task_decision=task_decisions,
         render_full=render_full,
-        processed=processed,
+        owner_id=42,
         app_factory=factory,
     )
     await connector.start()
@@ -335,7 +318,12 @@ async def test_telegram_inbound_dm_becomes_an_inbound_message() -> None:
 
     assert received == [
         InboundMessage(
-            surface="telegram", handle="@vedant", text="what do you remember?", chat_ref="42"
+            surface="telegram",
+            handle="@vedant",
+            text="what do you remember?",
+            chat_ref="42",
+            actor_id=42,
+            message_id="22",
         )
     ]
     # non-text updates are ignored quietly
@@ -363,6 +351,8 @@ async def test_telegram_a_reply_carries_what_it_answers() -> None:
             handle="@vedant",
             text="why?",
             chat_ref="42",
+            actor_id=42,
+            message_id="22",
             reply_to_id="101",
             reply_to_text="the invoice is sent",
         )
@@ -462,8 +452,12 @@ async def test_telegram_button_press_decides_and_retires_the_buttons() -> None:
         cleared.append(reply_markup is None)
 
     parked = await approvals.create(tool_name="mail__send_message", params={"to": "a@b.c"})
+    await connector._on_message(_tg_update("hello"), None)
+    await connector.present_approval(parked.id, "send?")
     update = SimpleNamespace(
         callback_query=SimpleNamespace(
+            from_user=SimpleNamespace(id=42),
+            message=SimpleNamespace(chat=SimpleNamespace(id=42), message_id=101),
             data=f"aether:approve:{parked.id}",
             answer=answer,
             edit_message_reply_markup=edit_message_reply_markup,
@@ -477,13 +471,10 @@ async def test_telegram_button_press_decides_and_retires_the_buttons() -> None:
     assert answered == [None]
     assert cleared == [True]
 
-    # a double press: decide returns None because the row is no longer
-    # pending — the executor is not re-fired, the buttons still clear, and
-    # this time a toast tells the user the tap didn't do anything new
     await button_handler(update, None)
     assert decisions == [(parked.id, APPROVED)]
-    assert cleared == [True, True]
-    assert answered[-1] == "that request was already decided."
+    assert cleared == [True]
+    assert answered[-1] == "that request could not be found."
 
 
 async def test_telegram_button_press_on_an_expired_approval_says_so() -> None:
@@ -501,8 +492,12 @@ async def test_telegram_button_press_on_an_expired_approval_says_so() -> None:
 
     parked = await approvals.create(tool_name="mail__send_message", params={"to": "a@b.c"})
     parked.expires_at = datetime.now(UTC) - timedelta(seconds=1)  # the TTL already passed
+    await connector._on_message(_tg_update("hello"), None)
+    await connector.present_approval(parked.id, "send?")
     update = SimpleNamespace(
         callback_query=SimpleNamespace(
+            from_user=SimpleNamespace(id=42),
+            message=SimpleNamespace(chat=SimpleNamespace(id=42), message_id=101),
             data=f"aether:approve:{parked.id}",
             answer=answer,
             edit_message_reply_markup=edit_message_reply_markup,
@@ -527,6 +522,8 @@ async def test_telegram_button_press_on_an_unknown_approval_says_so() -> None:
     button_handler = app.handlers[1].callback
     update = SimpleNamespace(
         callback_query=SimpleNamespace(
+            from_user=SimpleNamespace(id=42),
+            message=SimpleNamespace(chat=SimpleNamespace(id=42), message_id=101),
             data="aether:approve:999",
             answer=answer,
             edit_message_reply_markup=edit_message_reply_markup,
@@ -569,6 +566,8 @@ async def test_telegram_the_read_button_sends_the_whole_ask() -> None:
     button_handler = app.handlers[1].callback
     update = SimpleNamespace(
         callback_query=SimpleNamespace(
+            from_user=SimpleNamespace(id=42),
+            message=SimpleNamespace(chat=SimpleNamespace(id=42), message_id=101),
             data=f"aether:read:{parked.id}",
             answer=answer,
             edit_message_reply_markup=edit_message_reply_markup,
@@ -609,6 +608,8 @@ async def test_telegram_a_long_full_text_arrives_in_whole_messages() -> None:
     button_handler = app.handlers[1].callback
     update = SimpleNamespace(
         callback_query=SimpleNamespace(
+            from_user=SimpleNamespace(id=42),
+            message=SimpleNamespace(chat=SimpleNamespace(id=42), message_id=101),
             data=f"aether:read:{parked.id}",
             answer=answer,
             edit_message_reply_markup=edit_message_reply_markup,
@@ -640,6 +641,8 @@ async def test_telegram_a_stale_read_gets_the_same_words_as_a_stale_decide() -> 
     button_handler = app.handlers[1].callback
     update = SimpleNamespace(
         callback_query=SimpleNamespace(
+            from_user=SimpleNamespace(id=42),
+            message=SimpleNamespace(chat=SimpleNamespace(id=42), message_id=101),
             data="aether:read:999",
             answer=answer,
             edit_message_reply_markup=edit_message_reply_markup,
@@ -661,7 +664,11 @@ def _tg_button_update(data: str, answered: list, cleared: list | None = None):
 
     return SimpleNamespace(
         callback_query=SimpleNamespace(
-            data=data, answer=answer, edit_message_reply_markup=edit_message_reply_markup
+            from_user=SimpleNamespace(id=42),
+            message=SimpleNamespace(chat=SimpleNamespace(id=42), message_id=101),
+            data=data,
+            answer=answer,
+            edit_message_reply_markup=edit_message_reply_markup,
         )
     )
 
@@ -677,6 +684,8 @@ async def test_telegram_task_verdict_decides_and_retires_the_buttons() -> None:
     button_handler = app.handlers[1].callback
     answered: list[str | None] = []
     cleared: list[bool] = []
+    await connector._on_message(_tg_update("hi"), None)
+    await connector.present_result(12, "done", ("approve",))
     await button_handler(_tg_button_update("aether:task:approve:12", answered, cleared), None)
     assert verdicts == [(12, "approve")]
     assert answered == [None]  # no toast — the carried-out action's words arrive
@@ -687,6 +696,8 @@ async def test_telegram_task_verdict_without_a_callback_says_so() -> None:
     connector, app = await _started_telegram()
     button_handler = app.handlers[1].callback
     answered: list[str | None] = []
+    await connector._on_message(_tg_update("hi"), None)
+    await connector.present_result(12, "done", ("discard",))
     await button_handler(_tg_button_update("aether:task:discard:12", answered), None)
     assert answered == ["that task could not be found."]
 
@@ -698,7 +709,7 @@ async def test_telegram_an_odd_task_callback_is_ignored_quietly() -> None:
     cleared: list[bool] = []
     await button_handler(_tg_button_update("aether:task:explode:12", answered, cleared), None)
     await button_handler(_tg_button_update("aether:task:approve:twelve", answered, cleared), None)
-    assert answered == [None, None]
+    assert answered == ["that request could not be found."] * 2
     assert cleared == []  # nothing was decided, so nothing was retired
 
 
@@ -739,40 +750,22 @@ async def test_telegram_send_gives_up_after_sustained_failure() -> None:
     assert app.bot.sent == []
 
 
-async def test_telegram_a_redelivered_update_is_processed_once() -> None:
-    """Long polling's offset lives only in memory — a restart or a network
-    retry re-delivers the same update id, and without the durable ledger
-    the agent answers twice. The ledger decides, not the offset."""
-    received: list[InboundMessage] = []
+async def test_telegram_redelivery_can_recover_before_loop_processing():
+    from fakes import FakeProvider
+    from test_agent_loop import LoopKit
 
-    async def inbound(message: InboundMessage) -> None:
-        received.append(message)
+    from aether.llm.types import Turn
 
-    ledger = FakeProcessedLedger()
-    _, app = await _started_telegram(inbound=inbound, processed=ledger)
-    update = _tg_update("send the video back", update_id=5001)
-
-    await app.handlers[0].callback(update, None)
-    await app.handlers[0].callback(update, None)  # the redelivery
-
-    assert [m.text for m in received] == ["send the video back"]
-
-
-async def test_telegram_a_ledger_failure_never_drops_a_message() -> None:
-    """The ledger is an optimization, not the source of truth — when it is
-    down the update is processed anyway, because a dropped real message
-    costs more than the rare duplicate that slips through."""
-    received: list[InboundMessage] = []
-
-    async def inbound(message: InboundMessage) -> None:
-        received.append(message)
-
-    ledger = FakeProcessedLedger(fail=True)
-    _, app = await _started_telegram(inbound=inbound, processed=ledger)
-
-    await app.handlers[0].callback(_tg_update("hi", update_id=7), None)
-
-    assert [m.text for m in received] == ["hi"]
+    provider = FakeProvider([Turn(text="ok")])
+    kit = LoopKit(provider)
+    kit.loop._config.messaging.telegram.owner_id = 42
+    update = _tg_update("hello", update_id=5001)
+    for _ in range(2):
+        connector, _ = await _started_telegram(inbound=kit.loop.handle_inbound)
+        await connector._on_message(update, None)
+    await kit.loop._tick()
+    assert len(provider.calls) == 1
+    assert len(kit.events.ingested) == 1
 
 
 async def test_telegram_a_token_conflict_names_the_second_poller(caplog) -> None:
@@ -792,37 +785,16 @@ async def test_telegram_a_token_conflict_names_the_second_poller(caplog) -> None
     assert "telegram update failed" in caplog.text
 
 
-async def test_telegram_a_button_press_targets_the_chat_it_was_tapped_in() -> None:
-    """The outcome of a tap belongs where the tap happened — a reply
-    target left over from an earlier inbound in another chat must not
-    steal it, and the outcome quotes the card it answers."""
+async def test_telegram_a_bound_tap_quotes_its_card():
     approvals = FakeApprovals()
     connector, app = await _started_telegram(approvals=approvals)
-    await app.handlers[0].callback(_tg_update("hi", chat_id=42), None)  # the stale target
-    parked = await approvals.create(tool_name="mail__send_message", params={"to": "a@b.c"})
-
-    answered: list[str | None] = []
-
-    async def answer(text: str | None = None) -> None:
-        answered.append(text)
-
-    async def edit_message_reply_markup(reply_markup=None) -> None:
-        pass
-
-    update = SimpleNamespace(
-        callback_query=SimpleNamespace(
-            data=f"aether:approve:{parked.id}",
-            answer=answer,
-            edit_message_reply_markup=edit_message_reply_markup,
-            message=SimpleNamespace(chat=SimpleNamespace(id=77), message_id=555),
-        )
-    )
-    await app.handlers[1].callback(update, None)
-
+    await connector._on_message(_tg_update("hi"), None)
+    parked = await approvals.create(tool_name="mail__send_message", params={})
+    await connector.present_approval(parked.id, "send?")
+    await connector._on_button(_tg_button_update(f"aether:approve:{parked.id}", []), None)
     await connector.send_to_user("sent the email")
-
-    assert app.bot.sent[-1]["chat_id"] == 77  # the tapping chat, not chat 42
-    assert app.bot.sent[-1]["reply_parameters"].message_id == 555  # quotes the card
+    assert app.bot.sent[-1]["chat_id"] == 42
+    assert app.bot.sent[-1]["reply_parameters"].message_id == 101
 
 
 async def test_telegram_disabled_never_builds_an_app() -> None:
@@ -865,6 +837,7 @@ class FakeDiscordUser:
 def _dc_message(text: str, *, dm: bool = True, bot: bool = False, reply_to=None):
     channel_type = discord.ChannelType.private if dm else discord.ChannelType.text
     return SimpleNamespace(
+        id=22,
         author=FakeDiscordUser("vedant", bot=bot),
         channel=FakeDiscordChannel(channel_type),
         content=text,
@@ -897,6 +870,7 @@ async def _started_discord(
 
     connector = DiscordConnector(
         token="dc-token",
+        owner_id=99,
         approvals=approvals,
         on_decision=decisions,
         on_inbound=inbound,
@@ -921,7 +895,14 @@ async def test_discord_registers_on_message_and_rejects_non_dms() -> None:
 
     await connector.on_message(_dc_message("ping"))
     assert received == [
-        InboundMessage(surface="discord", handle="vedant", text="ping", chat_ref="99")
+        InboundMessage(
+            surface="discord",
+            handle="vedant",
+            text="ping",
+            chat_ref="555",
+            actor_id=99,
+            message_id="22",
+        )
     ]
     # channel chatter, other bots, and empty messages are ignored
     await connector.on_message(_dc_message("noise", dm=False))
@@ -967,7 +948,12 @@ async def test_discord_approval_view_buttons_decide() -> None:
     async def edit_message(content=None, view=None) -> None:
         edits.append({"content": content, "view": view})
 
-    interaction = SimpleNamespace(response=SimpleNamespace(edit_message=edit_message))
+    interaction = SimpleNamespace(
+        user=SimpleNamespace(id=99),
+        channel_id=555,
+        message=SimpleNamespace(id=101),
+        response=SimpleNamespace(edit_message=edit_message),
+    )
     await view._finish(interaction, DENIED)
     assert approvals.calls == [(3, DENIED)]
     assert decisions == [(3, DENIED)]
@@ -991,7 +977,12 @@ async def test_discord_approval_view_gives_feedback_on_a_stale_or_expired_tap() 
     async def edit_message(content=None, view=None) -> None:
         edits.append({"content": content, "view": view})
 
-    interaction = SimpleNamespace(response=SimpleNamespace(edit_message=edit_message))
+    interaction = SimpleNamespace(
+        user=SimpleNamespace(id=99),
+        channel_id=555,
+        message=SimpleNamespace(id=101),
+        response=SimpleNamespace(edit_message=edit_message),
+    )
     await view._finish(interaction, APPROVED)
     assert edits[-1]["content"] is None  # fresh decision — no extra note
 
@@ -1004,6 +995,7 @@ async def test_discord_approval_view_gives_feedback_on_a_stale_or_expired_tap() 
     expired.expires_at = datetime.now(UTC) - timedelta(seconds=1)
     await connector.present_approval(expired.id, "send it?")
     expired_view = connector._channel.sent[-1]["view"]
+    interaction.message.id = 102
     await expired_view._finish(interaction, APPROVED)
     assert edits[-1]["content"] == "that approval has expired."
 
@@ -1014,6 +1006,9 @@ class FakeInteraction:
     read button sends the full text with."""
 
     def __init__(self) -> None:
+        self.user = SimpleNamespace(id=99)
+        self.message = SimpleNamespace(id=101)
+        self.channel_id = 555
         self.sent: list[str | None] = []
 
         async def send_message(content=None, **kwargs) -> None:
@@ -1122,7 +1117,12 @@ async def test_discord_a_results_view_builds_only_the_offered_verdicts() -> None
     async def edit_message(content=None, view=None) -> None:
         edits.append({"content": content, "view": view})
 
-    interaction = SimpleNamespace(response=SimpleNamespace(edit_message=edit_message))
+    interaction = SimpleNamespace(
+        user=SimpleNamespace(id=99),
+        channel_id=555,
+        message=SimpleNamespace(id=101),
+        response=SimpleNamespace(edit_message=edit_message),
+    )
     pressed = view.children[0].callback
     await pressed(interaction)
     assert verdicts == [(5, "approve")]
@@ -1146,7 +1146,12 @@ async def test_discord_a_stale_verdict_tap_gets_a_note_not_silence() -> None:
         edits.append({"content": content, "view": view})
 
     await view.children[0].callback(
-        SimpleNamespace(response=SimpleNamespace(edit_message=edit_message))
+        SimpleNamespace(
+            user=SimpleNamespace(id=99),
+            channel_id=555,
+            message=SimpleNamespace(id=101),
+            response=SimpleNamespace(edit_message=edit_message),
+        )
     )
     assert edits == [{"content": "that task was already decided.", "view": view}]
 
@@ -1187,6 +1192,7 @@ def _tg_file_update(
             text=None,
             caption=caption,
             chat_id=42,
+            message_id=22,
             photo=[item] if photo else [],
             document=document,
             voice=item if voice else None,
@@ -1195,7 +1201,7 @@ def _tg_file_update(
             audio=item if audio else None,
             reply_to_message=None,
         ),
-        effective_user=SimpleNamespace(username="vedant", id=1),
+        effective_user=SimpleNamespace(username="vedant", id=42),
     )
 
 
@@ -1215,6 +1221,8 @@ async def test_telegram_a_photo_with_a_caption_flows_as_an_image() -> None:
             handle="@vedant",
             text="is this our cat?",
             chat_ref="42",
+            actor_id=42,
+            message_id="22",
             attachments=(Attachment("image", "photo.jpg", "image/jpeg", b"fake-jpg"),),
         )
     ]
@@ -1343,11 +1351,12 @@ async def test_telegram_oversize_and_failed_downloads_skip_not_die() -> None:
             text=None,
             caption="try again",
             chat_id=42,
+            message_id=22,
             photo=[broken],
             document=None,
             reply_to_message=None,
         ),
-        effective_user=SimpleNamespace(username="vedant", id=1),
+        effective_user=SimpleNamespace(username="vedant", id=42),
     )
     await app.handlers[0].callback(update, None)
     assert received[-1].text == "try again"
@@ -1450,6 +1459,7 @@ class FakeDiscordAttachment:
 def _dc_file_message(attachments: list, *, content: str = "", dm: bool = True):
     channel_type = discord.ChannelType.private if dm else discord.ChannelType.text
     return SimpleNamespace(
+        id=22,
         author=FakeDiscordUser("vedant", bot=False),
         channel=FakeDiscordChannel(channel_type),
         content=content,
@@ -1472,7 +1482,9 @@ async def test_discord_an_attachment_only_dm_flows() -> None:
             surface="discord",
             handle="vedant",
             text="",
-            chat_ref="99",
+            chat_ref="555",
+            actor_id=99,
+            message_id="22",
             attachments=(Attachment("image", "cat.png", "image/png", b"png-bytes"),),
         )
     ]
@@ -1693,14 +1705,6 @@ class RecordingConnector:
         self.results.append({"task_id": task_id, "text": text, "options": tuple(options), **kwargs})
 
 
-class RecordingHub:
-    def __init__(self) -> None:
-        self.broadcasts: list[str] = []
-
-    async def broadcast(self, text: str, *, persist: bool = True) -> None:
-        self.broadcasts.append(text)
-
-
 async def test_the_fanout_passes_media_only_when_present() -> None:
     fake = FakeSurfaceConnector()
     recording = RecordingConnector()
@@ -1746,23 +1750,119 @@ async def test_the_fanout_carries_media_on_approvals_and_results_too() -> None:
     ]
 
 
-async def test_the_hub_and_transcript_stay_text_only() -> None:
+async def test_the_transcript_stays_text_only() -> None:
     fake = FakeSurfaceConnector()
     recording = RecordingConnector()
-    hub = RecordingHub()
     history: list[tuple[str, str, str]] = []
 
     async def append(name: str, direction: str, text: str) -> None:
         history.append((name, direction, text))
 
-    fanout = SurfaceFanout([fake, recording], hub=hub, history=SimpleNamespace(append=append))
+    fanout = SurfaceFanout([fake, recording], history=SimpleNamespace(append=append))
 
     refs = await fanout.send_to_user("with media", attachment=_image_attachment())
 
-    # the words (not the bytes) reached the hub broadcast and the
-    # transcript; the media went to the chat connectors alone. The
-    # attachment-less fake surface is absent from both — its failed send
-    # has no ref, so no transcript line, the same as any dying surface
-    assert hub.broadcasts == ["with media"]
     assert history == [("recording", "out", "with media")]
     assert refs == {"recording": "r1"}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_only_owner_can_set_destination_or_download(reverse):
+    from unittest.mock import AsyncMock
+
+    connector, app = await _started_telegram()
+    connector._collect_attachments = AsyncMock(return_value=[])
+    owner = _tg_update("hello", user_id=42)
+    stranger = _tg_update("/pause", user_id=7, chat_id=7)
+    for update in [stranger, owner] if reverse else [owner, stranger]:
+        await connector._on_message(update, None)
+    connector._collect_attachments.assert_awaited_once_with(owner.effective_message)
+    await connector.send_to_user("private")
+    assert app.bot.sent[-1]["chat_id"] == 42
+
+
+async def test_telegram_rejects_swapped_or_unbound_cards():
+    approvals = FakeApprovals()
+    connector, app = await _started_telegram(approvals=approvals, render_full=describe_full)
+    await connector._on_message(_tg_update("hello", user_id=42), None)
+    for i in (1, 2):
+        await approvals.create(tool_name="mail__send_message", params={"to": str(i)})
+        await connector.present_approval(i, "send?")
+    for actor, chat, card, action in [
+        (7, 42, 101, "read:1"),
+        (42, 7, 101, "approve:1"),
+        (42, 42, 102, "read:1"),
+        (42, 42, 101, "approve:2"),
+        (7, 42, 101, "deny:1"),
+    ]:
+        update = _tg_button_update("aether:" + action, [])
+        update.callback_query.from_user = SimpleNamespace(id=actor)
+        update.callback_query.message = SimpleNamespace(
+            chat=SimpleNamespace(id=chat), message_id=card
+        )
+        await connector._on_button(update, None)
+    assert approvals.calls == []
+    assert len(app.bot.sent) == 2
+    assert connector._chat_ref == "42"
+
+
+async def test_discord_native_identity_and_interaction_binding():
+    from unittest.mock import AsyncMock
+
+    incoming = AsyncMock()
+    connector, _ = await _started_discord(inbound=incoming)
+    msg = _dc_message("hello")
+    msg.id = 321
+    await connector.on_message(msg)
+    message = incoming.await_args.args[0]
+    assert (message.chat_ref, message.message_id) == ("555", "321")
+    await connector.present_approval(1, "send?")
+    view = msg.channel.sent[-1]["view"]
+    for actor, channel, card in [(7, 555, 101), (99, 554, 101), (99, 555, 102), (99, 555, 101)]:
+        interaction = SimpleNamespace(
+            user=SimpleNamespace(id=actor), channel_id=channel, message=SimpleNamespace(id=card)
+        )
+        assert await view.interaction_check(interaction) == (
+            (actor, channel, card) == (99, 555, 101)
+        )
+
+
+async def test_discord_rejects_foreign_read_and_tap():
+    approvals = FakeApprovals()
+    connector, _ = await _started_discord(approvals=approvals, render_full=describe_full)
+    await connector.on_message(_dc_message("hello"))
+    parked = await approvals.create(tool_name="mail__send_message", params={"to": "private"})
+    await connector.present_approval(parked.id, "send?")
+    view = connector._channel.sent[-1]["view"]
+    interaction = FakeInteraction()
+    interaction.user = SimpleNamespace(id=7)
+    interaction.channel_id = 555
+    interaction.message = SimpleNamespace(id=101)
+    await view.children[-1].callback(interaction)
+    assert interaction.sent == []
+    await view._finish(interaction, APPROVED)
+    assert not approvals.calls
+
+
+async def test_missing_owner_never_enrolls_first_sender():
+    from unittest.mock import AsyncMock
+
+    received = AsyncMock()
+    tg = TelegramConnector(token="fake", on_inbound=received)
+    dc = DiscordConnector(token="fake", on_inbound=received)
+    await tg._on_message(_tg_update("/pause"), None)
+    await dc.on_message(_dc_message("/pause"))
+    assert tg._chat_ref is None and dc._channel is None
+    received.assert_not_awaited()
+
+
+async def test_telegram_old_card_is_unbound_after_restart():
+    approvals = FakeApprovals()
+    parked = await approvals.create(tool_name="mail__send_message", params={})
+    first, _ = await _started_telegram(approvals=approvals)
+    await first._on_message(_tg_update("hi"), None)
+    await first.present_approval(parked.id, "send?")
+    restarted, _ = await _started_telegram(approvals=approvals)
+    await restarted._on_message(_tg_update("hi"), None)
+    await restarted._on_button(_tg_button_update(f"aether:approve:{parked.id}", []), None)
+    assert approvals.calls == []

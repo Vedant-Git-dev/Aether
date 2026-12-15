@@ -91,6 +91,11 @@ def is_allowlisted(contacts: ContactsConfig, app: str, sender: Sender | None) ->
     # owner's own content is never filtered)
     if sender.platform == "web":
         return True
+    return listed_contact(contacts, app, sender)
+
+
+def listed_contact(contacts: ContactsConfig, app: str, sender: Sender) -> bool:
+    section = getattr(contacts, app, None)
     rules = list(contacts.allowlist)
     if section is not None:
         rules += section.allowlist
@@ -260,8 +265,13 @@ class EventStore:
         occurred_at: datetime | None = None,
         meta: dict[str, Any] | None = None,
         dedup_key: str | None = None,
+        owner_chat: bool = False,
     ) -> IngestResult:
-        if sender is not None and not is_allowlisted(self._contacts, sender.platform, sender):
+        if (
+            not owner_chat
+            and sender is not None
+            and not is_allowlisted(self._contacts, sender.platform, sender)
+        ):
             await self._audit.append(
                 actor="system",
                 tool_name=f"ingest:{source}",

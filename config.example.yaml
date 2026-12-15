@@ -77,6 +77,8 @@ authz:
   approval_ttl_hours: 24.0
 
 memory:
+  # Your IANA time zone for chat and deadlines
+  default_timezone: Asia/Kolkata
   # optional (default: true)
   enrichment: true
   # optional (default: true)

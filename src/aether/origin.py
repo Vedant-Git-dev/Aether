@@ -106,3 +106,26 @@ def unprompted() -> TurnOrigin:
 def panel_action() -> TurnOrigin:
     """A change the owner made directly in the panel — their own act."""
     return TurnOrigin(OriginKind.OWNER_MESSAGE, {"panel": True})
+
+
+def chat_origin(
+    surface: str, actor_id: int | None, chat_ref: str, message_id: str, owner_id: int | None
+) -> TurnOrigin | None:
+    """Only an enrolled sender in their private conversation can speak for the owner."""
+    if (
+        not owner_id
+        or actor_id != owner_id
+        or not chat_ref
+        or surface not in ("telegram", "discord")
+    ):
+        return None
+    if surface == "telegram" and chat_ref != str(actor_id):
+        return None
+    return owner_message(
+        {
+            "surface": surface,
+            "actor_id": actor_id,
+            "chat_refs": [chat_ref],
+            "message_ids": [message_id] if message_id else [],
+        }
+    )

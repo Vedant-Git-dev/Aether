@@ -993,3 +993,56 @@ async def test_a_required_setting_can_be_replaced() -> None:
     assert ok is True
     assert config.llm.model == "openai/gpt-5.1"
     assert store.rows["llm.model"] == "openai/gpt-5.1"
+
+
+async def test_owner_enrollment_is_panel_only_and_applies_on_restart(monkeypatch):
+    restarts = []
+    monkeypatch.setattr(
+        aether.config_store.restart, "request", lambda: restarts.append(True) or True
+    )
+    manager, store, config = _manager()
+    path = "messaging.discord.owner_id"
+    for invalid in ("0", "-1", "@friend", "1.2", "01", "", None, True, 1.5):
+        assert not (await manager.set_verdict(op="set", path=path, value=invalid, source="panel"))[
+            0
+        ]
+    assert not (await manager.set_verdict(op="set", path=path, value="7"))[0]
+    assert not store.rows and not restarts
+    assert (
+        await manager.set_verdict(op="set", path=path, value="987654321012345679", source="panel")
+    )[0]
+    assert restarts == [True]
+    assert config.messaging.discord.owner_id is None
+    reboot, _, live = _manager(store.rows)
+    await reboot.bootstrap()
+    assert live.messaging.discord.owner_id == 987654321012345679
+    assert not (await reboot.set_verdict(op="reset", path=path))[0]
+    local = AppConfig()
+    local.messaging.discord.owner_id = 42
+    recovered, _, _ = _manager(store.rows, local)
+    await recovered.bootstrap()
+    assert local.messaging.discord.owner_id == 42
+    assert (await manager.set_verdict(op="reset", path=path, source="panel"))[0]
+    assert not store.rows
+
+
+@pytest.mark.integration
+async def test_panel_owner_is_encrypted_and_reset_restores_setup(db):
+    from aether.config_store import ConfigOverrides
+    from aether.memory.crypto import Cipher, generate_key_b64
+
+    store = ConfigOverrides(db, Cipher.from_b64(generate_key_b64()))
+    config = AppConfig()
+    config.messaging.telegram.owner_id = 42
+    path = "messaging.telegram.owner_id"
+    manager = ConfigManager(store, _settings(), config)
+    assert (await manager.set_verdict(op="set", path=path, value="123456789", source="panel"))[0]
+    raw = await db.fetchval("SELECT value_enc FROM config_overrides WHERE path=$1", path)
+    assert raw and b"123456789" not in raw
+    live = config.model_copy(deep=True)
+    reboot = ConfigManager(store, _settings(), live)
+    await reboot.bootstrap()
+    assert live.messaging.telegram.owner_id == 123456789
+    assert (await reboot.set_verdict(op="reset", path=path, source="panel"))[0]
+    await ConfigManager(store, _settings(), config).bootstrap()
+    assert config.messaging.telegram.owner_id == 42

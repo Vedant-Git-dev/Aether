@@ -246,7 +246,21 @@ SETTINGS_GROUPS: tuple[GroupSpec, ...] = (
     GroupSpec(
         key="messaging",
         title="Chat surfaces",
-        note="A surface needs its token pasted below before it can come on.",
+        note="Each app needs a bot token and your personal user ID. Saving an owner ID restarts Aether. Send the bot a private message after restart.",
+        fields=(
+            FieldSpec(
+                path="messaging.telegram.owner_id",
+                label="Telegram owner ID",
+                hint="Enter your numeric Telegram user ID. Only this account can approve requests in Telegram.",
+                note="Use your personal account ID. Reset restores the setup value.",
+            ),
+            FieldSpec(
+                path="messaging.discord.owner_id",
+                label="Discord owner ID",
+                hint="Enable Developer Mode in Discord, then choose Copy User ID on your profile.",
+                note="Use your personal account ID. Reset restores the setup value.",
+            ),
+        ),
         toggles="messaging",
         toggle_hint="Whether Aether listens and replies here.",
     ),
@@ -444,7 +458,7 @@ SETTINGS_GROUPS: tuple[GroupSpec, ...] = (
 # read plus settings_feed()'s own walk over every group) just to answer yes/no
 ALL_FIELD_PATHS: frozenset[str] = frozenset(
     field.path for group in SETTINGS_GROUPS for field in group.fields
-)
+) | {"messaging.telegram.enabled", "messaging.discord.enabled"}
 
 
 @dataclass(frozen=True)
@@ -598,6 +612,9 @@ def _field_feed(config: AppConfig, spec: FieldSpec, changed: set[str]) -> dict:
     # string (any id validates), but the page renders the picker with the
     # sentinel choices that apply to it
     sentinels: list[dict] = []
+    if field == "owner_id":
+        kind = "text"
+        value = str(value) if value is not None else None
     if spec.model:
         kind = "model"
         choices = []
@@ -651,13 +668,23 @@ def _toggle_feed(config: AppConfig, group: GroupSpec, changed: set[str]) -> list
     ]
 
 
-def settings_feed(config: AppConfig, changed: set[str], known: set[str]) -> dict:
+def settings_feed(
+    config: AppConfig,
+    changed: set[str],
+    known: set[str],
+    pending_owners: dict[str, int | None] | None = None,
+) -> dict:
     """The whole editable surface: one entry per group with its fields
     (kinds and choices derived, values effective, plain-words notes), plus
     the credential paste fields with their set flags — names only."""
     groups = []
     for group in SETTINGS_GROUPS:
         fields = [_field_feed(config, f, changed) for f in group.fields]
+        for field in fields:
+            if pending_owners and field["path"] in pending_owners:
+                pending = pending_owners[field["path"]]
+                field["value"] = str(pending) if pending is not None else None
+                field["note"] = "Saved. Ownership changes after restart."
         if group.toggles:
             fields.extend(_toggle_feed(config, group, changed))
         groups.append(

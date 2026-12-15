@@ -35,6 +35,7 @@ def _inbound(
         handle="@vedant",
         text=text,
         chat_ref="1",
+        actor_id=1,
         message_id=message_id,
         reply_to_id=reply_to_id,
     )
@@ -404,3 +405,52 @@ async def test_a_proactive_alert_never_quotes_a_user_message() -> None:
 
     assert kit.connector.sent == ["noted"]
     assert kit.connector.reply_tos == [None]
+
+
+async def test_unbound_message_never_runs_commands_or_enters_memory():
+    from unittest.mock import AsyncMock
+
+    kit = LoopKit(FakeProvider([]))
+    kit.loop._try_chat_command = AsyncMock(return_value=True)
+    kit.loop.submit_message(InboundMessage("telegram", "@vedant", "/pause", "1"))
+    await kit.loop._tick()
+    kit.loop._try_chat_command.assert_not_awaited()
+    assert not kit.events.ingested
+
+
+async def test_duplicate_command_runs_once():
+    from unittest.mock import AsyncMock
+
+    kit = LoopKit(FakeProvider([]))
+    kit.loop._try_chat_command = AsyncMock(return_value=True)
+    for _ in range(2):
+        kit.loop.submit_message(_inbound("/pause", "7"))
+    await kit.loop._tick()
+    kit.loop._try_chat_command.assert_awaited_once()
+
+
+async def test_same_number_in_different_chats_is_distinct():
+    kit = LoopKit(FakeProvider([]))
+    ledger = kit.loop._inbound_states
+    assert await ledger.record("telegram", "1", "7")
+    assert await ledger.record("telegram", "2", "7")
+    assert not await ledger.record("telegram", "1", "7")
+
+
+async def test_allowed_contact_is_visible_without_owner_authority():
+    from unittest.mock import AsyncMock
+
+    from aether.config import ContactRule
+
+    kit = LoopKit(FakeProvider([]))
+    kit.loop._config.contacts.telegram.allowlist = [
+        ContactRule(platform="telegram", handle="@friend")
+    ]
+    kit.loop._try_chat_command = AsyncMock(return_value=True)
+    kit.loop.submit_message(
+        InboundMessage("telegram", "@friend", "/pause", "7", message_id="3", actor_id=7)
+    )
+    await kit.loop._tick()
+    kit.loop._try_chat_command.assert_not_awaited()
+    assert [event["payload"]["text"] for event in kit.events.ingested] == ["/pause"]
+    assert not kit.connector.sent

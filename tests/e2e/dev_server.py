@@ -19,7 +19,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from re import compile as _re_compile
 
-from fastapi import FastAPI, Response, WebSocket
+from fastapi import FastAPI, Response
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, TypeAdapter, ValidationError
@@ -27,7 +27,6 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from aether.agent.traces import Trace
 from aether.api import router as api_router
 from aether.authz.approvals import PENDING, Approval
-from aether.chat.ws import router as chat_router
 from aether.config import (
     AppConfig,
     AppContacts,
@@ -206,6 +205,9 @@ class FakeApprovals:
                 note="reaches an external system or is hard to undo",
             ),
         }
+
+    async def get(self, approval_id: int):
+        return self._rows.get(approval_id)
 
     async def list_pending(self, limit: int | None = None, offset: int = 0) -> list[Approval]:
         rows = [a for a in self._rows.values() if a.status == PENDING]
@@ -530,46 +532,6 @@ class FakeEventStore:
 
     async def recent(self, limit: int = 50, offset: int = 0) -> list[Event]:
         return self.rows[offset : offset + limit]
-
-
-class FakeChatHistory:
-    def __init__(self) -> None:
-        self.rows: list[dict] = []
-
-    async def append(self, surface: str, direction: str, text: str) -> None:
-        self.rows.append(
-            {"direction": direction, "text": text, "at": datetime.now(UTC).isoformat()}
-        )
-
-    async def recent(self, limit: int = 50, offset: int = 0) -> list[dict]:
-        if offset == 0:
-            return self.rows[-limit:]
-        return self.rows[offset : offset + limit]
-
-
-class FakeChatHub:
-    def __init__(self, history: FakeChatHistory) -> None:
-        self._history = history
-        self._clients: set[WebSocket] = set()
-
-    @property
-    def connected(self) -> int:
-        return len(self._clients)
-
-    def connect(self, ws: WebSocket) -> None:
-        self._clients.add(ws)
-
-    def disconnect(self, ws: WebSocket) -> None:
-        self._clients.discard(ws)
-
-    async def broadcast(self, text: str, *, persist: bool = True) -> None:
-        if persist:
-            await self._history.append("web", "out", text)
-        for ws in list(self._clients):
-            try:
-                await ws.send_json({"type": "chat", "text": text})
-            except Exception:
-                self.disconnect(ws)
 
 
 class FakeAgentSettings:
@@ -992,6 +954,9 @@ class FakeProactiveStore:
             ),
         ]
 
+    async def get(self, task_id: int):
+        return next((r for r in self.rows if r.id == task_id), None)
+
     async def list(self, limit: int = 50, offset: int = 0) -> list[ProactiveTask]:
         return self.rows[offset : offset + limit]  # newest first, matching the real store
 
@@ -1169,9 +1134,9 @@ class FakeConfigManager:
             len(parts) == 3
             and parts[0] == "messaging"
             and parts[1] in type(self._config.messaging).model_fields
-            and parts[2] == "enabled"
+            and parts[2] in ("enabled", "owner_id")
         ):
-            return getattr(self._config.messaging, parts[1]), "enabled"
+            return getattr(self._config.messaging, parts[1]), parts[2]
         if len(parts) == 3 and parts[0] == "mcp_servers" and parts[2] == "enabled":
             server = next((s for s in self._config.mcp_servers if s.name == parts[1]), None)
             if server is not None:
@@ -1760,7 +1725,6 @@ def build_app() -> FastAPI:
     now = datetime.now(UTC)
     app = FastAPI(title="Aether (e2e dev fixture)")
     app.include_router(api_router)
-    app.include_router(chat_router)
     # same unbuilt-panel guard as the real app: the panel is a Vite build
     # artifact, and a fresh checkout doesn't have it yet
     panel_built = (WEB_DIR / "index.html").is_file()
@@ -1817,9 +1781,6 @@ def build_app() -> FastAPI:
     app.state.audit = FakeAudit(now)
     app.state.events = FakeEventStore(now)
     app.state.agent = FakeAgent(approvals)
-    chat_history = FakeChatHistory()
-    app.state.chat_history = chat_history
-    app.state.chat_hub = FakeChatHub(chat_history)
     app.state.agent_settings = FakeAgentSettings()
     app.state.entities = FakeEntities(now)
     app.state.memory_control = FakeMemoryControl(now)

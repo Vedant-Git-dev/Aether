@@ -55,12 +55,11 @@ def build_messaging_connectors(
     on_inbound: InboundHandler | None = None,
     on_task_decision: TaskDecisionCallback | None = None,
     render_full: FullAskRenderer | None = None,
-    processed: ProcessedUpdates | None = None,
 ) -> list[MessagingConnector]:
     """The enabled chat surfaces: toggle on AND the needed tokens present.
 
     Anything half-configured logs why it's skipped — a personal agent boots
-    with whatever it has and the web chat always works.
+    with whatever it has and keeps the panel available.
 
     `render_full` wires the "read the full text" button's renderer on the
     surfaces that show that button — telegram and discord.
@@ -74,12 +73,12 @@ def build_messaging_connectors(
             built.append(
                 TelegramConnector(
                     token=settings.telegram_bot_token,
+                    owner_id=config.messaging.telegram.owner_id,
                     approvals=approvals,
                     on_decision=on_decision,
                     on_inbound=on_inbound,
                     on_task_decision=on_task_decision,
                     render_full=render_full,
-                    processed=processed,
                 )
             )
         else:
@@ -94,6 +93,7 @@ def build_messaging_connectors(
             built.append(
                 DiscordConnector(
                     token=settings.discord_bot_token,
+                    owner_id=config.messaging.discord.owner_id,
                     approvals=approvals,
                     on_decision=on_decision,
                     on_inbound=on_inbound,

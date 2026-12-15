@@ -17,6 +17,7 @@ from telegram.error import Conflict, NetworkError
 from telegram.ext import Application, CallbackQueryHandler, MessageHandler, filters
 
 from ..authz.approvals import APPROVED, DENIED
+from ..origin import chat_origin
 from ..outbound import is_deliverable
 from .attachments import MAX_ATTACHMENT_BYTES, actual_size_exceeds_cap, reported_size_exceeds_cap
 from .base import (
@@ -33,7 +34,6 @@ from .base import (
     classify_attachment,
     split_message,
 )
-from .processed import ProcessedUpdates
 
 log = logging.getLogger("aether.connectors.telegram")
 
@@ -71,7 +71,7 @@ class TelegramConnector(MessagingConnector):
         on_inbound: InboundHandler | None = None,
         on_task_decision: TaskDecisionCallback | None = None,
         render_full: FullAskRenderer | None = None,
-        processed: ProcessedUpdates | None = None,
+        owner_id: int | None = None,
         app_factory: Any = None,
     ) -> None:
         super().__init__(
@@ -83,7 +83,8 @@ class TelegramConnector(MessagingConnector):
             render_full=render_full,
         )
         self._token = token
-        self._processed = processed
+        self._owner_id = owner_id
+        self._cards: dict[str, set[str]] = {}
         self._app_factory = app_factory or self._default_app_factory
         self._app: Any = None
         self._chat_ref: str | None = None
@@ -124,6 +125,8 @@ class TelegramConnector(MessagingConnector):
         log.info("telegram connector started")
 
     async def stop(self) -> None:
+        self._cards.clear()
+        self._chat_ref = None
         app, self._app = self._app, None
         if app is None:
             return
@@ -135,25 +138,23 @@ class TelegramConnector(MessagingConnector):
     # -- inbound ------------------------------------------------------------------
 
     async def _on_message(self, update: Update, context: Any) -> None:
-        # a retry or a restart re-delivers the same update — the durable
-        # ledger decides "first sighting", never the in-memory offset
-        if not await self._first_sighting(update):
-            return
         message = update.effective_message
         user = update.effective_user
         if message is None or user is None:
             return
-        attachments = await self._collect_attachments(message)
+        chat_ref = str(message.chat_id)
+        message_id = getattr(message, "message_id", None)
+        if not self._owner_id or not user.id or chat_ref != str(user.id) or not message_id:
+            return
+        origin = chat_origin(self.name, user.id, chat_ref, str(message_id), self._owner_id)
+        attachments = await self._collect_attachments(message) if origin else []
         # the user's words live in the caption when the message carries a file
         text = message.text or getattr(message, "caption", None) or ""
         if not text and not attachments:
             return
         handle = f"@{user.username}" if user.username else f"id:{user.id}"
-        chat_ref = str(message.chat_id)
-        self._chat_ref = chat_ref
-        # this message's own platform id — carried on the InboundMessage so
-        # the loop can quote it only when a quote is warranted
-        message_id = getattr(message, "message_id", None)
+        if origin:
+            self._chat_ref = chat_ref
         log.info(
             "telegram inbound: chat=%s message=%s attachments=%d",
             chat_ref,
@@ -175,30 +176,16 @@ class TelegramConnector(MessagingConnector):
         await self._emit_inbound(
             InboundMessage(
                 surface="telegram",
+                actor_id=user.id,
                 handle=handle,
                 text=text,
                 chat_ref=chat_ref,
                 reply_to_id=str(reply_to.message_id) if reply_to is not None else "",
                 reply_to_text=reply_to_text,
                 attachments=tuple(attachments),
-                message_id=str(message_id) if message_id is not None else "",
+                message_id=str(message_id),
             )
         )
-
-    async def _first_sighting(self, update: Any) -> bool:
-        """True when this update was never processed before. The ledger is
-        the durable word on delivery — but a ledger failure is never a
-        reason to lose a real message, so it reads as a first sighting."""
-        if self._processed is None:
-            return True
-        update_id = getattr(update, "update_id", None)
-        if update_id is None:
-            return True
-        try:
-            return await self._processed.record("telegram", int(update_id))
-        except Exception:
-            log.warning("telegram dedup ledger failed — processing anyway", exc_info=True)
-            return True
 
     @staticmethod
     def _replied_file_name(message: Any) -> str | None:
@@ -305,16 +292,21 @@ class TelegramConnector(MessagingConnector):
         if query is None:
             return
         data = query.data or ""
-        if not data or not data.startswith(_CALLBACK_PREFIX):
+        if not isinstance(data, str) or not data.startswith(_CALLBACK_PREFIX):
             return
-        # the outcome belongs in the chat where the tap happened, not
-        # wherever the last inbound arrived — and it quotes the card it
-        # answers, so it reads as the answer to the tapped question
         tapped = getattr(query, "message", None)
-        tapped_chat = getattr(tapped, "chat", None) if tapped is not None else None
-        tapped_chat_id = getattr(tapped_chat, "id", None)
-        if tapped_chat_id is not None:
-            self._chat_ref = str(tapped_chat_id)
+        chat = getattr(getattr(tapped, "chat", None), "id", None)
+        actor = getattr(getattr(query, "from_user", None), "id", None)
+        card = str(getattr(tapped, "message_id", None))
+        if not (
+            self._owner_id
+            and actor == self._owner_id == chat
+            and str(chat) == self._chat_ref
+            and data in self._cards.get(card, ())
+        ):
+            with contextlib.suppress(Exception):
+                await query.answer(text="that request could not be found.")
+            return
         body = data[len(_CALLBACK_PREFIX) :]
         # a task verdict rides its own namespace — "task:<verb>:<task id>"
         # — so it can never collide with an approval's "<verb>:<approval id>"
@@ -329,6 +321,7 @@ class TelegramConnector(MessagingConnector):
                 # the verdict's carry-out answers the card it was tapped on
                 self._reply_message_id = getattr(tapped, "message_id", None)
                 self._quote_next = True
+            self._cards.pop(card, None)
             note = await self._decide_task(int(id_part), verb)
             with contextlib.suppress(Exception):  # answered whatever happened
                 await query.answer(text=note) if note else await query.answer()
@@ -357,6 +350,7 @@ class TelegramConnector(MessagingConnector):
                 for part in split_message(text, MESSAGE_CAP_CHARS):
                     await self._send(part, None)  # the chunks carry no buttons of their own
             return
+        self._cards.pop(card, None)
         decision = APPROVED if action == "approve" else DENIED
         note = await self._decide_and_explain(int(id_part), decision)
         with contextlib.suppress(Exception):  # the callback is still answered either way
@@ -442,7 +436,11 @@ class TelegramConnector(MessagingConnector):
                     )
                 ]
             )
-        await self._send(text, reply_markup=InlineKeyboardMarkup(rows), attachment=attachment)
+        card = await self._send(
+            text, reply_markup=InlineKeyboardMarkup(rows), attachment=attachment
+        )
+        if card:
+            self._cards[card] = {b.callback_data for row in rows for b in row}
 
     async def present_result(
         self,
@@ -465,7 +463,9 @@ class TelegramConnector(MessagingConnector):
             if verb in options
         ]
         keyboard = InlineKeyboardMarkup([buttons]) if buttons else None
-        await self._send(text, reply_markup=keyboard, attachment=attachment)
+        card = await self._send(text, reply_markup=keyboard, attachment=attachment)
+        if card and buttons:
+            self._cards[card] = {b.callback_data for b in buttons}
 
     async def _send(
         self,
@@ -542,7 +542,7 @@ class TelegramConnector(MessagingConnector):
                 chat_id=chat_id,
                 photo=attachment.data,
                 caption=caption,
-                reply_markup=reply_markup,
+                reply_markup=reply_markup if caption is not None else None,
                 **kwargs,
             )
         else:
@@ -551,7 +551,7 @@ class TelegramConnector(MessagingConnector):
                 document=attachment.data,
                 filename=attachment.filename or "file",
                 caption=caption,
-                reply_markup=reply_markup,
+                reply_markup=reply_markup if caption is not None else None,
                 **kwargs,
             )
         if caption is None and text:
