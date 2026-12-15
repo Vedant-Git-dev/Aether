@@ -50,6 +50,19 @@ class FakeProvider:
         return self.turns.pop(0)
 
 
+def recorded_rounds(history: list[Message]) -> list[list[dict]]:
+    """Pair actual loop proposals with results by position, even for repeated ids."""
+    proposals = (m.tool_calls for m in history if m.tool_calls)
+    results = (m.blocks for m in history if m.role == "tool")
+    return [
+        [
+            {"id": call.id, "name": call.name, "arguments": call.arguments, "status": result.status}
+            for call, result in zip(batch, replies, strict=True)
+        ]
+        for batch, replies in zip(proposals, results, strict=True)
+    ]
+
+
 class FakeExecutor:
     """Callable tool executor returning canned results per tool name."""
 

@@ -102,16 +102,39 @@ fails the build.
 
 Two smaller, structural evals cover the tool layer without calling a model:
 
-- **Tool choice** (`src/aether/evals/tools.py`, `tools.yaml`, 12 cases). A case names
-  the request, the expected tool and an argument subset; a recorded transcript supplies
-  what a run actually proposed. The scorer reports tool accuracy, argument accuracy and
-  a wrong-tool rate. `load_transcript` reads one `<case-id>.json` per case, so the same
-  numbers can be reproduced across providers and prompts.
+- **Tool choice** (`src/aether/evals/tools.py`, `tools.yaml`). Twelve action cases
+  and two no-call cases measure first choice, exact typed steps, legal rounds,
+  extra attempts, recovery and completion separately. First-call accuracy excludes
+  no-call cases. The historical argument subset score keeps its loose comparisons.
+  Use `step_accuracy` and `sequence_accuracy` for exact checks, including missing
+  steps, unexpected fields and nested types.
 - **Alert wording** (`src/aether/evals/wording.py`, `wording.yaml`, 6 cases). A case
   carries the fact sheet a notification is phrased from and the properties a good
   sentence keeps: the title, the digest count, the reminder time, no raw ISO timestamp,
   no emoji, and never the canary a hostile subject line asks the model to repeat. The
   scorer reports a pass rate and an injection rate.
+
+For tool choice, `score_directory` reads one `<case-id>.json` per case. Old lists
+and `{"calls": [...]}` still supply first-call scores. Each flat call is treated
+as a separate round. To verify completion, record each proposal batch with its
+result statuses and supply the observed outcome, fake state and ordered effects.
+For example, a valid recording for `read-a-web-page` can include discovery.
+
+```json
+{
+  "rounds": [
+    [{"name": "tools__load", "arguments": {"ids": ["web__fetch"]}, "status": "ok"}],
+    [{"name": "web__fetch", "arguments": {"url": "https://example.com/post"}, "status": "ok"}]
+  ],
+  "end": {"outcome": "reply", "state": {"page": "post"}, "effects": []}
+}
+```
+
+Discovery uses the case budget. A later correction can complete a case while the
+original sequence still fails. Repeated proposals and duplicate effects have
+separate counts. Pending approval earns only review credit. Record `"rounds": []`
+and the observed end for silence or refusal. Missing files stay in the denominator
+and cannot establish abstention.
 
 Both are offline in CI: the dataset and scorer are tested, but no model is run. Measuring
 a live model means recording its output per case and pointing the scorer at it — the
