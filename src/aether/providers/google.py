@@ -859,7 +859,7 @@ _TOOL_PROFILE = ToolDefinition(
 _TOOL_CAL_LIST = ToolDefinition(
     key="list_events",
     description=(
-        "List calendar events, newest first. Defaults to the next 7 days on the "
+        "List calendar events by ascending start time. Defaults to the next 7 days on the "
         "primary calendar. Returns start, end, location, attendees, and event id."
     ),
     effect="read",

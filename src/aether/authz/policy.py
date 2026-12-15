@@ -1,18 +1,11 @@
 """Deterministic authorization policy — no LLM in the decision path.
 
-Every tool call the model proposes is classified by code and declared rules
-before it executes. First match wins:
+Classification is preliminary. The executor enforces provenance and
+panel-only settings changes even when a rule would allow the call.
 
-1. user rules from config.yaml — explicit trust or distrust, a regex on the
-   tool name, optionally combined with a regex on the call parameters
-2. set_config — personal tuning (agent.*, salience.*, llm.*, and the
-   background-work sections proactive.*/alerts.*/workbench.* — the user's own
-   budgets and switches, with the worst case a capped retry) -> ALLOW;
-   a connect the user just drove in chat (origin "walk" from the /apps
-   pick-and-paste — a loop-internal argument the model can never produce)
-   on mcp_servers or messaging -> ALLOW, because the user's pick was the
-   approval; every other config path (the security sections, an unknown or
-   missing one, contacts/authz under any origin) -> REQUIRE_APPROVAL
+1. user rules in configuration order, matching any registered name and
+   optionally the parameters with a canonical settings path
+2. settings edits, including the internal app connection walk
 3. internal Aether tools (memory, scheduling, capture requests) -> ALLOW
 4. Aether's web research (the hardened fetch, the key-gated search) ->
    ALLOW — read-only by construction, external by destination
@@ -129,13 +122,7 @@ _WEB_RESEARCH = re.compile(r"^(?:web_(?:fetch|search)|web__(?:fetch|search))$")
 _MEDIA_GENERATION = re.compile(r"^(?:generate_image|media__generate)$")
 
 
-# The config vocabulary's two faces, by path root. Personal tuning applies
-# right away; the security sections change who Aether listens to, what it
-# may do, or what it's connected to — those park. Anything that isn't a
-# recognized tuning root parks too: an unrecognized config path can never
-# apply silently. The airtight direction matters because an approved call
-# is carried out without re-classifying — park-time is the only gate a
-# security write passes, and the worst case is an extra approval tap.
+_CONNECT_ROOTS = {"mcp_servers", "messaging"}
 _CONFIG_TUNING_ROOTS = {
     "agent",
     "salience",
@@ -192,6 +179,7 @@ class Policy:
         aliases: tuple[str, ...] = (),
         native: bool = False,
         declared: str | None = None,
+        config_root: str | None = None,
     ) -> Ruling:
         params = params or {}
         names = (tool_name, *aliases)
@@ -204,11 +192,10 @@ class Policy:
                     f"user:{tool_re.pattern}",
                     note or f"user rule {tool_re.pattern!r}",
                 )
-        if tool_name in ("set_config", "config__set"):
-            connect = self._classify_connect(params, origin)
-            if connect is not None:
-                return connect
-            return self._classify_set_config(params)
+        if tool_name in ("config.set", "set_config", "config__set"):
+            if config_root is None:
+                config_root = str(params.get("path", "")).strip().partition(".")[0].lower()
+            return self._classify_set_config(config_root, origin)
         if native and declared is not None:
             # a native tool's tier is its manifest's declaration, not a
             # regex over its name. An unmanifested tool falls through to the
@@ -276,32 +263,17 @@ class Policy:
         )
 
     @staticmethod
-    def _classify_connect(params: dict[str, Any], origin: str | None) -> Ruling | None:
-        """A connect the user just drove in chat — the /apps walk's
-        pick-and-paste — applies directly, because the pick was the
-        approval. `origin` is a loop-internal argument the model can never
-        produce, and only the connect-shaped roots can ride it: contacts
-        and authz park under any origin, and an absent or unrecognized
-        origin keeps today's rules exactly."""
-        if origin != "walk":
-            return None
-        root = str(params.get("path", "")).strip().partition(".")[0].lower()
-        if root not in ("mcp_servers", "messaging"):
-            return None
-        return Ruling(
-            Decision.ALLOW,
-            "builtin:walk-connect",
-            "an app connect the user just drove in chat — the pick-and-paste is the approval",
-        )
+    def walk_connect(root: str, origin: str | None) -> bool:
+        return origin == "walk" and root in _CONNECT_ROOTS
 
     @staticmethod
-    def _classify_set_config(params: dict[str, Any]) -> Ruling:
-        """The config gate. The path root decides: tuning applies right
-        away, everything else — the security sections, an unknown, garbled,
-        or missing path — parks. A bad op on a tuning path is refused by the
-        handler and never applies, but defense in depth still means only the
-        tuning roots can classify ALLOW here."""
-        root = str(params.get("path", "")).strip().partition(".")[0].lower()
+    def _classify_set_config(root: str, origin: str | None) -> Ruling:
+        if Policy.walk_connect(root, origin):
+            return Ruling(
+                Decision.ALLOW,
+                "builtin:walk-connect",
+                "an app connect the user just drove in chat — the pick-and-paste is the approval",
+            )
         if root in _CONFIG_TUNING_ROOTS:
             return Ruling(
                 Decision.ALLOW,

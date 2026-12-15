@@ -92,6 +92,7 @@ def _schema_to_gemini(schema: Any) -> Any:
 def messages_to_gemini(messages: list[Message]) -> list[dict[str, Any]]:
     """Internal messages -> Gemini `contents` bodies."""
     out: list[dict[str, Any]] = []
+    original_ids: set[str] = set()
     for msg in messages:
         if msg.role == "user":
             parts: list[dict[str, Any]] = []
@@ -125,31 +126,29 @@ def messages_to_gemini(messages: list[Message]) -> list[dict[str, Any]]:
             # provider_extra maps call id -> the thought_signature Gemini 3
             # signed that call with; it must ride back on the replayed part
             # or the next request 400s ("missing a thought_signature").
+            original_ids.clear()
             signatures = msg.provider_extra if isinstance(msg.provider_extra, dict) else {}
             for b in msg.blocks:
                 if isinstance(b, TextBlock) and b.text:
                     parts.append({"text": b.text})
                 elif isinstance(b, ToolCall):
                     part: dict[str, Any] = {"function_call": {"name": b.name, "args": b.arguments}}
+                    if b.original_id:
+                        original_ids.add(b.original_id)
+                        part["function_call"]["id"] = b.original_id
                     if b.id in signatures:
                         part["thought_signature"] = signatures[b.id]
                     parts.append(part)
             if parts:
                 out.append({"role": "model", "parts": parts})
         elif msg.role == "tool":
-            # Gemini pairs function responses by name, not id, and carries
-            # them in a user turn.
             parts = []
             for b in msg.blocks:
                 if isinstance(b, ToolResult):
-                    parts.append(
-                        {
-                            "function_response": {
-                                "name": b.name or "tool",
-                                "response": {"result": b.content},
-                            }
-                        }
-                    )
+                    response = {"name": b.name or "tool", "response": {"result": b.content}}
+                    if b.tool_call_id in original_ids:
+                        response["id"] = b.tool_call_id
+                    parts.append({"function_response": response})
             if parts:
                 out.append({"role": "user", "parts": parts})
     return out
@@ -171,10 +170,7 @@ def tools_to_gemini(tools: list[WireSpec]) -> list[dict[str, Any]]:
 
 
 def turn_from_gemini(response: Any) -> Turn:
-    """SDK response -> internal Turn. Gemini function calls carry no id, so
-    one is synthesized per position; results pair by name anyway. Gemini 3
-    signs each function call with a thought_signature — captured into
-    provider_extra keyed by call id, for the request mapper to echo back."""
+    """Keep signed parts paired by the original ID or a positional fallback."""
     candidates = getattr(response, "candidates", None) or []
     if not candidates:
         raise ProviderError("gemini: response contained no candidates")
@@ -186,26 +182,29 @@ def turn_from_gemini(response: Any) -> Turn:
     for i, part in enumerate(parts):
         function_call = getattr(part, "function_call", None)
         if function_call is not None:
-            call_id = f"gemini_{i}"
-            calls.append(
-                ToolCall(
-                    id=call_id,
-                    name=getattr(function_call, "name", ""),
-                    arguments=dict(getattr(function_call, "args", None) or {}),
-                )
+            call = ToolCall.from_wire(
+                getattr(function_call, "id", None),
+                getattr(function_call, "name", None),
+                getattr(function_call, "args", None),
+                i,
             )
+            if call.id is None:
+                call.id = f"gemini_{i}"
+            calls.append(call)
             signature = getattr(part, "thought_signature", None)
-            if signature:
-                signatures[call_id] = signature
+            if signature and isinstance(call.id, str):
+                signatures[call.id] = signature
             continue
         text = getattr(part, "text", None)
         if isinstance(text, str):
             text_parts.append(text)
     finish = str(getattr(candidate, "finish_reason", "") or "")
-    if finish.endswith("MAX_TOKENS"):
+    if finish in ("MAX_TOKENS", "FinishReason.MAX_TOKENS"):
         reason = "max_output_tokens"
-    else:
+    elif finish in ("STOP", "FinishReason.STOP"):
         reason = "tool_use" if calls else "end_turn"
+    else:
+        reason = "error"
     meta = getattr(response, "usage_metadata", None)
     return Turn(
         text="".join(text_parts),

@@ -16,7 +16,9 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from ..config import ToolsConfig
 from ..llm.types import WireSpec
+from ..message_catalog import render
 from ..tools.grants import (
     ALL_GRANTED,
     ALL_HEALTHY,
@@ -142,6 +144,20 @@ class RegisteredTool:
         return self.spec.wire()
 
 
+@dataclass(frozen=True)
+class LoadRefusal:
+    name: str
+    reason: Literal["unavailable", "limit"]
+
+
+@dataclass(frozen=True)
+class LoadResult:
+    accepted: list[str]
+    present: list[str]
+    refused: list[LoadRefusal]
+    remaining: int
+
+
 class ToolRegistry:
     """Everything the model can call, one identity per intent."""
 
@@ -150,7 +166,7 @@ class ToolRegistry:
         *,
         grants: CapabilityGrants | None = None,
         health: BackendHealth | None = None,
-        max_loaded: int = 8,
+        max_loaded: int = ToolsConfig().max_loaded,
     ) -> None:
         self._tools: dict[str, RegisteredTool] = {}
         self._aliases: dict[str, str] = {}
@@ -359,42 +375,44 @@ class ToolRegistry:
             if tool.spec.id in wanted and self.available(tool.spec.id)
         ]
 
-    def load(self, ids: list[str], loaded: set[str]) -> tuple[list[str], str]:
-        """Load schemas for this turn, at most ``max_loaded`` new ids.
-
-        Loading is not a grant: an ungranted or unhealthy tool is refused
-        here exactly as it would be by the executor. The cap counts the
-        tools already loaded this turn, so a model cannot walk the whole
-        catalog through the prompt in one turn.
-        """
+    def load_result(self, ids: list[str], loaded: set[str]) -> LoadResult:
+        """Classify each request without spending slots on core tools or aliases."""
         accepted: list[str] = []
-        refused: list[str] = []
         present: list[str] = []
+        refused: list[LoadRefusal] = []
+        remaining = max(0, self.max_loaded - len(loaded))
         for raw in ids:
-            tool = self.resolve(str(raw))
+            tool = self.resolve(raw)
             if tool is None or not self.available(tool.spec.id):
-                refused.append(str(raw))
-                continue
-            if tool.spec.core:
-                # a core tool's schema already rides the turn; loading it
-                # would waste one of the eight slots
+                refused.append(LoadRefusal(raw, "unavailable"))
+            elif tool.spec.core or tool.spec.id in loaded or tool.spec.id in accepted:
                 present.append(tool.spec.id)
-                continue
-            if tool.spec.id in loaded or tool.spec.id in accepted:
-                present.append(tool.spec.id)
-                continue
-            if len(loaded) + len(accepted) >= self.max_loaded:
-                refused.append(str(raw))
-                continue
-            accepted.append(tool.spec.id)
+            elif not remaining:
+                refused.append(LoadRefusal(tool.spec.id, "limit"))
+            else:
+                accepted.append(tool.spec.id)
+                remaining -= 1
+        return LoadResult(accepted, present, refused, remaining)
+
+    def render_load(self, result: LoadResult, locale: str = "en") -> str:
         lines = []
-        if accepted:
-            lines.append("Loaded: " + ", ".join(self._display_name(i) for i in accepted))
-        if present:
-            lines.append("Already loaded: " + ", ".join(self._display_name(i) for i in present))
-        if refused:
-            lines.append("Not available this turn: " + ", ".join(refused))
-        return accepted, "\n".join(lines) or "Nothing loaded."
+        capped = [item.name for item in result.refused if item.reason == "limit"]
+        for key, ids in (
+            ("tools.loaded", result.accepted),
+            ("tools.present", result.present),
+            ("tools.limit", capped),
+        ):
+            if ids:
+                names = ", ".join(self._display_name(i) for i in ids)
+                lines.append(render(key, locale=locale, names=names))
+        if any(item.reason == "unavailable" for item in result.refused):
+            lines.append(render("tools.unavailable", locale=locale))
+        lines.append(render("tools.remaining", locale=locale, count=result.remaining))
+        return "\n".join(lines)
+
+    def load(self, ids: list[str], loaded: set[str]) -> tuple[list[str], str]:
+        result = self.load_result(ids, loaded)
+        return result.accepted, self.render_load(result)
 
     def _display_name(self, tool_id: str) -> str:
         tool = self.resolve(tool_id)
@@ -409,13 +427,13 @@ class ToolRegistry:
         target = self._aliases.get(id_or_alias)
         return self._tools.get(target) if target else None
 
-    def aliases_for(self, id_or_alias: str) -> list[str]:
-        """Every other name this tool answers to — the raw name first."""
+    def aliases_for(self, id_or_alias: str) -> tuple[str, ...]:
+        """Other registered names in stable order, without duplicates."""
         tool = self.resolve(id_or_alias)
         if tool is None:
-            return []
-        names = (tool.spec.id, tool.spec.wire_name, *tool.spec.aliases)
-        return [name for name in names if name and name != id_or_alias]
+            return ()
+        names = dict.fromkeys((tool.spec.id, tool.spec.wire_name, *tool.spec.aliases))
+        return tuple(name for name in names if name and name != id_or_alias)
 
     def is_internal(self, id_or_alias: str) -> bool:
         """True for Aether's own tools — not a provider app, not an MCP
@@ -463,12 +481,16 @@ class ToolRegistry:
         )
 
     def has_server(self, server: str) -> bool:
-        """Whether any tool answers for this app or server name — a
-        capability for a native or provider tool, a backend for the app key
-        behind it, or an MCP server."""
-        return any(
-            tool.spec.capability == server or server in tool.spec.backends
-            for tool in self._tools.values()
+        """Only capability names exposed by the current index may appear in hints."""
+        return any(spec.capability == server for spec in self.visible())
+
+    def connected_apps(self) -> list[str]:
+        return sorted(
+            {
+                spec.capability
+                for spec in self.visible()
+                if self._tools[spec.id].kind in ("provider", "mcp")
+            }
         )
 
     def mcp_servers(self) -> list[str]:

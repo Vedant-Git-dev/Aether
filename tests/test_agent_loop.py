@@ -21,6 +21,7 @@ from fakes import (
     FakeApprovals,
     FakeAudit,
     FakeConfigManager,
+    FakeConfigStore,
     FakeContextBuilder,
     FakeEntities,
     FakeEventStore,
@@ -57,8 +58,10 @@ from aether.config import (
     MessagingConfig,
     PlatformToggle,
     PollTool,
+    Settings,
     TransportConfig,
 )
+from aether.config_store import ConfigManager
 from aether.connectors.base import InboundMessage
 from aether.connectors.registry import ToolRegistry
 from aether.db_resilience import CircuitBreaker
@@ -68,7 +71,7 @@ from aether.memory.crypto import Cipher, generate_key_b64
 from aether.memory.events import Event, IngestResult
 from aether.memory.held_notes import HeldNote, MemoryHeldNotes
 from aether.memory.vectors import MemoryHit
-from aether.origin import owner_message, use_origin
+from aether.origin import approved_call, owner_message, scheduled, use_origin
 from aether.proactive.path import DueReminder
 from aether.providers.types import ConnectResult, PollResult
 from aether.scheduler.jobs import ScheduledAction
@@ -238,6 +241,7 @@ class LoopKit:
                 surfaces=SurfaceFanout([self.connector]),
                 capture_box=self.capture_box,
                 config_manager=config_manager,
+                workspace=workspace,
             )
 
     def add_tool(self, name: str, result: str = "ok") -> None:
@@ -952,7 +956,7 @@ async def test_unavailable_tools_come_back_in_plain_words() -> None:
     # through to the registry, which is where the miss becomes a plain word)
     result = await kit.loop._execute(ToolCall(id="t1", name="gmail__list_messages", arguments={}))
     assert result.is_error is True
-    assert result.content == "gmail isn't connected right now"
+    assert result.content == "that action isn't available right now"
     assert "gmail__list_messages" not in result.content
     assert "unknown tool" not in result.content
 
@@ -999,7 +1003,7 @@ async def test_a_risky_call_that_cannot_run_never_parks_an_approval() -> None:
         ToolCall(id="t1", name="gmail__send_message", arguments={"to": "a@b.c"})
     )
     assert result.is_error is True
-    assert result.content == "gmail isn't connected right now"
+    assert result.content == "that action isn't available right now"
     assert "gmail__send_message" not in result.content
     assert kit.approvals.created == []  # nothing was parked
     assert kit.connector.approvals_presented == []  # and nobody was asked
@@ -1021,7 +1025,7 @@ async def test_a_failed_carry_out_speaks_plainly_and_closes_the_approval() -> No
 
     note = kit.connector.sent[-1]
     assert "couldn't run" in note
-    assert "gmail isn't connected right now" in note
+    assert "that action isn't available right now" in note
     assert "gmail__send_message" not in note  # never the raw name in chat
     assert "unknown tool" not in note  # never the raw error either
 
@@ -2518,77 +2522,201 @@ async def test_config_show_one_path_delegates_it() -> None:
     assert kit.connector.sent == ["agent.tick_seconds = 30.0"]
 
 
-async def test_config_set_tuning_applies_through_the_gate() -> None:
-    provider = FakeProvider([])  # the command answers; the model never turns
-    manager = FakeConfigManager(set_reply="tick interval set to 10s")
+async def test_owner_only_trace_records_effective_denial() -> None:
+    kit = LoopKit(None, config_manager=FakeConfigManager(), workspace=object())
+    trace = []
+    result = await kit.loop._execute(ToolCall("t", "workspace__rewrite", {}), trace)
+    assert result.status == "refused"
+    assert trace[0]["decision"] == kit.audit.entries[-1]["decision"] == "deny"
+    assert trace[0]["matched_rule"] == "builtin:owner-only"
+    assert trace[0]["preliminary"]["decision"] == "allow"
+
+
+_CONFIG_NAMES = ("config.set", "config__set", "set_config")
+
+
+@pytest.mark.parametrize("name", _CONFIG_NAMES)
+async def test_loaded_config_tool_refuses_model_edits(name) -> None:
+    provider = FakeProvider(
+        [
+            Turn(tool_calls=[ToolCall("load", "tools__load", {"ids": ["config.set"]})]),
+            Turn(
+                tool_calls=[
+                    ToolCall("edit", name, {"op": "set", "path": "AUTHZ..RULES", "value": []})
+                ]
+            ),
+            Turn(text="Use the panel."),
+        ]
+    )
+    manager = FakeConfigManager()
     kit = LoopKit(provider, config_manager=manager)
-    kit.loop.submit_message(_msg("/config set agent.tick_seconds 10"))
+    kit.loop.submit_message(_msg("Change the approval rules"))
     await kit.loop._tick()
+    assert "config__set" in {spec.name for spec in provider.calls[1][2]}
+    record = next(c for c in kit.traces.created[-1]["payload"]["calls"] if c["id"] == "edit")
+    assert record["decision"] == "deny" and record["status"] == "refused"
+    assert not manager.set_calls and not kit.approvals.created
 
-    # the write went through the executor as one synthetic set_config call
-    assert manager.set_calls == [
-        {"op": "set", "path": "agent.tick_seconds", "value": 10, "source": "tool"}
+
+@pytest.mark.parametrize("decision", ["allow", "approve"])
+async def test_repeated_walk_aliases_share_one_effect_or_card(decision) -> None:
+    manager = FakeConfigManager()
+    kit = LoopKit(
+        None,
+        config_manager=manager,
+        rules=[AuthzRule(tool_pattern=r"^config\.set$", decision=decision)],
+    )
+    trace = []
+    with use_origin(owner_message()):
+        for name in _CONFIG_NAMES:
+            params = {"op": "set", "path": "Messaging..Telegram.enabled", "value": True}
+            await kit.loop._execute(ToolCall(name, name, params), trace, origin="walk")
+    assert len(trace) == len(_CONFIG_NAMES)
+    assert len(manager.set_calls) == int(decision == "allow")
+    assert (
+        len(kit.approvals.created)
+        == len(kit.connector.approvals_presented)
+        == int(decision == "approve")
+    )
+
+
+@pytest.mark.parametrize("origin", [owner_message(), scheduled(1), approved_call(1)])
+@pytest.mark.parametrize(
+    ("path", "preliminary"),
+    [
+        ("agent.tick_seconds", "allow"),
+        ("messaging.telegram.enabled", "require_approval"),
+        ("authz.rules", "require_approval"),
+        ("contacts.gmail.mode", "require_approval"),
+        ("mcp_servers", "require_approval"),
+    ],
+)
+async def test_config_aliases_have_identical_refusals(origin, path, preliminary) -> None:
+    records = []
+    for name in _CONFIG_NAMES:
+        for spelling in (path, " ." + path.upper().replace(".", "..") + ". "):
+            manager = FakeConfigManager()
+            kit = LoopKit(None, config_manager=manager)
+            trace = []
+            params = {
+                "op": "reset",
+                "path": spelling,
+                "_origin": "walk",
+                "_approved": True,
+                "_walk_connect": True,
+            }
+            with use_origin(origin):
+                result = await kit.loop._execute(ToolCall("t", name, params), trace)
+            assert result.name == name
+            assert result.status == "refused"
+            assert not manager.set_calls
+            assert not kit.approvals.created and not kit.connector.approvals_presented
+            record = trace[0]
+            assert record["params"] == {"op": "reset", "path": path}
+            assert record["decision"] == kit.audit.entries[-1]["decision"] == "deny"
+            assert record["matched_rule"] == kit.audit.entries[-1]["rules_matched"]
+            assert record["preliminary"]["decision"] == preliminary
+            records.append(record)
+    assert all(record == records[0] for record in records)
+
+
+@pytest.mark.parametrize("decision", ["allow", "approve", "deny"])
+async def test_config_alias_rules_cannot_authorize_a_model(decision) -> None:
+    rules = [
+        AuthzRule(tool_pattern="^set_config$", param_pattern=r"authz\.rules", decision=decision),
+        AuthzRule(tool_pattern="^config__set$", decision="allow"),
     ]
-    assert kit.connector.sent == ["tick interval set to 10s"]
-    row = kit.audit.entries[-1]
-    assert row["tool_name"] == "set_config"
-    assert row["decision"] == "allow"
-    assert row["rules_matched"] == "builtin:config-tune"
-    assert provider.calls == []
-    assert kit.events.ingested == []
+    for name in _CONFIG_NAMES:
+        manager = FakeConfigManager()
+        kit = LoopKit(None, config_manager=manager, rules=rules)
+        trace = []
+        with use_origin(owner_message()):
+            await kit.loop._execute(
+                ToolCall("t", name, {"op": "set", "path": ".AUTHZ..RULES", "value": []}), trace
+            )
+        assert trace[0]["decision"] == "deny"
+        assert trace[0].get("preliminary", trace[0])["matched_rule"] == "user:^set_config$"
+        assert not manager.set_calls and not kit.approvals.created
 
 
-async def test_config_set_security_parks_for_one_tap() -> None:
+@pytest.mark.parametrize("first", ["allow", "approve", "deny"])
+async def test_config_walk_aliases_require_owner_and_keep_rule_order(first) -> None:
+    rules = [
+        AuthzRule(tool_pattern="^config__set$", param_pattern=r"messaging\.", decision=first),
+        AuthzRule(tool_pattern="^set_config$", decision="deny"),
+    ]
+    for name in _CONFIG_NAMES:
+        manager = FakeConfigManager()
+        kit = LoopKit(None, config_manager=manager, rules=rules)
+        params = {"op": "set", "path": ".MESSAGING..TELEGRAM.ENABLED", "value": True}
+        call = ToolCall("t", name, params)
+        with use_origin(scheduled(1)):
+            refused = await kit.loop._execute(call, origin="walk")
+        assert refused.status == "refused"
+        assert not kit.approvals.created and not manager.set_calls
+        trace = []
+        with use_origin(owner_message()):
+            result = await kit.loop._execute(call, trace, origin="walk")
+        assert result.status == {"allow": "ok", "approve": "pending", "deny": "refused"}[first]
+        assert trace[0]["matched_rule"] == "user:^config__set$"
+        assert (
+            len(kit.connector.approvals_presented)
+            == len(kit.approvals.created)
+            == int(first == "approve")
+        )
+        if first == "approve":
+            await kit.loop.decide(kit.approvals.created[0].id, "approve")
+        assert len(manager.set_calls) == int(first != "deny")
+        if manager.set_calls:
+            assert manager.set_calls[0]["path"] == "messaging.telegram.enabled"
+
+
+@pytest.mark.parametrize("path", ["agent.unknown", "messaging.bad.enabled", "", None, 1])
+async def test_unknown_setting_cannot_run_even_with_walk_and_allow(path) -> None:
+    config = AppConfig()
+    before = config.model_copy(deep=True)
+    store = FakeConfigStore()
+    manager = ConfigManager(store, Settings.without_env_file(), config)
+    kit = LoopKit(
+        None, config_manager=manager, rules=[AuthzRule(tool_pattern=".*", decision="allow")]
+    )
+    with use_origin(owner_message()):
+        for name in _CONFIG_NAMES:
+            trace = []
+            call = ToolCall("t", name, {"op": "set", "path": path, "value": True})
+            result = await kit.loop._execute(call, trace, origin="walk")
+            assert result.status == "refused"
+            assert trace[0]["decision"] == "deny"
+    assert not kit.approvals.created and not store.upserts and not store.deletes
+    assert config == before
+
+
+@pytest.mark.parametrize("name", _CONFIG_NAMES)
+async def test_legacy_config_approval_cannot_change_settings(name) -> None:
+    manager = FakeConfigManager()
+    kit = LoopKit(None, config_manager=manager)
+    approval = await kit.approvals.create(
+        tool_name=name, params={"op": "set", "path": "messaging.telegram.enabled", "value": True}
+    )
+    await kit.loop.decide(approval.id, "approve")
+    assert not manager.set_calls
+    assert kit.approvals.failed == [approval.id]
+    assert kit.traces.created[-1]["payload"]["is_error"]
+
+
+@pytest.mark.parametrize(
+    "command", ["/config set agent.tick_seconds 10", "/config set messaging.telegram.enabled true"]
+)
+async def test_config_command_directs_changes_to_panel(command) -> None:
     provider = FakeProvider([])
     manager = FakeConfigManager()
     kit = LoopKit(provider, config_manager=manager)
-    kit.loop.submit_message(_msg("/config set messaging.telegram.enabled true"))
+    kit.loop.submit_message(_msg(command))
     await kit.loop._tick()
-
-    # parked, not applied — nothing reached the manager
-    assert manager.set_calls == []
-    approval = kit.approvals.created[-1]
-    assert approval.tool_name == "set_config"
-    assert approval.params == {"op": "set", "path": "messaging.telegram.enabled", "value": True}
-    # the card went to the surfaces as one plain question
-    presented = kit.connector.approvals_presented[-1]
-    assert presented[0] == approval.id
-    # the card is the ask itself: the question, then the request's own
-    # fields in their own order — never the rule's wording
-    assert (
-        presented[1] == "Change my configuration?"
-        "\n\nOp: set\nPath: messaging.telegram.enabled\nValue: yes"
-    )
-    # the reply is in the user's own words, never the model-directed wording
-    note = kit.connector.sent[-1]
-    assert f"one-tap approval (#{approval.id})" in note
-    assert "Do not propose" not in note
-    assert provider.calls == []
-    assert kit.events.ingested == []
-
-
-async def test_a_model_proposed_connect_still_parks() -> None:
-    """The origin argument is loop-internal: a set_config the model
-    proposes carries no origin, so a connect parks exactly as before —
-    the direct apply belongs to the /apps walk and the callback alone."""
-    kit = LoopKit(None, config_manager=FakeConfigManager())
-    await kit.loop._execute(
-        ToolCall(
-            id="t1",
-            name="set_config",
-            arguments={
-                "op": "add",
-                "path": "mcp_servers",
-                "value": {"name": "github", "transport": {}},
-            },
-        )
-    )
-    assert kit.approvals.created[-1].tool_name == "set_config"
-    assert kit.approvals.created[-1].params == {
-        "op": "add",
-        "path": "mcp_servers",
-        "value": {"name": "github", "transport": {}},
-    }
+    assert not manager.set_calls and not kit.approvals.created
+    assert kit.audit.entries[-1]["decision"] == "deny"
+    assert "panel" in kit.connector.sent[-1]
+    assert not provider.calls and not kit.events.ingested
 
 
 async def test_config_set_without_a_value_is_refused_before_the_gate() -> None:
@@ -2630,64 +2758,18 @@ async def test_config_when_unwired_answers_deterministically() -> None:
 # the guided walk — same gate, friendlier front door
 
 
-async def test_a_guided_tuning_walk_applies_through_the_gate() -> None:
-    provider = FakeProvider([])  # the walk answers; the model never turns
-    manager = FakeConfigManager(set_reply="tick interval set to 10s")
-    kit = LoopKit(provider, config_manager=manager)
-    kit.loop.submit_message(_msg("/config"))
-    await kit.loop._tick()
-    for answer in ("2", "2", "1", "10"):  # change → agent → tick_seconds → 10
-        kit.loop.submit_message(_msg(answer))
-        await kit.loop._tick()
-
-    # the write went through the executor as one synthetic set_config call —
-    # the same gate as the one-liner and the model's own proposals
-    assert manager.set_calls == [
-        {"op": "set", "path": "agent.tick_seconds", "value": 10, "source": "tool"}
-    ]
-    row = kit.audit.entries[-1]
-    assert row["tool_name"] == "set_config"
-    assert row["decision"] == "allow"
-    assert row["rules_matched"] == "builtin:config-tune"
-    assert provider.calls == []
-    assert kit.events.ingested == []
-    # the walk relayed the confirmation and is back at the menu
-    assert kit.connector.sent[-1] == (
-        "tick interval set to 10s\n"
-        "anything else? 1 — see my settings  2 — change something  "
-        '3 — reset something  (or "done")'
-    )
-
-
-async def test_a_guided_security_walk_parks_for_one_tap() -> None:
+@pytest.mark.parametrize("answers", [("2", "2", "1", "10"), ("2", "4", "1", "on")])
+async def test_guided_settings_edits_direct_to_panel(answers) -> None:
     provider = FakeProvider([])
     manager = FakeConfigManager()
     kit = LoopKit(provider, config_manager=manager)
-    kit.loop.submit_message(_msg("/config"))
-    await kit.loop._tick()
-    for answer in ("2", "4", "1", "on"):  # change → messaging → telegram → on
+    for answer in ("/config", *answers):
         kit.loop.submit_message(_msg(answer))
         await kit.loop._tick()
-
-    # parked, not applied — nothing reached the manager
-    assert manager.set_calls == []
-    approval = kit.approvals.created[-1]
-    assert approval.tool_name == "set_config"
-    assert approval.params == {"op": "set", "path": "messaging.telegram.enabled", "value": True}
-    presented = kit.connector.approvals_presented[-1]
-    assert presented[0] == approval.id
-    # the card is the ask itself: the question, then the request's own
-    # fields in their own order — never the rule's wording
-    assert (
-        presented[1] == "Change my configuration?"
-        "\n\nOp: set\nPath: messaging.telegram.enabled\nValue: yes"
-    )
-    # the walk relays the park card, then offers the menu again
-    note = kit.connector.sent[-1]
-    assert f"one-tap approval (#{approval.id})" in note
-    assert "anything else?" in note
-    assert provider.calls == []
-    assert kit.events.ingested == []
+    assert not manager.set_calls and not kit.approvals.created
+    assert kit.audit.entries[-1]["decision"] == "deny"
+    assert "panel" in kit.connector.sent[-1]
+    assert not provider.calls and not kit.events.ingested
 
 
 async def test_an_expert_command_mid_walk_honors_expert_and_ends_the_walk() -> None:
@@ -3010,6 +3092,7 @@ async def test_a_user_rule_still_parks_a_walk_connect_and_chat_flows_again(
 
     # the walk's write went through the same gate — and the user's rule won
     assert kit.approvals.created[-1].params == {
+        "_walk_connect": True,
         "op": "set",
         "path": "messaging.telegram.enabled",
         "value": True,
@@ -3294,7 +3377,7 @@ async def test_a_direct_provider_setup_paste_connects_without_the_model(tmp_path
     assert provider.calls == []  # and the model never woke
 
 
-async def test_the_direct_provider_callback_asks_the_gates_question() -> None:
+async def test_provider_walk_cannot_edit_authorization_rules() -> None:
     runtime = FakeProviderRuntime(apps=_provider_apps())
     kit = LoopKit(
         FakeProvider([]),
@@ -3307,8 +3390,10 @@ async def test_the_direct_provider_callback_asks_the_gates_question() -> None:
 
     kit.loop.submit_message(_msg("2"))
     await kit.loop._tick()
-    assert kit.approvals.created[-1].params["value"]["tool_pattern"] == "gmail__"
-    assert "one-tap approval" in kit.connector.sent[-1]
+    assert not kit.approvals.created
+    assert kit.audit.entries[-1]["decision"] == "deny"
+    assert kit.audit.entries[-1]["params"]["value"]["tool_pattern"] == "gmail__"
+    assert "panel" in kit.connector.sent[-1]
     assert kit.loop._apps_walk is None
 
 

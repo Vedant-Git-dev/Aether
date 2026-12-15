@@ -25,7 +25,7 @@
 <p align="center">
   <a href="docs/assets/tasks.png"><img src="docs/assets/tasks.png" width="100%" alt="Tasks showing a scheduled follow-up and a draft reply to Sam"></a>
   <br>
-  <sub><strong>Tasks</strong> · Review a draft, request a revision, or discard it. Sample data.</sub>
+  <sub><strong>Tasks</strong> · Review a draft, request a revision, or discard it.</sub>
 </p>
 
 ## What you can do with Aether
@@ -115,7 +115,7 @@ the chain for inconsistencies.
 <p align="center">
   <a href="docs/assets/audit.png"><img src="docs/assets/audit.png" width="100%" alt="Audit log with an allowed email check, a message held for approval, and a verified chain"></a>
   <br>
-  <sub><strong>Audit Log</strong> · See why an action ran or waited for approval. Sample data.</sub>
+  <sub><strong>Audit Log</strong> · See why an action ran or waited for approval.</sub>
 </p>
 
 ## Permissions and privacy

@@ -1,9 +1,9 @@
 ---
 title: "Configuration reference"
-summary: "Every environment variable and config.yaml field, with precedence, chat edits, and validation."
+summary: "Every environment variable and config.yaml field, with precedence, panel edits, and validation."
 read_when:
   - You are looking up a config key or an environment variable
-  - You are setting a value from chat with /config
+  - You are checking a value from chat with /config
   - You are rotating an encryption key
 ---
 
@@ -14,7 +14,7 @@ Aether splits configuration in two on purpose:
 - **Secrets** go in `.env` (or the encrypted store, if pasted through the panel or chat).
 - **Structure and policy** go in `config.yaml`.
 
-Both are read at boot. Settings changed from the Settings panel or `/config` are stored
+Both are read at boot. Changes made in the Settings panel are stored
 in Postgres and override the YAML. `config.yaml`, or the built-in defaults when no file
 exists, remains the baseline you can reset to.
 
@@ -23,7 +23,7 @@ exists, remains the baseline you can reset to.
 - [Precedence](#precedence)
 - [Environment variables](#environment-variables)
 - [`config.yaml`](#configyaml)
-- [Setting values from chat](#setting-values-from-chat)
+- [Checking settings in chat](#checking-settings-in-chat)
 - [Validation](#validation)
 
 ---
@@ -38,12 +38,11 @@ For a **secret**, Aether resolves in this order:
 
 For a **setting**, the order is:
 
-1. A stored override from chat or the panel.
+1. A stored override, including older changes made in chat.
 2. `config.yaml`.
 3. The built-in default in `src/aether/config.py`.
 
-`/config reset <path>` removes an override and returns that path to the YAML or default
-value.
+Reset a setting in the panel to return to the YAML or default value.
 
 ---
 
@@ -427,26 +426,11 @@ A poll's cursor is committed only after its payload is durably ingested, so a cr
 
 ---
 
-## Setting values from chat
+## Checking settings in chat
 
-```text
-/config show
-/config show agent
-/config set agent.tick_seconds 10
-/config add contacts.allowlist telegram @friend
-/config add authz.rules gmail__send_email approve "sends leave Aether"
-/config remove authz.rules gmail__send_email
-/config reset agent.tick_seconds
-```
-
-One-line writes are deterministic; no model is called. Bare `/config` starts a guided
-walk.
-
-| Section | What happens |
-| --- | --- |
-| `agent.*`, `salience.*`, `proactive.*`, `workbench.*`, `providers.*` | Applies immediately |
-| `llm.*` | Restarts the process to load the new provider |
-| `contacts`, `authz`, `messaging`, `mcp_servers` | Parks for a one-tap approval |
+Use `/config show` for an overview or `/config show agent` for a section.
+Make changes in the panel. A model cannot change settings even if you approve
+a request. The guided `/apps` connection remains available for linking an app.
 
 ## Validation
 

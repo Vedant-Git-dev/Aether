@@ -50,6 +50,19 @@ class FakeProvider:
         return self.turns.pop(0)
 
 
+def recorded_rounds(history: list[Message]) -> list[list[dict]]:
+    """Pair actual loop proposals with results by position, even for repeated ids."""
+    proposals = (m.tool_calls for m in history if m.tool_calls)
+    results = (m.blocks for m in history if m.role == "tool")
+    return [
+        [
+            {"id": call.id, "name": call.name, "arguments": call.arguments, "status": result.status}
+            for call, result in zip(batch, replies, strict=True)
+        ]
+        for batch, replies in zip(proposals, results, strict=True)
+    ]
+
+
 class FakeExecutor:
     """Callable tool executor returning canned results per tool name."""
 
@@ -792,6 +805,14 @@ class FakeConfigManager:
         self.verdict = verdict
         self.show_calls: list[str | None] = []
         self.set_calls: list[dict] = []
+
+    def resolve_path(self, path: object) -> tuple[str, str] | None:
+        from aether.config import AppConfig, Settings
+        from aether.config_store import ConfigManager
+
+        return ConfigManager(
+            FakeConfigStore(), Settings.without_env_file(), AppConfig()
+        ).resolve_path(path)
 
     async def show(self, path: str | None = None) -> str:
         self.show_calls.append(path)

@@ -165,7 +165,7 @@ def test_anthropic_turn_stop_reason_mapping() -> None:
     for api_reason, expected in [
         ("end_turn", "end_turn"),
         ("max_tokens", "max_output_tokens"),
-        (None, "end_turn"),
+        (None, "error"),
     ]:
         response = SimpleNamespace(content=[], stop_reason=api_reason)
         assert turn_from_anthropic(response).stop_reason == expected
@@ -244,7 +244,7 @@ def test_openai_turn_parsing_tolerates_bad_arguments() -> None:
     turn = turn_from_openai(response)
     assert turn.text == "hi there"
     assert turn.tool_calls[0] == ToolCall(id="c1", name="f", arguments={"a": 1})
-    assert turn.tool_calls[1] == ToolCall(id="c2", name="g", arguments={})
+    assert turn.tool_calls[1].parse_error
     assert turn.stop_reason == "tool_use"
 
 

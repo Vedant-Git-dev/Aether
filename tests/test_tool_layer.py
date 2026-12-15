@@ -6,11 +6,12 @@ from __future__ import annotations
 from fakes import FakeProvider
 from test_agent_loop import LoopKit, _msg
 
+from aether.agent.tools import register_native_tools
 from aether.authz.policy import Decision, Policy
-from aether.config import AuthzRule
-from aether.connectors.registry import ToolRegistry
-from aether.llm.types import ToolCall, Turn
-from aether.tools.grants import BackendHealth
+from aether.config import AuthzRule, ToolsConfig
+from aether.connectors.registry import LoadRefusal, ToolRegistry
+from aether.llm.types import ToolCall, Turn, WireSpec
+from aether.tools.grants import BackendHealth, CapabilityGrants
 from aether.tools.model import ToolSpec
 
 
@@ -120,7 +121,7 @@ async def test_the_executor_refuses_an_unhealthy_backend_even_when_the_tool_is_l
     )
 
     assert result.is_error is True
-    assert "that action isn't available in mail right now" in result.content
+    assert "that action isn't available right now" in result.content
     assert kit.executed == []
 
 
@@ -218,3 +219,88 @@ def test_an_alert_tool_is_registered_as_internal() -> None:
 
     assert registry.is_internal("alerts__create") is True
     assert registry.is_internal("alerts__delete") is False  # not on this spec
+
+
+def _mailbox(kit: LoopKit) -> None:
+    async def read(params: dict) -> str:
+        return "ok"
+
+    for action in ("list", "read", "search"):
+        kit.tools.add_provider(
+            WireSpec(f"gmail__{action}", f"{action} mail"),
+            read,
+            source="gmail",
+            effect="read",
+            auth_mode="oauth",
+        )
+
+
+async def test_configured_loader_and_index_agree():
+    for limit in (1, 2):
+        ids = ["email__list", "gmail__list", "email__read", "email__search", "bogus__read"]
+        load = ToolCall(id="l", name="tools__load", arguments={"ids": ids})
+        provider = FakeProvider([Turn(tool_calls=[load]), Turn(text="done")])
+        kit = LoopKit(provider)
+        kit.tools.max_loaded = ToolsConfig(max_loaded=limit).max_loaded
+        register_native_tools(
+            registry=kit.tools,
+            events=kit.events,
+            entities=None,
+            approvals=kit.approvals,
+            scheduler=kit.scheduler,
+            surfaces=None,
+            capture_box=kit.capture_box,
+        )
+        _mailbox(kit)
+        kit.loop.submit_message(_msg("check mail"))
+        await kit.loop._tick()
+        system, _, specs = provider.calls[0]
+        assert "Apps connected right now: email." in system
+        assert f"at most {limit} " in system and "at most eight" not in system
+        assert f"At most {limit} " in next(s.description for s in specs if s.name == "tools__load")
+        assert [s.name for s in provider.calls[1][2] if s.name.startswith("email__")] == [
+            "email__list",
+            "email__read",
+        ][:limit]
+        result = kit.traces.created[-1]["payload"]["calls"][0]["result"]
+        assert "Already loaded: email__list" in result
+        assert "limit reached" in result and "Remaining: 0" in result
+        assert "bogus" not in result
+
+
+def test_loader_hides_unavailable_servers_and_counts_only_new_names():
+    from types import SimpleNamespace
+
+    kit = LoopKit(None)
+    _mailbox(kit)
+    _add_loader(kit)
+    kit.tools.attach_mcp(
+        SimpleNamespace(
+            tool_specs=lambda: [
+                WireSpec(f"{app}__read", "read") for app in ("offline", "private", "online")
+            ]
+        )
+    )
+    kit.tools.sync_mcp_tools()
+    kit.tools.health = BackendHealth(lambda app: app != "offline")
+    kit.tools.grants = CapabilityGrants(lambda app: app != "private")
+    assert kit.loop._connected_apps() == "email, online"
+    generic = kit.loop._plain_unavailable("unknown__read")
+    for app in ("offline", "private", "gmail"):
+        assert kit.loop._plain_unavailable(f"{app}__missing") == generic
+    assert "email" in kit.loop._plain_unavailable("email__missing")
+    kit.tools.max_loaded = 2
+    hidden = ["offline__read", "private__read", "unknown__read"]
+    batch = kit.tools.load_result([*hidden, "tools__load", "gmail__read", "email__read"], set())
+    assert batch.accepted == ["email.read"]
+    assert batch.present == ["tools.load", "email.read"]
+    assert (
+        batch.refused == [LoadRefusal(name, "unavailable") for name in hidden]
+        and batch.remaining == 1
+    )
+    for name in hidden:
+        assert name not in kit.loop._tool_index([])
+        assert kit.tools.load([name], set())[1] == kit.tools.load(["missing"], set())[1]
+    batch = kit.tools.load_result(["email__read", "email__list", "email__search"], {"email.read"})
+    assert batch.accepted == ["email.list"] and batch.present == ["email.read"]
+    assert batch.refused == [LoadRefusal("email.search", "limit")] and batch.remaining == 0

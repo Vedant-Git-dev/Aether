@@ -136,16 +136,17 @@ def turn_from_anthropic(response: Any) -> Turn:
     text_parts: list[str] = []
     calls: list[ToolCall] = []
     extra: list[Any] = []
-    for block in content:
+    for position, block in enumerate(content):
         kind = getattr(block, "type", None)
         if kind == "text":
             text_parts.append(getattr(block, "text", ""))
         elif kind == "tool_use":
             calls.append(
-                ToolCall(
-                    id=block.id,
-                    name=block.name,
-                    arguments=dict(getattr(block, "input", None) or {}),
+                ToolCall.from_wire(
+                    getattr(block, "id", None),
+                    getattr(block, "name", None),
+                    getattr(block, "input", None),
+                    position,
                 )
             )
         elif kind in ("thinking", "redacted_thinking"):
@@ -153,7 +154,13 @@ def turn_from_anthropic(response: Any) -> Turn:
                 block.model_dump(exclude_none=True) if hasattr(block, "model_dump") else block
             )
     stop = getattr(response, "stop_reason", None)
-    reason = {"tool_use": "tool_use", "max_tokens": "max_output_tokens"}.get(stop, "end_turn")
+    reason = "error"
+    if stop == "max_tokens":
+        reason = "max_output_tokens"
+    elif stop == "tool_use":
+        reason = "tool_use"
+    elif stop in ("end_turn", "stop_sequence") and not calls:
+        reason = "end_turn"
     usage = getattr(response, "usage", None)
     return Turn(
         text="".join(text_parts),

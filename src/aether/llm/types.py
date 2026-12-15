@@ -57,6 +57,19 @@ class ToolCall:
     # lifted out of the arguments by the agent loop before the tool runs.
     # Never part of the wire shape the providers parse into.
     plain: str | None = None
+    position: int | None = field(default=None, compare=False)
+    original_id: str | None = field(default=None, compare=False)
+    parse_error: str | None = None
+    _raw_arguments: str | None = field(default=None, repr=False, compare=False)
+
+    @classmethod
+    def from_wire(cls, call_id: str, name: str, arguments: Any, position: int) -> ToolCall:
+        call = cls(call_id, name, position=position, original_id=call_id)
+        if isinstance(arguments, dict):
+            call.arguments = arguments
+        else:
+            call.parse_error = "Supply arguments as a JSON object, using {} for no input."
+        return call
 
 
 @dataclass

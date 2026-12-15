@@ -42,6 +42,7 @@ export const OUTCOME_LABELS = {
   "executed after approval": "Completed after your approval",
   "could not run after approval": "Could not run after approval",
   "approval expired": "Expired without a decision",
+  "Change settings in the panel. Nothing was changed.": "Settings changes require the panel. Nothing changed.",
   "changed from the panel": "You made this change from the panel",
   "stored encrypted — value never recorded": "Saved an app key (value not recorded)",
   "entity note added": "Saved a note about someone",
@@ -700,6 +701,7 @@ export const DECISION_LABELS = {
 };
 
 export const BUILTIN_PLAIN = {
+  "builtin:panel-only": ["Settings changes", "Only you can change settings in the panel. Approving a chat request cannot change them."],
   "builtin:config-tune": ["Chat-driven settings change", "A settings change made in chat (agent behavior, memory importance or provider settings) — it applies immediately."],
   "builtin:config-security": ["A security-sensitive settings change", "A change to your contacts, authorization, messaging or app servers — it always waits for your approval."],
   "builtin:internal": ["Aether's own records", "Remembering people and details, setting reminders, and requesting a screenshot only touch Aether's own memory."],

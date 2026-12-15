@@ -105,6 +105,8 @@ workspace:
   encrypted: true
 
 tools:
+  # Maximum new tool schemas per turn. Ready tools do not count.
+  max_loaded: 8
   # optional (default: enforce) off | warn | enforce — every native tool must
   # have a manifest under src/aether/tools/manifests/ before booting
   manifest_audit: enforce

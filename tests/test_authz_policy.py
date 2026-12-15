@@ -225,10 +225,29 @@ def test_params_blob_is_canonical() -> None:
     assert params_blob({"text": "send Money now"}) == '{"text":"send Money now"}'
 
 
-# -- set_config: the chat-configuration gate ---------------------------------
-# _carry_out (an approved call's execution) bypasses classify, so this table
-# is the only gate a config write passes. The airtight direction: tuning
-# allow-lists, everything else parks.
+@pytest.mark.parametrize("name", ["config.set", "config__set", "set_config"])
+def test_config_identity_precedes_manifest(name: str) -> None:
+    ruling = Policy([]).classify(
+        name, {"path": "authz.rules"}, native=True, declared="allow", internal=True
+    )
+    assert ruling.decision is Decision.REQUIRE_APPROVAL
+    assert ruling.matched_rule == "builtin:config-security"
+
+
+@pytest.mark.parametrize("first", ["allow", "deny"])
+def test_config_rules_keep_first_match_across_names(first: str) -> None:
+    policy = _policy(
+        {"tool_pattern": "^set_config$", "param_pattern": r"messaging\.", "decision": first},
+        {"tool_pattern": "^config__set$", "decision": "approve"},
+    )
+    ruling = policy.classify(
+        "config.set",
+        {"path": "messaging.telegram.enabled"},
+        aliases=("config__set", "set_config"),
+        origin="walk",
+    )
+    assert ruling.decision == first
+    assert ruling.matched_rule == "user:^set_config$"
 
 
 def test_set_config_tuning_paths_are_allowed() -> None:

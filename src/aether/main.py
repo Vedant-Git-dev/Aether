@@ -409,7 +409,9 @@ def create_app(
         host = MCPHost(config.mcp_servers, resolver=env_resolver)
         host.start()
         app.state.mcp_host = host
-        tools = ToolRegistry(health=BackendHealth(host.is_healthy))
+        tools = ToolRegistry(
+            health=BackendHealth(host.is_healthy), max_loaded=config.tools.max_loaded
+        )
         tools.attach_mcp(host)
         # the gmail allowlist rides every bulk read the namespace executes
         mail_filter = MailAllowlist(config.contacts, audit)
@@ -777,6 +779,7 @@ def create_app(
 
         native = register_native_tools(
             registry=tools,
+            locale=config.agent.locale,
             events=events,
             entities=entities,
             approvals=approvals,

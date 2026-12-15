@@ -15,11 +15,17 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Changed
 
+- Set `tools.max_loaded` to control how many additional tools Aether can load per turn. The default remains eight.
+
+- Use the panel for settings changes, including pausing and resuming background work. You can still inspect settings in chat and connect an app through guided setup. Approving an old settings request no longer applies the change.
+
 - Render setup selects Aether’s official source automatically.
 
 - Windows users should switch from the batch installer to `scripts/install.ps1` for setup, development, and Render deployments. Linux and macOS continue to use `scripts/install.sh`. Installer-managed Render services use manual updates.
 
 ### Fixed
+
+- Aether stops incomplete tool requests and asks the model to correct malformed arguments before any action runs.
 
 - Deployments can complete the sealed storage upgrade and preserve existing routine labels when converting routines to alerts.
 

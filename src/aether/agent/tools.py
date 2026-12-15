@@ -27,6 +27,7 @@ from ..authz.audit import verification_text
 from ..connectors.base import Attachment
 from ..connectors.registry import ToolRegistry
 from ..llm.types import ImageBlock, Message, WireSpec, with_plain_param
+from ..message_catalog import render as render_message
 from ..origin import current_origin
 from ..tools.manifest import manifest_for, manifests
 from ..tools.model import MAX_SUMMARY, ToolSpec
@@ -902,6 +903,7 @@ def plain_replay(trace: Any) -> str:
 def register_native_tools(
     *,
     registry: ToolRegistry,
+    locale: str = "en",
     events: Any,
     entities: Any,
     approvals: Any,
@@ -1565,14 +1567,14 @@ def register_native_tools(
             return "tools__search needs a query — e.g. an app or action like 'calendar' or 'create issue'."
         found = registry.search(query)
         if not found:
-            return f"No tools match {query!r}. The app may not be connected — try the apps page."
+            return render_message("tools.no_matches", locale=locale)
         lines = [f"{s.wire_name} — {s.summary}" for s in found]
         return "Matching tools (load one with tools__load):\n" + "\n".join(lines)
 
     async def load_tools(params: dict[str, Any]) -> str:
         ids = params.get("ids")
         if not isinstance(ids, list) or not ids:
-            return "tools__load needs a list of tool names."
+            return render_message("tools.needs_ids", locale=locale)
         return "The turn's tool loader handles this call."
 
     natives: list[tuple[WireSpec, NativeHandler]] = [
@@ -1596,9 +1598,9 @@ def register_native_tools(
             _spec(
                 "load_tools",
                 "Load the full schemas for tool names from the tool index or "
-                "tools__search. At most eight new tools load in one turn; a "
-                "tool that is not granted, not healthy, or already loaded is "
-                "refused in plain words.",
+                f"tools__search. At most {registry.max_loaded} new tools load per turn. "
+                "Already loaded tools use no additional slots. Check the remaining "
+                "allowance before loading more.",
                 {
                     "ids": {
                         "type": "array",
@@ -2072,25 +2074,8 @@ def register_native_tools(
                 (
                     _spec(
                         "set_config",
-                        "Change a config.yaml setting from chat. op: set (a "
-                        "value, or null to clear), add/remove (list entries), "
-                        "reset (back to config.yaml). Paths: "
-                        "agent.tick_seconds, agent.max_tool_iterations, "
-                        "agent.daily_surface_cap, agent.quiet_hours, "
-                        "agent.quiet_urgent_salience, salience.threshold, "
-                        "salience.rate_cap_per_hour, llm.provider, llm.model, "
-                        "llm.image_model, llm.audio_model, llm.video_model, "
-                        "llm.salience_model, llm.max_tokens, "
-                        "messaging.<platform>.enabled, "
-                        "contacts.mode, contacts.allowlist, authz.rules, "
-                        "authz.approval_ttl_hours, mcp_servers, "
-                        "mcp_servers.<name>.enabled. Tuning (agent.*, "
-                        "salience.*) applies immediately; llm.* persists and "
-                        "Aether restarts itself to load it; security sections "
-                        "(contacts, authz, messaging, mcp_servers) are held "
-                        "for the user's one-tap approval — when a call is "
-                        "held, say so plainly and do not propose it again. "
-                        "Secrets (.env) are not part of this vocabulary.",
+                        "Settings changes require the owner to use the panel. "
+                        "Do not request a change or seek approval in chat.",
                         {
                             "op": {
                                 "type": "string",

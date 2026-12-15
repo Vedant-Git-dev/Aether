@@ -55,11 +55,7 @@ damaged key if it protects data you need; a fresh key cannot read the old rows.
 ### `bad authz rule`
 
 A `tool_pattern` or `param_pattern` is not a valid Python regular expression. The error
-names the rule. Fix it in `config.yaml`, or reset the override:
-
-```text
-/config reset authz.rules
-```
+names the rule. Check the rule in `config.yaml`. The panel can show authorization rules but cannot edit them.
 
 ### `provider token keyring`
 
@@ -131,12 +127,8 @@ in **Settings > Model providers**.
 
 ## `/status` shows "nothing set" for a medium
 
-An empty media slot means that medium is off. Set it to `default` to use the main model,
-or to a named vision-capable model:
-
-```text
-/config set llm.image_model default
-```
+An empty media slot means that medium is off. In **Settings > Model providers**, set
+the image model to `default` to use the main model, or select a vision-capable model.
 
 `llm.*` changes restart Aether in place, so wait a few seconds.
 
@@ -230,14 +222,8 @@ point on as unreliable.
 
 ## Resetting
 
-Reset one setting to its YAML or default value:
-
-```text
-/config reset agent.tick_seconds
-```
-
-Reset everything changed from chat or the panel: review overrides with `/config show`,
-then reset them one path at a time. Aether does not have a single "factory reset" because
+Review overrides with `/config show`, then reset individual settings in the panel.
+Aether does not have a single "factory reset" because
 that would also discard policy and allowlist decisions you made deliberately.
 
 To start over completely, use a fresh database and a fresh encryption key. The old

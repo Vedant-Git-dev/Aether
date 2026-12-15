@@ -138,15 +138,7 @@ edit is refused before any bytes travel.
 
 ## Settings
 
-These can be changed from the panel's Settings page or `/config`:
-
-```text
-/config set workbench.provider modal
-/config set workbench.job_timeout_minutes 10
-/config set workbench.actions_repo your-name/your-repo
-/config set workbench.actions_workflow aether-batch.yml
-/config set workbench.actions_ref main
-```
-
-`workbench.*` is a tuning root, so it applies without an approval. Sandbox keys are
-credentials: paste them under **Settings > Credentials**.
+Use the panel’s **Settings** page to change the workbench provider, job timeout,
+Actions repository, workflow and branch. For example, set the provider to
+`modal` and the job timeout to 10 minutes. Store sandbox keys under
+**Settings > Credentials**.
