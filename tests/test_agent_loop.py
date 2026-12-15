@@ -956,7 +956,7 @@ async def test_unavailable_tools_come_back_in_plain_words() -> None:
     # through to the registry, which is where the miss becomes a plain word)
     result = await kit.loop._execute(ToolCall(id="t1", name="gmail__list_messages", arguments={}))
     assert result.is_error is True
-    assert result.content == "gmail isn't connected right now"
+    assert result.content == "that action isn't available right now"
     assert "gmail__list_messages" not in result.content
     assert "unknown tool" not in result.content
 
@@ -1003,7 +1003,7 @@ async def test_a_risky_call_that_cannot_run_never_parks_an_approval() -> None:
         ToolCall(id="t1", name="gmail__send_message", arguments={"to": "a@b.c"})
     )
     assert result.is_error is True
-    assert result.content == "gmail isn't connected right now"
+    assert result.content == "that action isn't available right now"
     assert "gmail__send_message" not in result.content
     assert kit.approvals.created == []  # nothing was parked
     assert kit.connector.approvals_presented == []  # and nobody was asked
@@ -1025,7 +1025,7 @@ async def test_a_failed_carry_out_speaks_plainly_and_closes_the_approval() -> No
 
     note = kit.connector.sent[-1]
     assert "couldn't run" in note
-    assert "gmail isn't connected right now" in note
+    assert "that action isn't available right now" in note
     assert "gmail__send_message" not in note  # never the raw name in chat
     assert "unknown tool" not in note  # never the raw error either
 

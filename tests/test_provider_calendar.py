@@ -235,6 +235,7 @@ async def test_one_google_connection_registers_both_apps_tools() -> None:
     assert await runtime.register_tools() == 11
     assert registry.get("gmail__list_messages") is not None
     assert registry.get("calendar__list_events") is not None
+    assert "ascending start time" in registry.get("calendar__list_events").wire.description
 
 
 @pytest.mark.asyncio

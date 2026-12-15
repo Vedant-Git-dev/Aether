@@ -467,6 +467,7 @@ class ToolsConfig(BaseModel):
     logs it and boots; `off` skips the check.
     """
 
+    max_loaded: int = Field(default=8, ge=1)
     manifest_audit: Literal["off", "warn", "enforce"] = "enforce"
 
 

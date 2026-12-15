@@ -15,6 +15,8 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Changed
 
+- Set `tools.max_loaded` to control how many additional tools Aether can load per turn. The default remains eight.
+
 - Use the panel for settings changes, including pausing and resuming background work. You can still inspect settings in chat and connect an app through guided setup. Approving an old settings request no longer applies the change.
 
 - Render setup selects Aether’s official source automatically.

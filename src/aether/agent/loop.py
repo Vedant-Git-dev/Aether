@@ -2421,7 +2421,7 @@ class AgentLoop:
         if deferred:
             blocks.append(
                 "Tools available but not loaded yet. Call tools__load with the "
-                "names you need (at most eight new ones in a turn), then call "
+                f"names you need (at most {self._tools.max_loaded} new per turn), then call "
                 "them on the next step:\n" + "\n".join(deferred)
             )
         return "\n\n".join(blocks)
@@ -2657,8 +2657,8 @@ class AgentLoop:
                 if tool.spec.id == "tools.load":
                     ids = (entry.get("params") or {}).get("ids")
                     if isinstance(ids, list):
-                        accepted, _ = self._tools.load([str(i) for i in ids], loaded)
-                        loaded.update(accepted)
+                        batch = self._tools.load_result([str(i) for i in ids], loaded)
+                        loaded.update(batch.accepted)
 
         # the agent's own acts this turn is being told about: a tool whose
         # outcome just arrived. On a turn nobody asked for, re-proposing
@@ -2706,7 +2706,7 @@ class AgentLoop:
             if tool is not None and tool.spec.id == "tools.load":
                 raw = call.arguments.get("ids")
                 if not isinstance(raw, list) or not raw:
-                    content = "tools__load needs a list of tool names."
+                    content = render_message("tools.needs_ids", locale=self._config.agent.locale)
                     result = ToolResult(
                         tool_call_id=call.id,
                         name=call.name,
@@ -2716,9 +2716,16 @@ class AgentLoop:
                     )
                     self._note_call(calls, call, result)
                     return result
-                accepted, content = self._tools.load([str(i) for i in raw], loaded)
-                loaded.update(accepted)
-                result = ToolResult(tool_call_id=call.id, name=call.name, content=content)
+                batch = self._tools.load_result([str(i) for i in raw], loaded)
+                loaded.update(batch.accepted)
+                refused = not (batch.accepted or batch.present)
+                result = ToolResult(
+                    tool_call_id=call.id,
+                    name=call.name,
+                    content=self._tools.render_load(batch, self._config.agent.locale),
+                    is_error=refused,
+                    status="refused" if refused else "ok",
+                )
                 self._note_call(
                     calls,
                     call,
@@ -2727,16 +2734,17 @@ class AgentLoop:
                 )
                 return result
             if tool is not None and not tool.spec.core and tool.spec.id not in loaded:
-                # the schema never reached the model, so a call for it is a
-                # proposal for a tool this turn does not have — refuse it in
-                # words instead of running it behind an empty prompt
+                batch = self._tools.load_result([call.name], loaded)
+                if not batch.refused:
+                    hint = render_message("tools.not_loaded", locale=self._config.agent.locale)
+                elif batch.refused[0].reason == "limit":
+                    hint = self._tools.render_load(batch, self._config.agent.locale)
+                else:
+                    hint = self._plain_unavailable(call.name)
                 result = ToolResult(
                     tool_call_id=call.id,
                     name=call.name,
-                    content=(
-                        "that tool isn't loaded this turn — find it with "
-                        "tools__search and load it with tools__load first"
-                    ),
+                    content=hint,
                     is_error=True,
                     status="refused",
                 )
@@ -3176,11 +3184,7 @@ class AgentLoop:
                 )
 
     def _connected_apps(self) -> str:
-        """The live MCP server list for the system prompt — the model sees
-        exactly what's reachable, so "can you send emails?" gets an honest
-        "mail isn't connected" instead of an invented capability."""
-        servers = self._tools.mcp_servers()
-        return ", ".join(servers) if servers else "none"
+        return ", ".join(self._tools.connected_apps()) or "none"
 
     async def _pipeline_context(
         self,
@@ -3896,19 +3900,20 @@ class AgentLoop:
         these to the user verbatim, so no internal names, no error jargon.
         The trace and audit keep the exact call for replay."""
         server, _, tool_name = name.partition("__")
-        if not tool_name:
-            return "that action isn't available right now"
-        if self._tools.has_server(server):
-            return f"that action isn't available in {server} right now"
-        return f"{server} isn't connected right now"
+        if tool_name and self._tools.has_server(server):
+            return render_message(
+                "tools.unavailable_in", locale=self._config.agent.locale, app=server
+            )
+        return render_message("tools.unavailable", locale=self._config.agent.locale)
 
-    @staticmethod
-    def _plain_unresponsive(name: str) -> str:
+    def _plain_unresponsive(self, name: str) -> str:
         """Plain words for a linked app that failed to answer a call."""
         server, sep, _ = name.partition("__")
-        if sep:
-            return f"{server} isn't responding right now"
-        return "that app isn't responding right now"
+        if sep and self._tools.has_server(server):
+            return render_message(
+                "tools.unresponsive_app", locale=self._config.agent.locale, app=server
+            )
+        return render_message("tools.unresponsive", locale=self._config.agent.locale)
 
     async def _execute(
         self,
