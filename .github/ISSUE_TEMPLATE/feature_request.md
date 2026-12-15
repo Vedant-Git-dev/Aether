@@ -26,7 +26,3 @@ Check any that apply:
 
 If any are checked, describe how the change stays deterministic, auditable, and within
 the existing policy gate.
-
-## Alternatives
-
-What have you tried or considered?
