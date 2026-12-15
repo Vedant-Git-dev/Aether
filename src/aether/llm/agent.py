@@ -16,7 +16,7 @@ import logging
 from collections.abc import Awaitable, Callable
 
 from ..outbound import is_deliverable
-from .base import Provider
+from .base import Provider, ProviderError
 from .types import Message, ToolCall, ToolResult, Turn, Usage, WireSpec
 
 log = logging.getLogger("aether.llm.agent")
@@ -29,6 +29,20 @@ DEFAULT_MAX_ITERATIONS = 12
 #: the next call's tool list. Injected by the agent loop so tools loaded
 #: mid-turn join the next completion.
 ToolGate = Callable[[set[str], list[Message]], list[WireSpec]]
+
+
+def _check_turn(turn: Turn) -> None:
+    if turn.stop_reason not in ("tool_use", "end_turn") or (
+        turn.stop_reason == "tool_use" and not turn.tool_calls
+    ):
+        raise ProviderError("Incomplete model response")
+    seen = set()
+    for call in turn.tool_calls:
+        if any(not isinstance(v, str) or not v.strip() for v in (call.id, call.name)) or (
+            call.position is not None and call.id in seen
+        ):
+            raise ProviderError(f"Cannot pair tool call at position {call.position}")
+        seen.add(call.id)
 
 
 async def run_tool_loop(
@@ -70,6 +84,7 @@ async def run_tool_loop(
         offered = tools(active, history) if callable(tools) else list(tools)
         turn = await provider.complete(system, history, offered)
         total = total + turn.usage
+        _check_turn(turn)
         if not turn.tool_calls:
             # a blank or a bare placeholder never joins the history: it is
             # not words the model said, and putting it back in would feed
@@ -81,6 +96,22 @@ async def run_tool_loop(
 
         # Record the proposal, then execute every call and feed results back.
         history.append(Message.assistant(turn.text, turn.tool_calls, turn.provider_extra))
+        if any(call.parse_error for call in turn.tool_calls):
+            history.append(
+                Message.tool_results(
+                    [
+                        ToolResult(
+                            call.id,
+                            call.name,
+                            call.parse_error or "Another call had invalid arguments. No calls ran.",
+                            is_error=True,
+                            status="error",
+                        )
+                        for call in turn.tool_calls
+                    ]
+                )
+            )
+            continue
         active.update(c.name for c in turn.tool_calls)  # called tools stay offered
 
         # one proposal's calls are independent asks — they run side by
@@ -145,6 +176,9 @@ async def run_tool_loop(
     )
     turn = await provider.complete(system, history, tools=[])
     total = total + turn.usage
+    _check_turn(turn)
+    if turn.tool_calls:
+        raise ProviderError("Unexpected tool calls in text-only response")
     if is_deliverable(turn.text):
         history.append(Message.assistant(turn.text))
     turn.usage = total

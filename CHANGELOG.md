@@ -23,6 +23,8 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Fixed
 
+- Aether stops incomplete tool requests and asks the model to correct malformed arguments before any action runs.
+
 - Deployments can complete the sealed storage upgrade and preserve existing routine labels when converting routines to alerts.
 
 ## [0.1.0] - 2026-11-21

@@ -6,6 +6,7 @@ Also the base for the Ollama adapter, which speaks this wire format.
 from __future__ import annotations
 
 import json
+from contextlib import suppress
 from typing import Any
 
 from openai import AsyncOpenAI
@@ -64,7 +65,9 @@ def messages_to_openai(system: str, messages: list[Message]) -> list[dict[str, A
                         "type": "function",
                         "function": {
                             "name": tc.name,
-                            "arguments": json.dumps(tc.arguments),
+                            "arguments": tc._raw_arguments
+                            if tc._raw_arguments is not None
+                            else json.dumps(tc.arguments),
                         },
                     }
                     for tc in msg.tool_calls
@@ -97,27 +100,47 @@ def tools_to_openai(tools: list[WireSpec]) -> list[dict[str, Any]]:
     ]
 
 
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("Duplicate argument key")
+    return obj
+
+
+def _invalid_constant(value: str) -> None:
+    raise ValueError("Invalid JSON constant")
+
+
 def turn_from_openai(response: Any) -> Turn:
-    """SDK response -> internal Turn. Tolerates malformed tool arguments:
-    a model that emits invalid JSON still yields a call with empty args for
-    the tool layer to report as an error."""
     choices = getattr(response, "choices", None) or []
     if not choices:
         raise ProviderError("openai: response contained no choices")
     choice = choices[0]
     message = choice.message
     calls: list[ToolCall] = []
-    for tc in getattr(message, "tool_calls", None) or []:
-        arguments: dict[str, Any] = {}
-        try:
-            parsed = json.loads(getattr(tc.function, "arguments", None) or "{}")
-            if isinstance(parsed, dict):
-                arguments = parsed
-        except json.JSONDecodeError:
-            pass
-        calls.append(ToolCall(id=tc.id, name=tc.function.name, arguments=arguments))
+    for position, tc in enumerate(getattr(message, "tool_calls", None) or []):
+        function = getattr(tc, "function", None)
+        raw = getattr(function, "arguments", None)
+        parsed = None
+        if isinstance(raw, str):
+            with suppress(ValueError, RecursionError):
+                parsed = json.loads(
+                    raw, object_pairs_hook=_unique_object, parse_constant=_invalid_constant
+                )
+        call = ToolCall.from_wire(
+            getattr(tc, "id", None), getattr(function, "name", None), parsed, position
+        )
+        if call.parse_error:
+            call._raw_arguments = raw if isinstance(raw, str) else ""
+        calls.append(call)
     finish = getattr(choice, "finish_reason", None)
-    reason = {"tool_calls": "tool_use", "length": "max_output_tokens"}.get(finish, "end_turn")
+    reason = "error"
+    if finish == "length":
+        reason = "max_output_tokens"
+    elif finish == "tool_calls":
+        reason = "tool_use"
+    elif finish == "stop" and not calls:
+        reason = "end_turn"
     return Turn(
         text=getattr(message, "content", None) or "",
         tool_calls=calls,
