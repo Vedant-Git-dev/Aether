@@ -1134,9 +1134,9 @@ class FakeConfigManager:
             len(parts) == 3
             and parts[0] == "messaging"
             and parts[1] in type(self._config.messaging).model_fields
-            and parts[2] == "enabled"
+            and parts[2] in ("enabled", "owner_id")
         ):
-            return getattr(self._config.messaging, parts[1]), "enabled"
+            return getattr(self._config.messaging, parts[1]), parts[2]
         if len(parts) == 3 and parts[0] == "mcp_servers" and parts[2] == "enabled":
             server = next((s for s in self._config.mcp_servers if s.name == parts[1]), None)
             if server is not None:

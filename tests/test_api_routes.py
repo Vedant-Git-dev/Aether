@@ -2332,3 +2332,52 @@ async def test_panel_rejects_swapped_or_missing_action_reference():
             )
             assert response.status_code == 409
         assert not agent.calls
+
+
+async def test_panel_owner_field_preserves_discord_digits():
+    from test_config_store import _manager
+
+    manager, _, config = _manager()
+    path = "messaging.discord.owner_id"
+    url = f"/api/settings/fields/{path}"
+    value = "987654321012345679"
+    async with _client(_app(None, config=config, config_manager=manager)) as client:
+        assert (await client.put(url, json={"value": value})).status_code == 401
+        response = await client.put(url, params={"token": "secret"}, json={"value": value})
+        assert response.status_code == 200
+        group = next(g for g in response.json()["feed"]["groups"] if g["key"] == "messaging")
+        field = next(f for f in group["fields"] if f["path"] == path)
+        assert field["kind"] == "text" and field["value"] == value
+        assert "restart" in field["note"].lower()
+
+
+async def test_owner_restart_invalidates_old_panel_cards():
+    approvals = FakeApprovals()
+    await approvals.create(tool_name="send", params={})
+    agent = FakeAgent()
+    auth = {"token": "secret"}
+    async with _client(_app(None, approvals=approvals, agent=agent)) as client:
+        card = (await client.get("/api/approvals", params=auth)).json()["pending"][0]
+    async with _client(_app(None, approvals=approvals, agent=agent)) as client:
+        response = await client.post(
+            "/api/approvals/1/decide",
+            params=auth,
+            json={"decision": "approve", "reference": card["actions"]["approve"]},
+        )
+    assert response.status_code == 409
+    assert not agent.calls
+
+
+async def test_panel_can_enable_enrolled_chat_surface():
+    from test_config_store import _manager
+
+    manager, _, config = _manager()
+    config.messaging.telegram.owner_id = 42
+    async with _client(_app(None, config=config, config_manager=manager)) as client:
+        response = await client.put(
+            "/api/settings/fields/messaging.telegram.enabled",
+            params={"token": "secret"},
+            json={"value": True},
+        )
+        assert response.status_code == 200
+        assert config.messaging.telegram.enabled

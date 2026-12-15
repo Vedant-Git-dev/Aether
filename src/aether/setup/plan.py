@@ -25,6 +25,8 @@ _FIELD_TO_ENV = {
     "services": "SERVICES",
     "apps": "APPS",
     "channels": "CHANNELS",
+    "telegram_owner_id": "TELEGRAM_OWNER_ID",
+    "discord_owner_id": "DISCORD_OWNER_ID",
     "plan": "PLAN",
     "service_name": "SERVICE_NAME",
     "region": "REGION",
@@ -94,6 +96,8 @@ class SetupPlan:
     services: list[str] = field(default_factory=list)
     apps: list[str] = field(default_factory=list)
     channels: list[str] = field(default_factory=list)
+    telegram_owner_id: str = ""
+    discord_owner_id: str = ""
     plan: str = "free"
     service_name: str = "aether"
     region: str = "oregon"

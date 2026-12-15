@@ -36,6 +36,20 @@ review pending requests. Earlier buttons and decision links no longer work.
 The panel token is stored in the browser's local storage. It is not a cookie and is not
 sent to third parties.
 
+## Enroll a chat owner
+
+In **Settings → Chat surfaces**, enter your personal numeric Telegram or Discord
+user ID and choose **Save**. Enable the app and supply its bot token under
+**Credentials**. Saving an ID restarts Aether. Send the bot a private message
+from that account after startup.
+
+You can also enter these IDs in the setup wizard after choosing chat channels.
+Skipping an ID leaves that chat unavailable until you enroll its owner.
+Panel changes are encrypted in PostgreSQL. To restore the setup value, empty
+the field and choose **Reset**. If setup had no owner, this disables that chat.
+Changing the local owner ID and restarting takes precedence over an earlier
+panel change made against a different setup ID.
+
 ## Telegram
 
 1. Create a bot with [BotFather](https://t.me/BotFather) and copy the token.

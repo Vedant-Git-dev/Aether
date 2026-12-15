@@ -7,7 +7,7 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
-- Set `messaging.telegram.owner_id` or `messaging.discord.owner_id` to your numeric user ID locally and restart before using chat. Send a private message from that account after startup. Listed contacts can contribute text without gaining owner access.
+- Enroll your numeric Telegram or Discord user ID in the setup wizard or under **Settings → Chat surfaces**. Saving an owner ID in the panel restarts Aether. Send a private message from that account after startup. Listed contacts can contribute text without gaining owner access.
 - Chat and attachment submissions now use connected apps only. Refresh Tasks to review pending approvals after a restart. Older buttons and requests without a matching decision reference no longer work.
 
 ### Added

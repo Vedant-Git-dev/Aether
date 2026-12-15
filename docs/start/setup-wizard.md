@@ -176,7 +176,13 @@ The multi-select questions start with nothing selected; use Space to add.
 6. **Direct apps** (multi-select) - from the `AppDefinition` blocks in
    `src/aether/providers/*.py`: gmail, calendar, drive, docs, github, linkedin.
 7. **Chat channels** (multi-select) - from `src/aether/apps_catalog.py`:
-   telegram, discord. At least one is required.
+   telegram, discord. At least one is required. Each selected app asks for
+   your personal numeric user ID. Press Enter to defer enrollment to
+   **Settings → Chat surfaces**. Chat stays disabled until enrolled.
+   The wizard saves these IDs in plaintext in `answers.toml`, `answers.env`
+   and `config.generated.yaml` under the setup state directory (normally
+   `~/.aether-setup`). For scripted installs, use `telegram_owner_id` and
+   `discord_owner_id`, or `TELEGRAM_OWNER_ID` and `DISCORD_OWNER_ID` in legacy answers.
 8. **Render details** - only for the Render target: plan, the Render API key,
    service name, region, and uptime monitoring (on asks for an
    alert email). The API key is checked with a workspace read. The service name
@@ -213,6 +219,7 @@ semantic_memory = false
 services = ["Web search"]
 apps = ["gmail", "calendar"]
 channels = ["telegram"]
+telegram_owner_id = ""
 plan = "free"
 service_name = "aether"
 region = "oregon"

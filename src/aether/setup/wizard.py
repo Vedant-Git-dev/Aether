@@ -10,7 +10,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..config_validation import is_missing, is_placeholder
+from ..config_validation import is_missing, is_placeholder, owner_id_error
 from . import artifacts, catalogs
 from .plan import (
     SECRET_KEYS,
@@ -144,6 +144,10 @@ def required_errors(ctx: SetupContext) -> list[str]:
 
     if not ctx.plan.channels:
         problems.append("choose at least one chat channel")
+    for channel in ("telegram", "discord"):
+        owner_id = getattr(ctx.plan, f"{channel}_owner_id")
+        if ctx.has_channel(channel) and owner_id:
+            check(f"{channel.upper()}_OWNER_ID", owner_id, owner_id_error)
     if ctx.has_channel("telegram"):
         check("TELEGRAM_TOKEN", ctx.secret("TELEGRAM_TOKEN"), telegram_token_error)
     if ctx.has_channel("discord"):

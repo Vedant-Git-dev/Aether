@@ -44,7 +44,7 @@ from .config import (
     Settings,
     is_legacy_composio_server,
 )
-from .config_validation import REQUIRED_SETTINGS_PATHS, is_missing
+from .config_validation import REQUIRED_SETTINGS_PATHS, is_missing, owner_id_error
 from .connectors import build_messaging_connectors
 from .memory.crypto import Cipher, CryptoError
 
@@ -280,11 +280,15 @@ class _Resolved:
     canonical: str  # the exact path persisted and echoed
 
 
+_OWNER_PATHS = {f"messaging.{app}.owner_id": app for app in ("telegram", "discord")}
+
+
 class ConfigManager:
     """Resolve and validate settings against the live configuration."""
 
     def __init__(self, store: ConfigOverrides, settings: Settings, live: AppConfig) -> None:
         self._store = store
+        self.pending_owners: dict[str, int | None] = {}
         self._settings = settings
         self._live = live  # THE shared object — mutated in place, never replaced
         self._base = live.model_copy(deep=True)  # the yaml snapshot reset falls back to
@@ -330,10 +334,20 @@ class ConfigManager:
         revert can still resurrect the row."""
         self._forget_legacy_servers()
         rows = await self._store.load()
-        if not rows:
-            return 0
         applied = 0
         for path in sorted(rows, key=lambda p: (p.count("."), p)):
+            if path in _OWNER_PATHS:
+                app = _OWNER_PATHS[path]
+                saved = rows[path]
+                if (
+                    isinstance(saved, dict)
+                    and saved.get("setup_id") == getattr(self._base.messaging, app).owner_id
+                ):
+                    value = saved.get("owner_id")
+                    if type(value) is int and value > 0:
+                        getattr(self._live.messaging, app).owner_id = value
+                        applied += 1
+                continue
             try:
                 resolved = self._resolve(path)
                 validated = self._validate_value(resolved, rows[path])
@@ -374,8 +388,7 @@ class ConfigManager:
             return "I couldn't read the configuration just now — nothing else is affected."
 
     async def effective(self) -> dict[str, Any]:
-        """The config as the API serves it: the live sections plus every
-        stored override. Read-only — the panel never writes config."""
+        """Return live sections and the stored overrides for the panel."""
         overrides = await self._store.load()
         return {
             "sections": self._live.model_dump(),
@@ -426,12 +439,34 @@ class ConfigManager:
             raise ConfigError("the operation is one of set, add, remove, or reset.")
         if not raw_path:
             raise ConfigError("which setting? e.g. agent.tick_seconds.")
+        if raw_path in _OWNER_PATHS:
+            if source != "panel" or op not in ("set", "reset"):
+                raise ConfigError("Only the owner can change chat ownership in Settings.")
+            return await self._set_owner(raw_path, op, value)
         resolved = self._resolve(raw_path)
         if op == "reset":
             return await self._reset(resolved)
         if op == "set":
             return await self._write(resolved, value, source)
         return await self._mutate_list(resolved, op, value)
+
+    async def _set_owner(self, path: str, op: str, value: Any) -> str:
+        """Keep the connector and loop on the same identity until both restart."""
+        app = _OWNER_PATHS[path]
+        setup_id = getattr(self._base.messaging, app).owner_id
+        if op == "reset":
+            await self._store.delete(path)
+            owner_id = setup_id
+        else:
+            text = value.strip() if isinstance(value, str) else ""
+            if error := owner_id_error(text):
+                raise ConfigError(error)
+            owner_id = int(text)
+            await self._store.upsert(path, {"setup_id": setup_id, "owner_id": owner_id})
+        self.pending_owners[path] = owner_id
+        if restart.request():
+            return f"Restarting Aether to apply the {app.title()} owner change."
+        return f"Restart Aether to apply the {app.title()} owner change."
 
     async def _write(self, resolved: _Resolved, value: Any, source: str) -> str:
         """op=set on any path — scalar, list, or item."""

@@ -305,7 +305,9 @@ messaging:
     owner_id: null
 ```
 
-Set each enabled app's `owner_id` locally to your numeric account ID and restart.
+Enter your personal numeric ID in the setup wizard, in **Settings → Chat surfaces**,
+or as the local `owner_id` shown above. Panel changes are encrypted in
+`config_overrides` and take effect on restart. Reset restores the local value.
 An unset ID disables chat for that app. Only explicitly listed contacts can
 contribute messages from other accounts, even with filtering off.
 

@@ -683,6 +683,7 @@ def test_cli_answers_with_secrets_writes_state(tmp_path: Path) -> None:
     source.write_text(
         "SETUP_TARGET=local\n"
         "CHANNELS=telegram\n"
+        "TELEGRAM_OWNER_ID=123456789\n"
         "SEMANTIC_MEMORY=no\n"
         "LLM_PROVIDER=anthropic\n"
         "LLM_MODEL=claude-opus-5\n"
@@ -702,6 +703,7 @@ def test_cli_answers_with_secrets_writes_state(tmp_path: Path) -> None:
     assert (state / "answers.toml").is_file()
     assert (state / "secrets.env").is_file()
     assert (state / "config.generated.yaml").is_file()
+    assert "owner_id: 123456789" in (state / "config.generated.yaml").read_text()
 
 
 def test_cli_dry_run_writes_nothing(tmp_path: Path) -> None:
@@ -778,3 +780,26 @@ def test_e2e_backspace_returns_to_the_previous_question() -> None:
         pipe.send_text("\r" + "\x1b[B\r" + "\x08" + "\x1b[A\r" + "\r" * 5 + " \r" + "\r" * 10)
         ctx = _ctx_locked(pipe)
     assert ctx.plan.database_mode == "neon"
+
+
+def test_owner_questions_follow_selected_channels_and_validate(tmp_path):
+    import yaml
+
+    from aether.setup.wizard import required_errors
+
+    ctx = ctx_for(SetupPlan(channels=["discord"]))
+    stages = {s.key: s for s in build_flow(ctx)}
+    assert not stages["telegram_owner_id"].visible(ctx)
+    stage = stages["discord_owner_id"]
+    assert stage.visible(ctx)
+    with create_pipe_input() as pipe:
+        ctx.ui = make_ui(pipe)
+        pipe.send_text("bad\r0\r987654321012345679\r")
+        stage.run(ctx)
+    assert ctx.plan.discord_owner_id == "987654321012345679"
+    loaded, _ = load_answers(write_answers(tmp_path / "answers.toml", ctx.plan))
+    config = yaml.safe_load(artifacts.build_config(loaded))
+    assert config["messaging"]["discord"]["owner_id"] == 987654321012345679
+    assert "DISCORD_OWNER_ID=987654321012345679" in loaded.to_env()
+    ctx.plan.discord_owner_id = "-1"
+    assert any("DISCORD_OWNER_ID" in e for e in required_errors(ctx))

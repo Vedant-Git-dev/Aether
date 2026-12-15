@@ -212,10 +212,14 @@ async def get_media(request: Request, media_id: int, token: str | None = None) -
     return Response(content=record.data, media_type="application/octet-stream", headers=headers)
 
 
-_card_key = secrets.token_bytes()
+def _card_key(request: Request) -> bytes:
+    state = request.app.state
+    if not hasattr(state, "card_key"):
+        state.card_key = secrets.token_bytes()
+    return state.card_key
 
 
-def _actions(kind: str, row: Any, options: list[str]) -> dict[str, str]:
+def _actions(request: Request, kind: str, row: Any, options: list[str]) -> dict[str, str]:
     details = (
         [row.tool_name, row.params, row.expires_at.isoformat()]
         if kind == "approval"
@@ -224,7 +228,7 @@ def _actions(kind: str, row: Any, options: list[str]) -> dict[str, str]:
     card = [kind, row.id, row.created_at.isoformat(), details]
     return {
         verb: hmac.digest(
-            _card_key, json.dumps([card, verb], sort_keys=True).encode(), "sha256"
+            _card_key(request), json.dumps([card, verb], sort_keys=True).encode(), "sha256"
         ).hex()
         for verb in options
     }
@@ -252,7 +256,7 @@ async def list_approvals(
     approvals = request.app.state.approvals
     page = _page_limit(limit)
     pending = await approvals.list_pending(limit=page, offset=offset)
-    etag = f'W/"approvals-{hmac.digest(_card_key, b"etag", "sha256").hex()}-{max((a.id for a in pending), default=0)}-{len(pending)}-{offset}"'
+    etag = f'W/"approvals-{hmac.digest(_card_key(request), b"etag", "sha256").hex()}-{max((a.id for a in pending), default=0)}-{len(pending)}-{offset}"'
     if (not_modified := _conditional(request, etag)) is not None:
         return not_modified
     response.headers["ETag"] = etag
@@ -261,7 +265,7 @@ async def list_approvals(
         "pending": [
             {
                 "id": a.id,
-                "actions": _actions("approval", a, ["approve", "deny"]),
+                "actions": _actions(request, "approval", a, ["approve", "deny"]),
                 "tool_name": a.tool_name,
                 "params": a.params,
                 # why the gate parked it — the card's plain-language reason
@@ -292,7 +296,7 @@ async def decide_approval(
     if approval is None:
         return {"ok": False, "reason": "already decided or expired"}
     _check_action(
-        _actions("approval", approval, ["approve", "deny"]), body.decision, body.reference
+        _actions(request, "approval", approval, ["approve", "deny"]), body.decision, body.reference
     )
     try:
         approval = await agent.decide(approval_id, body.decision)
@@ -657,7 +661,9 @@ async def _settings_state(request: Request) -> dict:
     changed = {row["path"] for row in effective.get("overrides", [])}
     resolver = getattr(request.app.state, "resolver", None)
     known = await resolver.known_names() if resolver is not None else set()
-    return settings_feed(request.app.state.config, changed, known)
+    return settings_feed(
+        request.app.state.config, changed, known, getattr(manager, "pending_owners", None)
+    )
 
 
 def _known_setting(path: str) -> None:
@@ -1210,7 +1216,7 @@ async def proactive_tasks_feed(
                 "day": t.day,
                 "created_at": t.created_at.isoformat(),
                 "options": _verdict_options(t),
-                "actions": _actions("task", t, _verdict_options(t)),
+                "actions": _actions(request, "task", t, _verdict_options(t)),
             }
             for t in tasks
         ]
@@ -1234,7 +1240,9 @@ async def decide_proactive_task(
         raise HTTPException(status_code=400, detail="unknown verdict")
     task = await request.app.state.proactive_store.get(task_id)
     _check_action(
-        _actions("task", task, _verdict_options(task)) if task else {}, body.verdict, body.reference
+        _actions(request, "task", task, _verdict_options(task)) if task else {},
+        body.verdict,
+        body.reference,
     )
     note = await worker.decide_task(task_id, body.verdict)
     return {"ok": True, "note": note}

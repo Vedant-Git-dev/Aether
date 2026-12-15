@@ -254,3 +254,13 @@ def format_startup_problems(problems: list[str]) -> str:
     """One clear list, the shape a boot failure prints."""
     body = "\n".join(f"  - {problem}" for problem in problems)
     return f"Aether cannot start until these are fixed:\n{body}"
+
+
+def owner_id_error(value: str) -> str | None:
+    if not value.isascii() or not value.isdecimal() or value.startswith("0"):
+        return "Enter your numeric user ID using digits only, without a leading zero."
+    try:
+        int(value)
+    except ValueError:
+        return "This user ID is too long."
+    return None
