@@ -67,24 +67,27 @@ from ..memory.conclusions import Conclusions
 from ..memory.context import ContextBuilder
 from ..memory.deliveries import FAILED, Deliveries
 from ..memory.entities import Entities, Sender
-from ..memory.events import Event, EventStore
+from ..memory.events import Event, EventStore, listed_contact
 from ..memory.focus import Focus
 from ..memory.held_notes import HeldNotes, MemoryHeldNotes
-from ..memory.inbound import MemoryInboundStates
+from ..memory.inbound import MemoryInboundStates, inbound_key
 from ..memory.mail import MAIL_KIND, MAIL_SOURCE, render_mail_event, split_mail
 from ..memory.pipeline import QueryPipeline
 from ..memory.salience import Salience
 from ..memory.timewindow import in_quiet_window as _in_quiet_window
 from ..memory.timewindow import local_clock as _local_clock
 from ..memory.timewindow import parse_quiet_hours as _parse_quiet_hours
+from ..memory.timewindow import zone
 from ..memory.vectors import MemoryHit, VectorMemory
 from ..memory.verify import find_findings, unsupported
 from ..memory.views import Views, wants_attention
 from ..message_catalog import render as render_message
 from ..origin import (
     OriginKind,
+    TurnOrigin,
     alert_action,
     approved_call,
+    chat_origin,
     current_origin,
     owner_message,
     reset_origin,
@@ -403,12 +406,10 @@ class SurfaceFanout:
     def __init__(
         self,
         connectors: list[MessagingConnector] | None = None,
-        hub: Any = None,
         history: Any = None,
         deliveries: Deliveries | None = None,
     ) -> None:
         self.connectors = list(connectors or [])
-        self.hub = hub
         self.history = history
         self.deliveries = deliveries
 
@@ -450,34 +451,14 @@ class SurfaceFanout:
         the next turn can be told, not a swallowed log line. `record=False`
         is for the retry path, which already owns a delivery row and must not
         mint a new one for the same words; `outcomes`, when given, receives
-        each surface's true result so a caller can tell "landed on the web
-        but nowhere else" from "landed nowhere". `only`, when given, is one
-        surface to narrow the words to — no other surface receives them.
-        `reply_to`, when given, is the platform message id a chat
-        surface should quote — None means a plain message. The hub has no
-        id; a dying surface never takes the loop down. Media rides to the
-        chat connectors only — the hub and the transcript stay text-only;
-        the attachment is passed only when one is present, so connectors
-        and test doubles that never send files see no new kwarg."""
+        each surface's result. `only` narrows delivery to selected surfaces.
+        `reply_to` identifies the message to quote. The transcript stays text-only.
+        Only pass an attachment when one is present."""
         if not is_deliverable(text):
             return {}
         refs: dict[str, str] = {}
         landed: list[str] = []
         media = {"attachment": attachment} if attachment is not None else {}
-        if self.hub is not None and (only is None or "web" in only):
-            record_row = await self._record_delivery("web", text) if record else None
-            try:
-                await self.hub.broadcast(text)
-            except Exception as exc:
-                log.exception("web chat broadcast failed")
-                await self._mark_delivery(record_row, error=str(exc))
-                if outcomes is not None:
-                    outcomes["web"] = False
-            else:
-                await self._mark_delivery(record_row, message_id="")
-                landed.append("web")
-                if outcomes is not None:
-                    outcomes["web"] = True
         for connector in self.connectors:
             if only is not None and connector.name not in only:
                 continue
@@ -496,13 +477,8 @@ class SurfaceFanout:
                 outcomes[connector.name] = True
             if ref:
                 refs[connector.name] = ref
-        # everything that actually landed joins the transcript so the next
-        # turn can see its own words; the hub persists the web line itself
-        # (broadcast), so only connector surfaces are written here
         if self.history is not None:
             for name in landed:
-                if name == "web":
-                    continue
                 try:
                     await self.history.append(name, "out", text)
                 except Exception:
@@ -545,7 +521,7 @@ class SurfaceFanout:
                 await connector.present_approval(approval_id, text, **media)
             except Exception:
                 log.exception("%s approval presentation failed", connector.name)
-        if not self.connectors and self.hub is None:
+        if not self.connectors:
             log.warning("approval #%d has no surface to appear on", approval_id)
 
     async def present_result(
@@ -557,25 +533,16 @@ class SurfaceFanout:
         attachment: Attachment | None = None,
     ) -> None:
         """A finished background task's result, with the one-tap verdicts
-        that apply to it. The web chat gets the words like any other
-        unprompted note; the chat surfaces get them with the buttons
-        attached. The verdicts themselves are decided in the worker, which
-        owns the task row — this fanout only carries them. Media rides to
-        the chat connectors only, passed only when present."""
+        that apply to it."""
         if not is_deliverable(text):
             return
         media = {"attachment": attachment} if attachment is not None else {}
-        if self.hub is not None:
-            try:
-                await self.hub.broadcast(text)
-            except Exception:
-                log.exception("web chat broadcast failed")
         for connector in self.connectors:
             try:
                 await connector.present_result(task_id, text, options, **media)
             except Exception:
                 log.exception("%s result presentation failed", connector.name)
-        if not self.connectors and self.hub is None:
+        if not self.connectors:
             log.warning("task #%d result has no surface to appear on", task_id)
 
     async def show_typing(self) -> None:
@@ -954,17 +921,49 @@ class AgentLoop:
         self._woken.set()
 
     def submit_message(self, message: InboundMessage) -> None:
-        """Queue an inbound chat message — sync, for the WebSocket path and
-        tests. Connectors get the awaitable handle_inbound instead, because
-        the InboundHandler contract they call through is async."""
+        """Queue a connected app message for the next tick."""
         self._queue.put_nowait(message)
         self._woken.set()
 
     async def handle_inbound(self, message: InboundMessage) -> None:
-        """Connector-facing inbound entry — satisfies the async InboundHandler
-        contract (connectors await their handler; a sync return is the
-        "'NoneType' object can't be awaited" crash)."""
+        """Persist receipt before queueing so redelivery can resume an unstarted turn."""
+        if not message.message_id:
+            return
+        if self._message_origin(message):
+            try:
+                await self._inbound_states.record(
+                    message.surface, message.chat_ref, message.message_id
+                )
+            except Exception:
+                log.warning("Receipt deferred until the next tick", exc_info=True)
+        elif not self._listed_sender(message):
+            return
         self.submit_message(message)
+
+    def _listed_sender(self, message: InboundMessage) -> bool:
+        return bool(
+            message.surface in ("telegram", "discord")
+            and message.actor_id
+            and message.chat_ref
+            and message.message_id
+            and getattr(self._config.messaging, message.surface).owner_id
+            and (message.surface != "telegram" or message.chat_ref == str(message.actor_id))
+            and listed_contact(
+                self._config.contacts,
+                message.surface,
+                Sender(platform=message.surface, handle=message.handle),
+            )
+        )
+
+    def _message_origin(self, message: InboundMessage) -> TurnOrigin | None:
+        platform = getattr(self._config.messaging, message.surface, None)
+        return chat_origin(
+            message.surface,
+            message.actor_id,
+            message.chat_ref,
+            message.message_id,
+            getattr(platform, "owner_id", None),
+        )
 
     # -- the interruption budget ------------------------------------------------
 
@@ -1497,60 +1496,42 @@ class AgentLoop:
                 len(message.text),
                 len(message.attachments),
             )
-            # the deterministic vocabulary answers here, before anything is
-            # ingested or any model is woken: a /verify badge and a why?
-            # replay cost no tokens and store no memory — they are reads,
-            # answered from the record
-            # a typed command is the owner's own words: config changes,
-            # pauses and pastes it drives carry that provenance, exactly as
-            # the model's turn does
-            command_origin = owner_message(
-                {
-                    "chat_refs": [message.chat_ref] if message.chat_ref else [],
-                    "message_ids": [message.message_id] if message.message_id else [],
-                }
-            )
-            with use_origin(command_origin):
-                handled = await self._try_chat_command(message)
-                explained = False if handled else await self._try_explain_reply(message)
-            if handled or explained:
+            command_origin = self._message_origin(message)
+            sender = Sender(platform=message.surface, handle=message.handle)
+            if not command_origin and not self._listed_sender(message):
                 continue
+            try:
+                record = await self._inbound_states.claim(
+                    message.surface, message.chat_ref, message.message_id
+                )
+            except Exception:
+                log.warning("Inbound claim deferred", exc_info=True)
+                self._queue.put_nowait(message)
+                continue
+            if record is None:
+                continue
+            if command_origin:
+                with use_origin(command_origin):
+                    if await self._try_chat_command(message) or await self._try_explain_reply(
+                        message
+                    ):
+                        await self._inbound_states.mark_answered(record.id)
+                        continue
             result = await self._events.ingest(
                 source=message.surface,
                 kind="chat_message",
                 payload={"text": message.text, "chat_ref": message.chat_ref},
-                sender=Sender(platform=message.surface, handle=message.handle),
+                sender=sender,
+                owner_chat=command_origin is not None,
+                dedup_key=inbound_key(message.surface, message.chat_ref, message.message_id, "")
+                or None,
             )
+            if not command_origin or result.reason == "filtered:contacts":
+                await self._inbound_states.mark_expired(record.id)
+                continue
             if result.stored and result.event_id is not None:
-                # the judge leaves the reply path here — scored beside the
-                # turn instead of in front of it
                 self._spawn_scoring(result.event_id)
                 self._last_event_id = max(self._last_event_id, result.event_id)
-            if result.reason == "filtered:contacts":
-                log.info("inbound on %s filtered by the allowlist", message.surface)
-                continue
-            # (b1) the durable inbound ledger: an update re-delivered with
-            # the same platform message id is one row, so it can only ever
-            # produce one model turn. A duplicate stops here.
-            try:
-                record = await self._inbound_states.record(
-                    message.surface, message.chat_ref, message.message_id
-                )
-            except Exception:
-                # a ledger failure is never a reason to lose a real message:
-                # process it, just without a recorded outcome
-                log.warning("inbound ledger failed — processing without it", exc_info=True)
-                record = None
-                duplicate = False
-            else:
-                duplicate = record is None
-            if duplicate:
-                log.info(
-                    "duplicate inbound skipped: surface=%s message=%s",
-                    message.surface,
-                    message.message_id or "?",
-                )
-                continue
             records.append(record)
             # (b2) files the user shared: described (images) or extracted
             # (documents) into memory here — past the allowlist, before the
@@ -1573,11 +1554,7 @@ class AgentLoop:
                     # solicited — the user just shared something, so it never
                     # waits out quiet hours
                     await self._surfaces.send_to_user(note)
-            # transcript write happens only past the allowlist — a filtered
-            # sender must never reach conversation memory, or their words
-            # would leak into a later prompt. Web inbound is persisted by
-            # the websocket handler itself, so it's skipped here.
-            if self._transcript is not None and message.surface != "web":
+            if self._transcript is not None:
                 try:
                     await self._transcript.append(message.surface, "in", message.text)
                 except Exception:
@@ -2376,6 +2353,18 @@ class AgentLoop:
     # -- the LLM turn ---------------------------------------------------------------
 
     async def _system_prompt(self) -> str:
+        base = await self._base_prompt()
+        name = self._config.memory.default_timezone
+        tz = zone(name)
+        now = datetime.now(tz)
+        label = "User's local time" if tz.key == name else "Current time (UTC fallback)"
+        return (
+            f"{base}\n\n{label}: {now:%A}, {now.isoformat(sep=' ', timespec='seconds')} ({tz.key}). "
+            "Use this clock for time questions and relative dates unless the user specifies "
+            "another time zone. For reminders, use the offset on the requested date."
+        )
+
+    async def _base_prompt(self) -> str:
         base = SYSTEM_PROMPT.format(owner="the user", apps=self._connected_apps())
         if isinstance(self._attachments, AttachmentProcessor):
             # the resolved senses ride every prompt — the model answers
@@ -2771,6 +2760,15 @@ class AgentLoop:
         origin_token = set_origin(
             owner_message(
                 {
+                    "senders": [
+                        {
+                            "surface": m.surface,
+                            "actor_id": m.actor_id,
+                            "chat_ref": m.chat_ref,
+                            "message_id": m.message_id,
+                        }
+                        for m in messages
+                    ],
                     "chat_refs": sorted({m.chat_ref for m in messages if m.chat_ref}),
                     "message_ids": sorted({m.message_id for m in messages if m.message_id}),
                 }

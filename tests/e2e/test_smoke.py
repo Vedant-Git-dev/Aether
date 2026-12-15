@@ -136,3 +136,16 @@ def test_no_token_shows_the_honest_empty_state_not_a_crash(page, live_server) ->
     page.goto(f"{live_server}/#/tasks")
     page.wait_for_selector("text=No API token set")
     assert page.locator('[data-testid="proactive-row"]').count() == 0
+
+
+def test_reviewed_approval_reaches_only_its_card(page, live_server, token):
+    _set_token(page, token)
+    page.goto(f"{live_server}/#/tasks")
+    page.wait_for_selector('[data-testid="proactive-row"]')
+    card = page.get_by_test_id("approval-card").filter(has_text="Works for me.")
+    card.wait_for(state="visible")
+    with page.expect_response("**/api/approvals/1/decide") as result:
+        card.get_by_test_id("deny").click()
+    assert result.value.json() == {"ok": True, "status": "denied"}
+    card.wait_for(state="detached")
+    assert page.get_by_test_id("approval-card").filter(has_text="confirmed for 4pm").count() == 1

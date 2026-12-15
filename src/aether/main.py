@@ -28,8 +28,7 @@ from .api import router as api_router
 from .authz.approvals import Approvals
 from .authz.audit import AuditLog
 from .authz.policy import Policy, PolicyError
-from .chat import ChatHistory, ChatHub
-from .chat.ws import router as chat_router
+from .chat import ChatHistory
 from .config import (
     MODEL_BASE,
     MODEL_DEFAULT,
@@ -40,7 +39,7 @@ from .config import (
 )
 from .config_store import ConfigManager, ConfigOverrides
 from .config_validation import format_startup_problems, startup_problems
-from .connectors import ProcessedUpdates, build_messaging_connectors
+from .connectors import build_messaging_connectors
 from .connectors.attachments import AttachmentProcessor
 from .connectors.mail_allowlist import MailAllowlist
 from .connectors.mcp_host import MCPHost
@@ -471,11 +470,6 @@ def create_app(
         media_store = MediaStore(pool, cipher, config.media)
         app.state.media_store = media_store
 
-        # the once-only word on platform updates — long polling's offset
-        # lives only in memory, so the connectors need the durable
-        # ledger to know a redelivery from a fresh message
-        processed_updates = ProcessedUpdates(pool)
-
         # whether any sandbox on the ladder could take an edit job —
         # asked before any bytes travel, because editing has no
         # degraded fallback to fall back to
@@ -684,13 +678,11 @@ def create_app(
 
         # --- chat + the agent ------------------------------------------------
         chat_history = ChatHistory(pool, cipher)
-        chat_hub = ChatHub(chat_history)
         capture_box = CaptureRequestBox()
         app.state.chat_history = chat_history
-        app.state.chat_hub = chat_hub
         app.state.capture_box = capture_box
 
-        surfaces = SurfaceFanout(hub=chat_hub, history=chat_history, deliveries=deliveries)
+        surfaces = SurfaceFanout(history=chat_history, deliveries=deliveries)
         agent = AgentLoop(
             providers=providers,
             tools=tools,
@@ -855,7 +847,6 @@ def create_app(
             on_inbound=agent.handle_inbound,
             on_task_decision=proactive_worker.decide_task,
             render_full=describe_full,
-            processed=processed_updates,
         )
         surfaces.add_connectors(connectors)
         for connector in connectors:
@@ -880,7 +871,7 @@ def create_app(
         worker.start()
         proactive_worker.start()
         log.info(
-            "aether running — surfaces: web%s, agent loop + scheduler live",
+            "aether running — panel%s, agent loop + scheduler live",
             "".join(f", {c.name}" for c in connectors),
         )
 
@@ -901,7 +892,6 @@ def create_app(
 
     app = FastAPI(title="Aether", version=__version__, lifespan=lifespan)
     app.include_router(api_router)
-    app.include_router(chat_router)
     # the panel is a Vite build artifact (source lives in webapp/) — serve it
     # when present, and say so plainly when it isn't, so a fresh checkout
     # boots without the mount crashing on a directory it doesn't have

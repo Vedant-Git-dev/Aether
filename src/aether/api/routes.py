@@ -12,7 +12,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import hmac
+import json
 import logging
+import secrets
 from datetime import datetime
 from typing import Any
 
@@ -24,7 +26,6 @@ from .. import restart
 from ..agent.tools import with_plain_calls, with_plain_event
 from ..apps_catalog import CATALOG, recipe_for
 from ..config import is_legacy_composio_server
-from ..connectors.base import Attachment, InboundMessage, classify_attachment
 from ..memory.crypto import CryptoError
 from ..origin import panel_action
 from ..proactive import DONE
@@ -62,10 +63,12 @@ def _conditional(request: Request, etag: str) -> Response | None:
 
 
 class DecisionBody(BaseModel):
+    reference: str = ""
     decision: str  # "approve" | "deny"
 
 
 class TaskVerdictBody(BaseModel):
+    reference: str = ""
     verdict: str  # "approve" | "revise" | "discard"
 
 
@@ -209,40 +212,29 @@ async def get_media(request: Request, media_id: int, token: str | None = None) -
     return Response(content=record.data, media_type="application/octet-stream", headers=headers)
 
 
-@router.post("/api/media", status_code=202)
-async def upload_media(
-    request: Request,
-    token: str | None = None,
-    file: UploadFile = File(...),
-    note: str = Form(""),
-) -> dict:
-    """The panel's upload point — a REST sibling of the chat surfaces, not
-    a chat channel itself (no chat UI; the ws hub stays text-only). The
-    bytes ride an inbound to the loop, where the normal sharing path
-    stores and describes them like any attachment."""
-    if not _authorized(request, token):
-        raise HTTPException(status_code=401, detail="bad or missing token")
-    agent = getattr(request.app.state, "agent", None)
-    if agent is None:
-        raise HTTPException(status_code=503, detail="the agent is not running")
-    data = await file.read(MAX_CAPTURE_BYTES + 1)
-    if len(data) > MAX_CAPTURE_BYTES:
-        raise HTTPException(status_code=413, detail="file too large")
-    if not data:
-        raise HTTPException(status_code=400, detail="empty upload")
-    filename = file.filename or "file"
-    declared = file.content_type or ""
-    kind = classify_attachment(filename, declared)
-    agent.submit_message(
-        InboundMessage(
-            surface="web",
-            handle="user",
-            text=note,
-            chat_ref="web",
-            attachments=(Attachment(kind, filename, declared, data),),
-        )
+_card_key = secrets.token_bytes()
+
+
+def _actions(kind: str, row: Any, options: list[str]) -> dict[str, str]:
+    details = (
+        [row.tool_name, row.params, row.expires_at.isoformat()]
+        if kind == "approval"
+        else [row.plan, row.result]
     )
-    return {"accepted": True, "kind": kind, "filename": filename}
+    card = [kind, row.id, row.created_at.isoformat(), details]
+    return {
+        verb: hmac.digest(
+            _card_key, json.dumps([card, verb], sort_keys=True).encode(), "sha256"
+        ).hex()
+        for verb in options
+    }
+
+
+def _check_action(actions: dict[str, str], verb: str, reference: str) -> None:
+    if verb not in actions or not hmac.compare_digest(actions[verb].encode(), reference.encode()):
+        raise HTTPException(
+            status_code=409, detail="Refresh the panel and review this request again."
+        )
 
 
 @router.get("/api/approvals")
@@ -260,7 +252,7 @@ async def list_approvals(
     approvals = request.app.state.approvals
     page = _page_limit(limit)
     pending = await approvals.list_pending(limit=page, offset=offset)
-    etag = f'W/"approvals-{max((a.id for a in pending), default=0)}-{len(pending)}-{offset}"'
+    etag = f'W/"approvals-{hmac.digest(_card_key, b"etag", "sha256").hex()}-{max((a.id for a in pending), default=0)}-{len(pending)}-{offset}"'
     if (not_modified := _conditional(request, etag)) is not None:
         return not_modified
     response.headers["ETag"] = etag
@@ -269,6 +261,7 @@ async def list_approvals(
         "pending": [
             {
                 "id": a.id,
+                "actions": _actions("approval", a, ["approve", "deny"]),
                 "tool_name": a.tool_name,
                 "params": a.params,
                 # why the gate parked it — the card's plain-language reason
@@ -293,6 +286,14 @@ async def decide_approval(
     agent = getattr(request.app.state, "agent", None)
     if agent is None:
         raise HTTPException(status_code=503, detail="agent loop is not running")
+    if body.decision not in ("approve", "deny"):
+        raise HTTPException(status_code=400, detail="unknown decision")
+    approval = await request.app.state.approvals.get(approval_id)
+    if approval is None:
+        return {"ok": False, "reason": "already decided or expired"}
+    _check_action(
+        _actions("approval", approval, ["approve", "deny"]), body.decision, body.reference
+    )
     try:
         approval = await agent.decide(approval_id, body.decision)
     except ValueError as exc:
@@ -1209,6 +1210,7 @@ async def proactive_tasks_feed(
                 "day": t.day,
                 "created_at": t.created_at.isoformat(),
                 "options": _verdict_options(t),
+                "actions": _actions("task", t, _verdict_options(t)),
             }
             for t in tasks
         ]
@@ -1230,6 +1232,10 @@ async def decide_proactive_task(
         raise HTTPException(status_code=503, detail="proactive worker is not wired")
     if body.verdict not in ("approve", "revise", "discard"):
         raise HTTPException(status_code=400, detail="unknown verdict")
+    task = await request.app.state.proactive_store.get(task_id)
+    _check_action(
+        _actions("task", task, _verdict_options(task)) if task else {}, body.verdict, body.reference
+    )
     note = await worker.decide_task(task_id, body.verdict)
     return {"ok": True, "note": note}
 

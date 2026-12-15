@@ -1,5 +1,7 @@
 // The work queue: scheduled actions and what the background worker finished.
 import { useEffect, useState } from "react";
+import { useData } from "../store.jsx";
+import ApprovalCard from "../components/ApprovalCard.jsx";
 import PageHead from "../components/PageHead.jsx";
 import { Button, Card, SectionLabel } from "../components/ui.jsx";
 import EmptyState, { NoToken } from "../components/EmptyState.jsx";
@@ -24,6 +26,7 @@ const VERDICTS = {
 };
 
 export default function TasksPage() {
+  const { approvals, approvalUi, decide } = useData();
   const toast = useToast();
   const [tasks, setTasks] = useState(null);
   const [error, setError] = useState("");
@@ -51,13 +54,13 @@ export default function TasksPage() {
 
   const visible = (tasks || []).filter((t) => filter === "all" || t.status === filter);
 
-  const decideTask = (id, verdict) =>
+  const decideTask = (id, verdict, reference) =>
     runBusy(id, verdict, async () => {
       try {
         const d = await api(`/api/proactive/tasks/${id}/decide`, {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ verdict }),
+          body: JSON.stringify({ verdict, reference }),
         });
         // a null note means the carried-out action's own words are the
         // acknowledgment — the refetched row's plain verdict label says it
@@ -82,6 +85,16 @@ export default function TasksPage() {
         <Card><NoToken /></Card>
       ) : (
         <>
+          {approvals.length > 0 && (
+            <>
+              <SectionLabel className="mb-2">Waiting for your approval</SectionLabel>
+              <Card className="mb-6">
+                {approvals.map((a) => (
+                  <ApprovalCard key={a.id} a={a} ui={approvalUi[a.id] || {}} onDecide={decide} />
+                ))}
+              </Card>
+            </>
+          )}
           <SectionLabel className="mb-2">Scheduled actions</SectionLabel>
           <div className="aether-toolbar mb-4 inline-flex flex-wrap gap-1 p-1">
             {TASK_STATUSES.map((status) => (
@@ -189,7 +202,7 @@ export default function TasksPage() {
                                 kind={VERDICTS[v].kind}
                                 data-testid={`proactive-${v}-${t.id}`}
                                 disabled={Boolean(busy[t.id])}
-                                onClick={() => decideTask(t.id, v)}
+                                onClick={() => decideTask(t.id, v, t.actions?.[v])}
                               >
                                 {VERDICTS[v].label}
                               </Button>

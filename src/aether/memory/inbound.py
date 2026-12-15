@@ -19,6 +19,7 @@ wired at boot.
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -53,15 +54,12 @@ class Inbound:
         return self.status in _TERMINAL
 
 
-def inbound_key(surface: str, message_id: str, fallback: str) -> str:
-    """The idempotency key for one inbound: its platform message id when
-    there is one, else the caller's fallback (so an update re-delivered with
-    the same message id is one row, and one turn)."""
-    clean = (message_id or "").strip()
-    return f"{surface}:{clean}" if clean else fallback
+def inbound_key(surface: str, chat_ref: str, message_id: str, fallback: str) -> str:
+    return json.dumps([surface, chat_ref, message_id.strip()]) if message_id.strip() else fallback
 
 
 class InboundStates(Protocol):
+    async def claim(self, surface: str, chat_ref: str, message_id: str) -> Inbound | None: ...
     async def record(
         self, surface: str, chat_ref: str, message_id: str = "", *, key: str = ""
     ) -> Inbound | None: ...
@@ -84,11 +82,12 @@ class MemoryInboundStates:
         self._rows: dict[int, Inbound] = {}
         self._by_key: dict[str, int] = {}
         self._next_id = 1
+        self._started: set[int] = set()
 
     async def record(
         self, surface: str, chat_ref: str, message_id: str = "", *, key: str = ""
     ) -> Inbound | None:
-        token = key or inbound_key(surface, message_id, f"{surface}:{self._next_id}")
+        token = key or inbound_key(surface, chat_ref, message_id, f"{surface}:{self._next_id}")
         existing = self._by_key.get(token)
         if existing is not None:
             return None  # a duplicate of a message already recorded
@@ -108,6 +107,15 @@ class MemoryInboundStates:
         self._rows[row.id] = row
         self._by_key[token] = row.id
         self._next_id += 1
+        return row
+
+    async def claim(self, surface: str, chat_ref: str, message_id: str) -> Inbound | None:
+        row = await self.record(surface, chat_ref, message_id)
+        if row is None:
+            row = self._rows[self._by_key[inbound_key(surface, chat_ref, message_id, "")]]
+        if row.terminal or row.id in self._started:
+            return None
+        self._started.add(row.id)
         return row
 
     async def _set(
@@ -180,25 +188,40 @@ class DbInboundStates:
     async def record(
         self, surface: str, chat_ref: str, message_id: str = "", *, key: str = ""
     ) -> Inbound | None:
+        return await self._receive(surface, chat_ref, message_id, key, claim=False)
+
+    async def claim(self, surface: str, chat_ref: str, message_id: str) -> Inbound | None:
+        return await self._receive(surface, chat_ref, message_id, "", claim=True)
+
+    async def _receive(
+        self, surface: str, chat_ref: str, message_id: str, key: str, *, claim: bool
+    ) -> Inbound | None:
         token = key or inbound_key(
-            surface, message_id, f"{surface}:{datetime.now(UTC).timestamp()}"
+            surface, chat_ref, message_id, f"{surface}:{datetime.now(UTC).timestamp()}"
+        )
+        legacy = (
+            self._token("key", f"{surface}:{message_id.strip()}")
+            if message_id.strip() and not key
+            else None
         )
         row = await self._pool.fetchrow(
             "INSERT INTO inbound_messages"
-            " (surface, chat_token, message_token, key_token, status, key_version)"
-            " VALUES ($1, $2, $3, $4, $5, $6)"
-            " ON CONFLICT (key_token) DO NOTHING"
-            " RETURNING id, created_at, updated_at",
+            " (surface, chat_token, message_token, key_token, status, key_version, started)"
+            " SELECT $1, $2, $3, $4, $5, $6, $7"
+            " WHERE NOT EXISTS (SELECT 1 FROM inbound_messages WHERE key_token=$8 AND chat_token=$2)"
+            " ON CONFLICT (key_token) DO UPDATE SET started=true"
+            " WHERE excluded.started AND NOT inbound_messages.started AND inbound_messages.status='received'"
+            f" RETURNING {_COLUMNS}",
             surface,
             self._token("chat", chat_ref or surface),
             self._token("message", message_id or ""),
             self._token("key", token),
             RECEIVED,
             self._cipher.key_id,
+            claim,
+            legacy,
         )
-        if row is None:
-            return None
-        return await self.get(int(row["id"]))
+        return self._to_inbound(row) if row else None
 
     async def _set(
         self, inbound_id: int, status: str, *, reason: str = "", outcome: str = ""

@@ -12,7 +12,7 @@ read_when:
 Use the web panel to inspect activity, settings, and the audit log. Connect
 Telegram or Discord to chat with Aether and approve or deny proposed actions.
 
-## Web panel and chat
+## Web panel
 
 The panel is a React app built into `src/aether/web/` and served by the same process
 on `/`. It includes:
@@ -29,10 +29,9 @@ on `/`. It includes:
 | Contacts | The cross-app and per-app allowlists |
 | Settings | Models, behavior, credentials, profile, personality, access, workbench, media |
 
-The chat is a WebSocket at `/ws`. The token rides in the connection query string
-because WebSocket clients cannot set arbitrary headers in every browser. Every REST
-call uses the `x-aether-token` header instead. Either way, use TLS in front of the
-process when it is reachable from the internet.
+The panel token authenticates the owner for approvals. Use TLS for remote access.
+Chat is available only through connected apps. After a restart, refresh Tasks to
+review pending requests. Earlier buttons and decision links no longer work.
 
 The panel token is stored in the browser's local storage. It is not a cookie and is not
 sent to third parties.
@@ -52,14 +51,16 @@ sent to third parties.
    messaging:
      telegram:
        enabled: true
+       owner_id: 123456789
    ```
 
 4. Restart Aether.
 5. Open a direct chat with the bot and send any message.
 
-The step 5 message matters: the connector learns which chat to answer from the first
-inbound message. Approvals and results that arrive before you have ever messaged the
-bot are still visible in the web panel, but they have nowhere to land in Telegram.
+Replace the example with your own numeric Telegram user ID before starting.
+Only your private chat can receive replies. Without an owner ID, the bot ignores
+messages. To recover access, change the ID through trusted local setup, restart
+Aether and send a message from the new account.
 
 Telegram supports:
 
@@ -96,20 +97,23 @@ logs the conflict and does not take the surface down; the first one keeps it.
    messaging:
      discord:
        enabled: true
+       owner_id: 123456789
    ```
 
 6. Restart Aether, then send the bot a direct message.
 
-Discord only answers direct messages. It ignores guild channels and other bots. As with
-Telegram, the first DM gives the connector a channel to reply to. Until then,
-use another connected chat for approvals.
+Use your own numeric Discord user ID. Send a DM after each restart to establish
+your private channel. Discord ignores server messages and bots. To recover access,
+replace the ID locally and restart as for Telegram.
 
 Discord supports the same approval and result buttons, plus file attachments.
 
 ## Contact filtering
 
 `contacts.*` decides whose messages and mail Aether may see. It is independent of the
-approval policy.
+approval policy. In connected chats, explicitly listed contacts can contribute
+text to memory. They cannot issue commands, approve requests, or receive owner
+replies. The owner ID is independent of display names and handles.
 
 ```yaml
 contacts:

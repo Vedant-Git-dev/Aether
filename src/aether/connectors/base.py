@@ -106,7 +106,7 @@ class InboundMessage:
     with the exact inbound that started it.
     """
 
-    surface: str  # "telegram" | "discord" | "web"
+    surface: str  # "telegram" | "discord"
     handle: str
     text: str
     chat_ref: str  # opaque, surface-specific reply target
@@ -114,6 +114,7 @@ class InboundMessage:
     reply_to_text: str = ""  # its text, when the platform hands it over
     attachments: tuple[Attachment, ...] = ()
     message_id: str = ""  # this message's own platform id, when there is one
+    actor_id: int | None = None
 
 
 InboundHandler = Callable[[InboundMessage], Awaitable[None]]

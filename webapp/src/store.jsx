@@ -92,12 +92,12 @@ export function DataProvider({ children }) {
     } catch { /* names fall back to handles */ }
   }, [updatePeople]);
 
-  const decide = useCallback(async (id, decision) => {
+  const decide = useCallback(async (id, decision, reference) => {
     setApprovalUi((ui) => ({ ...ui, [id]: { pending: true } }));
     try {
       const res = await api(`/api/approvals/${id}/decide`, {
         method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ decision }),
+        body: JSON.stringify({ decision, reference }),
       });
       setApprovalUi((ui) => ({
         ...ui,

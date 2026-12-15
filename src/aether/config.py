@@ -312,6 +312,7 @@ def is_legacy_composio_server(name: str) -> bool:
 
 
 class PlatformToggle(BaseModel):
+    owner_id: int | None = Field(default=None, gt=0, strict=True)
     enabled: bool = False
 
 

@@ -661,7 +661,7 @@ export default function SettingsPage() {
         >
           <SettingsRow
             label="API token"
-            hint="Required to reach the chat, approvals, activity, audit and policy endpoints."
+            hint="Grants owner access to approvals, activity, audit and settings."
             hideHint={!showHints}
           >
             <div className="flex flex-wrap items-center justify-end gap-2">

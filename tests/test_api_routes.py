@@ -355,21 +355,24 @@ async def test_approvals_feed_lists_pending_rows() -> None:
 
 
 async def test_decide_runs_a_fresh_approval() -> None:
-    agent = FakeAgent(decision_result=_approval(3, status="approved"))
-    async with _client(_app(None, agent=agent)) as client:
+    agent = FakeAgent(decision_result=_approval(1, status="approved"))
+    approvals = FakeApprovals()
+    await approvals.create(tool_name="send", params={})
+    async with _client(_app(None, agent=agent, approvals=approvals)) as client:
+        cards = (await client.get("/api/approvals", params={"token": "secret"})).json()["pending"]
         response = await client.post(
-            "/api/approvals/3/decide",
+            "/api/approvals/1/decide",
             params={"token": "secret"},
-            json={"decision": "approve"},
+            json={"decision": "approve", "reference": cards[0]["actions"]["approve"]},
         )
     assert response.status_code == 200
     assert response.json() == {"ok": True, "status": "approved"}
-    assert agent.calls == [(3, "approve")]
+    assert agent.calls == [(1, "approve")]
 
 
 async def test_decide_reports_a_stale_one_without_running_it() -> None:
     agent = FakeAgent(decision_result=None)  # already decided or expired
-    async with _client(_app(None, agent=agent)) as client:
+    async with _client(_app(None, agent=agent, approvals=FakeApprovals())) as client:
         response = await client.post(
             "/api/approvals/9/decide",
             params={"token": "secret"},
@@ -1385,14 +1388,19 @@ async def test_proactive_tasks_feed_offers_only_live_verdicts() -> None:
 
 async def test_proactive_decide_passes_the_verdict_through() -> None:
     worker = FakeProactiveWorker()
-    async with _client(_app(None, proactive_worker=worker)) as client:
+    store = FakeProactiveStore()
+    await _proactive_row(store)
+    async with _client(_app(None, proactive_worker=worker, proactive_store=store)) as client:
+        task = (await client.get("/api/proactive/tasks", params={"token": "secret"})).json()[
+            "tasks"
+        ][0]
         response = await client.post(
-            "/api/proactive/tasks/3/decide",
+            "/api/proactive/tasks/1/decide",
             params={"token": "secret"},
-            json={"verdict": "discard"},
+            json={"verdict": "discard", "reference": task["actions"]["discard"]},
         )
     assert response.json() == {"ok": True, "note": "dropped — I'll do less of that."}
-    assert worker.verdicts == [(3, "discard")]
+    assert worker.verdicts == [(1, "discard")]
 
 
 async def test_proactive_decide_rejects_an_unknown_verdict_and_a_missing_worker() -> None:
@@ -2154,7 +2162,7 @@ async def test_media_requires_the_token_and_a_store() -> None:
     assert missing.status_code == 404  # nothing wired reads as gone, never 500
 
 
-async def test_media_upload_rides_an_inbound_to_the_loop() -> None:
+async def test_panel_cannot_submit_messages_through_media() -> None:
     agent = FakeAgent()
     async with _client(_app(agent=agent)) as client:
         response = await client.post(
@@ -2163,46 +2171,7 @@ async def test_media_upload_rides_an_inbound_to_the_loop() -> None:
             files={"file": ("plan.png", _png(), "image/png")},
             data={"note": "the launch sketch"},
         )
-    assert response.status_code == 202
-    assert response.json() == {"accepted": True, "kind": "image", "filename": "plan.png"}
-    # the bytes ride an inbound like any chat attachment — the normal
-    # sharing path stores and describes them
-    (message,) = agent.submitted
-    assert message.surface == "web"
-    assert message.text == "the launch sketch"
-    (attachment,) = message.attachments
-    assert attachment.kind == "image"
-    assert attachment.data == _png()
-
-
-async def test_media_upload_guards_the_same_way_screen_capture_does() -> None:
-    async with _client(_app()) as client:  # no agent wired
-        refused = await client.post(
-            "/api/media",
-            params={"token": "secret"},
-            files={"file": ("a.png", b"x", "image/png")},
-        )
-        assert refused.status_code == 503
-    agent = FakeAgent()
-    async with _client(_app(agent=agent)) as client:
-        bad_token = await client.post(
-            "/api/media",
-            params={"token": "wrong"},
-            files={"file": ("a.png", b"x", "image/png")},
-        )
-        assert bad_token.status_code == 401
-        empty = await client.post(
-            "/api/media",
-            params={"token": "secret"},
-            files={"file": ("a.png", b"", "image/png")},
-        )
-        assert empty.status_code == 400
-        too_big = await client.post(
-            "/api/media",
-            params={"token": "secret"},
-            files={"file": ("a.png", b"x" * (20 * 1024 * 1024 + 1), "image/png")},
-        )
-        assert too_big.status_code == 413
+    assert response.status_code in (404, 405)
     assert agent.submitted == []
 
 
@@ -2340,3 +2309,26 @@ async def test_pool_creation_releases_idle_connections(monkeypatch) -> None:
     assert captured["max_inactive_connection_lifetime"] == 60.0
     # the MeteredPool wrapper is what main.py then stores
     assert PANEL_PAGE_SIZE == 100
+
+
+async def test_panel_rejects_swapped_or_missing_action_reference():
+    approvals = FakeApprovals()
+    agent = FakeAgent(decision_result=None)
+    for name in ("one", "two"):
+        await approvals.create(tool_name=name, params={})
+    async with _client(_app(None, approvals=approvals, agent=agent)) as client:
+        auth = {"token": "secret"}
+        cards = (await client.get("/api/approvals", params=auth)).json()["pending"]
+        response = await client.post(
+            f"/api/approvals/{cards[1]['id']}/decide",
+            json={"decision": "approve", "reference": cards[1]["actions"]["approve"]},
+        )
+        assert response.status_code == 401
+        for ref in ("", cards[0]["actions"]["approve"], cards[1]["actions"]["deny"]):
+            response = await client.post(
+                f"/api/approvals/{cards[1]['id']}/decide",
+                params=auth,
+                json={"decision": "approve", "reference": ref},
+            )
+            assert response.status_code == 409
+        assert not agent.calls

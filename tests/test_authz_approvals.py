@@ -254,3 +254,33 @@ async def test_decide_clears_the_media_reference(db) -> None:
     assert (
         await db.fetchval("SELECT media_id FROM pending_approvals WHERE id = $1", parked.id)
     ) is None
+
+
+@pytest.mark.integration
+async def test_inbound_restart_claims_only_unprocessed_messages(db):
+    import asyncio
+
+    from aether.memory.inbound import DbInboundStates
+
+    cipher = Cipher.from_b64(generate_key_b64())
+    ledger = DbInboundStates(db, cipher)
+    original = await ledger.record("telegram", "1", "7")
+    assert await ledger.record("telegram", "2", "7")
+    restarted = DbInboundStates(db, cipher)
+    claims = await asyncio.gather(*(restarted.claim("telegram", "1", "7") for _ in range(2)))
+    assert [row.id for row in claims if row] == [original.id]
+    assert not await ledger.claim("telegram", "1", "7")
+    await restarted.mark_answered(original.id)
+    assert not await ledger.claim("telegram", "1", "7")
+
+
+@pytest.mark.integration
+async def test_legacy_inbound_blocks_only_its_own_chat(db):
+    from aether.memory.inbound import DbInboundStates
+
+    ledger = DbInboundStates(db, Cipher.from_b64(generate_key_b64()))
+    legacy = await ledger.record("telegram", "1", "7", key="telegram:7")
+    await ledger.mark_answered(legacy.id)
+    assert not await ledger.claim("telegram", "1", "7")
+    assert await ledger.claim("telegram", "2", "7")
+    assert (await ledger.get(legacy.id)).terminal

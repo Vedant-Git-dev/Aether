@@ -56,7 +56,7 @@ These three are the minimum to boot.
 | --- | --- |
 | `DATABASE_URL` | Postgres connection string. Aether runs its migrations on boot. |
 | `AETHER_ENCRYPTION_KEY` | Base64 of 32 random bytes. Encrypts content at rest. Losing it loses the data. |
-| `AETHER_TOKEN` | Shared token for the API, web chat, and companion uploads. |
+| `AETHER_TOKEN` | Shared token for the API, panel approvals, and companion uploads. |
 
 Boot also refuses to start when `llm.model` is empty, the chosen provider's key
 is missing (Ollama excepted), `llm.embedding_model` is on without
@@ -252,7 +252,7 @@ authz:
 | `relevance_floor` | `0.45` | Gate: a hit must reach this share of the pool's best fused score |
 | `pack_token_budget` | `2500` | Prompt budget for packed memory |
 | `max_search_rounds` | `3` | How many times the model may call `memory_search` in one turn |
-| `default_timezone` | `Asia/Kolkata` | Deadline rendering and time normalization |
+| `default_timezone` | `Asia/Kolkata` | IANA time zone for the current time supplied to the model each turn, deadlines and relative dates. Use a name such as `America/New_York` for automatic daylight saving changes. Invalid names fall back to UTC. |
 | `quiet_urgent_salience` | `8.0` | Only observations at or above this break quiet hours |
 | `embedding_min_paraphrase_gain` | `0.10` | Paraphrase recall@5 the embedding path must add over lexical search to keep its place (the ablation gate) |
 | `retrieve_latency_p95_ms` | `300` | Offline retrieval budget the ablation gate enforces |
@@ -299,9 +299,15 @@ A list. Each entry has:
 messaging:
   telegram:
     enabled: false
+    owner_id: null
   discord:
     enabled: false
+    owner_id: null
 ```
+
+Set each enabled app's `owner_id` locally to your numeric account ID and restart.
+An unset ID disables chat for that app. Only explicitly listed contacts can
+contribute messages from other accounts, even with filtering off.
 
 ### `contacts`
 

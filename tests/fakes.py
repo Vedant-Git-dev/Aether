@@ -523,6 +523,7 @@ class FakeEventStore:
         occurred_at=None,
         meta=None,
         dedup_key=None,
+        owner_chat=False,
     ):
         self.ingested.append({"source": source, "kind": kind, "payload": payload, "sender": sender})
         self.ingest_calls.append(

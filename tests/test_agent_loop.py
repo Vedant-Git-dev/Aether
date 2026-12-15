@@ -91,6 +91,7 @@ def _msg(
         handle=handle,
         text=text,
         chat_ref="1",
+        actor_id=1,
         reply_to_id=reply_to_id,
         reply_to_text=reply_to_text,
     )
@@ -196,6 +197,8 @@ class LoopKit:
         self.connector = FakeSurfaceConnector()
         self.capture_box = CaptureRequestBox()
         self.executed: list[tuple[str, dict]] = []
+        config = config or AppConfig()
+        config.messaging.telegram.owner_id = 1
         self.loop = AgentLoop(
             providers=FakeRegistry(provider) if provider else None,
             tools=self.tools,
@@ -1266,7 +1269,11 @@ async def test_handle_inbound_is_awaitable_and_lands_the_message() -> None:
     # awaited") — awaiting here is the regression.
     provider = FakeProvider([Turn(text="hello back")])
     kit = LoopKit(provider)
-    await kit.loop.handle_inbound(_msg("what do you remember?"))
+    await kit.loop.handle_inbound(
+        InboundMessage(
+            "telegram", "@vedant", "what do you remember?", "1", message_id="7", actor_id=1
+        )
+    )
     await kit.loop._tick()
 
     assert len(kit.events.ingested) == 1
@@ -1337,14 +1344,14 @@ async def test_turn_works_without_a_transcript() -> None:
     assert any("[message from @vedant via telegram]" in m.text for m in messages)
 
 
-async def test_web_inbound_is_not_double_persisted() -> None:
+async def test_web_inbound_is_ignored() -> None:
     provider = FakeProvider([Turn(text="hi")])
     transcript = FakeTranscript()
     kit = LoopKit(provider, transcript=transcript)
     kit.loop.submit_message(_msg("from the browser", surface="web"))
     await kit.loop._tick()
 
-    # the websocket handler owns web rows; the loop must not write them again
+    assert not provider.calls
     assert transcript.appended == []
 
 
@@ -2213,6 +2220,33 @@ def test_the_system_prompt_is_formatted_safely() -> None:
     assert "{" not in text.replace("{owner}", "")  # no stray braces left behind
 
 
+async def test_prompt_refreshes_local_time_across_daylight_saving(monkeypatch) -> None:
+    config = AppConfig()
+    config.memory.default_timezone = "America/New_York"
+    kit = LoopKit(None, config=config)
+    instant = datetime(2026, 3, 8, 4, 30, tzinfo=UTC)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant.astimezone(tz)
+
+    monkeypatch.setattr("aether.agent.loop.datetime", Clock)
+    assert (
+        "Saturday, 2026-03-07 23:30:00-05:00 (America/New_York)" in await kit.loop._system_prompt()
+    )
+    instant += timedelta(hours=3)
+    assert "Sunday, 2026-03-08 03:30:00-04:00 (America/New_York)" in await kit.loop._system_prompt()
+
+
+async def test_invalid_timezone_labels_the_utc_fallback() -> None:
+    config = AppConfig()
+    config.memory.default_timezone = "Unknown/City"
+    prompt = await LoopKit(None, config=config).loop._system_prompt()
+    assert "Current time (UTC fallback)" in prompt
+    assert "+00:00 (UTC)" in prompt
+
+
 async def test_the_prompt_tells_the_model_which_apps_are_connected() -> None:
     # "can you send emails?" with no mail server must get an honest no —
     # the prompt states the live namespace, so the model never promises a
@@ -2238,6 +2272,8 @@ async def test_with_no_apps_connected_the_prompt_says_so() -> None:
     await kit.loop._tick()
 
     assert "Apps connected right now: none." in provider.calls[0][0]
+    assert "User's local time:" in provider.calls[0][0]
+    assert "+05:30 (Asia/Kolkata)" in provider.calls[0][0]
 
 
 async def test_system_prompt_appends_the_owners_personality_text() -> None:
@@ -2252,14 +2288,14 @@ async def test_system_prompt_appends_the_owners_personality_text() -> None:
 
 async def test_system_prompt_is_unchanged_with_no_personality_configured() -> None:
     kit = LoopKit(None, agent_settings=FakeAgentSettings(""))
-    assert await kit.loop._system_prompt() == SYSTEM_PROMPT.format(
+    assert await kit.loop._base_prompt() == SYSTEM_PROMPT.format(
         owner="the user", apps=kit.loop._connected_apps()
     )
 
 
 async def test_system_prompt_is_unchanged_with_no_settings_store_wired() -> None:
     kit = LoopKit(None)  # agent_settings defaults to None
-    assert await kit.loop._system_prompt() == SYSTEM_PROMPT.format(
+    assert await kit.loop._base_prompt() == SYSTEM_PROMPT.format(
         owner="the user", apps=kit.loop._connected_apps()
     )
 
@@ -2282,7 +2318,7 @@ async def test_system_prompt_carries_the_workspace_context(db) -> None:
 
 async def test_system_prompt_is_unchanged_with_no_workspace_wired() -> None:
     kit = LoopKit(None)  # workspace defaults to None
-    assert await kit.loop._system_prompt() == SYSTEM_PROMPT.format(
+    assert await kit.loop._base_prompt() == SYSTEM_PROMPT.format(
         owner="the user", apps=kit.loop._connected_apps()
     )
 
@@ -3236,6 +3272,7 @@ def _shared_image_message(text: str = "") -> InboundMessage:
         handle="@vedant",
         text=text,
         chat_ref="1",
+        actor_id=1,
         attachments=(Attachment("image", "cat.png", "image/png", b"png-bytes"),),
     )
 
