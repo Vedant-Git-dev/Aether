@@ -342,16 +342,14 @@ async def events_feed(
 
 _BUILTIN_RULES = [
     {
-        "id": "builtin:config-tune",
-        "decision": "allow",
-        "description": "Personal tuning from chat: set_config on agent.*, salience.*, or "
-        "llm.* — applies right away (llm.* also restarts the agent to load it).",
+        "id": "builtin:panel-only",
+        "decision": "deny",
+        "description": "Only the owner can change settings in the panel.",
     },
     {
-        "id": "builtin:config-security",
-        "decision": "require_approval",
-        "description": "set_config on the security sections (contacts, authz, messaging, "
-        "mcp_servers) or on an unrecognized path — held for the user's one tap.",
+        "id": "builtin:walk-connect",
+        "decision": "allow",
+        "description": "The owner can connect an app through guided setup.",
     },
     {
         "id": "builtin:internal",

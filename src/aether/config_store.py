@@ -1,17 +1,13 @@
-"""The durable side of chat-made configuration: everything config.yaml
-holds, readable and changeable from chat, with the change outliving the
-boot.
+"""Durable panel settings and guided app connections.
 
-On Render's free tier the filesystem is ephemeral — config.yaml is wiped
-on every deploy — so a change made from chat has to live in Postgres or it
-never happened. One row per setting path in ``config_overrides``, the value
+Postgres keeps changes across restarts and deployments. There is one
+row per setting path in ``config_overrides``, with the value
 encrypted and bound to its path through the cipher's AAD (an MCP transport
 block can carry env secrets; a blob must never be swappable between rows).
 
-``ConfigManager`` is the one interpretation of those rows, shared by both
-entry points — the ``/config`` command and the ``set_config`` tool — so the
-two can never drift. It never replaces section objects (Salience and the
-EventStore hold references to them): it validates first, then mutates
+``ConfigManager`` interprets paths for both policy and persistence.
+Salience and the event store hold references to the section objects,
+so the manager validates first, then mutates
 fields and list contents in place. The yaml file (or pydantic defaults,
 where no file exists) stays the base: rows merge on top of it at boot, and
 reset deletes the row and falls back.
@@ -285,9 +281,7 @@ class _Resolved:
 
 
 class ConfigManager:
-    """Rows in, live config out. Both chat paths — the /config command and
-    the set_config tool — land here, so there is exactly one interpretation
-    of every path and value."""
+    """Resolve and validate settings against the live configuration."""
 
     def __init__(self, store: ConfigOverrides, settings: Settings, live: AppConfig) -> None:
         self._store = store
@@ -857,6 +851,16 @@ class ConfigManager:
         return f"{conn.name} hasn't answered yet — still trying, I'll tell you the moment it's up"
 
     # -- path resolution -----------------------------------------------------------
+
+    def resolve_path(self, path: object) -> tuple[str, str] | None:
+        """Return only the canonical path and root, never the mutable settings."""
+        if not isinstance(path, str):
+            return None
+        try:
+            resolved = self._resolve(path.strip())
+        except ConfigError:
+            return None
+        return resolved.canonical, resolved.root
 
     def _resolve(self, path: str) -> _Resolved:
         """Pin one settable path against the live config and the yaml

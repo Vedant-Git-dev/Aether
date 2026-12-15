@@ -19,19 +19,19 @@ declares.
 
 ## Order of evaluation
 
-First match wins.
+The first matching rule gives a preliminary decision. The executor also checks
+who initiated the call and whether the action requires the panel. When it refuses
+a preliminary allow or approval request, the trace keeps both decisions. The
+audit records the refusal.
 
-1. **Your rules.** Each rule matches `tool_pattern` with `re.search`, optionally
-   requires `param_pattern` to match the canonical JSON of the parameters, and returns
-   its configured decision.
-2. **`set_config`.** A settings change made through chat or the agent.
-   - A connect the user drove in the `/apps` walk (`origin: walk`) on `mcp_servers` or
-     `messaging` is allowed, because the user's pick was the approval.
-   - Tuning roots `agent`, `salience`, `llm`, `proactive`, `alerts`, `workbench`, and
-     `providers` are allowed.
-   - Security roots `contacts`, `authz`, `messaging`, and `mcp_servers`, plus any
-     unknown or missing path, require approval. `contacts` and `authz` park even from a
-     walk.
+1. **Your rules.** Each rule matches `tool_pattern` against the registered names
+   of the tool and optionally matches `param_pattern` against the canonical JSON
+   of the parameters. Settings paths are resolved before matching.
+2. **Settings changes.** `config.set`, `config__set` and `set_config` identify the
+   same operation. Use the panel to change settings. A model cannot change them
+   through a rule, a schedule or an approval. Only the owner's guided `/apps`
+   connection can enable messaging or add an app server. Rules can still
+   require approval for that connection or deny it.
 3. **Native tool manifests.** Every native tool declares its own tier in
    `src/aether/tools/manifests/<capability>.<intent>.yaml`: `decision: allow` or
    `approval`, `provenance: none` or `owner`, its risk, whether its schema always rides
@@ -68,9 +68,9 @@ worst case is an extra tap, never an unreviewed action.
 A manifest may declare `provenance: owner`. The executor then refuses the call unless
 the turn came from your own message or a card you approved, with a plain sentence and a
 `builtin:owner-only` audit row. Alert changes, forgetting a memory, config changes and
-identity-file rewrites carry it. A typed chat command (`/config`, `/pause`, `/resume`, a
-pasted key) counts as your own words, so it still works; an unprompted tick, a schedule
-or a folded alert action does not.
+identity-file rewrites carry it. An unprompted tick, a schedule or an alert action
+does not carry owner authority. Settings changes have the additional restriction
+described above.
 
 ## Rule grammar
 
@@ -154,10 +154,9 @@ Approving executes exactly that stored call. It does not grant future trust; sta
 trust belongs in a rule. Denying writes a denial and runs nothing. Requests expire
 after `authz.approval_ttl_hours` (24 by default); expiry is audited as well.
 
-Approval is not a blanket override. A parked call is executed through the same tool
-registry, but it is not re-classified at execution time. That is why the park-time
-gate is the only gate a security write passes, and why an approved call cannot be
-silently re-shaped.
+Aether checks that an approved settings call came from the guided connection
+before running it. Older requests without that information fail safely. Use the
+panel to make the change or start the connection again.
 
 ## Background tasks
 

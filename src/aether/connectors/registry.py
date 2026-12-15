@@ -409,13 +409,13 @@ class ToolRegistry:
         target = self._aliases.get(id_or_alias)
         return self._tools.get(target) if target else None
 
-    def aliases_for(self, id_or_alias: str) -> list[str]:
-        """Every other name this tool answers to — the raw name first."""
+    def aliases_for(self, id_or_alias: str) -> tuple[str, ...]:
+        """Other registered names in stable order, without duplicates."""
         tool = self.resolve(id_or_alias)
         if tool is None:
-            return []
-        names = (tool.spec.id, tool.spec.wire_name, *tool.spec.aliases)
-        return [name for name in names if name and name != id_or_alias]
+            return ()
+        names = dict.fromkeys((tool.spec.id, tool.spec.wire_name, *tool.spec.aliases))
+        return tuple(name for name in names if name and name != id_or_alias)
 
     def is_internal(self, id_or_alias: str) -> bool:
         """True for Aether's own tools — not a provider app, not an MCP

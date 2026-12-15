@@ -482,16 +482,15 @@ async def test_policy_feed_reports_configured_rules_and_the_builtin_ladder() -> 
     assert len(data["builtin_rules"]) == 6
     by_id = {r["id"]: r for r in data["builtin_rules"]}
     assert set(by_id) == {
-        "builtin:config-tune",
-        "builtin:config-security",
+        "builtin:panel-only",
+        "builtin:walk-connect",
         "builtin:internal",
         "builtin:risky",
         "builtin:read-only",
         "default:fail-safe",
     }
-    # the chat-configuration gate, as the panel explains it
-    assert by_id["builtin:config-tune"]["decision"] == "allow"
-    assert by_id["builtin:config-security"]["decision"] == "require_approval"
+    assert by_id["builtin:panel-only"]["decision"] == "deny"
+    assert by_id["builtin:walk-connect"]["decision"] == "allow"
 
 
 # ---------------------------------------------------------------------------

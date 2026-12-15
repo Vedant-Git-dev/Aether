@@ -5,4 +5,4 @@ risk: write
 decision: allow
 provenance: owner
 core: false
-summary: Change one configuration setting.
+summary: Settings changes require the owner to use the panel.

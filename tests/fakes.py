@@ -806,6 +806,14 @@ class FakeConfigManager:
         self.show_calls: list[str | None] = []
         self.set_calls: list[dict] = []
 
+    def resolve_path(self, path: object) -> tuple[str, str] | None:
+        from aether.config import AppConfig, Settings
+        from aether.config_store import ConfigManager
+
+        return ConfigManager(
+            FakeConfigStore(), Settings.without_env_file(), AppConfig()
+        ).resolve_path(path)
+
     async def show(self, path: str | None = None) -> str:
         self.show_calls.append(path)
         return self.show_reply

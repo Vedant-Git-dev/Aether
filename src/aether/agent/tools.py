@@ -2072,25 +2072,8 @@ def register_native_tools(
                 (
                     _spec(
                         "set_config",
-                        "Change a config.yaml setting from chat. op: set (a "
-                        "value, or null to clear), add/remove (list entries), "
-                        "reset (back to config.yaml). Paths: "
-                        "agent.tick_seconds, agent.max_tool_iterations, "
-                        "agent.daily_surface_cap, agent.quiet_hours, "
-                        "agent.quiet_urgent_salience, salience.threshold, "
-                        "salience.rate_cap_per_hour, llm.provider, llm.model, "
-                        "llm.image_model, llm.audio_model, llm.video_model, "
-                        "llm.salience_model, llm.max_tokens, "
-                        "messaging.<platform>.enabled, "
-                        "contacts.mode, contacts.allowlist, authz.rules, "
-                        "authz.approval_ttl_hours, mcp_servers, "
-                        "mcp_servers.<name>.enabled. Tuning (agent.*, "
-                        "salience.*) applies immediately; llm.* persists and "
-                        "Aether restarts itself to load it; security sections "
-                        "(contacts, authz, messaging, mcp_servers) are held "
-                        "for the user's one-tap approval — when a call is "
-                        "held, say so plainly and do not propose it again. "
-                        "Secrets (.env) are not part of this vocabulary.",
+                        "Settings changes require the owner to use the panel. "
+                        "Do not request a change or seek approval in chat.",
                         {
                             "op": {
                                 "type": "string",

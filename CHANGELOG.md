@@ -15,6 +15,8 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Changed
 
+- Use the panel for settings changes, including pausing and resuming background work. You can still inspect settings in chat and connect an app through guided setup. Approving an old settings request no longer applies the change.
+
 - Render setup selects Aether’s official source automatically.
 
 - Windows users should switch from the batch installer to `scripts/install.ps1` for setup, development, and Render deployments. Linux and macOS continue to use `scripts/install.sh`. Installer-managed Render services use manual updates.

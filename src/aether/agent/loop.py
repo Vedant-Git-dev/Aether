@@ -82,6 +82,7 @@ from ..memory.verify import find_findings, unsupported
 from ..memory.views import Views, wants_attention
 from ..message_catalog import render as render_message
 from ..origin import (
+    OriginKind,
     alert_action,
     approved_call,
     current_origin,
@@ -667,21 +668,12 @@ class _Resume:
 # explicit clear (llm.vision_model, agent.quiet_hours)
 _MISSING = object()
 
+_PANEL_ONLY = "Change settings in the panel. Nothing was changed."
 _CONFIG_USAGE = (
-    "Aether /config — the guided walk: send just /config and answer the questions.\n"
-    "Everything below is the one-line way to do the same.\n\n"
-    "/config show — the overview, with everything changed from chat marked\n"
+    "Aether /config — the guided walk shows your settings.\n"
+    "/config show — the overview\n"
     "/config show <section|path> — one section's settings, or one value\n"
-    "/config set <path> <value> — e.g. /config set agent.tick_seconds 10\n"
-    "/config add <path> <value…> — contacts.allowlist <platform> <handle> · "
-    "authz.rules <pattern> <decision> [note] · mcp_servers {json object}\n"
-    "/config remove <path> <value…> — allowlist [platform] <handle> · "
-    "authz.rules <pattern> · mcp_servers <name>\n"
-    "/config reset <path> — back to config.yaml's value\n\n"
-    "Personal tuning (agent.*, salience.*, llm.*) applies right away; llm.* "
-    "restarts me to load it. Security sections (contacts, authz, messaging, "
-    "mcp_servers) wait for your one-tap approval. Keys paste in /apps — "
-    "/config never sets one."
+    "Use the panel to change settings."
 )
 
 
@@ -1868,12 +1860,7 @@ class AgentLoop:
         return "Right now:\n" + "\n".join(f"- {line}" for line in lines)
 
     async def _config_command(self, text: str) -> bool:
-        """The /config command, deterministic end to end: no ingest, no
-        model, no tokens. `show` is a read answered from the live config;
-        every write goes through the executor as a synthetic set_config
-        call — the same choke point as the model's proposals, so a
-        security path parks for one-tap approval exactly like any other
-        gated action."""
+        """Handle /config locally, routing attempted writes through the gate."""
         try:
             reply = await self._run_config_command(text)
         except Exception:
@@ -1906,13 +1893,7 @@ class AgentLoop:
     async def _apply_config(
         self, op: str, path: str, value: Any = _MISSING, origin: str | None = None
     ) -> str:
-        """One config change through the executor — the same synthetic
-        set_config call for both /config front doors (the guided walk and
-        the one-line grammar), so a write is classified, audited, parked or
-        applied exactly like a model proposal. `value` absent means reset,
-        which carries none. `origin` marks a connect the user just drove in
-        chat ("walk") — the /apps pick-and-paste applies directly, where
-        /config lines and model proposals still park."""
+        """Only the internal app connection walk supplies an origin."""
         params: dict[str, Any] = {"op": op, "path": path}
         if value is not _MISSING:
             params["value"] = value
@@ -1972,19 +1953,15 @@ class AgentLoop:
     # -- /pause /resume: the background worker's switch ---------------------------
 
     async def _pause_resume_command(self, word: str) -> str:
-        """/pause and /resume — the background worker's switch in plain
-        words. The user's own word is the approval, so the write rides the
-        same executor path as a /config line — classified, audited,
-        persisted — and the worker reads the switch live on its next
-        cycle. No model, no ingest, no tokens."""
+        """Report worker state and route switch requests through the settings gate."""
         want = word == "/resume"
         if self._config_manager is None:
             return "config management isn't wired on this instance, so there's no background worker to switch."
         if self._config.proactive.enabled == want:
             return (
-                "the background worker is already running — say /pause to stop it."
+                "the background worker is already running. You can pause it in the panel."
                 if want
-                else "the background worker is already off — say /resume when you want it back."
+                else "the background worker is already off. You can resume it in the panel."
             )
         return await self._apply_config("set", "proactive.enabled", want)
 
@@ -3873,7 +3850,8 @@ class AgentLoop:
         call: ToolCall,
         result: ToolResult,
         *,
-        ruling: Any = None,
+        ruling: Ruling | None = None,
+        preliminary: Ruling | None = None,
         audit_seq: int | None = None,
         approval_id: int | None = None,
     ) -> None:
@@ -3893,8 +3871,6 @@ class AgentLoop:
             {
                 "id": call.id,
                 "name": call.name,
-                # the model's own sentence when it offered one, the backend's
-                # vocabulary otherwise — the panel never needs the raw name
                 "plain": call.plain or describe_call(call.name, call.arguments),
                 "params": dict(call.arguments),
                 "decision": decision,
@@ -3907,6 +3883,13 @@ class AgentLoop:
                 "status": result.status,
             }
         )
+
+        if preliminary is not None:
+            trace[-1]["preliminary"] = {
+                "decision": preliminary.decision.value,
+                "matched_rule": preliminary.matched_rule,
+                "reason": preliminary.reason,
+            }
 
     def _plain_unavailable(self, name: str) -> str:
         """Plain words for a name the namespace can't run — the model relays
@@ -3953,21 +3936,34 @@ class AgentLoop:
         # (see PLAIN_PARAM): lift it onto the record and hand the policy,
         # the audit, and the tool a call that never carries it
         plain = call.arguments.get(PLAIN_PARAM)
-        # reserved keys are wiring, never model arguments: `_plain` becomes
-        # the trace's sentence, and `_approved` is added by the approval
-        # path only. A model can never smuggle either through a call.
         arguments = {k: v for k, v in call.arguments.items() if not k.startswith("_")}
+        requested_name = call.name
+        tool = self._tools.get(requested_name)
+        turn = current_origin()
+        policy_name = requested_name
+        trace_name = requested_name
+        root = ""
+        is_setting = tool is not None and tool.spec.id == "config.set"
+        if is_setting:
+            policy_name = tool.spec.id
+            trace_name = tool.spec.wire_name
+            if self._config_manager is not None:
+                resolved = self._config_manager.resolve_path(arguments.get("path"))
+                if resolved is not None:
+                    arguments["path"], root = resolved
+            if turn.kind != OriginKind.OWNER_MESSAGE:
+                origin = None
         call = ToolCall(
-            call.id, call.name, arguments, plain=str(plain) if plain is not None else ""
+            call.id, trace_name, arguments, plain=str(plain) if plain is not None else ""
         )
-        tool = self._tools.get(call.name)
         ruling = self._policy.classify(
-            call.name,
+            policy_name,
             call.arguments,
             origin=origin,
+            config_root=root,
             effect=tool.effect if tool is not None else None,
             internal=self._tools.is_internal(call.name),
-            aliases=self._tools.aliases_for(call.name),
+            aliases=self._tools.aliases_for(policy_name),
             native=tool is not None and tool.kind == "native",
             declared=(tool.spec.decision if tool is not None and tool.kind == "native" else None),
         )
@@ -3984,7 +3980,7 @@ class AgentLoop:
             if used >= self._config.memory.max_search_rounds:
                 result = ToolResult(
                     tool_call_id=call.id,
-                    name=call.name,
+                    name=requested_name,
                     content=(
                         "memory_search has been used the maximum number of times "
                         "this turn — answer from the memory already in front of you."
@@ -3995,10 +3991,31 @@ class AgentLoop:
                 self._note_call(trace, call, result)
                 return result
 
+        preliminary = None
+        if (
+            is_setting
+            and ruling.decision is not Decision.DENY
+            and not Policy.walk_connect(root, origin)
+        ):
+            preliminary = ruling
+            ruling = Ruling(Decision.DENY, "builtin:panel-only", _PANEL_ONLY)
+        elif (
+            ruling.decision is Decision.ALLOW
+            and tool is not None
+            and tool.spec.provenance == "owner"
+            and not turn.may_mutate
+        ):
+            preliminary = ruling
+            ruling = Ruling(
+                Decision.DENY,
+                "builtin:owner-only",
+                render_message("tools.owner_only", locale=self._config.agent.locale),
+            )
+
         if ruling.decision is Decision.DENY:
             seq = await self._audit.append(
                 actor="agent",
-                tool_name=call.name,
+                tool_name=requested_name,
                 decision="deny",
                 rules_matched=ruling.matched_rule,
                 params=call.arguments,
@@ -4006,39 +4023,19 @@ class AgentLoop:
             )
             result = ToolResult(
                 tool_call_id=call.id,
-                name=call.name,
-                content=f"denied by policy: {ruling.reason}",
+                name=requested_name,
+                content=ruling.reason if preliminary else f"denied by policy: {ruling.reason}",
                 is_error=True,
                 status="refused",
             )
-            self._note_call(trace, call, result, ruling=ruling, audit_seq=seq)
-            return result
-
-        # a tool that declares it needs the owner's own turn refuses here,
-        # before any handler sees it. The handler checks stay as a second
-        # line, but this one cannot be forgotten by a new call site.
-        if (
-            ruling.decision is Decision.ALLOW
-            and tool is not None
-            and tool.spec.provenance == "owner"
-            and not current_origin().may_mutate
-        ):
-            seq = await self._audit.append(
-                actor="agent",
-                tool_name=call.name,
-                decision="deny",
-                rules_matched="builtin:owner-only",
-                params=call.arguments,
-                outcome="refused: not the owner's own turn",
+            self._note_call(
+                trace,
+                call,
+                result,
+                ruling=ruling,
+                audit_seq=seq,
+                preliminary=preliminary,
             )
-            result = ToolResult(
-                tool_call_id=call.id,
-                name=call.name,
-                content=render_message("tools.owner_only", locale=self._config.agent.locale),
-                is_error=True,
-                status="refused",
-            )
-            self._note_call(trace, call, result, ruling=ruling, audit_seq=seq)
             return result
 
         if ruling.decision is Decision.ALLOW:
@@ -4058,18 +4055,18 @@ class AgentLoop:
                     ):
                         result = ToolResult(
                             tool_call_id=call.id,
-                            name=call.name,
+                            name=requested_name,
                             content=str(entry.get("result", "")),
                             status=str(entry.get("status") or "ok"),
                         )
                         self._note_call(trace, call, result, ruling=ruling)
                         return result
             try:
-                outcome = await self._tools.execute_outcome(call.name, call.arguments)
+                outcome = await self._tools.execute_outcome(policy_name, call.arguments)
             except UnknownToolError:
                 result = ToolResult(
                     tool_call_id=call.id,
-                    name=call.name,
+                    name=requested_name,
                     content=self._plain_unavailable(call.name),
                     is_error=True,
                     status="unavailable",
@@ -4079,7 +4076,7 @@ class AgentLoop:
             except ConnectorUnavailableError:
                 result = ToolResult(
                     tool_call_id=call.id,
-                    name=call.name,
+                    name=requested_name,
                     content=self._plain_unresponsive(call.name),
                     is_error=True,
                     status="unavailable",
@@ -4097,7 +4094,7 @@ class AgentLoop:
                 )
                 result = ToolResult(
                     tool_call_id=call.id,
-                    name=call.name,
+                    name=requested_name,
                     content=exc.plain,
                     is_error=True,
                     status="error",
@@ -4106,7 +4103,7 @@ class AgentLoop:
                 return result
             seq = await self._audit.append(
                 actor="agent",
-                tool_name=call.name,
+                tool_name=requested_name,
                 decision="allow",
                 rules_matched=ruling.matched_rule,
                 params=call.arguments,
@@ -4114,7 +4111,7 @@ class AgentLoop:
             )
             result = ToolResult(
                 tool_call_id=call.id,
-                name=call.name,
+                name=requested_name,
                 content=outcome.message,
                 is_error=outcome.is_error,
                 status=outcome.status,
@@ -4129,7 +4126,7 @@ class AgentLoop:
         if self._tools.get(call.name) is None:
             result = ToolResult(
                 tool_call_id=call.id,
-                name=call.name,
+                name=requested_name,
                 content=self._plain_unavailable(call.name),
                 is_error=True,
                 status="unavailable",
@@ -4148,7 +4145,7 @@ class AgentLoop:
             if key in settled:
                 result = ToolResult(
                     tool_call_id=call.id,
-                    name=call.name,
+                    name=requested_name,
                     content=(f"already settled — {settled[key]}. Do not propose it again."),
                     status="ok",
                 )
@@ -4167,7 +4164,7 @@ class AgentLoop:
                 ):
                     result = ToolResult(
                         tool_call_id=call.id,
-                        name=call.name,
+                        name=requested_name,
                         content=str(entry.get("result", "")),
                         status="pending",
                     )
@@ -4177,11 +4174,14 @@ class AgentLoop:
         # the same call already parked and still waiting: one request means
         # one question in front of the user — a second row for the same
         # ask is how one approved send later becomes two
-        existing = await self._approvals.find_pending(call.name, call.arguments)
+        approval_params = (
+            {**call.arguments, "_walk_connect": True} if is_setting else call.arguments
+        )
+        existing = await self._approvals.find_pending(call.name, approval_params)
         if existing is not None:
             result = ToolResult(
                 tool_call_id=call.id,
-                name=call.name,
+                name=requested_name,
                 content=(
                     f"already waiting for the user (#{existing.id}) — the same "
                     "request is in front of them with one-tap buttons. Do not "
@@ -4220,12 +4220,14 @@ class AgentLoop:
                     "wants the action, propose the call again without media_id "
                     "and say plainly that the file will stay behind."
                 )
-            result = ToolResult(tool_call_id=call.id, name=call.name, content=why, status="refused")
+            result = ToolResult(
+                tool_call_id=call.id, name=requested_name, content=why, status="refused"
+            )
             self._note_call(trace, call, result, ruling=ruling)
             return result
         approval = await self._approvals.create(
             tool_name=call.name,
-            params=call.arguments,
+            params=approval_params,
             rules_matched=ruling.matched_rule,
             note=ruling.reason,
         )
@@ -4236,7 +4238,7 @@ class AgentLoop:
         await self._surfaces.present_approval(approval.id, ask)
         result = ToolResult(
             tool_call_id=call.id,
-            name=call.name,
+            name=requested_name,
             content=(
                 f"held for approval (#{approval.id}) — the user has been asked on "
                 "their chat surfaces and the web panel; it will run if they "
@@ -4288,8 +4290,16 @@ class AgentLoop:
         }
         try:
             run_params = dict(approval.params)
-            with use_origin(approved_call(approval.id)):
-                result = await self._tools.execute(approval.tool_name, run_params)
+            tool = self._tools.get(approval.tool_name)
+            if (
+                tool
+                and tool.spec.id == "config.set"
+                and run_params.pop("_walk_connect", None) is not True
+            ):
+                result = f"error: {_PANEL_ONLY}"
+            else:
+                with use_origin(approved_call(approval.id)):
+                    result = await self._tools.execute(approval.tool_name, run_params)
         except UnknownToolError as exc:
             # rows parked before the up-front check — or an app unlinked
             # while one sat pending — still land here. The user hears plain
