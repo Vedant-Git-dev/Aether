@@ -242,11 +242,13 @@ export default function SettingsPage() {
         </QuietSelect>
       );
     }
+    const ownerId = f.path.endsWith(".owner_id");
     return (
       <QuietInput
-        className={f.kind === "number" ? "w-24 tabular-nums" : "w-56"}
+        className={ownerId ? "quiet-field-edge w-56 tabular-nums placeholder:text-ink-2" : f.kind === "number" ? "w-24 tabular-nums" : "w-56"}
         type={f.kind === "number" ? "number" : "text"}
-        inputMode={f.path.endsWith(".owner_id") ? "numeric" : undefined}
+        inputMode={ownerId ? "numeric" : undefined}
+        placeholder={ownerId ? `Enter ${f.label}` : undefined}
         aria-label={f.label}
         {...shared}
       />

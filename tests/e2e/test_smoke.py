@@ -159,6 +159,8 @@ def test_owner_ids_round_trip_in_settings(page, live_server, token):
         path = f"messaging.{app}.owner_id"
         field = page.get_by_test_id(f"settings-field-{path}")
         assert field.count() == 1
+        assert field.get_attribute("placeholder") == f"Enter {app.title()} owner ID"
+        assert field.evaluate("el => getComputedStyle(el).borderTopColor") != "rgba(0, 0, 0, 0)"
         field.fill(value)
         with page.expect_response(f"**/api/settings/fields/{path}") as result:
             page.get_by_test_id(f"settings-save-{path}").click()
