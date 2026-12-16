@@ -163,6 +163,7 @@ class FakeApprovals:
         actor: str = "agent",
         rules_matched: str = "",
         note: str = "",
+        definition_digest: str = "",
         media_id: int | None = None,
     ) -> Approval:
         approval = Approval(
@@ -176,6 +177,7 @@ class FakeApprovals:
             decided_by=None,
             rules_matched=rules_matched,
             note=note,
+            definition_digest=definition_digest,
         )
         self.created.append(approval)
         self.media_ids.append(media_id)
@@ -208,6 +210,7 @@ class FakeApprovals:
                 decided_by=decided_by,
                 rules_matched=approval.rules_matched,
                 note=approval.note,
+                definition_digest=approval.definition_digest,
             )
             self.created[i] = updated
             return updated
@@ -244,10 +247,16 @@ class FakeApprovals:
         rows = [a for a in self.created if a.status == PENDING and a.expires_at > now]
         return rows[offset : offset + limit] if limit is not None else rows
 
-    async def find_pending(self, tool_name: str, params: dict) -> Approval | None:
+    async def find_pending(
+        self, tool_name: str, params: dict, definition_digest: str = ""
+    ) -> Approval | None:
         # mirrors the store: the still-pending row for this exact call
         for approval in await self.list_pending():
-            if approval.tool_name == tool_name and approval.params == params:
+            if (
+                approval.tool_name == tool_name
+                and approval.params == params
+                and approval.definition_digest == definition_digest
+            ):
                 return approval
         return None
 

@@ -24,6 +24,7 @@ from ..alerts.engine import AlertEngine
 from ..alerts.sources import manifest
 from ..alerts.spec import ALERT, REMINDER, STYLES, AlertSpec
 from ..authz.audit import verification_text
+from ..authz.policy import MCP_WARNING
 from ..connectors.base import Attachment
 from ..connectors.registry import ToolRegistry
 from ..llm.types import ImageBlock, Message, WireSpec, with_plain_param
@@ -52,12 +53,6 @@ def _spec(name: str, description: str, properties: dict[str, Any], required: lis
             }
         ),
     )
-
-
-# Nothing to alias: the alert tools are new names and the old vocabulary is
-# deliberately gone, so a stored model habit cannot resurrect a name the
-# user never sees.
-_NATIVE_EXTRA_ALIASES: dict[str, tuple[str, ...]] = {}
 
 
 def _clip(text: str, limit: int = 300) -> str:
@@ -691,14 +686,19 @@ def _full_field(key: str, value: Any, indent: str, *, complete: bool = True) -> 
     return [head.rstrip(), *lines]
 
 
-def _compose_ask(name: str, params: Any, *, complete: bool) -> str:
+def _compose_ask(name: str, params: Any, note: str, *, complete: bool) -> str:
     """The ask as its own fields: the action as a question, then every
     field the request carried in the request's own order, each under its
     own plain label. One layout behind both faces of a decision — the
     question previews long text so the chat stays short, the full text
     carries everything, so the "read the full text" tap never switches to
     a different view of what was decided on."""
-    lines = [f"{_action_words(name).ask}?"]
+    if note == MCP_WARNING:
+        server, _, action = name.partition("__")
+        label = " ".join(re.findall(r"[a-zA-Z0-9]+", action)).lower()
+        lines = [f"Run “{label}” on {server.replace('_', ' ')}?", MCP_WARNING]
+    else:
+        lines = [f"{_action_words(name).ask}?"]
     if isinstance(params, dict):
         entries = [(k, v) for k, v in params.items() if not k.startswith("_") and k != "question"]
     else:
@@ -711,22 +711,20 @@ def _compose_ask(name: str, params: Any, *, complete: bool) -> str:
     return "\n".join(lines)
 
 
-def describe_ask(name: str, params: Any = None) -> str:
+def describe_ask(name: str, params: Any = None, note: str = "") -> str:
     """The approval question exactly as the user reads it: the action as a
     question, then the request's own fields in their own order — a long
     text previews its leading lines and the complete version is one tap
     away. Never the raw tool name, never a JSON dump; the decision record
     keeps the exact call."""
-    return _compose_ask(name, params, complete=False)
+    return _compose_ask(name, params, note, complete=False)
 
 
 def describe_full(name: str, params: Any = None, note: str = "") -> str:
     """The whole ask behind the "read the full text" tap: the same title,
     the same labels, the same order as the approval question, with every
-    field complete — a decision is made on the whole request, never on a
-    technical view of it. The gate's `note` is wiring, not part of what
-    the user reads."""
-    return _compose_ask(name, params, complete=True)
+    field complete and the same warning for custom server actions."""
+    return _compose_ask(name, params, note, complete=True)
 
 
 def plain_outcome(name: str, params: Any, kind: str) -> str:
@@ -2334,7 +2332,11 @@ def _declared_spec(wire: WireSpec) -> ToolSpec:
     capability, sep, intent = wire.name.partition("__")
     if not sep:
         capability, intent = "native", wire.name
+    grant_capability = capability
+    aliases = (wire.name,)
     if manifest is not None:
+        if manifest.legacy and manifest.legacy != wire.name:
+            aliases += (manifest.legacy,)
         tool_id, risk, decision, provenance = (
             manifest.id,
             manifest.risk,
@@ -2342,6 +2344,7 @@ def _declared_spec(wire: WireSpec) -> ToolSpec:
             manifest.provenance,
         )
         summary, core = manifest.summary, manifest.core
+        capability, intent = tool_id.split(".")
     else:
         tool_id = f"{capability}.{intent}"
         risk, decision, provenance, core = "external", None, "none", False
@@ -2354,7 +2357,10 @@ def _declared_spec(wire: WireSpec) -> ToolSpec:
         description=wire.description,
         risk=risk,
         raw_schema=wire.input_schema,
-        aliases=(wire.name, *_NATIVE_EXTRA_ALIASES.get(wire.name, ())),
+        aliases=aliases,
+        grant_capability=grant_capability,
+        effect=risk,
+        revision=manifest.revision if manifest else "",
         core=core,
         decision=decision,
         provenance=provenance,

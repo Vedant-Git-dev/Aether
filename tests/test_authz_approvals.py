@@ -284,3 +284,17 @@ async def test_legacy_inbound_blocks_only_its_own_chat(db):
     assert not await ledger.claim("telegram", "1", "7")
     assert await ledger.claim("telegram", "2", "7")
     assert (await ledger.get(legacy.id)).terminal
+
+
+@pytest.mark.integration
+async def test_definition_binding_round_trip_with_legacy_row(db):
+    approvals = await _make_approvals(db)
+    legacy = await approvals.create(tool_name="app__act", params={"id": 1})
+    bound = await approvals.create(
+        tool_name="app__act", params={"id": 1}, definition_digest="reviewed"
+    )
+    assert (await approvals.get(legacy.id)).definition_digest == ""
+    assert (await approvals.find_pending("app__act", {"id": 1}, "reviewed")).id == bound.id
+    decided = await approvals.decide(bound.id, APPROVED)
+    assert decided.definition_digest == "reviewed"
+    assert decided.params == {"id": 1}

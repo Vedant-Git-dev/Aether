@@ -113,3 +113,21 @@ def test_a_malformed_manifest_is_refused(tmp_path: Path) -> None:
         _load(bad_risk)
     with pytest.raises(ManifestError):
         _load(long_summary)
+
+
+def test_regrouped_native_preserves_grants():
+    from aether.connectors.registry import ToolRegistry
+    from aether.tools.grants import CapabilityGrants
+
+    for allowed in (False, True):
+        grants = CapabilityGrants(lambda name, allowed=allowed: allowed and name == "native")
+        registry = ToolRegistry(grants=grants)
+        for manifest in manifests().values():
+            spec = _declared_spec(WireSpec(manifest.legacy, "test"))
+            assert (spec.capability, spec.intent) == tuple(manifest.id.split("."))
+            registry.add_native(spec, unused_handler)
+            assert registry.available(spec.id) == grants.granted("native")
+
+
+async def unused_handler(params):
+    raise AssertionError("unexpected call")

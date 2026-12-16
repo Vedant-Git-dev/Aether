@@ -15,11 +15,13 @@ import json
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from copy import deepcopy
 from typing import Any
 
 from ..config import MCPServerConfig, PollTool, is_legacy_composio_server
 from ..llm.types import WireSpec, with_plain_param
 from ..secret_env import EnvResolver
+from ..tools.model import digest
 from .base import ConnectorUnavailableError, UnknownToolError
 
 log = logging.getLogger("aether.connectors.mcp")
@@ -65,7 +67,9 @@ class MCPServerConnection:
         self._task: asyncio.Task[None] | None = None
         self._session: Any = None
         self._tools: dict[str, Any] = {}
-        self._tool_version = 0  # bumped whenever the tool-name set changes
+        self._tool_version = 0
+        self._revisions: dict[str, str] = {}
+        self.listed = False
 
     # -- lifecycle ------------------------------------------------------------
 
@@ -210,28 +214,40 @@ class MCPServerConnection:
 
     @property
     def tool_version(self) -> int:
-        """Bumped whenever the tool-name set changed — lets the agent loop
-        notice a hub that grew without diffing full tool lists each tick."""
+        """Changes when a declaration changes or the listing recovers."""
         return self._tool_version
 
     # -- tools ----------------------------------------------------------------
 
     def _absorb(self, result: Any) -> None:
-        tools = {tool.name: tool for tool in result.tools}
-        if set(tools) != set(self._tools):
-            self._tools = tools
+        tools = {}
+        revisions = {}
+        transport = self._config.transport.model_dump(mode="json")
+        for tool in result.tools:
+            if tool.name in tools:
+                raise ValueError(f"duplicate MCP tool {tool.name!r}")
+            data = tool.model_dump(mode="json") if hasattr(tool, "model_dump") else vars(tool)
+            revisions[tool.name] = digest([self.name, transport, data])
+            tools[tool.name] = deepcopy(tool)
+        if not self.listed or revisions != self._revisions:
+            self._tools, self._revisions = tools, revisions
             self._tool_version += 1
+        self.listed = True
+
+    def revision(self, name: str) -> str | None:
+        return self._revisions.get(name)
 
     async def _relist(self, session: Any) -> None:
+        before = len(self._tools)
         try:
             result = await session.list_tools()
+            self._absorb(result)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            self.listed = False
             log.warning("mcp server %s tool re-list failed: %s", self.name, exc)
             return
-        before = len(self._tools)
-        self._absorb(result)
         if len(self._tools) != before:
             log.info("mcp server %s — tool list changed, %d tools now", self.name, len(self._tools))
 
@@ -239,10 +255,14 @@ class MCPServerConnection:
         """Current tools with their flat-namespace names. Empty until connected."""
         specs: list[WireSpec] = []
         for tool in self._tools.values():
-            schema = getattr(tool, "input_schema", None) or {
-                "type": "object",
-                "properties": {},
-            }
+            schema = (
+                getattr(tool, "inputSchema", None)
+                or getattr(tool, "input_schema", None)
+                or {
+                    "type": "object",
+                    "properties": {},
+                }
+            )
             description = (getattr(tool, "description", "") or "").strip()
             specs.append(
                 WireSpec(
@@ -257,7 +277,7 @@ class MCPServerConnection:
     async def call(self, tool: str, args: dict[str, Any]) -> str:
         if self._stopping or self._task is None:
             raise ConnectorUnavailableError(f"mcp server {self.name} is not running")
-        if not await self.wait_ready():
+        if not self.ready and not await self.wait_ready():
             raise ConnectorUnavailableError(f"mcp server {self.name} is not connected")
         session = self._session
         if session is None:  # lost the race with a disconnect
@@ -374,7 +394,14 @@ class MCPHost:
         conn = self._by_name.get(server)
         if conn is None:
             return True
-        return conn.ready
+        return conn.ready and conn.listed
+
+    def revision(self, name: str) -> str | None:
+        server, _, action = name.partition("__")
+        conn = self._by_name.get(server)
+        if not conn or not conn.ready or not conn.listed:
+            return None
+        return conn.revision(action)
 
     async def call(self, qualified_name: str, args: dict[str, Any]) -> str:
         server, sep, tool = qualified_name.partition("__")

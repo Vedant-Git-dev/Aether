@@ -15,7 +15,7 @@ from ..authz.audit import AuditLog
 from ..config import AppConfig
 from ..connectors.polling import next_poll_delay
 from ..connectors.registry import ToolRegistry
-from ..llm.types import WireSpec, with_plain_param
+from ..llm.types import WireSpec
 from ..message_catalog import render as render_message
 from ..secret_env import EnvResolver
 from ..secret_store import SecretStore
@@ -36,6 +36,7 @@ from .types import (
     ProviderNotConfigured,
     ProviderRateLimited,
     ProviderReauthRequired,
+    ToolDefinition,
 )
 
 log = logging.getLogger("aether.providers")
@@ -166,24 +167,42 @@ class ProviderRuntime:
                 spec = WireSpec(
                     name=f"{app.key}__{tool.key}",
                     description=tool.description,
-                    input_schema=with_plain_param(tool.input_schema),
+                    input_schema=tool.input_schema,
                     source=app.key,
                 )
                 self._registry.add_provider(
                     spec,
-                    self._handler(provider, app, tool.key),
+                    self._handler(provider, app, tool, connection),
                     effect=tool.effect,
                     source=app.key,
                     auth_mode=connection.auth_mode,
+                    required_scopes=tool.required_scopes,
+                    account=connection.account_id or connection.account_label,
+                    revision=tool.revision or tool.handler.__qualname__,
                 )
                 added += 1
         return added
 
-    def _handler(self, provider: ProviderDefinition, app: AppDefinition, tool_key: str):
-        tool = next(tool for tool in app.tools if tool.key == tool_key)
+    def _handler(
+        self,
+        provider: ProviderDefinition,
+        app: AppDefinition,
+        tool: ToolDefinition,
+        registered: ProviderConnection,
+    ):
+        account = registered.account_id or registered.account_label
+        mode = registered.auth_mode
 
         async def handler(params: dict[str, Any]) -> Any:
             connection = await self._connection(provider.key)
+            if (
+                (connection.account_id or connection.account_label) != account
+                or connection.auth_mode != mode
+                or tool not in self._available_tools(connection, app)
+            ):
+                raise ProviderError(
+                    "The connected account or permissions changed. Please request the action again."
+                )
             ctx = ProviderContext(self, provider, app, connection)
             return await tool.handler(ctx, params or {})
 

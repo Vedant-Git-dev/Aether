@@ -287,7 +287,12 @@ export function platformLabel(platform) {
   return appLabel(platform);
 }
 
-export function describeTool(name) {
+export function describeTool(name, rule) {
+  if (rule === "builtin:mcp-approval" && name) {
+    const [server, ...action] = name.split("__");
+    const label = humanize(action.join(" ").replace(/[^a-z0-9]+/gi, " ").toLowerCase());
+    return `Run “${label}” on ${humanize(server)}? This server action may change data.`;
+  }
   if (!name) return "An action";
   if (NATIVE_TOOLS[name]) return NATIVE_TOOLS[name];
   if (name.startsWith("ingest:")) return `Receiving a message on ${appLabel(name.slice(7))}`;
@@ -701,6 +706,7 @@ export const DECISION_LABELS = {
 };
 
 export const BUILTIN_PLAIN = {
+  "builtin:mcp-approval": ["Connected server action", "This server action may change data and needs your approval each time."],
   "builtin:panel-only": ["Settings changes", "Only you can change settings in the panel. Approving a chat request cannot change them."],
   "builtin:config-tune": ["Chat-driven settings change", "A settings change made in chat (agent behavior, memory importance or provider settings) — it applies immediately."],
   "builtin:config-security": ["A security-sensitive settings change", "A change to your contacts, authorization, messaging or app servers — it always waits for your approval."],

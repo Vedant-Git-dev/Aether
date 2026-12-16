@@ -38,8 +38,8 @@ class CapabilityGrants:
     def __init__(self, is_granted: Callable[[str], bool] | None = None) -> None:
         self._is_granted = is_granted or (lambda capability: True)
 
-    def granted(self, capability: str) -> bool:
-        if capability in INTERNAL_CAPABILITIES:
+    def granted(self, capability: str, *, native: bool = True) -> bool:
+        if native and capability in INTERNAL_CAPABILITIES:
             return True
         try:
             return bool(self._is_granted(capability))

@@ -9,12 +9,13 @@ description; it no longer keeps the tier.
 A new native tool without a manifest is a boot failure in `enforce` mode
 (the default), so a tool can never quietly inherit a weaker rule than the
 one somebody wrote down for it. Provider and MCP tools are unaffected:
-their policy comes from the provider's declared effect, and MCP stays on the
-fail-safe ladder because its namespace is remote and dynamic.
+their policy comes from the provider's declared effect, and custom MCP actions
+require approval on each call.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -22,7 +23,7 @@ from typing import Any, Literal
 
 import yaml
 
-from .model import MAX_SUMMARY, Risk
+from .model import MAX_SUMMARY, Risk, claim_key
 
 MANIFESTS_DIR = Path(__file__).with_name("manifests")
 
@@ -47,6 +48,7 @@ class ToolManifest:
     provenance: Provenance
     core: bool
     summary: str
+    revision: str = ""
 
     @property
     def wire_name(self) -> str:
@@ -57,10 +59,14 @@ class ToolManifest:
 def manifests() -> dict[str, ToolManifest]:
     """Every declared tool, keyed by ``capability.intent``."""
     found: dict[str, ToolManifest] = {}
+    claimed: dict[str, str] = {}
     for path in sorted(MANIFESTS_DIR.glob("*.yaml")):
         manifest = _load(path)
         if manifest.id in found:
             raise ManifestError(f"two manifests declare {manifest.id!r}")
+        for name in (manifest.id, manifest.wire_name, manifest.legacy):
+            if name and claimed.setdefault(claim_key(name), manifest.id) != manifest.id:
+                raise ManifestError(f"conflicting manifest name {name!r}")
         found[manifest.id] = manifest
     if not found:
         raise ManifestError(f"no tool manifests under {MANIFESTS_DIR}")
@@ -72,7 +78,7 @@ def _load(path: Path) -> ToolManifest:
     if not isinstance(raw, dict):
         raise ManifestError(f"{path.name}: a manifest must be a mapping")
     tool_id = str(raw.get("id") or "").strip()
-    if not tool_id or "." not in tool_id:
+    if not re.fullmatch(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*\.[a-z][a-z0-9]*(?:_[a-z0-9]+)*", tool_id):
         raise ManifestError(f"{path.name}: id must be capability.intent, got {tool_id!r}")
     risk = str(raw.get("risk") or "").strip().lower()
     if risk not in _RISKS:
@@ -98,6 +104,7 @@ def _load(path: Path) -> ToolManifest:
         provenance=provenance,  # type: ignore[arg-type]
         core=bool(raw.get("core", False)),
         summary=summary,
+        revision=str(raw.get("revision", "")),
     )
 
 

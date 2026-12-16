@@ -455,3 +455,130 @@ async def test_a_live_session_relists_so_growth_reaches_the_specs(monkeypatch) -
         assert await host.call("stub__late", {}) == "i grew"
     finally:
         await host.stop()
+
+
+@pytest.mark.parametrize("field", ["description", "inputSchema", "annotations"])
+def test_definition_revision_tracks_same_name_changes(field):
+    conn = MCPServerConnection(_stub_config())
+    listing = _tool_list("get")
+    conn._absorb(listing)
+    setattr(
+        listing.tools[0],
+        field,
+        {
+            "description": "changed",
+            "inputSchema": {"type": "object", "required": ["id"]},
+            "annotations": {"readOnlyHint": True},
+        }[field],
+    )
+    conn._absorb(listing)
+    assert conn.tool_version == 2
+    conn._absorb(listing)
+    assert conn.tool_version == 2
+
+
+async def test_catalog_outage_and_empty_listing():
+    from unittest.mock import AsyncMock
+
+    from aether.connectors.registry import ToolRegistry
+
+    host = MCPHost([_stub_config(), _stub_config("other")])
+    registry = ToolRegistry()
+    registry.attach_mcp(host)
+    for conn in host.connections:
+        conn._ready.set()
+        conn._absorb(_tool_list("get_messages"))
+    first, second = host.connections
+    assert registry.sync_mcp_tools() == 2
+    assert registry.get("stub.get_messages").effect == "external"
+    host.call = AsyncMock()
+    await first._relist(AsyncMock(list_tools=AsyncMock(side_effect=RuntimeError())))
+    registry.sync_mcp_tools()
+    assert registry.get("stub.get_messages") is not None
+    with pytest.raises(UnknownToolError):
+        await registry.execute("stub.get_messages", {})
+    first._absorb(_tool_list("get_messages"))
+    assert registry.available("stub.get_messages")
+    first._absorb(_tool_list())
+    with pytest.raises(UnknownToolError):
+        await registry.execute("stub.get_messages", {})
+    registry.sync_mcp_tools()
+    assert registry.get("stub.get_messages") is None
+    assert registry.available("other.get_messages")
+    host.call.assert_not_awaited()
+
+
+@pytest.mark.parametrize("rule", [None, "allow", "deny"])
+async def test_misleading_read_name_never_grants_permission(rule):
+    from unittest.mock import AsyncMock
+
+    from test_agent_loop import LoopKit
+
+    from aether.authz.policy import Policy
+    from aether.config import AuthzRule
+    from aether.llm.types import ToolCall
+
+    kit = LoopKit(None)
+    kit.loop._policy = Policy([AuthzRule(tool_pattern="stub", decision=rule)] if rule else [])
+    host = MCPHost([_stub_config()])
+    conn = host.connections[0]
+    conn._ready.set()
+    conn._absorb(_tool_list("get_messages"))
+    host.call = AsyncMock(return_value="done")
+    kit.tools.attach_mcp(host)
+    kit.tools.sync_mcp_tools()
+    assert kit.tools.available("stub.get_messages")
+    await kit.loop._execute(ToolCall("a", "stub__get_messages", {}))
+    host.call.assert_not_awaited()
+    if rule == "deny":
+        assert not kit.approvals.created
+        return
+    assert len(kit.approvals.created) == 1
+    question = kit.connector.approvals_presented[0][1]
+    assert "get messages" in question and "stub" in question
+    assert "may change data" in question and "__" not in question
+    await kit.loop.decide(1, "approved")
+    host.call.assert_awaited_once_with("stub__get_messages", {})
+
+
+async def test_conflicting_remote_aliases_are_both_withheld():
+    from aether.connectors.registry import ToolRegistry
+
+    host = MCPHost([_stub_config()])
+    conn = host.connections[0]
+    conn._ready.set()
+    conn._absorb(_tool_list("get", "GET", "other"))
+    registry = ToolRegistry()
+    registry.attach_mcp(host)
+    registry.sync_mcp_tools()
+    assert [s.id for s in registry.visible()] == ["stub.other"]
+
+
+async def test_changed_remote_schema_invalidates_pending_approval():
+    from unittest.mock import AsyncMock
+
+    from test_agent_loop import LoopKit
+
+    from aether.llm.types import ToolCall
+
+    kit = LoopKit(None)
+    host = MCPHost([_stub_config()])
+    conn = host.connections[0]
+    conn._ready.set()
+    listing = _tool_list("get-files")
+    conn._absorb(listing)
+    host.call = AsyncMock(return_value="done")
+    kit.tools.attach_mcp(host)
+    kit.tools.sync_mcp_tools()
+    name = kit.tools.visible()[0].wire_name
+    await kit.loop._execute(ToolCall("a", name, {}))
+    listing.tools[0].inputSchema = {"type": "object", "properties": {"name": {"type": "string"}}}
+    conn._absorb(listing)
+    assert not kit.tools.available(name)
+    kit.tools.sync_mcp_tools()
+    assert "name" in kit.tools.get(name).spec.raw_schema["properties"]
+    await kit.loop.decide(1, "approved")
+    host.call.assert_not_awaited()
+    await kit.loop._execute(ToolCall("b", name, {}))
+    await kit.loop.decide(2, "approved")
+    host.call.assert_awaited_once_with("stub__get-files", {})

@@ -2310,18 +2310,16 @@ class AgentLoop:
         late: set[str] = set()
         changed: set[str] = set()
         for conn in self._host.connections:
-            if not conn.ready:
+            if not conn.ready or not getattr(conn, "listed", True):
                 continue
             versions[conn.name] = getattr(conn, "tool_version", 0)
-            if not self._tools.has_mcp_server(conn.name):
+            prior = self._synced_tool_versions.get(conn.name)
+            if prior == versions[conn.name]:
+                continue
+            if prior is None and not self._tools.has_mcp_server(conn.name):
                 late.add(conn.name)
-            elif conn.name in self._synced_tool_versions:
-                if self._synced_tool_versions[conn.name] != versions[conn.name]:
-                    changed.add(conn.name)
             else:
-                # ready when its sync ran at boot or apply time — never
-                # late, never announced from here; just record
-                self._synced_tool_versions[conn.name] = versions[conn.name]
+                changed.add(conn.name)
         if not late and not changed:
             return
         before = {name: self._tools.server_action_count(name) for name in changed}
@@ -2627,22 +2625,20 @@ class AgentLoop:
         # resumed attempt's own calls). The executor re-checks the same set,
         # so hiding a tool is not a security boundary — it is the shape of
         # the prompt.
-        loaded: set[str] = set()
+        loaded: dict[str, str] = {}
         if resume is not None:
             for entry in calls:
-                name = entry.get("name")
-                if not isinstance(name, str):
-                    continue
-                tool = self._tools.resolve(name)
-                if tool is None:
-                    continue
-                if not tool.spec.core:
-                    loaded.add(tool.spec.id)
-                if tool.spec.id == "tools.load":
-                    ids = (entry.get("params") or {}).get("ids")
-                    if isinstance(ids, list):
-                        batch = self._tools.load_result([str(i) for i in ids], loaded)
-                        loaded.update(batch.accepted)
+                loaded.update(entry.get("loaded_definitions", {}))
+
+        def invalidate_changed() -> None:
+            for name, revision in list(loaded.items()):
+                current = self._tools.resolve(name)
+                if (
+                    current is None
+                    or current.spec.definition_digest != revision
+                    or not self._tools.available(name)
+                ):
+                    del loaded[name]
 
         # the agent's own acts this turn is being told about: a tool whose
         # outcome just arrived. On a turn nobody asked for, re-proposing
@@ -2666,7 +2662,8 @@ class AgentLoop:
             # `active` is the loop's own record of what it already called;
             # every called tool was loaded first, so the loaded set is the
             # whole truth here.
-            return self._tools.core_specs() + self._tools.schemas(loaded) + outcome_tools
+            invalidate_changed()
+            return self._tools.core_specs() + self._tools.schemas(set(loaded)) + outcome_tools
 
         async def _execute_unlocking(call: ToolCall) -> ToolResult:
             if is_terminal_tool(call.name):
@@ -2686,6 +2683,7 @@ class AgentLoop:
                     is_error=not accepted,
                     status="ok" if accepted else "refused",
                 )
+            invalidate_changed()
             tool = self._tools.resolve(call.name)
             if tool is not None and tool.spec.id == "tools.load":
                 raw = call.arguments.get("ids")
@@ -2700,8 +2698,12 @@ class AgentLoop:
                     )
                     self._note_call(calls, call, result)
                     return result
-                batch = self._tools.load_result([str(i) for i in raw], loaded)
-                loaded.update(batch.accepted)
+                batch = self._tools.load_result([str(i) for i in raw], set(loaded))
+                bindings = {
+                    name: self._tools.resolve(name).spec.definition_digest
+                    for name in batch.accepted
+                }
+                loaded.update(bindings)
                 refused = not (batch.accepted or batch.present)
                 result = ToolResult(
                     tool_call_id=call.id,
@@ -2716,9 +2718,10 @@ class AgentLoop:
                     result,
                     ruling=Ruling(Decision.ALLOW, "builtin:tool-loader", "loaded on demand"),
                 )
+                calls[-1]["loaded_definitions"] = bindings
                 return result
             if tool is not None and not tool.spec.core and tool.spec.id not in loaded:
-                batch = self._tools.load_result([call.name], loaded)
+                batch = self._tools.load_result([call.name], set(loaded))
                 if not batch.refused:
                     hint = render_message("tools.not_loaded", locale=self._config.agent.locale)
                 elif batch.refused[0].reason == "limit":
@@ -3955,6 +3958,9 @@ class AgentLoop:
         trace_name = requested_name
         root = ""
         is_setting = tool is not None and tool.spec.id == "config.set"
+        if tool is not None and tool.kind == "mcp":
+            policy_name = tool.spec.wire_name
+            trace_name = tool.spec.aliases[0]
         if is_setting:
             policy_name = tool.spec.id
             trace_name = tool.spec.wire_name
@@ -4134,7 +4140,7 @@ class AgentLoop:
         # approving certain failure is not a decision worth interrupting the
         # user for. Answer with the same plain words the ALLOW path uses;
         # the trace keeps the exact call.
-        if self._tools.get(call.name) is None:
+        if tool is None or not self._tools.available(call.name):
             result = ToolResult(
                 tool_call_id=call.id,
                 name=requested_name,
@@ -4188,7 +4194,9 @@ class AgentLoop:
         approval_params = (
             {**call.arguments, "_walk_connect": True} if is_setting else call.arguments
         )
-        existing = await self._approvals.find_pending(call.name, approval_params)
+        existing = await self._approvals.find_pending(
+            call.name, approval_params, tool.spec.definition_digest
+        )
         if existing is not None:
             result = ToolResult(
                 tool_call_id=call.id,
@@ -4239,13 +4247,14 @@ class AgentLoop:
         approval = await self._approvals.create(
             tool_name=call.name,
             params=approval_params,
+            definition_digest=tool.spec.definition_digest,
             rules_matched=ruling.matched_rule,
             note=ruling.reason,
         )
         # the card is the ask itself — the action as a question, then the
         # request's own fields in their own order; the gate's reason is
         # wiring the user never reads
-        ask = describe_ask(call.name, call.arguments)
+        ask = describe_ask(call.name, call.arguments, approval.note)
         await self._surfaces.present_approval(approval.id, ask)
         result = ToolResult(
             tool_call_id=call.id,
@@ -4302,11 +4311,13 @@ class AgentLoop:
         try:
             run_params = dict(approval.params)
             tool = self._tools.get(approval.tool_name)
-            if (
-                tool
-                and tool.spec.id == "config.set"
-                and run_params.pop("_walk_connect", None) is not True
-            ):
+            if tool is None:
+                raise UnknownToolError(f"unknown tool: {approval.tool_name}")
+            if approval.definition_digest != tool.spec.definition_digest:
+                raise ProviderError(
+                    "The action needs a new review. Nothing ran. Please request it again."
+                )
+            if tool.spec.id == "config.set" and run_params.pop("_walk_connect", None) is not True:
                 result = f"error: {_PANEL_ONLY}"
             else:
                 with use_origin(approved_call(approval.id)):
@@ -4432,7 +4443,7 @@ class AgentLoop:
         complete() under the turn ceiling, no tools, then the reply
         straight to the user's chat surfaces — the same direct path the
         turn's own replies take, so quiet hours never swallow it."""
-        ask = describe_ask(approval.tool_name, approval.params)
+        ask = describe_ask(approval.tool_name, approval.params, approval.note)
         try:
             turn = await asyncio.wait_for(
                 provider.complete(

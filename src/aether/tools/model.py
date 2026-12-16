@@ -10,7 +10,11 @@ never sees `capability`, `intent`, `risk` or `backends`.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import hashlib
+import json
+from copy import deepcopy
+from dataclasses import dataclass, field, fields
+from functools import cached_property
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, create_model
@@ -20,6 +24,16 @@ from ..llm.types import WireSpec, with_plain_param
 Risk = Literal["read", "write", "external"]
 
 MAX_SUMMARY = 90
+
+
+def claim_key(name: str) -> str:
+    return name.casefold().replace(".", "__")
+
+
+def digest(value: Any) -> str:
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
 
 
 def _py_type(schema: dict[str, Any]) -> Any:
@@ -91,6 +105,25 @@ class ToolSpec:
     # owner: only the owner's own message or an approved card may run it.
     provenance: Literal["none", "owner"] = "none"
 
+    grant_capability: str = ""
+    effect: Literal["read", "write", "destructive", "external"] | None = None
+    auth_mode: Literal["oauth", "token"] | None = None
+    required_scopes: tuple[str, ...] = ()
+    account: str = ""
+    revision: str = ""
+    remote_name: str = ""
+
+    @property
+    def claim_keys(self) -> set[str]:
+        return {claim_key(name) for name in (self.id, self.wire_name, *self.aliases) if name}
+
+    @cached_property
+    def definition_digest(self) -> str:
+        data = {f.name: getattr(self, f.name) for f in fields(self) if f.name != "input_model"}
+        if self.input_model is not None:
+            data["input_model"] = self.input_model.model_json_schema()
+        return digest(data)
+
     def __post_init__(self) -> None:
         if not self.id or "." not in self.id:
             raise ValueError(f"tool id must be capability.intent, got {self.id!r}")
@@ -107,6 +140,8 @@ class ToolSpec:
                 f"tool {self.id!r} summary is {len(self.summary)} chars — "
                 f"the limit is {MAX_SUMMARY}"
             )
+        if self.raw_schema is not None:
+            object.__setattr__(self, "raw_schema", deepcopy(self.raw_schema))
         if self.input_model is None and self.raw_schema is not None:
             object.__setattr__(self, "input_model", model_from_schema(self.id, self.raw_schema))
 
@@ -122,7 +157,7 @@ class ToolSpec:
     def json_schema(self) -> dict[str, Any]:
         """The wire schema, with the shared `_plain` argument."""
         if self.raw_schema is not None:
-            return with_plain_param(self.raw_schema)
+            return with_plain_param(deepcopy(self.raw_schema))
         if self.input_model is not None:
             return with_plain_param(self.input_model.model_json_schema())
         return with_plain_param({"type": "object", "properties": {}})

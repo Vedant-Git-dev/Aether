@@ -40,6 +40,7 @@ class ToolDefinition:
     handler: Callable[[ProviderContext, dict[str, Any]], Awaitable[Any]]
     required_scopes: tuple[str, ...] = ()
     available_in: tuple[AuthMode, ...] = ("oauth", "token")
+    revision: str = ""
 
 
 @dataclass(frozen=True)

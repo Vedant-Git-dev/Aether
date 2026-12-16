@@ -61,6 +61,14 @@ class Approval:
     # show the reason, not just the ask (empty for rows that predate 007)
     rules_matched: str = ""
     note: str = ""
+    definition_digest: str = ""
+
+
+def _unpack(value: Any) -> tuple[str, dict[str, Any]]:
+    if isinstance(value, dict):
+        return "", value
+    revision, params = value
+    return revision, params
 
 
 class Approvals:
@@ -89,6 +97,7 @@ class Approvals:
         actor: str = "agent",
         rules_matched: str = "",
         note: str = "",
+        definition_digest: str = "",
         media_id: int | None = None,
     ) -> Approval:
         """Park a call. The row is written (params encrypted, bound to the
@@ -110,7 +119,8 @@ class Approvals:
             )
             approval_id = row["id"]
             # encrypt only after the id exists so the AAD can bind to it
-            blob = self._cipher.encrypt_json(params, aad=_aad(approval_id))
+            payload = [definition_digest, params] if definition_digest else params
+            blob = self._cipher.encrypt_json(payload, aad=_aad(approval_id))
             await conn.execute(
                 "UPDATE pending_approvals SET params_enc = $1, rules_matched_enc = $2,"
                 " note_enc = $3 WHERE id = $4",
@@ -141,6 +151,7 @@ class Approvals:
             decided_by=None,
             rules_matched=rules_matched,
             note=note,
+            definition_digest=definition_digest,
         )
 
     async def decide(
@@ -241,7 +252,9 @@ class Approvals:
         )
         for row in rows:
             try:
-                params = self._cipher.decrypt_json(row["params_enc"], aad=_aad(row["id"]))
+                _, params = _unpack(
+                    self._cipher.decrypt_json(row["params_enc"], aad=_aad(row["id"]))
+                )
             except CryptoError:
                 log.warning("expired approval %s had undecryptable params", row["id"])
                 params = {}
@@ -265,11 +278,17 @@ class Approvals:
             return None
         return self._to_approval(row)
 
-    async def find_pending(self, tool_name: str, params: dict[str, Any]) -> Approval | None:
+    async def find_pending(
+        self, tool_name: str, params: dict[str, Any], definition_digest: str = ""
+    ) -> Approval | None:
         """The still-pending approval for this exact call, if one exists —
         the park path asks the user once per request, never twice."""
         for approval in await self.list_pending():
-            if approval.tool_name == tool_name and approval.params == params:
+            if (
+                approval.tool_name == tool_name
+                and approval.params == params
+                and approval.definition_digest == definition_digest
+            ):
                 return approval
         return None
 
@@ -293,12 +312,15 @@ class Approvals:
         return approvals
 
     def _to_approval(self, row: asyncpg.Record) -> Approval:
-        params = self._cipher.decrypt_json(row["params_enc"], aad=_aad(row["id"]))
+        revision, params = _unpack(
+            self._cipher.decrypt_json(row["params_enc"], aad=_aad(row["id"]))
+        )
         return Approval(
             id=row["id"],
             tool_name=row["tool_name"],
             params=params,
             status=row["status"],
+            definition_digest=revision,
             created_at=row["created_at"],
             expires_at=row["expires_at"],
             decided_at=row["decided_at"],
