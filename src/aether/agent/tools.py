@@ -25,13 +25,14 @@ from ..alerts.sources import manifest
 from ..alerts.spec import ALERT, REMINDER, STYLES, AlertSpec
 from ..authz.audit import verification_text
 from ..authz.policy import MCP_WARNING
+from ..config import ToolsConfig
 from ..connectors.base import Attachment
 from ..connectors.registry import ToolRegistry
 from ..llm.types import ImageBlock, Message, WireSpec, with_plain_param
 from ..message_catalog import render as render_message
 from ..origin import current_origin
 from ..tools.manifest import manifest_for, manifests
-from ..tools.model import MAX_SUMMARY, ToolSpec
+from ..tools.model import MAX_SUMMARY, FieldError, PreparedCall, ToolSpec
 from ..tools.result import ToolOutcome
 from ..workspace import SecretRejected, WorkspaceWriteError
 
@@ -901,6 +902,7 @@ def plain_replay(trace: Any) -> str:
 def register_native_tools(
     *,
     registry: ToolRegistry,
+    schedule_lead_seconds: float = ToolsConfig().schedule_lead_seconds,
     locale: str = "en",
     events: Any,
     entities: Any,
@@ -1247,29 +1249,74 @@ def register_native_tools(
             for a in pending
         )
 
-    async def schedule_action(params: dict[str, Any]) -> ToolOutcome:
-        label = str(params.get("label", "")).strip()
-        tool_name = str(params.get("tool_name", "")).strip()
-        if not label or not tool_name:
-            return ToolOutcome.refused("schedule_action needs a label and a tool_name.")
-        raw_when = str(params.get("run_at", "")).strip()
+    async def prepare_media(ready: PreparedCall) -> None:
+        args = ready.arguments
+        if _strict_media_id(args) is None:
+            raise FieldError("media_id", "Choose a stored file using find_media.")
+        ready.references["media_id"] = str(args["media_id"])
+        if "kind" in args and args["kind"] not in _MEDIA_KINDS:
+            raise FieldError("kind", "The kind must be one of image, video, audio, document.")
+        if "operation" in args:
+            from ..media.editing import validate_edit
+
+            edit, reason = validate_edit(args["operation"], args)
+            if edit is None:
+                raise FieldError("operation", reason)
+            extra = args.keys() - edit.keys() - {"media_id", "operation"}
+            if args["operation"].strip().lower() == "concat":
+                extra.discard("second_media_id")
+            if extra:
+                raise FieldError(sorted(extra)[0], "Remove this field for the selected operation.")
+
+    async def prepare_search(ready: PreparedCall) -> None:
+        args = ready.arguments
+        if "event_id" in args:
+            if args["event_id"] <= 0:
+                raise FieldError("event_id", "Provide a valid event number.")
+            ready.references["event_id"] = str(args["event_id"])
+        elif not args.get("query", "").strip():
+            raise FieldError("query", "memory_search needs a query.")
+
+    async def prepare_child(ready: PreparedCall, name: str, args: Any) -> None:
+        target = registry.resolve(name)
+        if target is None or not registry.available(name) or target.spec.id == "tools.load":
+            raise FieldError("tool", "Choose an available action.")
+        try:
+            child = await registry.prepare(target, args)
+        except FieldError as exc:
+            raise FieldError(f"params.{exc.field}", exc.hint) from exc
+        ready.references["tool"] = target.spec.id
+        ready.references["revision"] = child.definition_revision
+        args.update(child.arguments)
+
+    def schedule_time(params: dict[str, Any]) -> datetime:
+        raw_when = params["run_at"].strip()
         try:
             run_at = datetime.fromisoformat(raw_when)
-        except ValueError:
-            return ToolOutcome.refused(
-                f"run_at {raw_when!r} is not an ISO datetime (e.g. 2026-09-25T18:30:00+05:30)."
-            )
+        except ValueError as exc:
+            raise FieldError("run_at", "Provide an ISO datetime with timezone.") from exc
         if run_at.tzinfo is None:
-            run_at = run_at.replace(tzinfo=UTC)
-        if run_at <= datetime.now(UTC) + timedelta(seconds=5):
-            return ToolOutcome.refused("run_at must be in the future.")
+            raise FieldError("run_at", "Include a timezone.")
+        if run_at <= datetime.now(UTC) + timedelta(seconds=schedule_lead_seconds):
+            raise FieldError("run_at", "Choose a future time.")
+        return run_at
+
+    async def prepare_schedule(ready: PreparedCall) -> None:
+        args = ready.arguments
+        schedule_time(args)
+        await prepare_child(ready, args["tool_name"], args.get("params", {}))
+
+    async def schedule_action(params: dict[str, Any]) -> ToolOutcome:
+        label = params["label"].strip()
+        tool_name = params["tool_name"]
+        run_at = schedule_time(params)
         action = await scheduler.create(
             label=label,
             run_at=run_at,
             payload={
                 "type": "tool",
                 "tool": tool_name,
-                "params": dict(params.get("params") or {}),
+                "params": params.get("params", {}),
             },
         )
         return ToolOutcome.ok(
@@ -1299,16 +1346,29 @@ def register_native_tools(
         path = str(params.get("path", "")).strip() or None
         return await config_manager.show(path)
 
+    async def prepare_setting(ready: PreparedCall) -> None:
+        args = ready.arguments
+        op = args["op"]
+        if op not in ("set", "reset", "add", "remove"):
+            raise FieldError("op", "Choose set, add, remove or reset.")
+        if ("value" in ready.present) != (op != "reset"):
+            raise FieldError(
+                "value", "Omit for reset. Otherwise provide a value, including null to clear."
+            )
+        try:
+            args["path"], ready.references["root"] = config_manager.prepare_change(
+                op, args["path"], args.get("value")
+            )
+        except ValueError as exc:
+            raise FieldError(
+                "path" if not config_manager.resolve_path(args["path"]) else "value",
+                "Check the setting and its expected value.",
+            ) from exc
+
     async def set_config(params: dict[str, Any]) -> str:
-        op = str(params.get("op", "")).strip().lower()
-        path = str(params.get("path", "")).strip()
-        if op not in ("set", "add", "remove", "reset"):
-            return "set_config needs an op: set, add, remove, or reset."
-        if not path:
-            return "set_config needs a config path — e.g. agent.tick_seconds."
-        if op == "set" and "value" not in params:
-            return 'set needs a value — pass "value": null to clear one.'
-        return await config_manager.set(op=op, path=path, value=params.get("value"), source="tool")
+        return await config_manager.set(
+            op=params["op"], path=params["path"], value=params.get("value"), source="tool"
+        )
 
     async def workspace_read(params: dict[str, Any]) -> str:
         file = str(params.get("file", "")).strip().lower()
@@ -1399,15 +1459,6 @@ def register_native_tools(
             return f"not finished — {exc}"
         return "First-run setup marked complete." if done else "No first-run setup was pending."
 
-    def _alert_id(params: dict[str, Any]) -> int | None:
-        raw = str(params.get("alert_id", "")).strip()
-        if not raw:
-            return None
-        try:
-            return int(raw)
-        except ValueError:
-            return None
-
     def _new_spec(params: dict[str, Any]) -> AlertSpec:
         scope = str(params.get("scope") or "").strip().lower()
         # a stated time is a reminder even when `kind` was left out; the
@@ -1428,22 +1479,15 @@ def register_native_tools(
         )
 
     def _merged_spec(existing: AlertSpec, params: dict[str, Any]) -> AlertSpec:
-        fields: dict[str, Any] = {}
-        for key in ("title", "scope", "event", "sender", "contains", "style", "remind_at"):
-            if key in params and params[key] is not None:
-                fields[key] = str(params[key]).strip()
-        if "kind" in params and params["kind"] is not None:
-            kind = str(params["kind"]).strip().lower()
-            if kind in ("alert", "reminder"):
-                fields["kind"] = kind
-        if "action" in params:
-            fields["action"] = params["action"] if isinstance(params["action"], dict) else None
-        if "contains" in params and str(params["contains"] or "").strip():
+        fields = {
+            key: value.strip() if isinstance(value, str) else value
+            for key, value in params.items()
+            if key not in ("alert_id", "enabled")
+        }
+        if fields.get("contains"):
             # a legacy loose description must not keep matching words the
             # user just replaced
             fields["description"] = ""
-        if "scope" in params:
-            fields["scope"] = str(params["scope"] or "").strip().lower()
         return replace(existing, **fields)
 
     async def list_alerts(params: dict[str, Any]) -> str:
@@ -1465,41 +1509,44 @@ def register_native_tools(
             return "alerts unavailable"
         return await alerts.create(_new_spec(params), current_origin())
 
-    async def update_alert(params: dict[str, Any]) -> str:
-        if alerts is None:
-            return "alerts unavailable"
-        alert_id = _alert_id(params)
-        if alert_id is None:
-            return alerts.refusal("alerts.needs_id")
+    async def prepare_alert(ready: PreparedCall) -> None:
+        args = ready.arguments
+        if "alert_id" in args:
+            existing = await alerts.get(args["alert_id"])
+            if existing is None:
+                raise FieldError("alert_id", alerts.refusal("alerts.not_found"))
+            if len(args) == 1:
+                raise FieldError("alert_id", "Provide a change.")
+            ready.references["alert_id"] = str(existing.id)
+            spec = _merged_spec(existing.spec, args)
+        else:
+            spec = _new_spec(args)
+        checked = alerts.prepare(spec)
+        if isinstance(checked, ToolOutcome):
+            raise FieldError("remind_at" if spec.is_reminder else "scope", checked.message)
+        if spec.action:
+            if not checked.action or checked.action["tool"] != spec.action["tool"]:
+                raise FieldError("action", "Provide an exact action name.")
+            await prepare_child(ready, spec.action["tool"], spec.action.get("params", {}))
+
+    async def update_alert(params: dict[str, Any]) -> ToolOutcome:
+        alert_id = params["alert_id"]
         existing = await alerts.get(alert_id)
         if existing is None:
-            return alerts.refusal("alerts.not_found")
-        origin = current_origin()
-        if "enabled" in params:
-            changed = await alerts.set_enabled(alert_id, bool(params["enabled"]), origin)
-            if not any(
-                key in params
-                for key in (
-                    "title",
-                    "scope",
-                    "event",
-                    "sender",
-                    "contains",
-                    "style",
-                    "remind_at",
-                    "kind",
-                )
-            ):
-                return changed
-        return await alerts.update(alert_id, _merged_spec(existing.spec, params), origin)
+            return ToolOutcome.refused(alerts.refusal("alerts.not_found"))
+        if params.keys() == {"alert_id", "enabled"}:
+            return await alerts.set_enabled(alert_id, params["enabled"], current_origin())
+        return await alerts.update(
+            alert_id,
+            _merged_spec(existing.spec, params),
+            current_origin(),
+            enabled=params.get("enabled"),
+        )
 
     async def delete_alert(params: dict[str, Any]) -> str:
         if alerts is None:
             return "alerts unavailable"
-        alert_id = _alert_id(params)
-        if alert_id is None:
-            return alerts.refusal("alerts.needs_id")
-        return await alerts.remove(alert_id, current_origin())
+        return await alerts.remove(params["alert_id"], current_origin())
 
     async def explain_decision(params: dict[str, Any]) -> str:
         raw_trace = str(params.get("trace_id", "")).strip()
@@ -1602,7 +1649,8 @@ def register_native_tools(
                 {
                     "ids": {
                         "type": "array",
-                        "items": {"type": "string"},
+                        "minItems": 1,
+                        "items": {"type": "string", "minLength": 1},
                         "description": "tool names to load, e.g. ['email__send_email']",
                     },
                 },
@@ -2155,10 +2203,12 @@ def register_native_tools(
                             "text": {"type": "string", "description": "what to remember"},
                             "kind": {
                                 "type": "string",
+                                "enum": ["preference", "fact", "daily", "profile"],
                                 "description": "preference | fact | daily | profile",
                             },
                             "source": {
                                 "type": "string",
+                                "enum": ["user", "agent"],
                                 "description": "user (they stated this directly) or agent "
                                 "(you inferred it) — default agent",
                             },
@@ -2314,9 +2364,25 @@ def register_native_tools(
                 ),
             ]
         )
+    preparations = {
+        memory_search: prepare_search,
+        edit_video: prepare_media,
+        share_media: prepare_media,
+        look_at_media: prepare_media,
+        schedule_action: prepare_schedule,
+        set_config: prepare_setting,
+        create_alert: prepare_alert,
+        offer_alert: prepare_alert,
+        update_alert: prepare_alert,
+    }
     for wire, handler in natives:
         spec = _declared_spec(wire)
-        registry.add_native(spec, handler)
+        hints = (
+            {"media_id": _resolve_id_refusal(wire.name)}
+            if handler in (share_media, edit_video, look_at_media)
+            else None
+        )
+        registry.add_native(spec, handler, prepare=preparations.get(handler), hints=hints)
     return len(natives)
 
 

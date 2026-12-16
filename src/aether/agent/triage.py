@@ -16,6 +16,7 @@ from dataclasses import dataclass
 
 from ..llm.base import Provider
 from ..llm.types import Message, Turn, WireSpec
+from ..tools.model import FieldError, validate_arguments
 
 TRIAGE_TOOL = "decide_message"
 SEND = "send"
@@ -74,17 +75,18 @@ def _prompt(*, observations: str, candidate: str) -> str:
 
 
 def _parse(turn: Turn) -> TriageDecision:
-    for call in turn.tool_calls:
-        if call.name != TRIAGE_TOOL:
-            continue
-        args = call.arguments if isinstance(call.arguments, dict) else {}
-        decision = str(args.get("decision") or "").strip().lower()
-        reason = str(args.get("reason") or "").strip()
-        if decision == SEND:
-            return TriageDecision(True, reason)
-        if decision == INTERNAL:
-            return TriageDecision(False, reason)
-    return TriageDecision(False, "no decision")
+    if len(turn.tool_calls) != 1 or turn.tool_calls[0].parse_error:
+        return TriageDecision(False, "invalid decision")
+    call = turn.tool_calls[0]
+    if call.name != TRIAGE_TOOL:
+        return TriageDecision(False, "no decision")
+    try:
+        validate_arguments(triage_spec().input_schema, call.arguments)
+    except FieldError:
+        return TriageDecision(False, "invalid decision")
+    return TriageDecision(
+        call.arguments["decision"] == SEND, call.arguments.get("reason", "").strip()
+    )
 
 
 async def triage_unprompted(

@@ -41,6 +41,7 @@ class ToolDefinition:
     required_scopes: tuple[str, ...] = ()
     available_in: tuple[AuthMode, ...] = ("oauth", "token")
     revision: str = ""
+    validate: Callable[[dict[str, Any]], None] | None = None
 
 
 @dataclass(frozen=True)

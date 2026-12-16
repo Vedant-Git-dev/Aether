@@ -510,10 +510,46 @@ class ConfigManager:
         note = await self._hooks(resolved) or apply_note(path)
         return body + note
 
+    def prepare_change(self, op: str, path: str, value: Any) -> tuple[str, str]:
+        resolved = self._resolve(path.strip())
+        if op == "set":
+            field = resolved.section_model.model_fields[resolved.field]
+            TypeAdapter(field.rebuild_annotation()).validate_python(
+                value, strict=True, extra="forbid"
+            )
+            self._validate_value(resolved, value)
+        elif op in ("add", "remove"):
+            if isinstance(value, dict) and resolved.entry_model:
+                if op == "add" or resolved.entry_model is ContactRule:
+                    resolved.entry_model.model_validate(value, strict=True, extra="forbid")
+                else:
+                    key = "name" if resolved.entry_model is MCPServerConfig else "tool_pattern"
+                    if set(value) != {key} or not isinstance(value[key], str):
+                        raise ConfigError("Provide the entry to remove.")
+            elif not isinstance(value, str):
+                raise ConfigError("Provide a list entry.")
+            self._list_change(resolved, op, value)
+        return resolved.canonical, resolved.root
+
     async def _mutate_list(self, resolved: _Resolved, op: str, value: Any) -> str:
         """op=add/remove — build the full new list, persist it as the
         list-root row, swap it in. The whole list is what's stored; the
         add/remove split is only the chat-side sugar."""
+        new_entries = self._list_change(resolved, op, value)
+        await self._store.upsert(resolved.canonical, [e.model_dump() for e in new_entries])
+        if resolved.root == "mcp_servers":
+            await self._forget_gone_mcp_rows(
+                getattr(resolved.container, resolved.field), new_entries
+            )
+        getattr(resolved.container, resolved.field)[:] = new_entries
+        note = await self._hooks(resolved) or apply_note(resolved.canonical)
+        base_count = len(getattr(resolved.base_container, resolved.field))
+        return (
+            f"{resolved.canonical} updated — {len(new_entries)} entries now "
+            f"(config.yaml has {base_count}).{note}"
+        )
+
+    def _list_change(self, resolved: _Resolved, op: str, value: Any) -> list[Any]:
         if resolved.kind != "list":
             raise ConfigError(
                 f"add/remove work on lists — {resolved.canonical} is a single "
@@ -531,16 +567,7 @@ class ConfigManager:
             new_entries = self._authz_rules_change(current, value, op)
         else:
             new_entries = self._mcp_servers_change(current, value, op)
-        await self._store.upsert(resolved.canonical, [e.model_dump() for e in new_entries])
-        if resolved.root == "mcp_servers":
-            await self._forget_gone_mcp_rows(current, new_entries)
-        getattr(resolved.container, resolved.field)[:] = new_entries
-        note = await self._hooks(resolved) or apply_note(resolved.canonical)
-        base_count = len(getattr(resolved.base_container, resolved.field))
-        return (
-            f"{resolved.canonical} updated — {len(new_entries)} entries now "
-            f"(config.yaml has {base_count}).{note}"
-        )
+        return new_entries
 
     async def _forget_gone_mcp_rows(self, old_entries: list[Any], new_entries: list[Any]) -> None:
         gone = {s.name for s in old_entries} - {s.name for s in new_entries}

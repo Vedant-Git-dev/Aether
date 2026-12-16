@@ -82,7 +82,7 @@ async def routines_to_alerts(pool: asyncpg.Pool, cipher: Cipher, store: AlertSto
             sender=sender,
             contains=condition,
             action=(
-                {"tool": str(action.get("tool") or ""), "params": dict(action.get("params") or {})}
+                {"tool": str(action.get("tool") or ""), "params": action.get("params", {})}
                 if str(action.get("type") or "tool") == "tool" and action.get("tool")
                 else None
             ),

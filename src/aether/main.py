@@ -771,6 +771,7 @@ def create_app(
 
         native = register_native_tools(
             registry=tools,
+            schedule_lead_seconds=config.tools.schedule_lead_seconds,
             locale=config.agent.locale,
             events=events,
             entities=entities,

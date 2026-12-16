@@ -33,7 +33,12 @@ class FakeHost:
 
 
 def _native(name: str, source: str = "native") -> WireSpec:
-    return WireSpec(name=name, description=f"native {name}", source=source)
+    return WireSpec(
+        name=name,
+        description=f"native {name}",
+        source=source,
+        input_schema={"type": "object", "properties": {"text": {"type": "string"}}},
+    )
 
 
 async def _echo_handler(params: dict) -> dict:
@@ -67,7 +72,16 @@ async def test_duplicate_native_registration_is_rejected() -> None:
 
 async def test_mcp_tools_sync_into_the_namespace() -> None:
     registry = ToolRegistry()
-    host = FakeHost([WireSpec(name="mail__list_unread", description="unread mail", source="mail")])
+    host = FakeHost(
+        [
+            WireSpec(
+                name="mail__list_unread",
+                description="unread mail",
+                source="mail",
+                input_schema={"type": "object", "properties": {"limit": {"type": "integer"}}},
+            )
+        ]
+    )
     registry.attach_mcp(host)
     assert registry.sync_mcp_tools() == 1
     assert registry.sync_mcp_tools() == 0  # idempotent
@@ -183,7 +197,16 @@ async def test_mcp_tool_without_host_is_an_error() -> None:
 
 async def test_non_gmail_mcp_tools_are_untouched() -> None:
     registry = ToolRegistry()
-    host = FakeHost([WireSpec(name="mail__send_message", description="send", source="mail")])
+    host = FakeHost(
+        [
+            WireSpec(
+                name="mail__send_message",
+                description="send",
+                source="mail",
+                input_schema={"type": "object", "properties": {"body": {"type": "string"}}},
+            )
+        ]
+    )
     registry.attach_mcp(host)
     registry.sync_mcp_tools()
     with use_origin(approved_call(1)):

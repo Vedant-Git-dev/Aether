@@ -29,7 +29,7 @@ from ..tools.grants import (
     BackendHealth,
     CapabilityGrants,
 )
-from ..tools.model import MAX_SUMMARY, ToolSpec, claim_key
+from ..tools.model import MAX_SUMMARY, FieldError, PreparedCall, ToolSpec, claim_key
 from ..tools.result import ToolOutcome
 from .base import UnknownToolError
 from .mail_allowlist import MailAllowlist
@@ -38,6 +38,7 @@ from .mcp_host import MCPHost
 log = logging.getLogger("aether.connectors.registry")
 
 NativeHandler = Callable[[dict[str, Any]], Awaitable[Any]]
+Preparation = Callable[[PreparedCall], Awaitable[None]]
 Kind = Literal["native", "mcp", "provider"]
 
 _STOPWORDS = frozenset(
@@ -125,6 +126,8 @@ class RegisteredTool:
     spec: ToolSpec
     kind: Kind
     handler: NativeHandler | None = None
+    prepare: Preparation | None = None
+    hints: dict[str, str] | None = None
 
     @property
     def effect(self):
@@ -188,7 +191,14 @@ class ToolRegistry:
             if owner is not None:
                 raise ValueError(f"tool name {name!r} is already registered by {owner!r}")
 
-    def add_native(self, spec: ToolSpec | WireSpec, handler: NativeHandler) -> None:
+    def add_native(
+        self,
+        spec: ToolSpec | WireSpec,
+        handler: NativeHandler,
+        *,
+        prepare: Preparation | None = None,
+        hints: dict[str, str] | None = None,
+    ) -> None:
         """Register one native tool.
 
         A ``ToolSpec`` carries the full identity; a bare ``WireSpec`` is
@@ -200,7 +210,7 @@ class ToolRegistry:
         if not spec.revision:
             spec = replace(spec, revision=getattr(handler, "__qualname__", ""))
         self._claim(spec)
-        self._tools[spec.id] = RegisteredTool(spec, "native", handler)
+        self._tools[spec.id] = RegisteredTool(spec, "native", handler, prepare, hints)
         self._intents[(spec.capability, spec.intent)] = spec.id
         self._index_aliases(spec)
 
@@ -216,6 +226,7 @@ class ToolRegistry:
         required_scopes: tuple[str, ...] = (),
         account: str = "",
         revision: str = "",
+        prepare: Preparation | None = None,
     ) -> None:
         """Register one direct-provider action.
 
@@ -247,7 +258,7 @@ class ToolRegistry:
             decision="allow" if effect == "read" else "approval",
         )
         self._claim(rich)
-        self._tools[rich.id] = RegisteredTool(rich, "provider", handler)
+        self._tools[rich.id] = RegisteredTool(rich, "provider", handler, prepare)
         self._intents[(rich.capability, rich.intent)] = rich.id
         self._index_aliases(rich)
 
@@ -604,6 +615,17 @@ class ToolRegistry:
 
     # -- use ------------------------------------------------------------------
 
+    async def prepare(self, tool: RegisteredTool, params: dict[str, Any]) -> PreparedCall:
+        try:
+            ready = tool.spec.prepare(params)
+            if tool.prepare:
+                await tool.prepare(ready)
+        except FieldError as exc:
+            if tool.hints and exc.field in tool.hints:
+                raise FieldError(exc.field, tool.hints[exc.field]) from exc
+            raise
+        return ready
+
     async def execute(self, name: str, params: dict[str, Any]) -> str:
         """The plain sentence for one call — the shape the model reads."""
         return (await self.execute_outcome(name, params)).message
@@ -618,16 +640,20 @@ class ToolRegistry:
         # the model reached it through the prompt or a stale approval.
         if not self.available(tool.spec.id):
             raise UnknownToolError(f"tool not available: {name}")
+        try:
+            params = (await self.prepare(tool, params)).arguments
+        except FieldError as exc:
+            return ToolOutcome.refused(str(exc), field=exc.field)
         wire_name = tool.spec.wire_name
         if tool.kind in ("native", "provider"):
             assert tool.handler is not None
-            outcome = ToolOutcome.coerce(await tool.handler(params or {}))
+            outcome = ToolOutcome.coerce(await tool.handler(params))
         else:
             if current_origin().kind != OriginKind.APPROVED_CALL:
                 raise UnknownToolError("This server action needs approval.")
             if self._mcp_host is None:
                 raise UnknownToolError(f"mcp tool {name} has no host to route through")
-            text = await self._mcp_host.call(tool.spec.aliases[0], params or {})
+            text = await self._mcp_host.call(tool.spec.aliases[0], params)
             outcome = ToolOutcome.ok(text)
         if self._mail_filter is not None and tool.kind in ("provider", "mcp"):
             filtered = await self._mail_filter.filter_result(wire_name, outcome.message)

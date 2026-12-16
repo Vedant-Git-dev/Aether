@@ -469,6 +469,7 @@ class ToolsConfig(BaseModel):
     """
 
     max_loaded: int = Field(default=8, ge=1)
+    schedule_lead_seconds: float = Field(default=5, ge=0)
     manifest_audit: Literal["off", "warn", "enforce"] = "enforce"
 
 

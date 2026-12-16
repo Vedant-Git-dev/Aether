@@ -170,10 +170,15 @@ class ProviderRuntime:
                     input_schema=tool.input_schema,
                     source=app.key,
                 )
+
+                async def prepare(ready, validate=tool.validate):
+                    validate(ready.arguments)
+
                 self._registry.add_provider(
                     spec,
                     self._handler(provider, app, tool, connection),
                     effect=tool.effect,
+                    prepare=prepare if tool.validate else None,
                     source=app.key,
                     auth_mode=connection.auth_mode,
                     required_scopes=tool.required_scopes,
@@ -204,7 +209,7 @@ class ProviderRuntime:
                     "The connected account or permissions changed. Please request the action again."
                 )
             ctx = ProviderContext(self, provider, app, connection)
-            return await tool.handler(ctx, params or {})
+            return await tool.handler(ctx, params)
 
         return handler
 

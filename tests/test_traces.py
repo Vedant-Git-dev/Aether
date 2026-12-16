@@ -329,7 +329,14 @@ async def test_a_failed_carry_out_is_traced_as_an_error() -> None:
     async def boom(params: dict) -> str:
         raise ValueError("mail down")
 
-    kit.tools.add_native(WireSpec(name="mail__send_message", description="test"), boom)
+    kit.tools.add_native(
+        WireSpec(
+            name="mail__send_message",
+            description="test",
+            input_schema={"type": "object", "properties": {"to": {"type": "string"}}},
+        ),
+        boom,
+    )
     await kit.loop._execute(ToolCall(id="t1", name="mail__send_message", arguments={"to": "a@b.c"}))
     approval = kit.approvals.created[0]
     approval.status = APPROVED
@@ -477,9 +484,8 @@ async def test_explain_with_no_arguments_lists_recent_traces() -> None:
     assert "Trace #3" in two
     assert "Trace #1" not in two  # the limit is respected
 
-    non_numeric = await kit.run("explain_decision", {"limit": "many"})
-    assert "Trace #3" in non_numeric
-    assert "Trace #1" in non_numeric  # a bad limit falls back to the default of 3, not an error
+    invalid = await kit.registry.execute_outcome("explain_decision", {"limit": "many"})
+    assert invalid.is_error and invalid.data["field"] == "limit"
 
 
 # ---------------------------------------------------------------------------

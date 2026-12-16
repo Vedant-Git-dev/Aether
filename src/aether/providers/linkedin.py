@@ -128,6 +128,7 @@ _TOOL_POST = ToolDefinition(
             },
             "visibility": {
                 "type": "string",
+                "enum": ["PUBLIC"],
                 "description": "Only PUBLIC is supported for member posts.",
             },
         },

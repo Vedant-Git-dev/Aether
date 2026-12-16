@@ -103,6 +103,7 @@ from ..restart import pending as restart_pending
 from ..scheduler.jobs import ScheduledAction, Scheduler
 from ..secret_env import EnvResolver
 from ..secret_store import SecretStore
+from ..tools.model import FieldError, validate_arguments
 from ..workspace import SecretRejected, WorkspaceWriteError
 from .apps_wizard import AppsWizard
 from .composer import compose_answer, deterministic_compose, unresolved
@@ -121,6 +122,7 @@ from .outcomes import (
     outcome_specs,
     record_outcome,
     render_ask,
+    validate_outcome,
 )
 from .prompts import SYSTEM_PROMPT
 from .settings import AgentSettings
@@ -1103,7 +1105,7 @@ class AgentLoop:
         call = ToolCall(
             id=f"alert-{alert.id}-{event.id}",
             name=str(action.get("tool", "")),
-            arguments=dict(action.get("params") or {}),
+            arguments=action.get("params", {}),
         )
         calls: list[dict[str, Any]] = []
         with use_origin(alert_action(alert.id, event.id)):
@@ -2144,7 +2146,15 @@ class AgentLoop:
                 continue
             qualified = f"{server}__{poll.tool}"
             try:
-                result = await self._host.call(qualified, poll.args)  # type: ignore[union-attr]
+                tool = self._tools.resolve(qualified)
+                if tool is None or tool.kind != "mcp" or tool.spec.aliases[0] != qualified:
+                    raise UnknownToolError(qualified)
+                ready = await self._tools.prepare(tool, poll.args)
+                result = await self._host.call(qualified, ready.arguments)  # type: ignore[union-attr]
+            except FieldError as exc:
+                log.warning("Invalid source poll %s: %s", qualified, exc)
+                self._next_poll[key] = now + timedelta(minutes=poll.every_minutes)
+                continue
             except (UnknownToolError, ConnectorUnavailableError) as exc:
                 log.warning("source poll %s failed: %s", qualified, exc)
                 failures = self._poll_failures.get(server, 0) + 1
@@ -2667,6 +2677,10 @@ class AgentLoop:
 
         async def _execute_unlocking(call: ToolCall) -> ToolResult:
             if is_terminal_tool(call.name):
+                try:
+                    validate_outcome(call)
+                except FieldError as exc:
+                    return self._invalid_call(calls, call, exc)
                 accepted = canonical_tool(call.name) in offered_outcomes
                 record_outcome(
                     calls,
@@ -2686,6 +2700,10 @@ class AgentLoop:
             invalidate_changed()
             tool = self._tools.resolve(call.name)
             if tool is not None and tool.spec.id == "tools.load":
+                try:
+                    validate_arguments(tool.spec.json_schema(), call.arguments, plain=True)
+                except FieldError as exc:
+                    return self._invalid_call(calls, call, exc)
                 raw = call.arguments.get("ids")
                 if not isinstance(raw, list) or not raw:
                     content = render_message("tools.needs_ids", locale=self._config.agent.locale)
@@ -2698,7 +2716,7 @@ class AgentLoop:
                     )
                     self._note_call(calls, call, result)
                     return result
-                batch = self._tools.load_result([str(i) for i in raw], set(loaded))
+                batch = self._tools.load_result(raw, set(loaded))
                 bindings = {
                     name: self._tools.resolve(name).spec.definition_digest
                     for name in batch.accepted
@@ -3885,7 +3903,7 @@ class AgentLoop:
                 "id": call.id,
                 "name": call.name,
                 "plain": call.plain or describe_call(call.name, call.arguments),
-                "params": dict(call.arguments),
+                "params": call.arguments,
                 "decision": decision,
                 "matched_rule": matched_rule,
                 "reason": reason,
@@ -3924,6 +3942,24 @@ class AgentLoop:
             )
         return render_message("tools.unresponsive", locale=self._config.agent.locale)
 
+    def _invalid_call(self, trace, call: ToolCall, error: FieldError) -> ToolResult:
+        result = ToolResult(call.id, call.name, str(error), is_error=True, status="refused")
+        self._note_call(trace, call, result)
+        return result
+
+    async def _invalid_arguments(self, trace, call, error, saved):
+        if saved:
+            turn = current_origin()
+            label = (
+                f"Alert #{turn.reference['alert_id']}"
+                if turn.kind == OriginKind.ALERT_ACTION
+                else f"Scheduled action #{turn.reference['action_id']}"
+            )
+            await self._notify(
+                f"{label} could not run. Please provide the missing or corrected details."
+            )
+        return self._invalid_call(trace, call, error)
+
     async def _execute(
         self,
         call: ToolCall,
@@ -3949,14 +3985,32 @@ class AgentLoop:
         # the model's one-sentence account of the call rides in as `_plain`
         # (see PLAIN_PARAM): lift it onto the record and hand the policy,
         # the audit, and the tool a call that never carries it
+        turn = current_origin()
+        saved = turn.kind in (OriginKind.SCHEDULED, OriginKind.ALERT_ACTION)
+        if not isinstance(call.arguments, dict):
+            return await self._invalid_arguments(
+                trace, call, FieldError("arguments", "Provide an object."), saved
+            )
         plain = call.arguments.get(PLAIN_PARAM)
-        arguments = {k: v for k, v in call.arguments.items() if not k.startswith("_")}
+        arguments = {k: v for k, v in call.arguments.items() if k != PLAIN_PARAM}
         requested_name = call.name
         tool = self._tools.get(requested_name)
-        turn = current_origin()
+        root = ""
+        try:
+            if saved and tool is None:
+                raise FieldError("tool", "Choose an available action.")
+            if call.parse_error:
+                raise FieldError("arguments", call.parse_error)
+            if PLAIN_PARAM in call.arguments and (saved or not isinstance(plain, str)):
+                raise FieldError(PLAIN_PARAM, "Provide text.")
+            if tool is not None:
+                ready = await self._tools.prepare(tool, arguments)
+                arguments = ready.arguments
+                root = ready.references.get("root", "")
+        except FieldError as exc:
+            return await self._invalid_arguments(trace, call, exc, saved)
         policy_name = requested_name
         trace_name = requested_name
-        root = ""
         is_setting = tool is not None and tool.spec.id == "config.set"
         if tool is not None and tool.kind == "mcp":
             policy_name = tool.spec.wire_name
@@ -3964,10 +4018,6 @@ class AgentLoop:
         if is_setting:
             policy_name = tool.spec.id
             trace_name = tool.spec.wire_name
-            if self._config_manager is not None:
-                resolved = self._config_manager.resolve_path(arguments.get("path"))
-                if resolved is not None:
-                    arguments["path"], root = resolved
             if turn.kind != OriginKind.OWNER_MESSAGE:
                 origin = None
         call = ToolCall(
@@ -4305,10 +4355,14 @@ class AgentLoop:
         trace: dict[str, Any] = {
             "approval_id": approval.id,
             "tool": approval.tool_name,
-            "params": dict(approval.params),
+            "params": approval.params,
             "decided_by": approval.decided_by,
         }
         try:
+            if not isinstance(approval.params, dict):
+                raise ProviderError(
+                    "Please provide the corrected details and request the action again."
+                )
             run_params = dict(approval.params)
             tool = self._tools.get(approval.tool_name)
             if tool is None:
@@ -4321,7 +4375,12 @@ class AgentLoop:
                 result = f"error: {_PANEL_ONLY}"
             else:
                 with use_origin(approved_call(approval.id)):
-                    result = await self._tools.execute(approval.tool_name, run_params)
+                    outcome = await self._tools.execute_outcome(approval.tool_name, run_params)
+                    if outcome.is_error and "field" in outcome.data:
+                        raise ProviderError(
+                            "Please provide the missing or corrected details and request the action again."
+                        )
+                    result = outcome.message
         except UnknownToolError as exc:
             # rows parked before the up-front check — or an app unlinked
             # while one sat pending — still land here. The user hears plain
@@ -4474,7 +4533,7 @@ class AgentLoop:
                 kind=kind,
                 payload={
                     "tool": approval.tool_name,
-                    "params": dict(approval.params),
+                    "params": approval.params,
                     "plain": plain_outcome(approval.tool_name, approval.params, kind),
                     "detail": detail[:1000],
                     # unique per approval, so two identical sends both record
@@ -4498,7 +4557,7 @@ class AgentLoop:
         call = ToolCall(
             id=f"sched-{action.id}",
             name=str(payload.get("tool", "")),
-            arguments=dict(payload.get("params") or {}),
+            arguments=payload.get("params", {}),
         )
         calls: list[dict[str, Any]] = []
         with use_origin(scheduled(action.id)):

@@ -606,13 +606,15 @@ class AlertEngine:
             await self.refresh()
         return ToolOutcome.ok(self.confirmation("created", made))
 
-    async def update(self, alert_id: int, spec: AlertSpec, origin: TurnOrigin) -> ToolOutcome:
+    async def update(
+        self, alert_id: int, spec: AlertSpec, origin: TurnOrigin, *, enabled: bool | None = None
+    ) -> ToolOutcome:
         if await self._store.get(alert_id) is None:
             return ToolOutcome.refused(self.refusal("alerts.not_found"))
         ready = self.prepare(spec)
         if isinstance(ready, ToolOutcome):
             return ready
-        updated = await self._store.update(alert_id, spec=ready, origin=origin)
+        updated = await self._store.update(alert_id, spec=ready, origin=origin, enabled=enabled)
         if updated is None:
             return ToolOutcome.refused(self.refusal("alerts.refused"))
         await self.refresh()

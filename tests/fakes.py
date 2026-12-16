@@ -816,6 +816,14 @@ class FakeConfigManager:
         self.show_calls: list[str | None] = []
         self.set_calls: list[dict] = []
 
+    def prepare_change(self, op, path, value):
+        from aether.config import AppConfig, Settings
+        from aether.config_store import ConfigManager
+
+        return ConfigManager(
+            FakeConfigStore(), Settings.without_env_file(), AppConfig()
+        ).prepare_change(op, path, value)
+
     def resolve_path(self, path: object) -> tuple[str, str] | None:
         from aether.config import AppConfig, Settings
         from aether.config_store import ConfigManager

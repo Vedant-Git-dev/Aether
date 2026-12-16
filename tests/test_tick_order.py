@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 from fakes import FakeProvider
-from test_agent_loop import LoopKit, _event, _msg
+from test_agent_loop import LoopKit, _event, _msg, _register_poll
 
 from aether.config import MCPServerConfig, PollTool
 from aether.llm.types import ToolCall, Turn
@@ -51,6 +51,7 @@ def _tick_host(kit: LoopKit, order: list[str]) -> list[tuple[str, dict]]:
         return "3 unread: alice re: demo, bob, carol"
 
     connection = SimpleNamespace(name="mail", poll_tools=config.poll_tools, ready=False)
+    _register_poll(kit, "mail__list_unread")
     kit.loop._poll_targets["mail:list_unread:0"] = ("mail", config.poll_tools[0])
     kit.loop._next_poll["mail:list_unread:0"] = datetime.now(UTC)
     kit.loop._host = SimpleNamespace(connections=[connection], call=call)

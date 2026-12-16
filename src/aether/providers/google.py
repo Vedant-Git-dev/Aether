@@ -6,12 +6,14 @@ import asyncio
 import base64
 import json
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from email.message import EmailMessage
 from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import quote
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from ..tools.model import FieldError, validate_arguments
 from .types import (
     AppDefinition,
     PollDefinition,
@@ -406,20 +408,50 @@ def _event_range(
     return _event_time(start, time_zone), _event_time(end, time_zone)
 
 
-def _attendees(value: Any) -> list[dict[str, Any]]:
-    if not isinstance(value, list):
-        return []
-    out: list[dict[str, Any]] = []
-    for item in value:
-        if isinstance(item, str) and item.strip():
-            out.append({"email": item.strip()})
-        elif isinstance(item, dict) and str(item.get("email") or "").strip():
-            person = {"email": str(item["email"]).strip()}
-            for key in ("displayName", "optional", "responseStatus"):
-                if key in item:
-                    person[key] = item[key]
-            out.append(person)
-    return out
+def _calendar_fields(params: dict[str, Any]) -> None:
+    if "time_zone" in params:
+        try:
+            ZoneInfo(params["time_zone"])
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise FieldError("time_zone", "Provide an IANA time zone.") from exc
+    if any(not email.strip() or "@" not in email for email in params.get("attendees", [])):
+        raise FieldError("attendees", "Provide a list of email addresses.")
+    if "event_id" in params and not params.keys() - {
+        "calendar_id",
+        "event_id",
+        "time_zone",
+        "all_day",
+    }:
+        raise FieldError("event_id", "Provide a change.")
+    if "start" in params or "end" in params:
+        first, last = "start", "end"
+    elif "time_min" in params or "time_max" in params:
+        first, last = "time_min", "time_max"
+        now = datetime.now(UTC)
+        params = {first: now.isoformat(), last: (now + timedelta(days=7)).isoformat(), **params}
+    else:
+        return
+    values = []
+    for field in (first, last):
+        try:
+            raw = params[field]
+            if params.get("all_day"):
+                value = date.fromisoformat(raw)
+                if value.isoformat() != raw:
+                    raise ValueError
+            else:
+                value = datetime.fromisoformat(raw)
+                if "T" not in raw or value.tzinfo is None:
+                    raise ValueError
+            values.append(value)
+        except (KeyError, ValueError) as exc:
+            raise FieldError(field, "Provide a valid date or time with timezone.") from exc
+    if len(values) == 2 and values[0] >= values[1]:
+        raise FieldError(last, "The end must follow the start.")
+
+
+def _attendees(value: list[str]) -> list[dict[str, str]]:
+    return [{"email": email.strip()} for email in value]
 
 
 def _event_view(event: dict[str, Any]) -> dict[str, Any]:
@@ -440,6 +472,11 @@ def _event_view(event: dict[str, Any]) -> dict[str, Any]:
 
 
 async def list_events(ctx: Any, params: dict[str, Any]) -> Any:
+    try:
+        validate_arguments(_TOOL_CAL_LIST.input_schema, params)
+        _calendar_fields(params)
+    except FieldError as exc:
+        return _err(str(exc))
     now = datetime.now(UTC)
     time_min = str(params.get("time_min") or now.isoformat())
     time_max = str(params.get("time_max") or (now + timedelta(days=7)).isoformat())
@@ -475,6 +512,11 @@ async def list_events(ctx: Any, params: dict[str, Any]) -> Any:
 
 
 async def create_event(ctx: Any, params: dict[str, Any]) -> Any:
+    try:
+        validate_arguments(_TOOL_CAL_CREATE.input_schema, params)
+        _calendar_fields(params)
+    except FieldError as exc:
+        return _err(str(exc))
     summary = str(params.get("summary") or "").strip()
     if not summary:
         return _err("an event summary is required")
@@ -486,14 +528,18 @@ async def create_event(ctx: Any, params: dict[str, Any]) -> Any:
         value = str(params.get(key) or "").strip()
         if value:
             body[key] = value
-    attendees = _attendees(params.get("attendees"))
-    if attendees:
-        body["attendees"] = attendees
+    if "attendees" in params:
+        body["attendees"] = _attendees(params["attendees"])
     data = await ctx.json("POST", _calendar_path(params, "/events"), json=body)
     return _ok({"event": _event_view(data)})
 
 
 async def update_event(ctx: Any, params: dict[str, Any]) -> Any:
+    try:
+        validate_arguments(_TOOL_CAL_UPDATE.input_schema, params)
+        _calendar_fields(params)
+    except FieldError as exc:
+        return _err(str(exc))
     event_id = str(params.get("event_id") or "").strip()
     if not event_id:
         return _err("an event id is required")
@@ -531,6 +577,11 @@ async def delete_event(ctx: Any, params: dict[str, Any]) -> Any:
 
 
 async def freebusy(ctx: Any, params: dict[str, Any]) -> Any:
+    try:
+        validate_arguments(_TOOL_CAL_FREEBUSY.input_schema, params)
+        _calendar_fields(params)
+    except FieldError as exc:
+        return _err(str(exc))
     time_min = str(params.get("time_min") or "").strip()
     time_max = str(params.get("time_max") or "").strip()
     if not time_min or not time_max:
@@ -892,6 +943,7 @@ _TOOL_CAL_LIST = ToolDefinition(
         "required": [],
     },
     handler=list_events,
+    validate=_calendar_fields,
 )
 
 _TOOL_CAL_CREATE = ToolDefinition(
@@ -923,16 +975,19 @@ _TOOL_CAL_CREATE = ToolDefinition(
             },
             "visibility": {
                 "type": "string",
+                "enum": ["default", "public", "private", "confidential"],
                 "description": "default, public, private, or confidential.",
             },
             "transparency": {
                 "type": "string",
+                "enum": ["opaque", "transparent"],
                 "description": "opaque (busy) or transparent (free).",
             },
         },
         "required": ["summary", "start", "end"],
     },
     handler=create_event,
+    validate=_calendar_fields,
 )
 
 _TOOL_CAL_UPDATE = ToolDefinition(
@@ -959,12 +1014,16 @@ _TOOL_CAL_UPDATE = ToolDefinition(
             "description": {"type": "string"},
             "location": {"type": "string"},
             "attendees": {"type": "array", "items": {"type": "string"}},
-            "visibility": {"type": "string"},
-            "transparency": {"type": "string"},
+            "visibility": {
+                "type": "string",
+                "enum": ["default", "public", "private", "confidential"],
+            },
+            "transparency": {"type": "string", "enum": ["opaque", "transparent"]},
         },
         "required": ["event_id"],
     },
     handler=update_event,
+    validate=_calendar_fields,
 )
 
 _TOOL_CAL_DELETE = ToolDefinition(
@@ -998,6 +1057,7 @@ _TOOL_CAL_FREEBUSY = ToolDefinition(
         "required": ["time_min", "time_max"],
     },
     handler=freebusy,
+    validate=_calendar_fields,
 )
 
 _TOOL_DRIVE_LIST = ToolDefinition(

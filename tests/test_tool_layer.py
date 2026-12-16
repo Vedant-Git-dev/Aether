@@ -22,6 +22,11 @@ def _add_loader(kit: LoopKit) -> None:
     kit.tools.add_native(
         ToolSpec(
             id="tools.load",
+            raw_schema={
+                "type": "object",
+                "properties": {"ids": {"type": "array", "items": {"type": "string"}}},
+                "required": ["ids"],
+            },
             capability="tools",
             intent="load",
             summary="Load the full schemas for tool names.",

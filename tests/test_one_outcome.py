@@ -198,7 +198,14 @@ async def test_a_failed_send_stays_retryable_in_the_same_turn() -> None:
         await kit.loop._surfaces.send_to_user(str(params.get("text", "")))
         return "Sent to the user's chat surfaces."
 
-    kit.tools.add_native(WireSpec(name="send_chat_message", description="send"), flaky)
+    kit.tools.add_native(
+        WireSpec(
+            name="send_chat_message",
+            description="send",
+            input_schema={"type": "object", "properties": {"text": {"type": "string"}}},
+        ),
+        flaky,
+    )
     kit.loop.submit_message(_msg("say it"))
     await kit.loop._tick()
 

@@ -88,8 +88,7 @@ def _action(value: Any) -> dict[str, Any] | None:
     tool = _clean(value.get("tool") or value.get("tool_name"), 120)
     if not tool:
         return None
-    params = value.get("params")
-    return {"tool": tool, "params": dict(params) if isinstance(params, dict) else {}}
+    return {"tool": tool, "params": value.get("params", {})}
 
 
 @dataclass(frozen=True)
