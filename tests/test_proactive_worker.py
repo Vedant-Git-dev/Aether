@@ -538,6 +538,24 @@ async def test_a_finished_result_presents_under_the_cap() -> None:
     assert counters.values[(day, "notifications")] == 1
 
 
+async def test_informational_result_sends_one_budgeted_note_without_buttons() -> None:
+    store, counters = FakeProactiveStore(), FakeCounters()
+    skill = FakeSkill(
+        found=[Opportunity(key="k", skill="followups", label="x", score=5.0)],
+        outcome=RunOutcome(summary="Call Maya", informational=True),
+    )
+    present, shown = _present_recorder()
+    notes = []
+
+    async def notify(text):
+        notes.append(text)
+
+    worker = _worker(store, counters, _config(), [skill], present=present, notify=notify)
+    assert await worker.cycle() == 1
+    assert notes == ["Call Maya"] and not shown
+    assert counters.values[(today(), "notifications")] == 1
+
+
 async def test_a_staged_action_presents_all_three_verdicts_and_links_it() -> None:
     store, counters = FakeProactiveStore(), FakeCounters()
     skill = FakeSkill(

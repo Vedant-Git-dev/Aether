@@ -33,7 +33,7 @@ from ..authz.audit import AuditLog
 from ..config import ContactsConfig
 from .commitments import Commitments
 from .crypto import Cipher
-from .enrich import Enricher, ExtractedFact, enrichment_text, heuristic_floor
+from .enrich import Enricher, ExtractedFact, enrichment_text, heuristic_floor, is_reminder_request
 from .entities import Entities, Sender, normalize_handle
 from .facts import Facts
 from .indexes import IndexedEvent, MemoryIndex, decode_event_row, decode_extra
@@ -448,7 +448,10 @@ class EventStore:
                 result = None
             if result is not None:
                 extra.update(result.to_extra())
-                if self._commitments is not None and result.commitments:
+                reminder = kind == "chat_message" and is_reminder_request(
+                    str(payload.get("text") or "")
+                )
+                if self._commitments is not None and result.commitments and not reminder:
                     await self._commitments.add_many(
                         [
                             {

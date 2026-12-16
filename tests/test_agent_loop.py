@@ -76,6 +76,7 @@ from aether.proactive.path import DueReminder
 from aether.providers.types import ConnectResult, PollResult
 from aether.scheduler.jobs import ScheduledAction
 from aether.secret_env import EnvResolver
+from aether.tools.result import ToolOutcome
 from aether.workspace import Workspace
 
 
@@ -755,6 +756,50 @@ async def test_the_web_panel_decide_path_carries_out_a_fresh_approval() -> None:
     assert kit.executed == [("mail__send_message", {"to": "a@b.c", "body": "hi"})]
     assert kit.approvals.executed == [approval.id]
     assert any("Sent the email" in s for s in kit.connector.sent)
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        ToolOutcome.refused("Please give a future time."),
+        ToolOutcome.ok("Reminder set for 8:15 AM."),
+    ],
+)
+async def test_single_reminder_reply_uses_the_actual_save_result(result):
+    class FakeAlerts:
+        async def create(self, spec, origin):
+            assert origin.may_mutate
+            return result
+
+    provider = FakeProvider(
+        [
+            Turn(
+                text="",
+                tool_calls=[
+                    ToolCall(
+                        id="r",
+                        name="alerts__create",
+                        arguments={"title": "Take a bath", "kind": "reminder", "remind_at": "815"},
+                    )
+                ],
+            ),
+            Turn(text="All set for 8:30 AM."),
+        ]
+    )
+    kit = LoopKit(provider)
+    register_native_tools(
+        registry=kit.tools,
+        events=kit.events,
+        entities=None,
+        approvals=kit.approvals,
+        scheduler=kit.scheduler,
+        surfaces=kit.loop._surfaces,
+        capture_box=kit.capture_box,
+        alerts=FakeAlerts(),
+    )
+    kit.loop.submit_message(_msg("Remind me to bath at 815"))
+    await kit.loop._tick()
+    assert kit.connector.sent == [result.message]
 
 
 async def test_an_alert_offer_parks_and_arms_only_on_approval() -> None:

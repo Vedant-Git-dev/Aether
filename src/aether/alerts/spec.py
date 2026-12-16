@@ -190,6 +190,8 @@ class AlertSpec:
         }
 
     def equivalent(self, other: AlertSpec) -> bool:
+        if self.is_reminder and self.title.casefold() != other.title.casefold():
+            return False
         return self.criteria() == other.criteria()
 
 

@@ -84,7 +84,7 @@ class AlertStore:
                 spec.channel,
                 ACTIVE,
                 b"",  # placeholder until the id exists; replaced below, same transaction
-                converted_from,
+                converted_from or None,
                 self._cipher.key_id,
             )
             alert_id = row["id"]
@@ -138,7 +138,7 @@ class AlertStore:
                 spec.channel,
                 ACTIVE,
                 b"",
-                converted_from,
+                converted_from or None,
                 self._cipher.key_id,
             )
             if row is None:

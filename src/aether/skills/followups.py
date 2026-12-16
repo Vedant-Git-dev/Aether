@@ -1,39 +1,28 @@
-"""The follow-ups skill — promises found in memory, drafted for a reply.
-
-Detection is deterministic: a memorable event whose text carries a
-promise the user made ("i'll", "i will", "remind", "follow up", "get
-back") is an opportunity, keyed by its event id so the same promise can
-never become two tasks. Planning composes the draft from the promise's
-own words — no model, no guessing. Running proposes the reply through
-the executor: over the surface the promise arrived on when Aether knows
-that surface's send (an external send parks for approval, exactly like
-any other outbound action), and into the user's own chat otherwise —
-a reminder they can act on themselves.
-"""
+"""Turn first-person promises into a reply draft or a single private note."""
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from ..llm.types import ToolCall
+from ..memory.enrich import is_reminder_request
 from ..proactive.store import Opportunity, ProactiveTask
 from ..proactive.worker import RunOutcome
 from ..workbench.base import SENSITIVE
 from .base import DENIED, HELD, EventReader, Executor, Notify, ProfileSource, Runner, held_approval
 
-_MARKERS = ("i'll", "i will", "remind", "follow up", "get back")
-# the one send this example knows by name — the codebase's own
-# documented app action. Surfaces without a known send fall back to a
-# reminder in the user's own chat, which never leaves Aether.
+_PROMISE = re.compile(r"\bi(?:['’]ll|\s+will)\s+(?!not\b)\w+", re.I)
 _REPLY_TOOLS = {"gmail": "gmail__send_email"}
 
 
 def _text_of(payload: Any) -> str:
-    """The words an event carries — its string fields, nothing else, so
-    the markers match what was said rather than metadata about it."""
-    if not isinstance(payload, dict):
-        return ""
-    return " ".join(v for v in payload.values() if isinstance(v, str)).strip()
+    if isinstance(payload, dict):
+        for key in ("text", "body", "snippet", "caption"):
+            value = payload.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return ""
 
 
 class FollowupsSkill:
@@ -50,7 +39,7 @@ class FollowupsSkill:
         found: list[Opportunity] = []
         for event in await events.recent_memorable(limit=50):
             text = _text_of(getattr(event, "payload", None))
-            if not any(m in text.lower() for m in _MARKERS):
+            if is_reminder_request(text) or not _PROMISE.search(text):
                 continue
             payload = getattr(event, "payload", {}) or {}
             sender = payload.get("_sender") if isinstance(payload, dict) else None
@@ -67,7 +56,7 @@ class FollowupsSkill:
                     score=5.0,
                     detail={
                         "event_id": event.id,
-                        "text": text[:400],
+                        "promise": text[:400],
                         "source": str(getattr(event, "source", "")),
                         "address": address,
                     },
@@ -81,7 +70,7 @@ class FollowupsSkill:
         profile: ProfileSource | None,
         executor: Executor | None,
     ) -> dict[str, Any]:
-        text = str(opportunity.detail.get("text", ""))
+        text = str(opportunity.detail.get("promise", ""))
         return {
             "step": "draft the reply",
             "draft": f"Following up on what you mentioned — {text[:200]}",
@@ -95,7 +84,9 @@ class FollowupsSkill:
         notify: Notify | None = None,
     ) -> RunOutcome:
         detail = task.opportunity
-        text = str(detail.get("text", ""))
+        text = str(detail.get("promise", ""))
+        if not text or is_reminder_request(text):
+            return RunOutcome(summary="This follow-up is no longer current.", failed=True)
         draft = f"Following up on what you mentioned — {text[:200]}"
         tool = _REPLY_TOOLS.get(str(detail.get("source", "")))
         if tool is not None and detail.get("address"):
@@ -123,14 +114,8 @@ class FollowupsSkill:
                     tokens=0,
                     approval_id=held_approval(reply),
                 )
-        else:
-            # no known send tool for this surface: the reminder goes through
-            # the worker's notify seam, the same interruption budget every
-            # proactive note rides — never a direct send around the policy
-            if notify is None:
-                return RunOutcome(summary="the reminder couldn't be sent", failed=True)
-            await notify(f"You said you'd get back to this: {draft}")
-        return RunOutcome(summary="the reminder is in your chat", tokens=0)
+            return RunOutcome(summary="I sent the follow-up reply.", informational=True)
+        return RunOutcome(summary=f"You said you’d do this: {text[:200]}", informational=True)
 
     async def revalidate(
         self, opportunity: Opportunity, profile: ProfileSource | None, events: EventReader | None

@@ -98,12 +98,18 @@ class AlertNotifications:
             return None
         return notification_id
 
+    async def next_attempt(self) -> datetime | None:
+        return await self._pool.fetchval(
+            "SELECT min(next_try_at) FROM alert_notifications WHERE status = ANY($1)",
+            [HELD, FAILED],
+        )
+
     async def pending(self, now: datetime, limit: int = 50) -> list[Notification]:
         rows = await self._pool.fetch(
             f"SELECT {_COLUMNS} FROM alert_notifications"
             " WHERE status = ANY($1)"
             " AND (next_try_at IS NULL OR next_try_at <= $2)"
-            " ORDER BY id LIMIT $3",
+            " ORDER BY event_id IS NOT NULL, id LIMIT $3",
             [QUEUED, HELD, FAILED],
             now,
             limit,
@@ -132,7 +138,7 @@ class AlertNotifications:
         cap reads this, never a guess from the queue."""
         value = await self._pool.fetchval(
             "SELECT count(*) FROM alert_notifications"
-            " WHERE status = $1 AND updated_at >= $2 AND updated_at < $3",
+            " WHERE status = $1 AND event_id IS NOT NULL AND updated_at >= $2 AND updated_at < $3",
             SENT,
             start,
             end,

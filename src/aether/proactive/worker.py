@@ -123,6 +123,7 @@ class RunOutcome:
     refused: bool = False
     failed: bool = False
     approval_id: int | None = None
+    informational: bool = False
 
 
 class SkillSource(Protocol):
@@ -353,7 +354,7 @@ class ProactiveWorker:
         result carries the two that mean something (there is nothing to
         revise — the work is done). Refused and failed rows stay in the
         panel: no verdict applies to work that never finished."""
-        if self._present is None:
+        if (self._notify if outcome.informational else self._present) is None:
             return
         if not await self._budget.notify_room(day):
             log.info("result notification skipped: today's notification cap is spent")
@@ -378,7 +379,10 @@ class ProactiveWorker:
                 attachment = Attachment.from_record(record)
         media = {"attachment": attachment} if attachment is not None else {}
         try:
-            await self._present(task.id, text, options, **media)
+            if outcome.informational:
+                await self._notify(text)
+            else:
+                await self._present(task.id, text, options, **media)
         except Exception:
             log.exception("result notification for task %d failed", task.id)
 

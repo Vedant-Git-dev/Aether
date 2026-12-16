@@ -1913,7 +1913,7 @@ def register_native_tools(
             },
             "remind_at": {
                 "type": "string",
-                "description": "for a reminder: when, ISO 8601 with timezone",
+                "description": "Local clock time (815, 8:15 AM, 20:15) or ISO 8601 with timezone for a specific date",
             },
             "action": {
                 "type": "object",

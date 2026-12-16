@@ -9,9 +9,11 @@ describe setup and settings; they do not need this detail.
 
 - The agent tick wakes every 30 seconds but reads nothing unless a dirty
   flag, a new message, a due job or an explicit wake says there is work.
-- Expiry, delivery checks, stale-inbound checks, reminders and observation
+- Expiry, delivery checks, stale-inbound checks, inferred commitments and observation
   reads run in one background burst every `db.background_window_minutes`
   (default 15). An interactive message never waits for the window.
+- Alert delivery sleeps until the next scheduled reminder, retry, edit or
+  background pass. A change to the active list wakes the timer.
 - Provider poll cursors and state, the scheduler due time and the MCP poll
   schedule live in memory. They are read once and written only when a value
   changes; a poll that finds nothing writes nothing and runs no query.

@@ -320,6 +320,21 @@ async def test_with_the_flag_on_the_reading_lands_in_the_sealed_meta(db) -> None
 
 
 @pytest.mark.integration
+async def test_owner_reminder_is_not_also_an_inferred_commitment(db):
+    events, _, commitments = await _wire(
+        db, reading={"commitments": ["Take a bath"]}, enrichment=True
+    )
+    await events.ingest(
+        source="telegram",
+        kind="chat_message",
+        owner_chat=True,
+        payload={"text": "Remind me to bath at 815", "chat_ref": "123456789"},
+    )
+    await events.wait_idle()
+    assert await commitments.list_open() == []
+
+
+@pytest.mark.integration
 async def test_a_classified_commitment_is_written(db) -> None:
     events, _, commitments = await _wire(
         db,

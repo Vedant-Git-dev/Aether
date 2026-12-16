@@ -168,22 +168,28 @@ def test_the_read_vocabulary_is_the_research_and_memory_pair() -> None:
 async def test_followups_detects_promises_keyed_by_event() -> None:
     events = FakeEventStore(
         {
-            1: _event(1, payload={"text": "I'll get back to you on the deck"}),
+            1: _event(
+                1, payload={"text": "I'll get back to you on the deck", "chat_ref": "123456789"}
+            ),
             2: _event(2, payload={"text": "the meeting ran long"}),
             3: _event(3, payload={"text": "remind me to call the dentist"}),
         }
     )
     found = await FollowupsSkill().detect(FakeProfile(), events, None)
-    assert [o.key for o in found] == ["followup:3", "followup:1"]  # newest first
+    assert [o.key for o in found] == ["followup:1"]
     assert all(o.skill == "followups" for o in found)
-    assert found[1].detail["text"].endswith("the deck")
+    assert found[0].detail["promise"].endswith("the deck")
 
 
 async def test_followups_skips_plain_and_unmemorable_events() -> None:
     events = FakeEventStore(
         {
             1: _event(1, payload={"text": "I'll follow up"}, memorable=False),
-            2: _event(2, payload={"text": "no promise here"}),
+            2: _event(2, payload={"text": "no promise here", "chat_ref": "I will call"}),
+            3: _event(3, payload={"text": "Remind me to bath at 815"}),
+            4: _event(4, payload={"text": "Remind me to follow up at 8:15"}),
+            5: _event(5, payload={"text": "Set a reminder that I’ll call later"}),
+            6: _event(6, payload={"text": "Will you get back to me?"}),
         }
     )
     assert await FollowupsSkill().detect(FakeProfile(), events, None) == []
@@ -191,16 +197,25 @@ async def test_followups_skips_plain_and_unmemorable_events() -> None:
     assert await FollowupsSkill().detect(None, None, None) == []
 
 
-async def test_followups_run_sends_the_reminder_to_chat_when_no_send_is_known() -> None:
+async def test_followups_returns_a_single_note_for_the_worker() -> None:
     executor = ScriptedExecutor()
     notify = RecordingNotifier()
-    task = _task({"event_id": 7, "text": "I'll send the deck", "source": "telegram", "address": ""})
+    task = _task(
+        {"event_id": 7, "promise": "I'll send the deck", "source": "telegram", "address": ""}
+    )
     outcome = await FollowupsSkill().run(task, None, executor, notify)
-    assert outcome.summary == "the reminder is in your chat"
+    assert outcome.informational
     assert outcome.refused is False
     assert executor.calls == []  # no tool is used for an in-chat reminder
-    (note,) = notify.notes
-    assert "I'll send the deck" in note
+    assert notify.notes == []
+    assert "I'll send the deck" in outcome.summary
+
+
+async def test_old_followup_with_chat_metadata_is_never_sent() -> None:
+    notify = RecordingNotifier()
+    task = _task({"text": "Remind me to bath at 815 123456789", "source": "telegram"})
+    outcome = await FollowupsSkill().run(task, None, None, notify)
+    assert outcome.failed and not notify.notes
 
 
 async def test_followups_run_parks_an_external_reply_for_approval() -> None:
@@ -210,7 +225,7 @@ async def test_followups_run_parks_an_external_reply_for_approval() -> None:
     task = _task(
         {
             "event_id": 7,
-            "text": "I'll send the deck",
+            "promise": "I'll send the deck",
             "source": "gmail",
             "address": "mike@example.com",
         }
@@ -235,7 +250,7 @@ async def test_followups_run_reports_a_denial_as_refused() -> None:
     task = _task(
         {
             "event_id": 7,
-            "text": "I'll send the deck",
+            "promise": "I'll send the deck",
             "source": "gmail",
             "address": "mike@example.com",
         }
@@ -249,7 +264,7 @@ async def test_followups_run_without_an_executor_fails_honestly() -> None:
     task = _task(
         {
             "event_id": 7,
-            "text": "I'll send the deck",
+            "promise": "I'll send the deck",
             "source": "gmail",
             "address": "mike@example.com",
         }

@@ -836,6 +836,7 @@ class AgentLoop:
         self._queue: asyncio.Queue[InboundMessage] = asyncio.Queue()
         self._woken = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
+        self._alert_task: asyncio.Task[None] | None = None
         # the vector backfill loop's task — None until start() arms it
         self._backfill_task: asyncio.Task[None] | None = None
         self._running = False
@@ -859,6 +860,8 @@ class AgentLoop:
         if self._task is None:
             self._running = True
             self._task = asyncio.create_task(self.run(), name="agent-loop")
+            if self._alerts is not None:
+                self._alert_task = asyncio.create_task(self._alerts.run(), name="alert-delivery")
             # catch-up indexing runs beside the answering loop, never on
             # it — a turn never waits on history draining
             if self._vectors is not None and self._vectors.enabled:
@@ -872,6 +875,11 @@ class AgentLoop:
         task, self._task = self._task, None
         backfill, self._backfill_task = self._backfill_task, None
         self._woken.set()
+        alerts, self._alert_task = self._alert_task, None
+        if alerts is not None:
+            alerts.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await alerts
         if backfill is not None:
             backfill.cancel()
             with contextlib.suppress(TimeoutError, asyncio.CancelledError):
@@ -1254,17 +1262,6 @@ class AgentLoop:
         except Exception:
             log.warning("could not settle reminder leads", exc_info=True)
 
-    async def _run_alert_tick(self) -> None:
-        """Deliver alert candidates that are due: a reminder moment, a held
-        digest, or a failed send whose retry time arrived. Code decides and
-        code sends — no unprompted turn is required for a notification."""
-        if self._alerts is None:
-            return
-        try:
-            await self._alerts.tick()
-        except Exception:
-            log.exception("alert delivery pass failed — continuing")
-
     @staticmethod
     def _reminder_event(item: Any) -> Event:
         """One due reminder as an observation for the agent — facts only."""
@@ -1622,7 +1619,6 @@ class AgentLoop:
             await self._run_due_resumes()
             if background_due:
                 await self._run_proactive_tick()
-                await self._run_alert_tick()
                 self._spawn_summary_tick()
             return
 
@@ -1654,11 +1650,10 @@ class AgentLoop:
         # a retry that came due during this turn, or one the turn itself
         # just failed, runs now rather than waiting out the next tick
         await self._run_due_resumes()
-        # reminders and alerts held by a quiet window — never in front of
+        # commitment reminders and summaries — never in front of
         # the words someone is waiting on
         if background_due:
             await self._run_proactive_tick()
-            await self._run_alert_tick()
             self._spawn_summary_tick()
 
         # a tick that never suspended (a provider-less turn, say) still
@@ -2844,6 +2839,19 @@ class AgentLoop:
                     reply = clean_outbound(final.text)
                 else:
                     internal_text = clean_outbound(final.text)
+            if messages and not isinstance(outcome, Ask):
+                actions = [entry for entry in calls if not is_terminal_tool(entry["name"])]
+                if len(actions) == 1:
+                    action = actions[0]
+                    registered = self._tools.resolve(action["name"])
+                    params = action.get("params") or {}
+                    if (
+                        registered is not None
+                        and registered.spec.id == "alerts.create"
+                        and (params.get("kind") == "reminder" or params.get("remind_at"))
+                        and action.get("status") in ("ok", "refused")
+                    ):
+                        reply = clean_outbound(action["result"])
             delivered = _delivered_by_tool(calls, self._tools)
             parked = _parked_this_turn(calls)
             reply_was_fallback = False

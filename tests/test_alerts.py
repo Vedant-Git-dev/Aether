@@ -12,6 +12,7 @@ can write, and that a legacy routine becomes one alert exactly once.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
@@ -19,7 +20,7 @@ import pytest
 
 from aether.alerts.engine import AlertEngine
 from aether.alerts.migrate import routines_to_alerts
-from aether.alerts.notifications import QUEUED, SENT, SUPPRESSED
+from aether.alerts.notifications import QUEUED, SENT, SUPPRESSED, AlertNotifications
 from aether.alerts.spec import (
     ACTIVE,
     PAUSED,
@@ -441,6 +442,11 @@ class FakeNotifications:
         self.rows.append(row)
         return row["id"]
 
+    async def next_attempt(self):
+        return min(
+            (r["next_try_at"] for r in self.rows if r["status"] in ("held", "failed")), default=None
+        )
+
     async def pending(self, now: datetime, limit: int = 50):
         return [self._note(row) for row in self.rows if row["status"] in (QUEUED, "held", "failed")]
 
@@ -590,6 +596,108 @@ async def test_a_failed_send_is_retried_and_then_dropped() -> None:
     assert await engine.tick(NOW) == 0
     assert notifications.rows[0]["status"] == "failed"
     assert notifications.rows[0]["attempts"] == 1
+
+
+@pytest.mark.parametrize("value", ["815", "0815", "8:15", "8:15 AM", "2026-11-13T08:15:00+05:30"])
+def test_reminder_time_is_resolved_in_the_users_timezone(value):
+    engine = AlertEngine(
+        config=AppConfig(),
+        store=FakeStore(),
+        notifications=FakeNotifications(),
+        timezone="Asia/Kolkata",
+        clock=lambda: NOW.replace(hour=2, minute=43),
+    )
+    spec = engine.prepare(AlertSpec(kind="reminder", remind_at=value))
+    assert spec.remind_at == "2026-11-13T02:45:00+00:00"
+
+
+@pytest.mark.parametrize(
+    "value", ["", "25:15", "860", "13:15 pm", "2026-11-14", "2026-11-12T08:15:00Z"]
+)
+def test_invalid_or_past_reminder_is_never_confirmed(value):
+    engine = AlertEngine(
+        config=AppConfig(), store=FakeStore(), notifications=FakeNotifications(), clock=lambda: NOW
+    )
+    result = engine.prepare(AlertSpec(kind="reminder", remind_at=value))
+    assert result.status == "refused"
+    assert "future time" in result.message
+
+
+def test_bare_clock_rolls_over_to_the_next_local_day():
+    engine = AlertEngine(
+        config=AppConfig(), store=FakeStore(), notifications=FakeNotifications(), clock=lambda: NOW
+    )
+    assert (
+        engine.prepare(AlertSpec(kind="reminder", remind_at="12:15 am")).remind_at
+        == "2026-11-14T00:15:00+00:00"
+    )
+
+
+async def test_timer_wakes_for_an_edit_and_delivers_at_the_requested_minute(monkeypatch):
+    store = FakeStore()
+    notifications = FakeNotifications(sent_total=12)
+    engine, sent = _engine(store, notifications)
+    now = NOW.replace(hour=8, minute=13)
+    engine._clock = lambda: now
+    await engine.refresh()
+    waits = []
+
+    async def wait_for_change(wait, timeout):
+        nonlocal now
+        waits.append(timeout)
+        if len(waits) == 1:
+            store.rows = [
+                _alert(
+                    1,
+                    title="Take a bath",
+                    kind="reminder",
+                    remind_at=now.replace(minute=15).isoformat(),
+                )
+            ]
+            await engine.refresh()
+            assert engine._changed.is_set()
+            await wait
+            return
+        wait.close()
+        if len(waits) == 2:
+            now += timedelta(seconds=timeout)
+            raise TimeoutError
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(asyncio, "wait_for", wait_for_change)
+    with pytest.raises(asyncio.CancelledError):
+        await engine.run()
+    assert waits == [900, 120, 900]
+    assert sent == ["Reminder: Take a bath"]
+    assert store.completed == [1]
+
+
+@pytest.mark.integration
+async def test_distinct_reminders_can_share_a_time_and_retries_are_idempotent(db):
+    cipher = Cipher.from_b64(generate_key_b64())
+    store = AlertStore(db, cipher, AuditLog(db))
+    queue = AlertNotifications(db, cipher)
+    engine = AlertEngine(config=AppConfig(), store=store, notifications=queue, clock=lambda: NOW)
+    results = await asyncio.gather(
+        *(
+            engine.create(AlertSpec(title=title, kind="reminder", remind_at=value), owner_message())
+            for title, value in [("Call Maya", "815"), ("Call Maya", "8:15"), ("Pay bill", "8:15")]
+        )
+    )
+    assert all(result.status == "ok" for result in results)
+    assert len(await store.list_active()) == 2
+    sent = []
+
+    async def notify(text, **kwargs):
+        sent.append(text)
+        return {"telegram": "1"}
+
+    engine.attach_notify(notify)
+    due = NOW.replace(hour=8, minute=15)
+    assert await engine.tick(due) == 2
+    assert await engine.tick(due) == 0
+    assert await queue.next_attempt() is None
+    assert sent == ["Reminder: Call Maya", "Reminder: Pay bill"]
 
 
 async def test_a_due_reminder_fires_once_and_disarms() -> None:

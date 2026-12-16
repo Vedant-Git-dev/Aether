@@ -14,7 +14,10 @@ content injected into a message cannot become Aether's own words.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -85,6 +88,9 @@ class AlertEngine:
         self._wording: Any = None
         self._active: list[Alert] = []
         self._loaded = False
+        self._changed = asyncio.Event()
+        self._create_lock = asyncio.Lock()
+        self._next_due: datetime | None = None
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -103,6 +109,7 @@ class AlertEngine:
     async def refresh(self) -> None:
         self._active = await self._store.list_active()
         self._loaded = True
+        self._changed.set()
 
     async def _ensure_loaded(self) -> None:
         if not self._loaded:
@@ -141,7 +148,11 @@ class AlertEngine:
     async def _advance(self, event_id: int) -> None:
         """Move every alert's watermark past this event, once, in one
         statement — matching and non-matching alike."""
-        stale = [alert for alert in self._active if alert.last_event_id < event_id]
+        stale = [
+            alert
+            for alert in self._active
+            if not alert.spec.is_reminder and alert.last_event_id < event_id
+        ]
         if not stale:
             return
         await self._store.mark_run([alert.id for alert in stale], event_id)
@@ -175,17 +186,45 @@ class AlertEngine:
 
     # -- delivery ------------------------------------------------------------
 
+    async def run(self) -> None:
+        """One delivery loop. Sleep until the next deadline, edit or background pass."""
+        while True:
+            self._changed.clear()
+            try:
+                await self.tick()
+                retry = await self._notifications.next_attempt()
+                if retry is not None:
+                    self._wake_at(retry)
+                delay = max(6.0, self._config.db.background_window_minutes * 60)
+                if self._next_due is not None:
+                    delay = min(delay, max(0.05, (self._next_due - self._clock()).total_seconds()))
+            except Exception:
+                log.exception("Alert delivery failed, retrying shortly")
+                delay = 5.0
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._changed.wait(), timeout=delay)
+
+    def _wake_at(self, moment: datetime) -> None:
+        if self._next_due is None or moment < self._next_due:
+            self._next_due = moment
+
     async def tick(self, now: datetime | None = None) -> int:
         """Deliver everything that is due: reminder moments, held batches,
         and failed sends whose retry time arrived. Returns the messages sent."""
         now = now or self._clock()
         await self._ensure_loaded()
+        self._next_due = None
         await self._queue_due_reminders(now)
         return await self._deliver_pending(now)
 
     async def _queue_due_reminders(self, now: datetime) -> None:
         for alert in self._active:
-            if alert.status != "active" or not where_due(alert, now):
+            if alert.status != "active" or not alert.spec.is_reminder:
+                continue
+            if not where_due(alert, now):
+                moment = self._coerce_moment(alert.spec.remind_at)
+                if moment is not None:
+                    self._wake_at(moment)
                 continue
             event = AlertEvent(
                 alert_id=alert.id,
@@ -208,6 +247,8 @@ class AlertEngine:
         rows = await self._notifications.pending(now)
         if not rows:
             return 0
+        if len(rows) == 50:
+            self._changed.set()
         grouped: dict[int, list[Notification]] = {}
         for row in rows:
             grouped.setdefault(row.alert_id, []).append(row)
@@ -226,7 +267,10 @@ class AlertEngine:
             urgent = max(row.urgent for row in group)
             salience = salience_for(urgent)
 
-            if used >= cap:
+            if alert.spec.is_reminder and not where_due(alert, now):
+                await self._notifications.mark_suppressed([row.id for row in group], "rescheduled")
+                continue
+            if used >= cap and not alert.spec.is_reminder:
                 await self._notifications.mark_suppressed([row.id for row in group], "daily_cap")
                 continue
 
@@ -235,9 +279,8 @@ class AlertEngine:
                 and in_quiet_window(quiet, now.astimezone(zone(self._timezone)))
                 and salience < self._config.agent.quiet_urgent_salience
             ):
-                await self._notifications.mark_held(
-                    [row.id for row in group], self._quiet_end(now, quiet)
-                )
+                until = self._quiet_end(now, quiet)
+                await self._notifications.mark_held([row.id for row in group], until)
                 continue
 
             wait_until = await self._batch_until(alert, group, now)
@@ -246,9 +289,9 @@ class AlertEngine:
                 continue
 
             digest = alert.spec.style == DIGEST or len(group) > 1
-            text = await self._words(self._facts(alert, group, digest=digest)) or self._render(
-                alert, group, digest=digest
-            )
+            text = self._render(alert, group, digest=digest)
+            if not alert.spec.is_reminder:
+                text = await self._words(self._facts(alert, group, digest=digest)) or text
             refs = await self._notify(text, urgent=salience, channel=alert.spec.channel)
             ids = [row.id for row in group]
             if refs:
@@ -256,7 +299,9 @@ class AlertEngine:
                 await self._store.mark_notified([alert.id])
                 if alert.spec.is_reminder:
                     await self._store.complete(alert.id)
-                used += len(group)
+                    self._active = [item for item in self._active if item.id != alert.id]
+                else:
+                    used += len(group)
                 sent += 1
                 continue
             # nothing landed: retry while the budget allows, then stop
@@ -264,10 +309,8 @@ class AlertEngine:
             if attempts + 1 >= self._config.alerts.max_attempts:
                 await self._notifications.mark_suppressed(ids, "no_surface")
             else:
-                await self._notifications.mark_failed(
-                    ids,
-                    next_try_at=now + timedelta(minutes=self._config.alerts.retry_minutes),
-                )
+                retry = now + timedelta(minutes=self._config.alerts.retry_minutes)
+                await self._notifications.mark_failed(ids, next_try_at=retry)
         return sent
 
     async def _batch_until(
@@ -275,6 +318,8 @@ class AlertEngine:
     ) -> datetime | None:
         """When this batch should wait — a digest window, or the tail of a
         recent immediate note for the same alert. None means send now."""
+        if alert.spec.is_reminder:
+            return None
         if alert.spec.style == DIGEST:
             oldest = min(row.created_at for row in group)
             ready = oldest + timedelta(minutes=self._config.alerts.digest_minutes)
@@ -529,10 +574,10 @@ class AlertEngine:
         spec = normalize_spec(spec)
         if spec.is_reminder:
             spec = replace(spec, scope="", event="", sender="", contains="", description="")
-            moment = self._coerce_moment(spec.remind_at)
-            if moment is None:
+            moment = self._reminder_time(spec.remind_at)
+            if moment is None or moment <= self._clock():
                 return ToolOutcome.refused(self.refusal("alerts.reminder_needs_time"))
-            spec = replace(spec, remind_at=moment.isoformat())
+            spec = replace(spec, remind_at=moment.isoformat(), style=IMMEDIATE)
             return spec
         if spec.scope:
             scope = manifest().by_key(spec.scope)
@@ -554,10 +599,11 @@ class AlertEngine:
         ready = self.prepare(spec)
         if isinstance(ready, ToolOutcome):
             return ready
-        made = await self._store.create(spec=ready, origin=origin)
-        if made is None:
-            return ToolOutcome.refused(self.refusal("alerts.refused"))
-        await self.refresh()
+        async with self._create_lock:
+            made = await self._store.create(spec=ready, origin=origin)
+            if made is None:
+                return ToolOutcome.refused(self.refusal("alerts.refused"))
+            await self.refresh()
         return ToolOutcome.ok(self.confirmation("created", made))
 
     async def update(self, alert_id: int, spec: AlertSpec, origin: TurnOrigin) -> ToolOutcome:
@@ -598,6 +644,29 @@ class AlertEngine:
         start = local.replace(hour=0, minute=0, second=0, microsecond=0)
         end = start + timedelta(days=1)
         return start.astimezone(UTC), end.astimezone(UTC)
+
+    def _reminder_time(self, value: str) -> datetime | None:
+        """Resolve a bare clock time once, when writing the reminder."""
+        match = re.fullmatch(r"(\d{1,2})(?::?(\d{2}))?\s*(am|pm)?", value, re.I)
+        if match is None:
+            if not re.search(r"[Tt ]\d{2}:?\d{2}", value):
+                return None
+            return self._coerce_moment(value)
+        if not match[2] and not match[3]:
+            return None
+        hour, minute = int(match[1]), int(match[2] or 0)
+        if match[3]:
+            if not 1 <= hour <= 12:
+                return None
+            hour = hour % 12 + (12 if match[3].lower() == "pm" else 0)
+        if hour > 23 or minute > 59:
+            return None
+        now = self._clock().astimezone(zone(self._timezone))
+        target = now.replace(hour=hour, minute=minute, second=0, microsecond=0, fold=0)
+        if target <= now:
+            target += timedelta(days=1)
+        instant = target.astimezone(UTC)
+        return instant if instant.astimezone(now.tzinfo) == target else None
 
     def _coerce_moment(self, value: str) -> datetime | None:
         raw = (value or "").strip()
