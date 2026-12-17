@@ -164,6 +164,9 @@ class LLMConfig(BaseModel):
 class AgentConfig(BaseModel):
     tick_seconds: float = 30.0
     max_tool_iterations: int = 12
+    max_calls_per_batch: int = Field(default=16, ge=1)
+    max_parallel_reads: int = Field(default=4, ge=1)
+    max_stalled_rounds: int = Field(default=1, ge=1)
     daily_surface_cap: int = 20
     # fixed interface text comes from the message catalog; this is the
     # locale it prefers, falling back to the catalog's default

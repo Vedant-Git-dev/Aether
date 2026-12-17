@@ -45,6 +45,16 @@ class FakeCounters:
         self.values = dict(values or {})
         self.bumps: list[tuple[str, str, int]] = []
 
+    async def reserve(self, day, field, limit):
+        if await self.value(day, field) >= limit:
+            return False
+        await self.bump(day, field)
+        return True
+
+    async def release(self, day, field):
+        self.bumps.pop()
+        self.values[(day, field)] -= 1
+
     async def value(self, day: str, field: str) -> int:
         return self.values.get((day, field), 0)
 
@@ -313,3 +323,30 @@ async def test_a_successful_search_spends_one_unit_of_cap() -> None:
 async def test_search_needs_a_query() -> None:
     kit = tools(FakeResolver("tvly-test"), FakeCounters())
     assert "needs a query" in await kit.search_tool({})
+
+
+async def test_competing_searches_dispatch_once():
+    import asyncio
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+    attempts = []
+
+    async def handler(request):
+        attempts.append(request)
+        started.set()
+        await release.wait()
+        return httpx.Response(200, json={"results": []})
+
+    kit = tools(FakeResolver("fake"), FakeCounters(), handler)
+    kit._config.agent.max_searches_per_day = 1
+    async with asyncio.timeout(3):
+        first = asyncio.create_task(kit.search_outcome({"query": "a"}))
+        await started.wait()
+        try:
+            second = await kit.search_outcome({"query": "b"})
+        finally:
+            release.set()
+        assert (await first).status == "empty"
+        assert second.status == "refused"
+        assert len(attempts) == 1

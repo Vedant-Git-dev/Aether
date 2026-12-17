@@ -127,9 +127,6 @@ async def test_a_park_suppresses_the_filler_after_the_card() -> None:
 
 
 async def test_an_identical_send_runs_once_per_turn() -> None:
-    """One request, two identical replies: the second identical allowed
-    call in the same turn returns the first's result without running —
-    one delivery, honestly recorded twice."""
     provider = FakeProvider(
         [
             Turn(
@@ -149,7 +146,7 @@ async def test_an_identical_send_runs_once_per_turn() -> None:
 
     # the fanout is the executor here: a second execution would put the
     # same words on the surface twice — one entry is the whole proof
-    assert kit.connector.sent == ["on it"]
+    assert kit.connector.sent == ["on it", "Did you want me to do that a second time?"]
 
 
 async def test_two_different_sends_both_deliver() -> None:
@@ -213,3 +210,169 @@ async def test_a_failed_send_stays_retryable_in_the_same_turn() -> None:
     await kit.loop._tick()
 
     assert kit.connector.sent == ["retry me"]  # the retry delivered
+
+
+async def test_load_requires_observation_before_invocation():
+    from test_tool_layer import _add_loader, _add_mail
+
+    provider = FakeProvider(
+        [
+            Turn(
+                tool_calls=[
+                    ToolCall("l", "tools__load", {"ids": ["mail__read"]}),
+                    ToolCall("r", "mail__read"),
+                ]
+            ),
+            Turn(text="end"),
+        ]
+    )
+    kit = LoopKit(provider)
+    _add_loader(kit)
+    _add_mail(kit)
+    kit.loop.submit_message(_msg("read mail"))
+    await kit.loop._tick()
+    assert kit.executed == []
+    assert [r.status for r in provider.calls[1][1][-1].blocks] == ["ok", "refused"]
+    assert "mail__read" in {s.name for s in provider.calls[1][2]}
+
+
+async def test_send_cannot_claim_success_in_same_batch():
+    provider = FakeProvider(
+        [
+            Turn(
+                tool_calls=[
+                    ToolCall("s", "send_chat_message", {"text": "one"}),
+                    ToolCall("t", "message__send", {"text": "done"}),
+                ]
+            ),
+            Turn(text="observed"),
+        ]
+    )
+    kit = LoopKit(provider)
+    kit.add_send_chat_message()
+    kit.loop.submit_message(_msg("send one"))
+    await kit.loop._tick()
+    assert kit.connector.sent == ["one"]
+    assert [r.status for r in provider.calls[1][1][-1].blocks] == ["ok", "refused"]
+
+
+async def test_invalid_sibling_prevents_send():
+    provider = FakeProvider(
+        [
+            Turn(
+                tool_calls=[
+                    ToolCall("s", "send_chat_message", {"text": "one"}),
+                    ToolCall("t", "send_chat_message", {"text": False}),
+                ]
+            ),
+            Turn(text="correct details"),
+        ]
+    )
+    kit = LoopKit(provider)
+    kit.add_send_chat_message()
+    kit.loop.submit_message(_msg("send one"))
+    await kit.loop._tick()
+    assert kit.connector.sent == ["correct details"]
+    assert all(r.is_error for r in provider.calls[1][1][-1].blocks)
+
+
+async def test_aliases_ask_before_a_second_effect():
+    provider = FakeProvider(
+        [
+            Turn(
+                tool_calls=[
+                    ToolCall("s", "send_chat_message", {"text": "one"}),
+                    ToolCall("t", "native.send_chat_message", {"text": "one", "_plain": "other"}),
+                ]
+            ),
+            Turn(text="done"),
+        ]
+    )
+    kit = LoopKit(provider)
+    kit.add_send_chat_message()
+    kit.loop.submit_message(_msg("send one"))
+    await kit.loop._tick()
+    assert kit.connector.sent == ["one", "Did you want me to do that a second time?"]
+
+
+async def test_memory_search_reserves_before_dispatch():
+    import asyncio
+
+    from aether.tools.model import ToolSpec
+
+    provider = FakeProvider(
+        [
+            Turn(tool_calls=[ToolCall(i, "memory__search", {"query": i}) for i in ("a", "b")]),
+            Turn(text="done"),
+        ]
+    )
+    kit = LoopKit(provider)
+    kit.loop._config.memory.max_search_rounds = 1
+    seen = []
+
+    async def search(args):
+        seen.append(args)
+        await asyncio.sleep(0)
+        return ToolOutcome.ok("found")
+
+    kit.tools.add_native(
+        ToolSpec(
+            id="memory.search",
+            capability="memory",
+            intent="search",
+            summary="Search",
+            description="Search",
+            core=True,
+            raw_schema={"type": "object", "properties": {"query": {"type": "string"}}},
+        ),
+        search,
+    )
+    kit.loop.submit_message(_msg("find"))
+    await kit.loop._tick()
+    assert seen == [{"query": "a"}]
+    assert [r.status for r in provider.calls[1][1][-1].blocks] == ["ok", "refused"]
+
+
+async def test_resume_keeps_load_and_remaining_rounds():
+    from test_tool_layer import _add_loader, _add_mail
+    from test_turn_hygiene import FlakyProvider, _due_now, _rate_limited
+
+    provider = FlakyProvider(
+        [
+            Turn(tool_calls=[ToolCall("a", "tools__load", {"ids": ["mail__read"]})]),
+            Turn(tool_calls=[ToolCall("b", "mail__read")]),
+            Turn(text="done"),
+        ],
+        [None, _rate_limited()],
+    )
+    kit = LoopKit(provider)
+    kit.loop._config.agent.max_tool_iterations = 2
+    _add_loader(kit)
+    _add_mail(kit)
+    kit.loop.submit_message(_msg("read mail"))
+    await kit.loop._tick()
+    _due_now(kit)
+    await kit.loop._tick()
+    assert "mail__read" in {s.name for s in provider.calls[1][2]}
+    assert kit.executed == [("mail__read", {})]
+    assert provider.calls[2][2] == []
+
+
+async def test_blank_terminal_blocks_sibling_write():
+    provider = FakeProvider(
+        [
+            Turn(
+                tool_calls=[
+                    ToolCall("s", "send_chat_message", {"text": "one"}),
+                    ToolCall("t", "message__send", {"text": " "}),
+                ]
+            ),
+            Turn(text="correct details"),
+        ]
+    )
+    kit = LoopKit(provider)
+    kit.add_send_chat_message()
+    kit.loop.submit_message(_msg("send one"))
+    await kit.loop._tick()
+    assert kit.connector.sent == ["correct details"]
+    assert [c["id"] for c in kit.traces.created[-1]["payload"]["calls"]] == ["s", "t"]

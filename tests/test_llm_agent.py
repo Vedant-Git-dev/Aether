@@ -60,7 +60,7 @@ async def test_multi_tool_call_conversation() -> None:
 
 async def test_loop_forces_wrap_up_turn_at_max_iterations() -> None:
     tool_turns = [
-        Turn(text="thinking", tool_calls=[ToolCall(id=f"c{i}", name="search", arguments={})])
+        Turn(text="thinking", tool_calls=[ToolCall(id=f"c{i}", name="search", arguments={"q": i})])
         for i in range(3)
     ]
     provider = FakeProvider(tool_turns + [Turn(text="wrapping up")])
@@ -84,7 +84,10 @@ async def test_model_looping_forever_still_terminates() -> None:
     # Script exactly enough turns for one full budget plus wrap-up; if the
     # loop failed to stop it would exhaust the script and raise.
     provider = FakeProvider(
-        [Turn(tool_calls=[ToolCall(id="c", name="search", arguments={})])] * DEFAULT_MAX_ITERATIONS
+        [
+            Turn(tool_calls=[ToolCall(id="c", name="search", arguments={"q": i})])
+            for i in range(DEFAULT_MAX_ITERATIONS)
+        ]
         + [Turn(text="stopped")]
     )
     executor = FakeExecutor()
@@ -245,7 +248,7 @@ async def test_an_exact_repeat_in_one_proposal_runs_after_its_first() -> None:
     assert final.text == "done"
     # every call reached the executor exactly once — the repeat included,
     # and only after its first finished
-    assert [a["name"] for a in answered] == ["search", "note_entity", "search"]
+    assert [a["name"] for a in answered] == ["search", "search", "note_entity"]
     tool_msg = provider.calls[1][1][-1]
     results = [b for b in tool_msg.blocks if isinstance(b, ToolResult)]
     assert [r.tool_call_id for r in results] == ["c1", "c2", "c3"]
@@ -281,3 +284,91 @@ async def test_usage_is_summed_across_the_tool_loop() -> None:
         output_tokens=15,
         cache_read_tokens=160,
     )
+
+
+async def test_duplicate_ids_abort_before_dispatch():
+    import pytest
+
+    from aether.llm.base import ProviderError
+
+    executor = FakeExecutor()
+    provider = FakeProvider(
+        [Turn(tool_calls=[ToolCall("a", "search"), ToolCall("a", "search")]), Turn(text="done")]
+    )
+    with pytest.raises(ProviderError, match="pair"):
+        await run_tool_loop(provider, "", [], [_spec()], executor)
+    assert not executor.calls
+
+
+async def test_repeated_error_after_resume_forces_wrap_up():
+    async def fail(call):
+        return ToolResult(call.id, call.name, call.id, is_error=True)
+
+    def batch(i):
+        return Turn(tool_calls=[ToolCall(i, "search", {"q": "x", "_plain": i})])
+
+    first = FakeProvider([batch("a"), Turn(text="end")])
+    _, history = await run_tool_loop(first, "", [], [_spec()], fail)
+    resumed = FakeProvider([batch("b"), Turn(text="stop")])
+    await run_tool_loop(resumed, "", history[:-1], [_spec()], fail)
+    assert resumed.calls[-1][2] == []
+
+
+async def test_resume_spends_remaining_rounds_only():
+    provider = FakeProvider([Turn(tool_calls=[ToolCall("a", "search")]), Turn(text="done")])
+    _, history = await run_tool_loop(provider, "", [], [_spec()], FakeExecutor())
+    resumed = FakeProvider([Turn(text="stop")])
+    await run_tool_loop(resumed, "", history[:-1], [_spec()], FakeExecutor(), max_iterations=1)
+    assert resumed.calls[0][2] == []
+
+
+async def test_batch_capacity_and_order():
+    from aether.config import AgentConfig
+
+    limits = AgentConfig(max_calls_per_batch=3, max_parallel_reads=2)
+    running = peak = 0
+    seen = []
+
+    async def read(call):
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        seen.append(call.id)
+        await asyncio.sleep(0)
+        running -= 1
+        return ToolResult(call.id, call.name, "ok")
+
+    calls = [ToolCall(str(i), "search", {"q": i}) for i in range(4)]
+    provider = FakeProvider([Turn(tool_calls=calls), Turn(tool_calls=calls[:3]), Turn(text="done")])
+    _, history = await run_tool_loop(provider, "", [], [_spec()], read, limits=limits)
+    assert seen == ["0", "1", "2"] and peak == 2
+    assert [r.tool_call_id for r in history[1].blocks] == ["0", "1", "2", "3"]
+    assert all(r.is_error for r in history[1].blocks)
+
+
+async def test_changing_cursor_counts_as_progress():
+    from aether.tools.result import ToolOutcome
+
+    async def read(call):
+        return ToolResult.from_outcome(
+            call.id, call.name, ToolOutcome("ok", "page", cursor=call.id)
+        )
+
+    provider = FakeProvider(
+        [Turn(tool_calls=[ToolCall(i, "search")]) for i in "abc"] + [Turn(text="done")]
+    )
+    await run_tool_loop(provider, "", [], [_spec()], read)
+    assert all(specs for _, _, specs in provider.calls)
+
+
+async def test_provider_cannot_expand_its_offer():
+    class ChangedOffer(FakeProvider):
+        async def complete(self, system, messages, tools):
+            tools.append(_spec("write"))
+            return await super().complete(system, messages, tools)
+
+    provider = ChangedOffer([Turn(tool_calls=[ToolCall("w", "write")]), Turn(text="stop")])
+    executor = FakeExecutor()
+    _, history = await run_tool_loop(provider, "", [], [], executor)
+    assert not executor.calls
+    assert history[1].blocks[0].status == "refused"

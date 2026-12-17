@@ -107,10 +107,11 @@ class ImageGenerator:
             )
         cap = self._config.media.max_images_per_day
         day = today()
-        if await self._counters.value(day, "images") >= cap:
+        if not await self._counters.reserve(day, "images", cap):
             return ToolOutcome.refused(
                 f"the day's image limit ({cap}) is already used — more tomorrow."
             )
+        charged = False
         try:
             if self._config.media.image_provider == "gemini":
                 key = await self._resolver.resolve("GEMINI_API_KEY")
@@ -131,13 +132,17 @@ class ImageGenerator:
             return ToolOutcome.error(
                 "the image couldn't be made just now — nothing else is affected."
             )
-        sniffed = sniff_media_type(data)
-        if not sniffed.startswith("image/") or len(data) > _MAX_IMAGE_BYTES:
-            # the sniffer decides what came back, never the provider's word
-            return ToolOutcome.error(
-                "the image service returned something that isn't an image — not kept."
-            )
-        await self._counters.bump(day, "images")
+        else:
+            sniffed = sniff_media_type(data)
+            if not sniffed.startswith("image/") or len(data) > _MAX_IMAGE_BYTES:
+                # the sniffer decides what came back, never the provider's word
+                return ToolOutcome.error(
+                    "the image service returned something that isn't an image — not kept."
+                )
+            charged = True
+        finally:
+            if not charged:
+                await self._counters.release(day, "images")
         try:
             kept = await self._media.put(
                 data,

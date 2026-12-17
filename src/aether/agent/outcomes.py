@@ -28,7 +28,7 @@ from typing import Any
 
 from ..llm.types import ToolCall, WireSpec, with_plain_param
 from ..message_catalog import render
-from ..tools.model import validate_arguments
+from ..tools.model import FieldError, validate_arguments
 
 SEND_TOOL = "message__send"
 ASK_TOOL = "message__ask"
@@ -171,6 +171,9 @@ def validate_outcome(call: ToolCall) -> None:
     else:
         schema = ask_spec()
     validate_arguments(schema.input_schema, args, plain=True)
+    field = "text" if schema.name == SEND_TOOL else "question"
+    if not args[field].strip():
+        raise FieldError(field, "Provide a non-empty message.")
 
 
 def outcome_from_params(

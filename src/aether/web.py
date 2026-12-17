@@ -50,9 +50,9 @@ class KeyResolver(Protocol):
 class DayCounters(Protocol):
     """The counter surface the web tools need — a day key and a field."""
 
-    async def value(self, day: str, field: str) -> int: ...
+    async def reserve(self, day: str, field: str, limit: int) -> bool: ...
 
-    async def bump(self, day: str, field: str, n: int = 1) -> int: ...
+    async def release(self, day: str, field: str) -> None: ...
 
 
 log = logging.getLogger("aether.web")
@@ -448,8 +448,9 @@ class WebTools:
             return ToolOutcome.unavailable(NOT_CONNECTED)
         cap = self._config.agent.max_searches_per_day
         day = today()
-        if await self._counters.value(day, "searches") >= cap:
+        if not await self._counters.reserve(day, "searches", cap):
             return ToolOutcome.refused(_CAP_REACHED.format(cap=cap))
+        charged = False
         try:
             results = await tavily_search(
                 query, api_key=key, max_results=max_results, client=self._client
@@ -462,7 +463,11 @@ class WebTools:
             return ToolOutcome.error(
                 "the search couldn't be run just now — nothing else is affected."
             )
-        await self._counters.bump(day, "searches")
+        else:
+            charged = True
+        finally:
+            if not charged:
+                await self._counters.release(day, "searches")
         if not results:
             return ToolOutcome.empty(f"No results for {query!r}.")
         return ToolOutcome.ok(

@@ -63,6 +63,8 @@ class ToolCall:
     position: int | None = field(default=None, compare=False)
     original_id: str | None = field(default=None, compare=False)
     parse_error: str | None = None
+    intent_key: str = field(default="", compare=False, repr=False)
+    effect: bool = field(default=False, compare=False, repr=False)
     _raw_arguments: str | None = field(default=None, repr=False, compare=False)
 
     @classmethod
@@ -256,3 +258,4 @@ class Turn:
     stop_reason: str = "end_turn"  # end_turn | tool_use | max_output_tokens | error
     provider_extra: Any = None
     usage: Usage = field(default_factory=Usage)
+    confirm_repeat: bool = False

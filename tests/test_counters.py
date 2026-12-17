@@ -51,3 +51,17 @@ async def test_the_field_vocabulary_is_closed(db) -> None:
         await counters.value(today(), "searches; DROP TABLE daily_counters")
     with pytest.raises(CounterError):
         await counters.bump(today(), "searches", -1)  # a counter only goes up
+
+
+async def test_only_one_reservation_gets_last_allowance(db):
+    import asyncio
+
+    counters = DailyCounters(db)
+    day = today()
+    await counters.bump(day, "searches")
+    results = await asyncio.gather(*(counters.reserve(day, "searches", 2) for _ in range(2)))
+    assert sorted(results) == [False, True]
+    assert await counters.value(day, "searches") == 2
+    await counters.release(day, "searches")
+    assert await counters.reserve(day, "searches", 2)
+    assert not await counters.reserve(day, "images", 0)

@@ -103,7 +103,7 @@ from ..restart import pending as restart_pending
 from ..scheduler.jobs import ScheduledAction, Scheduler
 from ..secret_env import EnvResolver
 from ..secret_store import SecretStore
-from ..tools.model import FieldError, digest, validate_arguments
+from ..tools.model import FieldError, PreparedCall, digest, validate_arguments
 from ..tools.result import ToolOutcome
 from ..workspace import SecretRejected, WorkspaceWriteError
 from .apps_wizard import AppsWizard
@@ -2694,19 +2694,118 @@ class AgentLoop:
                         operation_id=event.payload.get("operation_id"),
                     )
 
+        offered: dict[str, RegisteredTool] = {}
+        round_start = len(calls)
+        prepared: dict[str, PreparedCall] = {}
+        reserved: set[str] = set()
+        searches = sum(entry.get("search_reserved", False) for entry in calls)
+
         def _gate(active: set[str], so_far: list[Message]) -> list[WireSpec]:
-            # `active` is the loop's own record of what it already called;
-            # every called tool was loaded first, so the loaded set is the
-            # whole truth here.
+            nonlocal offered, round_start
+            round_start = len(calls)
+            reserved.clear()
             invalidate_changed()
-            return self._tools.core_specs() + self._tools.schemas(set(loaded)) + outcome_tools
+            specs = self._tools.core_specs() + self._tools.schemas(set(loaded))
+            offered = {
+                tool.spec.id: tool for spec in specs if (tool := self._tools.resolve(spec.name))
+            }
+            return specs + outcome_tools
+
+        def record_batch(batch: list[ToolCall], results: list[ToolResult]) -> None:
+            entries = {entry["id"]: entry for entry in calls[round_start:]}
+            del calls[round_start:]
+            for call, result in zip(batch, results, strict=True):
+                if call.id in entries:
+                    calls.append(entries[call.id])
+                else:
+                    self._note_call(calls, call, result)
+                if call.id in reserved:
+                    calls[-1]["search_reserved"] = True
+
+        def refuse(call: ToolCall, reason: str) -> ToolResult:
+            return ToolResult(call.id, call.name, reason, status="refused")
+
+        async def preflight(batch: list[ToolCall]) -> dict[str, ToolResult]:
+            nonlocal searches
+            prepared.clear()
+            blocked = {}
+            invalid = False
+            for call in batch:
+                tool = self._tools.resolve(call.name)
+                try:
+                    if is_terminal_tool(call.name):
+                        validate_outcome(call)
+                        if len(batch) > 1 or any(
+                            c.get("status") in ("pending", "uncertain", "partial") for c in calls
+                        ):
+                            blocked[call.id] = refuse(
+                                call, "Observe and resolve the other results first."
+                            )
+                        continue
+                    if not tool or not self._tools.available(call.name):
+                        blocked[call.id] = refuse(call, self._plain_unavailable(call.name))
+                        invalid = True
+                        continue
+                    if offered.get(tool.spec.id) is not tool:
+                        hint = self._plain_unavailable(call.name)
+                        if not tool.spec.core:
+                            load = self._tools.load_result([call.name], set(loaded))
+                            if not load.refused:
+                                hint = render_message(
+                                    "tools.not_loaded", locale=self._config.agent.locale
+                                )
+                            elif load.refused[0].reason == "limit":
+                                hint = self._tools.render_load(load, self._config.agent.locale)
+                        blocked[call.id] = refuse(call, hint)
+                        invalid = True
+                        continue
+                    if tool.spec.id == "tools.load":
+                        validate_arguments(tool.spec.json_schema(), call.arguments, plain=True)
+                        if not call.arguments.get("ids"):
+                            raise FieldError(
+                                "ids",
+                                render_message("tools.needs_ids", locale=self._config.agent.locale),
+                            )
+                        continue
+                    if not isinstance(call.arguments.get(PLAIN_PARAM, ""), str):
+                        raise FieldError(PLAIN_PARAM, "Provide text.")
+                    arguments = {k: v for k, v in call.arguments.items() if k != PLAIN_PARAM}
+                    ready = await self._tools.prepare(tool, arguments)
+                    prepared[call.id] = ready
+                    call.effect = tool.spec.risk != "read"
+                    call.intent_key = digest(
+                        [
+                            tool.spec.id,
+                            tool.spec.account,
+                            tool.spec.definition_digest,
+                            ready.arguments,
+                        ]
+                    )
+                except FieldError as exc:
+                    blocked[call.id] = self._invalid_call(calls, call, exc)
+                    invalid = True
+                except Exception:
+                    log.exception("could not validate tool proposal")
+                    blocked[call.id] = refuse(call, "The action could not be checked.")
+                    invalid = True
+            for call in batch:
+                if call.id in blocked:
+                    continue
+                tool = self._tools.resolve(call.name)
+                if invalid and (not tool or tool.spec.id != "tools.load"):
+                    blocked[call.id] = refuse(call, "Correct the invalid call before trying again.")
+                elif tool and tool.spec.id == "memory.search":
+                    if searches >= self._config.memory.max_search_rounds:
+                        blocked[call.id] = refuse(
+                            call, "The memory search limit for this turn has been reached."
+                        )
+                    else:
+                        searches += 1
+                        reserved.add(call.id)
+            return blocked
 
         async def _execute_unlocking(call: ToolCall) -> ToolResult:
             if is_terminal_tool(call.name):
-                try:
-                    validate_outcome(call)
-                except FieldError as exc:
-                    return self._invalid_call(calls, call, exc)
                 accepted = canonical_tool(call.name) in offered_outcomes
                 record_outcome(
                     calls,
@@ -2723,25 +2822,15 @@ class AgentLoop:
                     is_error=not accepted,
                     status="ok" if accepted else "refused",
                 )
-            invalidate_changed()
             tool = self._tools.resolve(call.name)
-            if tool is not None and tool.spec.id == "tools.load":
-                try:
-                    validate_arguments(tool.spec.json_schema(), call.arguments, plain=True)
-                except FieldError as exc:
-                    return self._invalid_call(calls, call, exc)
-                raw = call.arguments.get("ids")
-                if not isinstance(raw, list) or not raw:
-                    content = render_message("tools.needs_ids", locale=self._config.agent.locale)
-                    result = ToolResult(
-                        tool_call_id=call.id,
-                        name=call.name,
-                        content=content,
-                        is_error=True,
-                        status="refused",
-                    )
-                    self._note_call(calls, call, result)
-                    return result
+            if (
+                not tool
+                or offered.get(tool.spec.id) is not tool
+                or not self._tools.available(call.name)
+            ):
+                return refuse(call, self._plain_unavailable(call.name))
+            if tool.spec.id == "tools.load":
+                raw = call.arguments["ids"]
                 batch = self._tools.load_result(raw, set(loaded))
                 bindings = {
                     name: self._tools.resolve(name).spec.definition_digest
@@ -2764,24 +2853,9 @@ class AgentLoop:
                 )
                 calls[-1]["loaded_definitions"] = bindings
                 return result
-            if tool is not None and not tool.spec.core and tool.spec.id not in loaded:
-                batch = self._tools.load_result([call.name], set(loaded))
-                if not batch.refused:
-                    hint = render_message("tools.not_loaded", locale=self._config.agent.locale)
-                elif batch.refused[0].reason == "limit":
-                    hint = self._tools.render_load(batch, self._config.agent.locale)
-                else:
-                    hint = self._plain_unavailable(call.name)
-                result = ToolResult(
-                    tool_call_id=call.id,
-                    name=call.name,
-                    content=hint,
-                    is_error=True,
-                    status="refused",
-                )
-                self._note_call(calls, call, result)
-                return result
-            return await self._execute(call, trace=calls, settled=settled)
+            return await self._execute(
+                call, trace=calls, settled=settled, prepared=prepared[call.id]
+            )
 
         # "typing…" for as long as a solicited turn runs — the surface says
         # work is happening instead of minutes of silence, and the pulse
@@ -2835,6 +2909,9 @@ class AgentLoop:
                     max_iterations=self._config.agent.max_tool_iterations,
                     progress=loop_history,
                     terminal=TERMINAL_TOOLS,
+                    limits=self._config.agent,
+                    preflight=preflight,
+                    on_results=record_batch,
                 ),
                 timeout=self._config.agent.turn_timeout_seconds,
             )
@@ -2852,6 +2929,8 @@ class AgentLoop:
             # an unprompted turn is internal — unless a typed triage call
             # recognises it as a complete message for the person.
             outcome = outcome_from_calls(calls, solicited=bool(messages))
+            if final.confirm_repeat:
+                outcome = Ask("Did you want me to do that a second time?")
             # a solicited turn that ends in free text still reaches the person
             # (the retry/fallback below owns the empty case), but the miss is
             # recorded: the typed outcome is the contract, and the trace is
@@ -2899,7 +2978,7 @@ class AgentLoop:
                         and action.get("status") in ("ok", "refused")
                     ):
                         reply = clean_outbound(action["result"])
-            delivered = _delivered_by_tool(calls, self._tools)
+            delivered = _delivered_by_tool(calls, self._tools) and not final.confirm_repeat
             parked = _parked_this_turn(calls)
             unresolved = next(
                 (
@@ -4005,6 +4084,7 @@ class AgentLoop:
         trace: list[dict[str, Any]] | None = None,
         origin: str | None = None,
         settled: dict[str, ToolOutcome] | None = None,
+        prepared: PreparedCall | None = None,
     ) -> ToolResult:
         """The single choke point between a proposal and the world. `trace`,
         when given, is the call-record list of the decision trace being
@@ -4043,7 +4123,7 @@ class AgentLoop:
             if PLAIN_PARAM in call.arguments and (saved or not isinstance(plain, str)):
                 raise FieldError(PLAIN_PARAM, "Provide text.")
             if tool is not None:
-                ready = await self._tools.prepare(tool, arguments)
+                ready = prepared or await self._tools.prepare(tool, arguments)
                 arguments = ready.arguments
                 root = ready.references.get("root", "")
         except FieldError as exc:
@@ -4074,10 +4154,12 @@ class AgentLoop:
             declared=(tool.spec.decision if tool is not None and tool.kind == "native" else None),
         )
 
-        # memory_search stays a model tool, capped per turn: the third round
-        # is the last one, so a model that keeps rephrasing cannot loop the
-        # same question through retrieval for the whole turn budget
-        if tool is not None and tool.spec.id == "memory.search" and trace is not None:
+        if (
+            prepared is None
+            and tool is not None
+            and tool.spec.id == "memory.search"
+            and trace is not None
+        ):
             used = 0
             for entry in trace:
                 found = self._tools.get(str(entry.get("name") or ""))

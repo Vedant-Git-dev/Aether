@@ -17,6 +17,16 @@ class FakeCounters:
         self.counts = {"sandbox_jobs": start}
         self.bumps: list[str] = []
 
+    async def reserve(self, day, field, limit):
+        if await self.value(day, field) >= limit:
+            return False
+        await self.bump(day, field)
+        return True
+
+    async def release(self, day, field):
+        self.bumps.pop()
+        self.counts[field] -= 1
+
     async def value(self, day: str, field: str) -> int:
         return self.counts.get(field, 0)
 

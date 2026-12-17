@@ -12,7 +12,7 @@ from aether.llm.groq_provider import GroqProvider
 from aether.llm.nvidia_provider import NvidiaProvider
 from aether.llm.ollama_provider import OllamaProvider
 from aether.llm.openai_provider import messages_to_openai, turn_from_openai
-from aether.llm.types import ToolResult, Turn
+from aether.llm.types import ToolResult, Turn, WireSpec
 
 
 def chat(raw, finish="tool_calls", ids=("a",)):
@@ -59,7 +59,7 @@ async def test_invalid_arguments_allow_repair(parse, raw):
 @pytest.mark.parametrize("turn", [turn_from_openai(chat("{}")), anthropic({}), gemini({})])
 async def test_explicit_empty_runs(turn):
     execute = AsyncMock(return_value=ToolResult("a", "write", "ok"))
-    await run_tool_loop(FakeProvider([turn, Turn()]), "", [], [], execute)
+    await run_tool_loop(FakeProvider([turn, Turn()]), "", [], [WireSpec("write", "Write")], execute)
     execute.assert_awaited_once()
     assert execute.await_args.args[0].arguments == {}
 
@@ -99,7 +99,9 @@ async def test_mixed_batch_rejects_all_then_runs_correction():
     batch = turn_from_openai(response)
     correction = turn_from_openai(chat("{}", ids=("c",)))
     execute = AsyncMock(return_value=ToolResult("c", "write", "ok"))
-    _, history = await run_tool_loop(FakeProvider([batch, correction, Turn()]), "", [], [], execute)
+    _, history = await run_tool_loop(
+        FakeProvider([batch, correction, Turn()]), "", [], [WireSpec("write", "Write")], execute
+    )
     execute.assert_awaited_once_with(correction.tool_calls[0])
     assert [(c.id, c.position) for c in batch.tool_calls] == [("a", 0), ("b", 1)]
     assert [(r.tool_call_id, r.is_error) for r in history[1].blocks] == [("a", True), ("b", True)]

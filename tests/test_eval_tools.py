@@ -178,7 +178,7 @@ async def test_replay(script, first, legacy_args, wrong, accepted, repeats, reco
     turns = [
         Turn(
             tool_calls=[
-                ToolCall("same" if repeats == 2 else f"{i}-{j}", **step)
+                ToolCall(f"same-{j}" if repeats == 2 else f"{i}-{j}", **step)
                 for j, step in enumerate(batch)
             ]
         )
