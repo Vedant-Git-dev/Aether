@@ -86,7 +86,7 @@ async def test_find_media_lists_ids_kinds_and_names_newest_first() -> None:
 
     assert "kind must be one of" in await kit.run("find_media", {"kind": "clip"})
     assert "No stored file matches" in await kit.run("find_media", {"match": "nothing here"})
-    assert "limit must be a number" in await kit.run("find_media", {"limit": "many"})
+    assert "limit: Expected integer." in await kit.run("find_media", {"limit": "many"})
 
 
 async def test_share_media_refuses_a_kind_mismatch_in_plain_words() -> None:

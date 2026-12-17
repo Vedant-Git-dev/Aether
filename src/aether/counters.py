@@ -64,6 +64,34 @@ class DailyCounters:
             await self._prune(day)
         return value
 
+    async def reserve(self, day: str, field: str, limit: int) -> bool:
+        """Claim one slot before dispatch, even when other workers race us."""
+        if field not in FIELDS:
+            raise CounterError(f"unknown counter {field!r}")
+        if limit <= 0:
+            return False
+        row = await self._pool.fetchrow(
+            f"INSERT INTO daily_counters (day, {field}) VALUES ($1, 1)"
+            " ON CONFLICT (day) DO UPDATE SET"
+            f" {field} = daily_counters.{field} + 1, updated_at = now()"
+            f" WHERE daily_counters.{field} < $2 RETURNING {field}",
+            day,
+            limit,
+        )
+        if row and row[field] == 1:
+            await self._prune(day)
+        return row is not None
+
+    async def release(self, day: str, field: str) -> None:
+        """Return an unused reservation to the day it was taken from."""
+        if field not in FIELDS:
+            raise CounterError(f"unknown counter {field!r}")
+        await self._pool.execute(
+            f"UPDATE daily_counters SET {field} = {field} - 1, updated_at = now()"
+            f" WHERE day = $1 AND {field} > 0",
+            day,
+        )
+
     async def value(self, day: str, field: str) -> int:
         """One day's current count — 0 when the day has no row yet."""
         if field not in FIELDS:

@@ -10,16 +10,101 @@ never sees `capability`, `intent`, `risk` or `backends`.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import hashlib
+import json
+from copy import deepcopy
+from dataclasses import dataclass, field, fields
+from functools import cached_property
 from typing import Any, Literal
 
+from jsonschema import Draft202012Validator, ValidationError, validators
 from pydantic import BaseModel, ConfigDict, create_model
+from referencing import Registry
+from referencing.exceptions import Unresolvable
 
 from ..llm.types import WireSpec, with_plain_param
 
 Risk = Literal["read", "write", "external"]
 
 MAX_SUMMARY = 90
+
+
+def claim_key(name: str) -> str:
+    return name.casefold().replace(".", "__")
+
+
+def digest(value: Any) -> str:
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+class FieldError(ValueError):
+    def __init__(self, field: str, hint: str):
+        self.field = field
+        self.hint = hint
+        super().__init__(f"{field}: {hint}")
+
+
+@dataclass(frozen=True)
+class PreparedCall:
+    arguments: dict[str, Any]
+    present: frozenset[str]
+    definition_revision: str
+    references: dict[str, str] = field(default_factory=dict)
+
+
+def _properties(validator, properties, instance, schema):
+    if isinstance(instance, dict):
+        if "additionalProperties" not in schema and "patternProperties" not in schema:
+            for key in instance.keys() - properties.keys():
+                yield ValidationError("Remove this unexpected field.", path=[key])
+        for key in schema.get("required", ()):
+            if isinstance(instance.get(key), str) and not instance[key].strip():
+                yield ValidationError("Provide a non-empty value.", path=[key])
+    yield from Draft202012Validator.VALIDATORS["properties"](
+        validator, properties, instance, schema
+    )
+
+
+_Validator = validators.extend(
+    Draft202012Validator,
+    {"properties": _properties},
+    type_checker=Draft202012Validator.TYPE_CHECKER.redefine(
+        "integer", lambda _, value: type(value) is int
+    ),
+)
+
+
+def validate_arguments(schema: dict[str, Any], params: Any, *, plain: bool = False) -> None:
+    if not isinstance(params, dict):
+        raise FieldError("arguments", "Provide an object.")
+    for key in params:
+        if not isinstance(key, str) or (key.startswith("_") and not (plain and key == "_plain")):
+            raise FieldError(str(key), "Remove this reserved field.")
+    try:
+        json.dumps(params, allow_nan=False)
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise FieldError("arguments", "Provide finite JSON values.") from exc
+    try:
+        error = next(_Validator(schema, registry=Registry()).iter_errors(params), None)
+    except (Unresolvable, RecursionError, TypeError, ValueError) as exc:
+        raise FieldError("arguments", "The input definition needs review.") from exc
+    if error is None:
+        return
+    path = list(error.absolute_path)
+    if error.validator == "required":
+        path.append(next(k for k in error.validator_value if k not in error.instance))
+    elif error.validator == "additionalProperties":
+        path.extend(k for k in error.instance if k not in error.schema.get("properties", {}))
+    hint = {
+        "properties": error.message,
+        "required": "Provide this required field.",
+        "additionalProperties": "Remove this unexpected field.",
+        "type": f"Expected {error.validator_value}.",
+        "enum": "Choose one of the listed values.",
+    }.get(error.validator, f"Check the {error.validator} constraint.")
+    raise FieldError(".".join(map(str, path)) or "arguments", hint)
 
 
 def _py_type(schema: dict[str, Any]) -> Any:
@@ -40,13 +125,7 @@ def _py_type(schema: dict[str, Any]) -> Any:
 
 
 def model_from_schema(name: str, schema: dict[str, Any]) -> type[BaseModel]:
-    """A validation model for a JSON Schema that came from outside.
-
-    The wire schema stays the source of truth for descriptions and
-    constraints; this model only gives the executor one validated shape for
-    the fields it can type. Unknown or nested shapes become ``Any`` rather
-    than rejecting a call the backend would have accepted.
-    """
+    """Keep the legacy schema projection stable for stored definition digests."""
     properties = schema.get("properties") or {}
     required = set(schema.get("required") or ())
     fields: dict[str, Any] = {}
@@ -91,6 +170,25 @@ class ToolSpec:
     # owner: only the owner's own message or an approved card may run it.
     provenance: Literal["none", "owner"] = "none"
 
+    grant_capability: str = ""
+    effect: Literal["read", "write", "destructive", "external"] | None = None
+    auth_mode: Literal["oauth", "token"] | None = None
+    required_scopes: tuple[str, ...] = ()
+    account: str = ""
+    revision: str = ""
+    remote_name: str = ""
+
+    @property
+    def claim_keys(self) -> set[str]:
+        return {claim_key(name) for name in (self.id, self.wire_name, *self.aliases) if name}
+
+    @cached_property
+    def definition_digest(self) -> str:
+        data = {f.name: getattr(self, f.name) for f in fields(self) if f.name != "input_model"}
+        if self.input_model is not None:
+            data["input_model"] = self.input_model.model_json_schema()
+        return digest(data)
+
     def __post_init__(self) -> None:
         if not self.id or "." not in self.id:
             raise ValueError(f"tool id must be capability.intent, got {self.id!r}")
@@ -107,6 +205,8 @@ class ToolSpec:
                 f"tool {self.id!r} summary is {len(self.summary)} chars — "
                 f"the limit is {MAX_SUMMARY}"
             )
+        if self.raw_schema is not None:
+            object.__setattr__(self, "raw_schema", deepcopy(self.raw_schema))
         if self.input_model is None and self.raw_schema is not None:
             object.__setattr__(self, "input_model", model_from_schema(self.id, self.raw_schema))
 
@@ -122,7 +222,7 @@ class ToolSpec:
     def json_schema(self) -> dict[str, Any]:
         """The wire schema, with the shared `_plain` argument."""
         if self.raw_schema is not None:
-            return with_plain_param(self.raw_schema)
+            return with_plain_param(deepcopy(self.raw_schema))
         if self.input_model is not None:
             return with_plain_param(self.input_model.model_json_schema())
         return with_plain_param({"type": "object", "properties": {}})
@@ -135,13 +235,22 @@ class ToolSpec:
             source=self.backends[0] if self.backends else "native",
         )
 
+    def prepare(self, params: dict[str, Any]) -> PreparedCall:
+        schema = self.raw_schema if self.raw_schema is not None else self.json_schema()
+        if schema == {"type": "object"} or not schema:
+            schema = {"type": "object", "properties": {}}
+        validate_arguments(schema, params)
+        if self.raw_schema is None and self.input_model is not None:
+            try:
+                model = self.input_model.model_validate(params, strict=True)
+            except ValueError as exc:
+                raise FieldError("arguments", "Check the supplied fields.") from exc
+            params = model.model_dump(exclude_unset=True, by_alias=True)
+        return PreparedCall(deepcopy(params), frozenset(params), self.definition_digest)
+
     def accepts(self, params: dict[str, Any]) -> bool:
-        """Whether the arguments validate. A model with extra fields allowed
-        never rejects a call the backend would have accepted."""
-        if self.input_model is None:
-            return True
         try:
-            self.input_model.model_validate(params)
-        except Exception:
+            self.prepare(params)
+        except FieldError:
             return False
         return True

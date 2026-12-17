@@ -203,7 +203,7 @@ export default function ApprovalCard({ a, ui, onDecide }) {
     <div data-testid="approval-card" className="border-b border-l-2 border-b-[var(--aether-hairline)] border-l-accent/70 p-4 last:border-b-0 sm:p-5">
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
         <span data-testid="approval-tool" className="text-[14px] font-medium text-ink">
-          {describeTool(a.tool_name)}
+          {describeTool(a.tool_name, a.rules_matched)}
         </span>
         <span className="text-[11.5px] text-ink-3">Expires {fmtTime(a.expires_at)}</span>
       </div>
@@ -237,9 +237,13 @@ export default function ApprovalCard({ a, ui, onDecide }) {
         </div>
         <div className="min-[900px]:border-l min-[900px]:border-[var(--aether-hairline)] min-[900px]:pl-5">
           <div className="flex gap-2">
-            <Button kind="approve" data-testid="approve" disabled={ui.pending} onClick={() => onDecide(a.id, "approve", a.actions?.approve)}>
-              Approve
-            </Button>
+            {a.actions?.approve ? (
+              <Button kind="approve" data-testid="approve" disabled={ui.pending} onClick={() => onDecide(a.id, "approve", a.actions?.approve)}>
+                Approve
+              </Button>
+            ) : (
+              <span className="text-sm text-ink-2">Request this action again for a new review.</span>
+            )}
             <Button kind="deny" data-testid="deny" disabled={ui.pending} onClick={() => onDecide(a.id, "deny", a.actions?.deny)}>
               Deny
             </Button>

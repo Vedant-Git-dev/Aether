@@ -30,6 +30,8 @@ from aether.secret_env import EnvResolver
 
 
 class FakeCtx:
+    target = {"version": "v1"}
+
     def __init__(self, selected: str | None = None) -> None:
         self.calls: list[tuple[str, str, dict]] = []
         self.selected = selected
@@ -197,7 +199,8 @@ async def test_append_text_uses_the_end_of_the_document() -> None:
     assert result["data"]["appended_characters"] == 11
     assert ctx.calls[0][:2] == ("POST", "/documents/doc-1:batchUpdate")
     assert ctx.calls[0][2]["json"] == {
-        "requests": [{"insertText": {"text": "More notes\n", "endOfSegmentLocation": {}}}]
+        "writeControl": {"requiredRevisionId": "v1"},
+        "requests": [{"insertText": {"text": "More notes\n", "endOfSegmentLocation": {}}}],
     }
 
 

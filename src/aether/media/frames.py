@@ -160,16 +160,18 @@ class FrameWatcher:
         self._config = config
 
     async def watch(self, video: bytes, media_type: str, label: str) -> WatchOutcome:
-        spent = await self._counters.value(today(), "sandbox_jobs")
-        if spent >= self._config.max_sandbox_jobs_per_day:
-            return WatchOutcome(reason="today's video job budget is spent")
         spec = build_frames_spec(video, media_type, label)
+        day = today()
+        if not await self._counters.reserve(
+            day, "sandbox_jobs", self._config.max_sandbox_jobs_per_day
+        ):
+            return WatchOutcome(reason="today's video job budget is spent")
         try:
             result = await self._runner(spec)
         except WorkbenchError as exc:
+            await self._counters.release(day, "sandbox_jobs")
             log.info("frame job found no workbench: %s", exc)
             return WatchOutcome(reason="no cloud sandbox could take the job")
-        await self._counters.bump(today(), "sandbox_jobs")
         return self._outcome(result)
 
     def _outcome(self, result: JobResult) -> WatchOutcome:

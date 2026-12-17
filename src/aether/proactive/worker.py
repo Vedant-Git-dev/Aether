@@ -40,7 +40,8 @@ from ..authz.approvals import DENIED
 from ..config import AppConfig
 from ..connectors.base import TASK_VERDICTS, Attachment
 from ..counters import today
-from ..llm.types import ToolCall
+from ..llm.types import ToolCall, ToolResult
+from ..origin import OriginKind, TurnOrigin, use_origin
 from .budget import Budget
 from .store import Opportunity, ProactiveStore, ProactiveTask
 
@@ -56,7 +57,7 @@ _PAUSE_NOTE = (
 
 Notifier = Callable[[str], Awaitable[None]]
 Pauser = Callable[[], Awaitable[None]]
-Executor = Callable[[ToolCall], Awaitable[str]]
+Executor = Callable[[ToolCall], Awaitable[ToolResult]]
 # (task id, plain-words result, which one-tap verdicts apply) — the
 # result notification, routed through the loop so it rides the same
 # interruption budget as every other unprompted word. The attachment
@@ -94,11 +95,13 @@ def read_only(executor: Executor) -> Executor:
     is refused in plain words before the policy is even asked — the phase
     gate, deterministic, in the orchestrator rather than the prompt."""
 
-    async def guarded(call: ToolCall) -> str:
+    async def guarded(call: ToolCall) -> ToolResult:
         if call.name not in READ_TOOLS:
-            return (
-                "not run — planning only looks things up, it never makes "
-                "changes; the call has to wait for the run phase"
+            return ToolResult(
+                call.id,
+                call.name,
+                "Planning can only look things up. Changes need to wait.",
+                status="refused",
             )
         return await executor(call)
 
@@ -123,6 +126,8 @@ class RunOutcome:
     refused: bool = False
     failed: bool = False
     approval_id: int | None = None
+    informational: bool = False
+    unresolved: str | None = None
 
 
 class SkillSource(Protocol):
@@ -311,7 +316,8 @@ class ProactiveWorker:
         try:
             plan = await skill.plan(opportunity, self._workspace, self._read_executor)
             await self._store.set_plan(task.id, plan)
-            outcome = await skill.run(task, self._workbench, self._executor, self._notify)
+            with use_origin(TurnOrigin(OriginKind.UNPROMPTED, {"task_id": task.id})):
+                outcome = await skill.run(task, self._workbench, self._executor, self._notify)
         except Exception as exc:
             log.exception("proactive task %d failed", task.id)
             await self._store.fail(task.id, str(exc)[:200])
@@ -332,7 +338,8 @@ class ProactiveWorker:
                 sandbox_seconds=outcome.sandbox_seconds,
             )
             return
-        await self._store.finish(task.id, outcome.summary, outcome.provider)
+        status = "waiting" if outcome.approval_id is not None else outcome.unresolved or "done"
+        await self._store.finish(task.id, outcome.summary, outcome.provider, status=status)
         if outcome.approval_id is not None:
             # the staged action's id joins the plan blob before the result
             # notification ships, so the Approve tap can always find it
@@ -343,7 +350,8 @@ class ProactiveWorker:
             tokens=outcome.tokens,
             sandbox_seconds=outcome.sandbox_seconds,
         )
-        await self._observe(task.skill, "ok")
+        if status == "done":
+            await self._observe(task.skill, "ok")
         await self._present_result(task, outcome, day)
 
     async def _present_result(self, task: ProactiveTask, outcome: RunOutcome, day: str) -> None:
@@ -353,7 +361,7 @@ class ProactiveWorker:
         result carries the two that mean something (there is nothing to
         revise — the work is done). Refused and failed rows stay in the
         panel: no verdict applies to work that never finished."""
-        if self._present is None:
+        if (self._notify if outcome.informational else self._present) is None:
             return
         if not await self._budget.notify_room(day):
             log.info("result notification skipped: today's notification cap is spent")
@@ -378,7 +386,10 @@ class ProactiveWorker:
                 attachment = Attachment.from_record(record)
         media = {"attachment": attachment} if attachment is not None else {}
         try:
-            await self._present(task.id, text, options, **media)
+            if outcome.informational:
+                await self._notify(text)
+            else:
+                await self._present(task.id, text, options, **media)
         except Exception:
             log.exception("result notification for task %d failed", task.id)
 

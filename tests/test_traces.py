@@ -274,7 +274,7 @@ async def test_a_scheduled_fire_is_traced() -> None:
 
     content = await kit.loop.execute_scheduled(_sched(7, "mail__list_messages", {"limit": 1}))
 
-    assert content == "all caught up"
+    assert content.content == "all caught up" and content.status == "ok"
     created = kit.traces.created[0]
     assert created["kind"] == "scheduled"
     assert created["label"] == "evening summary"
@@ -286,15 +286,15 @@ async def test_a_scheduled_fire_is_traced() -> None:
     assert payload["calls"][0]["name"] == "mail__list_messages"
 
 
-async def test_a_failed_scheduled_fire_is_traced_before_the_raise() -> None:
+async def test_a_failed_scheduled_fire_is_traced() -> None:
     kit = LoopKit(None)
     kit.add_tool("mail__send_message")
     kit.loop._policy = Policy([AuthzRule(tool_pattern="mail__send_message", decision="deny")])
 
-    with pytest.raises(RuntimeError):
-        await kit.loop.execute_scheduled(_sched(9, "mail__send_message", {}))
+    result = await kit.loop.execute_scheduled(_sched(9, "mail__send_message", {}))
+    assert result.status == "refused"
 
-    created = kit.traces.created[0]  # written before the worker sees the raise
+    created = kit.traces.created[0]
     assert created["kind"] == "scheduled"
     payload = created["payload"]
     assert payload["is_error"] is True
@@ -323,13 +323,20 @@ async def test_a_carried_out_approval_is_traced() -> None:
     assert payload["is_error"] is False
 
 
-async def test_a_failed_carry_out_is_traced_as_an_error() -> None:
+async def test_an_unconfirmed_carry_out_keeps_exceptions_private() -> None:
     kit = LoopKit(None)
 
     async def boom(params: dict) -> str:
         raise ValueError("mail down")
 
-    kit.tools.add_native(WireSpec(name="mail__send_message", description="test"), boom)
+    kit.tools.add_native(
+        WireSpec(
+            name="mail__send_message",
+            description="test",
+            input_schema={"type": "object", "properties": {"to": {"type": "string"}}},
+        ),
+        boom,
+    )
     await kit.loop._execute(ToolCall(id="t1", name="mail__send_message", arguments={"to": "a@b.c"}))
     approval = kit.approvals.created[0]
     approval.status = APPROVED
@@ -338,7 +345,8 @@ async def test_a_failed_carry_out_is_traced_as_an_error() -> None:
 
     payload = kit.traces.created[0]["payload"]
     assert payload["is_error"] is True
-    assert "mail down" in payload["result"]
+    assert "mail down" not in payload["result"]
+    assert payload["status"] == "uncertain"
 
 
 # ---------------------------------------------------------------------------
@@ -477,9 +485,8 @@ async def test_explain_with_no_arguments_lists_recent_traces() -> None:
     assert "Trace #3" in two
     assert "Trace #1" not in two  # the limit is respected
 
-    non_numeric = await kit.run("explain_decision", {"limit": "many"})
-    assert "Trace #3" in non_numeric
-    assert "Trace #1" in non_numeric  # a bad limit falls back to the default of 3, not an error
+    invalid = await kit.registry.execute_outcome("explain_decision", {"limit": "many"})
+    assert invalid.is_error and invalid.data["field"] == "limit"
 
 
 # ---------------------------------------------------------------------------

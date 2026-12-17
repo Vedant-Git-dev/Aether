@@ -18,6 +18,7 @@ from typing import Any
 from ..llm.base import Provider
 from ..llm.types import Message, ToolCall, Turn, WireSpec
 from ..message_catalog import render
+from ..tools.model import FieldError, validate_arguments
 from .leaks import strip_values
 
 COMPOSE_TOOL = "compose_answer"
@@ -100,24 +101,27 @@ def _prompt(
 
 
 def _parse(turn: Turn) -> Composed | None:
-    for call in turn.tool_calls:
-        if call.name != COMPOSE_TOOL:
-            continue
-        args = call.arguments if isinstance(call.arguments, dict) else {}
-        reply = str(args.get("reply") or "").strip()
-        notes = str(args.get("internal_notes") or "").strip()
-        resolutions: dict[str, str] = {}
-        raw = args.get("resolutions")
-        if isinstance(raw, list):
-            for item in raw:
-                if not isinstance(item, dict):
-                    continue
-                finding_id = str(item.get("finding_id") or "").strip()
-                action = str(item.get("action") or "").strip().lower()
-                if finding_id and action in RESOLUTIONS:
-                    resolutions[finding_id] = action
-        return Composed(reply=reply, internal_notes=notes, resolutions=resolutions)
-    return None
+    if len(turn.tool_calls) != 1 or turn.tool_calls[0].parse_error:
+        return None
+    call = turn.tool_calls[0]
+    if call.name != COMPOSE_TOOL:
+        return None
+    args = call.arguments
+    try:
+        validate_arguments(compose_spec().input_schema, args)
+    except FieldError:
+        return None
+    resolutions = {}
+    for item in args.get("resolutions", []):
+        finding_id = item["finding_id"].strip()
+        if finding_id in resolutions:
+            return None
+        resolutions[finding_id] = item["action"]
+    return Composed(
+        reply=args["reply"].strip(),
+        internal_notes=args.get("internal_notes", "").strip(),
+        resolutions=resolutions,
+    )
 
 
 async def compose_answer(

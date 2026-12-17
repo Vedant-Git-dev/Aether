@@ -17,7 +17,7 @@ import {
 } from "../lib/describe.js";
 import { statusColor } from "../lib/status.js";
 
-const TASK_STATUSES = ["all", "pending", "running", "done", "failed"];
+const TASK_STATUSES = ["all", "pending", "running", "waiting", "partial", "uncertain", "done", "failed"];
 
 const VERDICTS = {
   approve: { label: "Approve", kind: "approve" },

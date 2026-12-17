@@ -28,6 +28,7 @@ from typing import Any
 
 from ..llm.types import ToolCall, WireSpec, with_plain_param
 from ..message_catalog import render
+from ..tools.model import FieldError, validate_arguments
 
 SEND_TOOL = "message__send"
 ASK_TOOL = "message__ask"
@@ -156,6 +157,23 @@ def outcome_specs(*, solicited: bool) -> list[WireSpec]:
 
 def is_terminal_tool(name: str) -> bool:
     return canonical_tool(name) in (SEND_TOOL, ASK_TOOL)
+
+
+def validate_outcome(call: ToolCall) -> None:
+    args = dict(call.arguments)
+    if canonical_tool(call.name) == SEND_TOOL:
+        if call.name in LEGACY_TERMINAL and "text" not in args:
+            for key in ("content", "reply"):
+                if key in args:
+                    args["text"] = args.pop(key)
+                    break
+        schema = send_spec()
+    else:
+        schema = ask_spec()
+    validate_arguments(schema.input_schema, args, plain=True)
+    field = "text" if schema.name == SEND_TOOL else "question"
+    if not args[field].strip():
+        raise FieldError(field, "Provide a non-empty message.")
 
 
 def outcome_from_params(

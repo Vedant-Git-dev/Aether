@@ -323,8 +323,8 @@ async def test_planning_runs_read_only_and_run_gets_the_full_executor() -> None:
 
     worker = _worker(store, counters, _config(), [Probe()], executor=full)
     assert await worker.cycle() == 1
-    assert seen["detect"].startswith("not run — planning only looks things up")
-    assert seen["plan"].startswith("not run — planning only looks things up")
+    assert seen["detect"].status == "refused"
+    assert seen["plan"].status == "refused"
     assert seen["run"] == "the write ran"
     assert store.tasks[0].status == DONE
 
@@ -354,7 +354,7 @@ async def test_edit_video_is_refused_in_planning_and_allowed_in_run() -> None:
 
     guarded = read_only(full)  # type: ignore[arg-type] — the fake speaks the same shape
     edit = ToolCall(id="e", name="edit_video", arguments={"media_id": 3, "operation": "mute"})
-    assert (await guarded(edit)).startswith("not run — planning only looks things up")
+    assert (await guarded(edit)).status == "refused"
     # the run phase's executor is the full one — the policy gates, not the phase
     assert (await full(edit)).startswith("The edit is done")
 
@@ -370,7 +370,7 @@ async def test_share_media_is_refused_in_planning_and_allowed_in_run() -> None:
 
     guarded = read_only(full)  # type: ignore[arg-type] — the fake speaks the same shape
     share = ToolCall(id="s", name="share_media", arguments={"media_id": 3, "text": "here"})
-    assert (await guarded(share)).startswith("not run — planning only looks things up")
+    assert (await guarded(share)).status == "refused"
     # the run phase's executor is the full one — the phase gate, not the policy
     assert (await full(share)).startswith("Sent to the user")
 
@@ -538,6 +538,24 @@ async def test_a_finished_result_presents_under_the_cap() -> None:
     assert counters.values[(day, "notifications")] == 1
 
 
+async def test_informational_result_sends_one_budgeted_note_without_buttons() -> None:
+    store, counters = FakeProactiveStore(), FakeCounters()
+    skill = FakeSkill(
+        found=[Opportunity(key="k", skill="followups", label="x", score=5.0)],
+        outcome=RunOutcome(summary="Call Maya", informational=True),
+    )
+    present, shown = _present_recorder()
+    notes = []
+
+    async def notify(text):
+        notes.append(text)
+
+    worker = _worker(store, counters, _config(), [skill], present=present, notify=notify)
+    assert await worker.cycle() == 1
+    assert notes == ["Call Maya"] and not shown
+    assert counters.values[(today(), "notifications")] == 1
+
+
 async def test_a_staged_action_presents_all_three_verdicts_and_links_it() -> None:
     store, counters = FakeProactiveStore(), FakeCounters()
     skill = FakeSkill(
@@ -548,6 +566,10 @@ async def test_a_staged_action_presents_all_three_verdicts_and_links_it() -> Non
     worker = _worker(store, counters, _config(), [skill], present=present)
     assert await worker.cycle() == 1
     # the id rode the outcome into the plan blob before anything shipped
+    from aether.api.routes import _verdict_options
+
+    assert store.tasks[0].status == "waiting"
+    assert _verdict_options(store.tasks[0]) == ["approve", "revise", "discard"]
     assert store.linked == [(1, 9)]
     assert store.tasks[0].plan == {"step": "go", "approval_id": 9}
     assert shown == [(1, "drafted", ("approve", "revise", "discard"))]

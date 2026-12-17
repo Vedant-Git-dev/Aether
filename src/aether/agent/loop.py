@@ -31,13 +31,13 @@ import logging
 import re
 import secrets
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from ..alerts.engine import AlertEngine
-from ..authz.approvals import APPROVED, DENIED, Approval, Approvals
+from ..authz.approvals import APPROVED, DENIED, Approval, Approvals, record_steps, write_binding
 from ..authz.audit import AuditLog, verification_text
 from ..authz.policy import Decision, Policy, Ruling, params_blob
 from ..config import AppConfig, PollTool, is_legacy_composio_server
@@ -54,7 +54,7 @@ from ..connectors.base import (
 from ..connectors.mail_allowlist import MailAllowlist
 from ..connectors.mcp_host import MCPHost
 from ..connectors.polling import next_poll_delay
-from ..connectors.registry import ToolRegistry
+from ..connectors.registry import RegisteredTool, ToolRegistry
 from ..counters import today as counter_day
 from ..db_resilience import CircuitBreaker
 from ..llm.agent import run_tool_loop
@@ -103,6 +103,8 @@ from ..restart import pending as restart_pending
 from ..scheduler.jobs import ScheduledAction, Scheduler
 from ..secret_env import EnvResolver
 from ..secret_store import SecretStore
+from ..tools.model import FieldError, PreparedCall, digest, validate_arguments
+from ..tools.result import ToolOutcome
 from ..workspace import SecretRejected, WorkspaceWriteError
 from .apps_wizard import AppsWizard
 from .composer import compose_answer, deterministic_compose, unresolved
@@ -121,6 +123,7 @@ from .outcomes import (
     outcome_specs,
     record_outcome,
     render_ask,
+    validate_outcome,
 )
 from .prompts import SYSTEM_PROMPT
 from .settings import AgentSettings
@@ -131,6 +134,7 @@ from .tools import (
     describe_ask,
     describe_call,
     describe_dismissed,
+    describe_full,
     describe_outcome,
     plain_outcome,
     plain_replay,
@@ -575,9 +579,6 @@ def _settled_key(tool: str, params: Any) -> str:
 # the handler's own note, never by the text the model proposed (a refused
 # share_media still carries text in its params; only its result says
 # whether anything left the building)
-_DELIVERY_NOTE = "Sent to the user's chat surfaces."
-
-
 def _delivered_by_tool(calls: list[dict[str, Any]], tools: ToolRegistry | None = None) -> bool:
     """True when the turn already put words in front of the user through
     a sending tool — a media share, or a manually registered send helper —
@@ -599,7 +600,7 @@ def _delivered_by_tool(calls: list[dict[str, Any]], tools: ToolRegistry | None =
             continue
         if call.get("decision") != "allow" or call.get("is_error"):
             continue
-        if call.get("result") == _DELIVERY_NOTE:
+        if call.get("status") == "ok" and (call.get("receipt") or {}).get("chat_refs"):
             return True
     return False
 
@@ -836,6 +837,7 @@ class AgentLoop:
         self._queue: asyncio.Queue[InboundMessage] = asyncio.Queue()
         self._woken = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
+        self._alert_task: asyncio.Task[None] | None = None
         # the vector backfill loop's task — None until start() arms it
         self._backfill_task: asyncio.Task[None] | None = None
         self._running = False
@@ -859,6 +861,8 @@ class AgentLoop:
         if self._task is None:
             self._running = True
             self._task = asyncio.create_task(self.run(), name="agent-loop")
+            if self._alerts is not None:
+                self._alert_task = asyncio.create_task(self._alerts.run(), name="alert-delivery")
             # catch-up indexing runs beside the answering loop, never on
             # it — a turn never waits on history draining
             if self._vectors is not None and self._vectors.enabled:
@@ -872,6 +876,11 @@ class AgentLoop:
         task, self._task = self._task, None
         backfill, self._backfill_task = self._backfill_task, None
         self._woken.set()
+        alerts, self._alert_task = self._alert_task, None
+        if alerts is not None:
+            alerts.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await alerts
         if backfill is not None:
             backfill.cancel()
             with contextlib.suppress(TimeoutError, asyncio.CancelledError):
@@ -1095,7 +1104,7 @@ class AgentLoop:
         call = ToolCall(
             id=f"alert-{alert.id}-{event.id}",
             name=str(action.get("tool", "")),
-            arguments=dict(action.get("params") or {}),
+            arguments=action.get("params", {}),
         )
         calls: list[dict[str, Any]] = []
         with use_origin(alert_action(alert.id, event.id)):
@@ -1133,7 +1142,9 @@ class AgentLoop:
                 "audit_seq": seq,
             },
         )
-        return not result.is_error and not any(call.get("approval_id") for call in calls)
+        return result.status in ("ok", "empty") and not any(
+            call.get("approval_id") for call in calls
+        )
 
     async def present_result(
         self,
@@ -1253,17 +1264,6 @@ class AgentLoop:
             await self._proactive_path.settle(due, delivered=delivered)
         except Exception:
             log.warning("could not settle reminder leads", exc_info=True)
-
-    async def _run_alert_tick(self) -> None:
-        """Deliver alert candidates that are due: a reminder moment, a held
-        digest, or a failed send whose retry time arrived. Code decides and
-        code sends — no unprompted turn is required for a notification."""
-        if self._alerts is None:
-            return
-        try:
-            await self._alerts.tick()
-        except Exception:
-            log.exception("alert delivery pass failed — continuing")
 
     @staticmethod
     def _reminder_event(item: Any) -> Event:
@@ -1622,7 +1622,6 @@ class AgentLoop:
             await self._run_due_resumes()
             if background_due:
                 await self._run_proactive_tick()
-                await self._run_alert_tick()
                 self._spawn_summary_tick()
             return
 
@@ -1654,11 +1653,10 @@ class AgentLoop:
         # a retry that came due during this turn, or one the turn itself
         # just failed, runs now rather than waiting out the next tick
         await self._run_due_resumes()
-        # reminders and alerts held by a quiet window — never in front of
+        # commitment reminders and summaries — never in front of
         # the words someone is waiting on
         if background_due:
             await self._run_proactive_tick()
-            await self._run_alert_tick()
             self._spawn_summary_tick()
 
         # a tick that never suspended (a provider-less turn, say) still
@@ -1830,6 +1828,17 @@ class AgentLoop:
                 if pending_rows
                 else "no approvals waiting"
             )
+            for action in await self._approvals.unresolved_writes():
+                tool = self._tools.get(action)
+                name = (
+                    tool.spec.aliases[0]
+                    if tool and tool.spec.aliases
+                    else action.replace(".", "__")
+                )
+                label = describe_call(name) if name else "An interrupted action"
+                lines.append(
+                    f"{label} may be incomplete. Check the destination before trying again."
+                )
         depth = self._queue.qsize()
         lines.append(f"{depth} message(s) queued" if depth else "nothing queued")
         if restart_pending():
@@ -1880,12 +1889,8 @@ class AgentLoop:
             trace=calls,
             origin=origin,
         )
-        held = calls[0].get("approval_id") if calls else None
-        if held is not None:
-            return (
-                f"that one's security-shaped — held for your one-tap "
-                f"approval (#{held}). Tap approve and it's done."
-            )
+        if result.status in ("pending", "partial", "uncertain"):
+            return render_message(f"results.{result.status}", locale=self._config.agent.locale)
         return result.content
 
     # -- /profile: who the user is, seeded and confirmed deterministically ----
@@ -2149,7 +2154,21 @@ class AgentLoop:
                 continue
             qualified = f"{server}__{poll.tool}"
             try:
-                result = await self._host.call(qualified, poll.args)  # type: ignore[union-attr]
+                tool = self._tools.resolve(qualified)
+                if tool is None or tool.kind != "mcp" or tool.spec.aliases[0] != qualified:
+                    raise UnknownToolError(qualified)
+                ready = await self._tools.prepare(tool, poll.args)
+                poll_result = await self._host.call_outcome(qualified, ready.arguments)
+                if poll_result.status == "uncertain":
+                    raise ConnectorUnavailableError("The server did not provide a usable response.")
+                if poll_result.status != "ok":
+                    self._next_poll[key] = now + timedelta(minutes=poll.every_minutes)
+                    continue
+                result = poll_result.message
+            except FieldError as exc:
+                log.warning("Invalid source poll %s: %s", qualified, exc)
+                self._next_poll[key] = now + timedelta(minutes=poll.every_minutes)
+                continue
             except (UnknownToolError, ConnectorUnavailableError) as exc:
                 log.warning("source poll %s failed: %s", qualified, exc)
                 failures = self._poll_failures.get(server, 0) + 1
@@ -2315,18 +2334,16 @@ class AgentLoop:
         late: set[str] = set()
         changed: set[str] = set()
         for conn in self._host.connections:
-            if not conn.ready:
+            if not conn.ready or not getattr(conn, "listed", True):
                 continue
             versions[conn.name] = getattr(conn, "tool_version", 0)
-            if not self._tools.has_mcp_server(conn.name):
+            prior = self._synced_tool_versions.get(conn.name)
+            if prior == versions[conn.name]:
+                continue
+            if prior is None and not self._tools.has_mcp_server(conn.name):
                 late.add(conn.name)
-            elif conn.name in self._synced_tool_versions:
-                if self._synced_tool_versions[conn.name] != versions[conn.name]:
-                    changed.add(conn.name)
             else:
-                # ready when its sync ran at boot or apply time — never
-                # late, never announced from here; just record
-                self._synced_tool_versions[conn.name] = versions[conn.name]
+                changed.add(conn.name)
         if not late and not changed:
             return
         before = {name: self._tools.server_action_count(name) for name in changed}
@@ -2632,22 +2649,20 @@ class AgentLoop:
         # resumed attempt's own calls). The executor re-checks the same set,
         # so hiding a tool is not a security boundary — it is the shape of
         # the prompt.
-        loaded: set[str] = set()
+        loaded: dict[str, str] = {}
         if resume is not None:
             for entry in calls:
-                name = entry.get("name")
-                if not isinstance(name, str):
-                    continue
-                tool = self._tools.resolve(name)
-                if tool is None:
-                    continue
-                if not tool.spec.core:
-                    loaded.add(tool.spec.id)
-                if tool.spec.id == "tools.load":
-                    ids = (entry.get("params") or {}).get("ids")
-                    if isinstance(ids, list):
-                        batch = self._tools.load_result([str(i) for i in ids], loaded)
-                        loaded.update(batch.accepted)
+                loaded.update(entry.get("loaded_definitions", {}))
+
+        def invalidate_changed() -> None:
+            for name, revision in list(loaded.items()):
+                current = self._tools.resolve(name)
+                if (
+                    current is None
+                    or current.spec.definition_digest != revision
+                    or not self._tools.available(name)
+                ):
+                    del loaded[name]
 
         # the agent's own acts this turn is being told about: a tool whose
         # outcome just arrived. On a turn nobody asked for, re-proposing
@@ -2655,7 +2670,7 @@ class AgentLoop:
         # it again (see _execute), so one carried-out ask never repeats.
         # A turn with a message in it never builds this map: the user
         # typing "send it again" is a fresh request and must be heard.
-        settled: dict[str, str] = {}
+        settled: dict[str, ToolOutcome] = {}
         if not messages:
             for event in observations:
                 if event.source != "agent" or not isinstance(event.payload, dict):
@@ -2663,15 +2678,131 @@ class AgentLoop:
                 tool = event.payload.get("tool")
                 if isinstance(tool, str) and tool:
                     params = event.payload.get("params")
-                    settled[_settled_key(tool, params)] = str(
-                        event.payload.get("plain") or describe_call(tool, params)
+                    plain = event.payload.get("plain") or describe_call(tool, params)
+                    status = {
+                        "action_uncertain": "uncertain",
+                        "action_partial": "partial",
+                        "action_pending": "pending",
+                        "action_denied": "refused",
+                        "action_failed": "error",
+                    }.get(event.kind, "ok")
+                    settled[_settled_key(tool, params)] = ToolOutcome(
+                        status,
+                        plain,
+                        pending_ref=event.payload.get("pending_ref"),
+                        receipt=event.payload.get("receipt"),
+                        operation_id=event.payload.get("operation_id"),
                     )
 
+        offered: dict[str, RegisteredTool] = {}
+        round_start = len(calls)
+        prepared: dict[str, PreparedCall] = {}
+        reserved: set[str] = set()
+        searches = sum(entry.get("search_reserved", False) for entry in calls)
+
         def _gate(active: set[str], so_far: list[Message]) -> list[WireSpec]:
-            # `active` is the loop's own record of what it already called;
-            # every called tool was loaded first, so the loaded set is the
-            # whole truth here.
-            return self._tools.core_specs() + self._tools.schemas(loaded) + outcome_tools
+            nonlocal offered, round_start
+            round_start = len(calls)
+            reserved.clear()
+            invalidate_changed()
+            specs = self._tools.core_specs() + self._tools.schemas(set(loaded))
+            offered = {
+                tool.spec.id: tool for spec in specs if (tool := self._tools.resolve(spec.name))
+            }
+            return specs + outcome_tools
+
+        def record_batch(batch: list[ToolCall], results: list[ToolResult]) -> None:
+            entries = {entry["id"]: entry for entry in calls[round_start:]}
+            del calls[round_start:]
+            for call, result in zip(batch, results, strict=True):
+                if call.id in entries:
+                    calls.append(entries[call.id])
+                else:
+                    self._note_call(calls, call, result)
+                if call.id in reserved:
+                    calls[-1]["search_reserved"] = True
+
+        def refuse(call: ToolCall, reason: str) -> ToolResult:
+            return ToolResult(call.id, call.name, reason, status="refused")
+
+        async def preflight(batch: list[ToolCall]) -> dict[str, ToolResult]:
+            nonlocal searches
+            prepared.clear()
+            blocked = {}
+            invalid = False
+            for call in batch:
+                tool = self._tools.resolve(call.name)
+                try:
+                    if is_terminal_tool(call.name):
+                        validate_outcome(call)
+                        if len(batch) > 1 or any(
+                            c.get("status") in ("pending", "uncertain", "partial") for c in calls
+                        ):
+                            blocked[call.id] = refuse(
+                                call, "Observe and resolve the other results first."
+                            )
+                        continue
+                    if not tool or not self._tools.available(call.name):
+                        blocked[call.id] = refuse(call, self._plain_unavailable(call.name))
+                        invalid = True
+                        continue
+                    if offered.get(tool.spec.id) is not tool:
+                        hint = self._plain_unavailable(call.name)
+                        if not tool.spec.core:
+                            load = self._tools.load_result([call.name], set(loaded))
+                            if not load.refused:
+                                hint = render_message(
+                                    "tools.not_loaded", locale=self._config.agent.locale
+                                )
+                            elif load.refused[0].reason == "limit":
+                                hint = self._tools.render_load(load, self._config.agent.locale)
+                        blocked[call.id] = refuse(call, hint)
+                        invalid = True
+                        continue
+                    if tool.spec.id == "tools.load":
+                        validate_arguments(tool.spec.json_schema(), call.arguments, plain=True)
+                        if not call.arguments.get("ids"):
+                            raise FieldError(
+                                "ids",
+                                render_message("tools.needs_ids", locale=self._config.agent.locale),
+                            )
+                        continue
+                    if not isinstance(call.arguments.get(PLAIN_PARAM, ""), str):
+                        raise FieldError(PLAIN_PARAM, "Provide text.")
+                    arguments = {k: v for k, v in call.arguments.items() if k != PLAIN_PARAM}
+                    ready = await self._tools.prepare(tool, arguments)
+                    prepared[call.id] = ready
+                    call.effect = tool.spec.risk != "read"
+                    call.intent_key = digest(
+                        [
+                            tool.spec.id,
+                            tool.spec.account,
+                            tool.spec.definition_digest,
+                            ready.arguments,
+                        ]
+                    )
+                except FieldError as exc:
+                    blocked[call.id] = self._invalid_call(calls, call, exc)
+                    invalid = True
+                except Exception:
+                    log.exception("could not validate tool proposal")
+                    blocked[call.id] = refuse(call, "The action could not be checked.")
+                    invalid = True
+            for call in batch:
+                if call.id in blocked:
+                    continue
+                tool = self._tools.resolve(call.name)
+                if invalid and (not tool or tool.spec.id != "tools.load"):
+                    blocked[call.id] = refuse(call, "Correct the invalid call before trying again.")
+                elif tool and tool.spec.id == "memory.search":
+                    if searches >= self._config.memory.max_search_rounds:
+                        blocked[call.id] = refuse(
+                            call, "The memory search limit for this turn has been reached."
+                        )
+                    else:
+                        searches += 1
+                        reserved.add(call.id)
+            return blocked
 
         async def _execute_unlocking(call: ToolCall) -> ToolResult:
             if is_terminal_tool(call.name):
@@ -2692,21 +2823,20 @@ class AgentLoop:
                     status="ok" if accepted else "refused",
                 )
             tool = self._tools.resolve(call.name)
-            if tool is not None and tool.spec.id == "tools.load":
-                raw = call.arguments.get("ids")
-                if not isinstance(raw, list) or not raw:
-                    content = render_message("tools.needs_ids", locale=self._config.agent.locale)
-                    result = ToolResult(
-                        tool_call_id=call.id,
-                        name=call.name,
-                        content=content,
-                        is_error=True,
-                        status="refused",
-                    )
-                    self._note_call(calls, call, result)
-                    return result
-                batch = self._tools.load_result([str(i) for i in raw], loaded)
-                loaded.update(batch.accepted)
+            if (
+                not tool
+                or offered.get(tool.spec.id) is not tool
+                or not self._tools.available(call.name)
+            ):
+                return refuse(call, self._plain_unavailable(call.name))
+            if tool.spec.id == "tools.load":
+                raw = call.arguments["ids"]
+                batch = self._tools.load_result(raw, set(loaded))
+                bindings = {
+                    name: self._tools.resolve(name).spec.definition_digest
+                    for name in batch.accepted
+                }
+                loaded.update(bindings)
                 refused = not (batch.accepted or batch.present)
                 result = ToolResult(
                     tool_call_id=call.id,
@@ -2721,25 +2851,11 @@ class AgentLoop:
                     result,
                     ruling=Ruling(Decision.ALLOW, "builtin:tool-loader", "loaded on demand"),
                 )
+                calls[-1]["loaded_definitions"] = bindings
                 return result
-            if tool is not None and not tool.spec.core and tool.spec.id not in loaded:
-                batch = self._tools.load_result([call.name], loaded)
-                if not batch.refused:
-                    hint = render_message("tools.not_loaded", locale=self._config.agent.locale)
-                elif batch.refused[0].reason == "limit":
-                    hint = self._tools.render_load(batch, self._config.agent.locale)
-                else:
-                    hint = self._plain_unavailable(call.name)
-                result = ToolResult(
-                    tool_call_id=call.id,
-                    name=call.name,
-                    content=hint,
-                    is_error=True,
-                    status="refused",
-                )
-                self._note_call(calls, call, result)
-                return result
-            return await self._execute(call, trace=calls, settled=settled)
+            return await self._execute(
+                call, trace=calls, settled=settled, prepared=prepared[call.id]
+            )
 
         # "typing…" for as long as a solicited turn runs — the surface says
         # work is happening instead of minutes of silence, and the pulse
@@ -2793,6 +2909,9 @@ class AgentLoop:
                     max_iterations=self._config.agent.max_tool_iterations,
                     progress=loop_history,
                     terminal=TERMINAL_TOOLS,
+                    limits=self._config.agent,
+                    preflight=preflight,
+                    on_results=record_batch,
                 ),
                 timeout=self._config.agent.turn_timeout_seconds,
             )
@@ -2810,6 +2929,8 @@ class AgentLoop:
             # an unprompted turn is internal — unless a typed triage call
             # recognises it as a complete message for the person.
             outcome = outcome_from_calls(calls, solicited=bool(messages))
+            if final.confirm_repeat:
+                outcome = Ask("Did you want me to do that a second time?")
             # a solicited turn that ends in free text still reaches the person
             # (the retry/fallback below owns the empty case), but the miss is
             # recorded: the typed outcome is the contract, and the trace is
@@ -2844,9 +2965,33 @@ class AgentLoop:
                     reply = clean_outbound(final.text)
                 else:
                     internal_text = clean_outbound(final.text)
-            delivered = _delivered_by_tool(calls, self._tools)
+            if messages and not isinstance(outcome, Ask):
+                actions = [entry for entry in calls if not is_terminal_tool(entry["name"])]
+                if len(actions) == 1:
+                    action = actions[0]
+                    registered = self._tools.resolve(action["name"])
+                    params = action.get("params") or {}
+                    if (
+                        registered is not None
+                        and registered.spec.id == "alerts.create"
+                        and (params.get("kind") == "reminder" or params.get("remind_at"))
+                        and action.get("status") in ("ok", "refused")
+                    ):
+                        reply = clean_outbound(action["result"])
+            delivered = _delivered_by_tool(calls, self._tools) and not final.confirm_repeat
             parked = _parked_this_turn(calls)
-            reply_was_fallback = False
+            unresolved = next(
+                (
+                    state
+                    for state in ("uncertain", "partial", "pending")
+                    if any(c.get("status") == state and not c.get("approval_id") for c in calls)
+                ),
+                None,
+            )
+            if unresolved:
+                reply = render_message(f"results.{unresolved}", locale=self._config.agent.locale)
+                outcome = Reply(reply) if messages else Notify(reply)
+            reply_was_fallback = bool(unresolved)
             if messages and not reply and not delivered and not parked:
                 # a solicited turn that produced nothing usable is an agent
                 # error: one retry with an explicit instruction, then one
@@ -3874,7 +4019,7 @@ class AgentLoop:
                 "id": call.id,
                 "name": call.name,
                 "plain": call.plain or describe_call(call.name, call.arguments),
-                "params": dict(call.arguments),
+                "params": call.arguments,
                 "decision": decision,
                 "matched_rule": matched_rule,
                 "reason": reason,
@@ -3882,7 +4027,7 @@ class AgentLoop:
                 "approval_id": approval_id,
                 "result": result.content,
                 "is_error": result.is_error,
-                "status": result.status,
+                **result.envelope(),
             }
         )
 
@@ -3913,12 +4058,33 @@ class AgentLoop:
             )
         return render_message("tools.unresponsive", locale=self._config.agent.locale)
 
+    def _invalid_call(self, trace, call: ToolCall, error: FieldError) -> ToolResult:
+        result = ToolResult.from_outcome(
+            call.id, call.name, ToolOutcome.refused(str(error), field=error.field)
+        )
+        self._note_call(trace, call, result)
+        return result
+
+    async def _invalid_arguments(self, trace, call, error, saved):
+        if saved:
+            turn = current_origin()
+            label = (
+                f"Alert #{turn.reference['alert_id']}"
+                if turn.kind == OriginKind.ALERT_ACTION
+                else f"Scheduled action #{turn.reference['action_id']}"
+            )
+            await self._notify(
+                f"{label} could not run. Please provide the missing or corrected details."
+            )
+        return self._invalid_call(trace, call, error)
+
     async def _execute(
         self,
         call: ToolCall,
         trace: list[dict[str, Any]] | None = None,
         origin: str | None = None,
-        settled: dict[str, str] | None = None,
+        settled: dict[str, ToolOutcome] | None = None,
+        prepared: PreparedCall | None = None,
     ) -> ToolResult:
         """The single choke point between a proposal and the world. `trace`,
         when given, is the call-record list of the decision trace being
@@ -3938,22 +4104,39 @@ class AgentLoop:
         # the model's one-sentence account of the call rides in as `_plain`
         # (see PLAIN_PARAM): lift it onto the record and hand the policy,
         # the audit, and the tool a call that never carries it
+        turn = current_origin()
+        saved = turn.kind in (OriginKind.SCHEDULED, OriginKind.ALERT_ACTION)
+        if not isinstance(call.arguments, dict):
+            return await self._invalid_arguments(
+                trace, call, FieldError("arguments", "Provide an object."), saved
+            )
         plain = call.arguments.get(PLAIN_PARAM)
-        arguments = {k: v for k, v in call.arguments.items() if not k.startswith("_")}
+        arguments = {k: v for k, v in call.arguments.items() if k != PLAIN_PARAM}
         requested_name = call.name
         tool = self._tools.get(requested_name)
-        turn = current_origin()
+        root = ""
+        try:
+            if saved and tool is None:
+                raise FieldError("tool", "Choose an available action.")
+            if call.parse_error:
+                raise FieldError("arguments", call.parse_error)
+            if PLAIN_PARAM in call.arguments and (saved or not isinstance(plain, str)):
+                raise FieldError(PLAIN_PARAM, "Provide text.")
+            if tool is not None:
+                ready = prepared or await self._tools.prepare(tool, arguments)
+                arguments = ready.arguments
+                root = ready.references.get("root", "")
+        except FieldError as exc:
+            return await self._invalid_arguments(trace, call, exc, saved)
         policy_name = requested_name
         trace_name = requested_name
-        root = ""
         is_setting = tool is not None and tool.spec.id == "config.set"
+        if tool is not None and tool.kind == "mcp":
+            policy_name = tool.spec.wire_name
+            trace_name = tool.spec.aliases[0]
         if is_setting:
             policy_name = tool.spec.id
             trace_name = tool.spec.wire_name
-            if self._config_manager is not None:
-                resolved = self._config_manager.resolve_path(arguments.get("path"))
-                if resolved is not None:
-                    arguments["path"], root = resolved
             if turn.kind != OriginKind.OWNER_MESSAGE:
                 origin = None
         call = ToolCall(
@@ -3971,10 +4154,12 @@ class AgentLoop:
             declared=(tool.spec.decision if tool is not None and tool.kind == "native" else None),
         )
 
-        # memory_search stays a model tool, capped per turn: the third round
-        # is the last one, so a model that keeps rephrasing cannot loop the
-        # same question through retrieval for the whole turn budget
-        if tool is not None and tool.spec.id == "memory.search" and trace is not None:
+        if (
+            prepared is None
+            and tool is not None
+            and tool.spec.id == "memory.search"
+            and trace is not None
+        ):
             used = 0
             for entry in trace:
                 found = self._tools.get(str(entry.get("name") or ""))
@@ -4042,83 +4227,73 @@ class AgentLoop:
             return result
 
         if ruling.decision is Decision.ALLOW:
-            # the same allowed call proposed twice in one turn returns the
-            # first result instead of running again — a doubled send is
-            # how one request became two identical replies. The gate still
-            # rules and the repeat is still recorded; only the second
-            # execution is skipped, and failures stay retryable (an
-            # errored first call never satisfies the repeat).
+            # Reuse confirmed and unresolved effects so a repeated call cannot resend.
             if trace:
                 for entry in trace:
                     if (
                         entry.get("name") == call.name
                         and entry.get("params") == call.arguments
                         and entry.get("decision") == "allow"
-                        and not entry.get("is_error")
+                        and entry.get("status")
+                        in ("ok", "empty", "pending", "uncertain", "partial")
                     ):
-                        result = ToolResult(
-                            tool_call_id=call.id,
-                            name=requested_name,
-                            content=str(entry.get("result", "")),
-                            status=str(entry.get("status") or "ok"),
+                        result = ToolResult.from_outcome(
+                            call.id, requested_name, ToolOutcome.from_record(entry)
                         )
                         self._note_call(trace, call, result, ruling=ruling)
                         return result
+            op = None
+            if tool and tool.spec.risk != "read":
+                context = self._review_context()
+                binding = write_binding(
+                    tool.spec.id,
+                    tool.spec.account,
+                    digest(call.arguments),
+                    turn.payload(),
+                    tool.spec.definition_digest,
+                )
+                op = await self._approvals.claim_allowed(binding)
+                if isinstance(op, ToolOutcome):
+                    result = ToolResult.from_outcome(call.id, requested_name, op)
+                    self._note_call(trace, call, result, ruling=ruling)
+                    return result
+            decision, reason = "allow", ruling.reason
             try:
-                outcome = await self._tools.execute_outcome(policy_name, call.arguments)
+                if op is not None:
+                    if (
+                        self._tools.get(policy_name) is not tool
+                        or context != self._review_context()
+                    ):
+                        raise ProviderError("Permissions changed. Please request a new review.")
+                    with record_steps(self._approvals, operation_id=op):
+                        outcome = await self._tools.execute_outcome(policy_name, call.arguments)
+                else:
+                    outcome = await self._tools.execute_outcome(policy_name, call.arguments)
             except UnknownToolError:
-                result = ToolResult(
-                    tool_call_id=call.id,
-                    name=requested_name,
-                    content=self._plain_unavailable(call.name),
-                    is_error=True,
-                    status="unavailable",
-                )
-                self._note_call(trace, call, result, ruling=ruling)
-                return result
+                outcome = ToolOutcome.unavailable(self._plain_unavailable(call.name))
             except ConnectorUnavailableError:
-                result = ToolResult(
-                    tool_call_id=call.id,
-                    name=requested_name,
-                    content=self._plain_unresponsive(call.name),
-                    is_error=True,
-                    status="unavailable",
-                )
-                self._note_call(trace, call, result, ruling=ruling)
-                return result
+                outcome = ToolOutcome.unavailable(self._plain_unresponsive(call.name))
             except ProviderError as exc:
-                seq = await self._audit.append(
-                    actor="agent",
-                    tool_name=call.name,
-                    decision="error",
-                    rules_matched=ruling.matched_rule,
-                    params=call.arguments,
-                    outcome="provider error — see the turn trace",
+                decision, reason = "error", "provider error — see the turn trace"
+                outcome = ToolOutcome.error(exc.plain)
+            except Exception:
+                outcome = (
+                    ToolOutcome.error("The lookup failed.")
+                    if tool and tool.spec.effect == "read"
+                    else ToolOutcome.uncertain()
                 )
-                result = ToolResult(
-                    tool_call_id=call.id,
-                    name=requested_name,
-                    content=exc.plain,
-                    is_error=True,
-                    status="error",
-                )
-                self._note_call(trace, call, result, ruling=ruling, audit_seq=seq)
-                return result
+            if op is not None:
+                outcome = replace(outcome, operation_id=f"write-{op}")
+                await self._approvals.finish_allowed(op, outcome)
             seq = await self._audit.append(
                 actor="agent",
                 tool_name=requested_name,
-                decision="allow",
+                decision=decision,
                 rules_matched=ruling.matched_rule,
                 params=call.arguments,
-                outcome=ruling.reason,
+                outcome=reason,
             )
-            result = ToolResult(
-                tool_call_id=call.id,
-                name=requested_name,
-                content=outcome.message,
-                is_error=outcome.is_error,
-                status=outcome.status,
-            )
+            result = ToolResult.from_outcome(call.id, requested_name, outcome)
             self._note_call(trace, call, result, ruling=ruling, audit_seq=seq)
             return result
 
@@ -4126,7 +4301,7 @@ class AgentLoop:
         # approving certain failure is not a decision worth interrupting the
         # user for. Answer with the same plain words the ALLOW path uses;
         # the trace keeps the exact call.
-        if self._tools.get(call.name) is None:
+        if tool is None or not self._tools.available(call.name):
             result = ToolResult(
                 tool_call_id=call.id,
                 name=requested_name,
@@ -4146,12 +4321,12 @@ class AgentLoop:
         if settled:
             key = _settled_key(call.name, call.arguments)
             if key in settled:
-                result = ToolResult(
-                    tool_call_id=call.id,
-                    name=requested_name,
-                    content=(f"already settled — {settled[key]}. Do not propose it again."),
-                    status="ok",
-                )
+                previous = settled[key]
+                if previous.status == "ok":
+                    previous = ToolOutcome.ok(
+                        f"already settled — {previous.message}. Do not propose it again."
+                    )
+                result = ToolResult.from_outcome(call.id, requested_name, previous)
                 self._note_call(trace, call, result, ruling=ruling)
                 return result
 
@@ -4169,9 +4344,11 @@ class AgentLoop:
                         tool_call_id=call.id,
                         name=requested_name,
                         content=str(entry.get("result", "")),
-                        status="pending",
+                        outcome=ToolOutcome.pending(entry["result"], entry["approval_id"]),
                     )
-                    self._note_call(trace, call, result, ruling=ruling)
+                    self._note_call(
+                        trace, call, result, ruling=ruling, approval_id=entry["approval_id"]
+                    )
                     return result
 
         # the same call already parked and still waiting: one request means
@@ -4180,21 +4357,16 @@ class AgentLoop:
         approval_params = (
             {**call.arguments, "_walk_connect": True} if is_setting else call.arguments
         )
-        existing = await self._approvals.find_pending(call.name, approval_params)
-        if existing is not None:
-            result = ToolResult(
-                tool_call_id=call.id,
-                name=requested_name,
-                content=(
-                    f"already waiting for the user (#{existing.id}) — the same "
-                    "request is in front of them with one-tap buttons. Do not "
-                    "propose it again."
-                ),
-                status="pending",
+        try:
+            review = await self._review(
+                tool, call.name, call.arguments, ruling, turn.payload(), origin
             )
-            self._note_call(trace, call, result, ruling=ruling, approval_id=existing.id)
+        except ProviderError as exc:
+            result = ToolResult(
+                call.id, requested_name, exc.plain, is_error=True, status="unavailable"
+            )
+            self._note_call(trace, call, result, ruling=ruling)
             return result
-
         # REQUIRE_APPROVAL: park it, ask, and let the turn go on — but a
         # call that names a stored file never parks. An approval must only
         # ever be asked for an action that can run exactly as offered: a
@@ -4231,13 +4403,19 @@ class AgentLoop:
         approval = await self._approvals.create(
             tool_name=call.name,
             params=approval_params,
+            definition_digest=tool.spec.definition_digest,
+            review=review,
             rules_matched=ruling.matched_rule,
             note=ruling.reason,
         )
+        if isinstance(approval, ToolOutcome):
+            result = ToolResult.from_outcome(call.id, requested_name, approval)
+            self._note_call(trace, call, result, ruling=ruling, approval_id=approval.pending_ref)
+            return result
         # the card is the ask itself — the action as a question, then the
         # request's own fields in their own order; the gate's reason is
         # wiring the user never reads
-        ask = describe_ask(call.name, call.arguments)
+        ask = describe_ask(call.name, review["fields"], approval.note)
         await self._surfaces.present_approval(approval.id, ask)
         result = ToolResult(
             tool_call_id=call.id,
@@ -4250,11 +4428,107 @@ class AgentLoop:
                 "narrate the wait in your reply."
             ),
             status="pending",
+            pending_ref=approval.id,
         )
         self._note_call(trace, call, result, ruling=ruling, approval_id=approval.id)
         return result
 
     # -- decisions ------------------------------------------------------------------
+
+    def _review_context(self) -> dict:
+        return {
+            "owners": self._config.messaging.model_dump(),
+            "destinations": {
+                c.name: getattr(c, "approval_destination", None) for c in self._surfaces.connectors
+            },
+            "policy": self._policy.revision,
+        }
+
+    async def _review(
+        self,
+        tool: RegisteredTool,
+        name: str,
+        params: dict,
+        ruling: Ruling,
+        origin: dict,
+        source: str | None,
+    ) -> dict:
+        context = self._review_context()
+        provider = await tool.review(params) if tool.review else {}
+        connection = provider.get("connection", {})
+        account = connection.get("label") or tool.spec.account
+        fields = {}
+        if account:
+            fields["connected_account"] = account
+        fields.update(provider.get("target", {}).get("details", {}))
+        fields.update(params)
+        return {
+            "action": tool.spec.id,
+            "account": tool.spec.account,
+            "origin": origin,
+            "source": source,
+            **context,
+            "rule": ruling.matched_rule,
+            "reason": ruling.reason,
+            "definition": tool.spec.definition_digest,
+            "inputs": digest(params),
+            "provider": provider,
+            "fields": fields,
+            "preview": describe_full(
+                tool.spec.aliases[0] if tool.spec.aliases else name, fields, ruling.reason
+            ),
+        }
+
+    async def _current_review(
+        self, approval: Approval, tool: RegisteredTool | None, params: dict
+    ) -> dict | None:
+        previous = approval.review
+        if (
+            not previous
+            or not tool
+            or approval.definition_digest != tool.spec.definition_digest
+            or not self._tools.available(tool.spec.id)
+            or any(previous.get(k) != v for k, v in self._review_context().items())
+        ):
+            return None
+        if tool.spec.id == "config.set" and params.pop("_walk_connect", None) is not True:
+            return None
+        ready = await self._tools.prepare(tool, params)
+        if digest(ready.arguments) != previous["inputs"]:
+            return None
+        name = tool.spec.wire_name if tool.kind == "mcp" else approval.tool_name
+        if tool.spec.id == "config.set":
+            name = tool.spec.id
+        ruling = self._policy.classify(
+            name,
+            ready.arguments,
+            origin=previous["source"],
+            config_root=ready.references.get("root", ""),
+            effect=tool.effect,
+            internal=self._tools.is_internal(approval.tool_name),
+            aliases=self._tools.aliases_for(name),
+            native=tool.kind == "native",
+            declared=tool.spec.decision if tool.kind == "native" else None,
+        )
+        if ruling.decision is not Decision.REQUIRE_APPROVAL:
+            return None
+        return await self._review(
+            tool,
+            approval.tool_name,
+            ready.arguments,
+            ruling,
+            previous["origin"],
+            previous["source"],
+        )
+
+    async def recover_writes(self) -> None:
+        ready, interrupted = await self._approvals.recover()
+        if interrupted:
+            await self._surfaces.send_to_user(
+                "I couldn't confirm whether an interrupted action finished. Check the destination before requesting it again."
+            )
+        for approval_id in ready:
+            await self.execute_decision(approval_id, APPROVED)
 
     async def decide(self, approval_id: int, decision: str) -> Approval | None:
         """The web panel's path: decide, then carry out a fresh approval."""
@@ -4288,118 +4562,98 @@ class AgentLoop:
         trace: dict[str, Any] = {
             "approval_id": approval.id,
             "tool": approval.tool_name,
-            "params": dict(approval.params),
+            "params": approval.params,
             "decided_by": approval.decided_by,
         }
+        tool = self._tools.get(approval.tool_name)
         try:
             run_params = dict(approval.params)
-            tool = self._tools.get(approval.tool_name)
-            if (
-                tool
-                and tool.spec.id == "config.set"
-                and run_params.pop("_walk_connect", None) is not True
-            ):
-                result = f"error: {_PANEL_ONLY}"
-            else:
-                with use_origin(approved_call(approval.id)):
-                    result = await self._tools.execute(approval.tool_name, run_params)
+            current = await self._current_review(approval, tool, run_params)
+        except (ProviderError, ValueError, TypeError, KeyError):
+            current = None
+        claimed = await self._approvals.claim(approval, current)
+        if claimed is None:
+            return
+        if claimed and (
+            self._tools.get(approval.tool_name) is not tool
+            or any(current.get(k) != v for k, v in self._review_context().items())
+        ):
+            claimed = False
+        try:
+            if tool is None:
+                raise UnknownToolError(f"unknown tool: {approval.tool_name}")
+            if not claimed:
+                raise ProviderError(
+                    "The action needs a new review. Nothing ran. Please request it again."
+                )
+            origin = approved_call(approval.id)
+            if current["provider"]:
+                origin.reference["provider"] = current["provider"]
+            with use_origin(origin), record_steps(self._approvals, approval_id=approval.id):
+                outcome = await self._tools.execute_outcome(approval.tool_name, run_params)
+                if outcome.status == "refused" and "field" in outcome.data:
+                    raise ProviderError(
+                        "Please provide the missing or corrected details and request the action again."
+                    )
         except UnknownToolError as exc:
-            # rows parked before the up-front check — or an app unlinked
-            # while one sat pending — still land here. The user hears plain
-            # words; the exact name and error stay in the trace and the log.
-            log.warning("approved call %s can't run: %s", approval.tool_name, exc)
-            await self._approvals.mark_failed(approval.id)
-            trace["result"] = str(exc)
-            trace["is_error"] = True
-            outcome = (
-                "The user approved it, but it could not run — "
-                f"{self._plain_unavailable(approval.tool_name)}. Tell them plainly "
-                "it did not happen."
-            )
+            outcome = ToolOutcome.unavailable(str(exc))
             fallback = (
                 f"the approved action couldn't run — {self._plain_unavailable(approval.tool_name)}"
             )
-        except ConnectorUnavailableError as exc:
-            log.warning("approved call %s can't run: %s", approval.tool_name, exc)
-            await self._approvals.mark_failed(approval.id)
-            trace["result"] = str(exc)
-            trace["is_error"] = True
-            outcome = (
-                "The user approved it, but it could not run — "
-                f"{self._plain_unresponsive(approval.tool_name)}. Tell them plainly "
-                "it did not happen."
-            )
-            fallback = (
-                f"the approved action couldn't run — {self._plain_unresponsive(approval.tool_name)}"
-            )
+        except ConnectorUnavailableError:
+            outcome = ToolOutcome.unavailable(self._plain_unresponsive(approval.tool_name))
+            fallback = f"the approved action couldn't run — {outcome.message}"
         except ProviderError as exc:
-            log.warning("approved provider call %s can't run: %s", approval.tool_name, exc)
-            await self._approvals.mark_failed(approval.id)
-            trace["result"] = exc.plain
-            trace["is_error"] = True
-            outcome = (
-                "The user approved it, but it could not run — "
-                f"{exc.plain}. Tell them plainly it did not happen."
-            )
+            outcome = ToolOutcome.refused(exc.plain)
             fallback = f"the approved action couldn't run — {exc.plain}"
-        except Exception as exc:
-            log.exception("approved call %s failed to run", approval.tool_name)
-            await self._approvals.mark_failed(approval.id)
-            trace["result"] = str(exc)
-            trace["is_error"] = True
-            outcome = (
-                "The user approved it, but it failed unexpectedly — say so plainly "
-                "and give the reason in your own words. The error that came back: "
-                f"{exc}"
+        except Exception:
+            outcome = ToolOutcome.uncertain()
+        else:
+            fallback = (
+                "the approved action didn't go through — the service reported "
+                "an error, so it was not completed. The decision record has "
+                "exactly what happened."
+            )
+
+        trace.update(
+            outcome.envelope(f"approval-{approval.id}"),
+            result=outcome.message,
+            is_error=outcome.is_error,
+        )
+        trace["operation_id"] = f"approval-{approval.id}"
+        unresolved = outcome.status in ("pending", "uncertain", "partial")
+        await self._approvals.finish_review(approval.id, outcome)
+        if unresolved:
+            kind = f"action_{outcome.status}"
+            fallback = render_message(f"results.{outcome.status}", locale=self._config.agent.locale)
+        elif outcome.status in ("ok", "empty"):
+            kind = "action_done"
+            instruction = (
+                f"The user approved it and it ran. The action's own report: {outcome.message}"
             )
             fallback = (
-                "the approved action couldn't run — it failed unexpectedly. "
-                "The decision record has exactly what happened."
+                describe_outcome(approval.tool_name, approval.params)
+                if outcome.status == "ok"
+                else outcome.message
             )
         else:
-            # a flattened "error: ..." answer is a failure wearing a
-            # success's shape — tool errors come back as strings, and this
-            # is the one place that used to read them as confirmation.
-            # "Sent" is only said when the action truly ran.
-            flat = str(result).strip()
-            if flat.startswith("error:"):
-                await self._approvals.mark_failed(approval.id)
-                log.warning(
-                    "approved call %s reported an error: %s", approval.tool_name, flat[:200]
-                )
-                trace["result"] = result
-                trace["is_error"] = True
-                outcome = (
-                    "The user approved it, but the service reported an error, so it "
-                    "was not completed — say so plainly and give the reason in your "
-                    f"own words. The service's error: {flat}"
-                )
-                fallback = (
-                    "the approved action didn't go through — the service reported "
-                    "an error, so it was not completed. The decision record has "
-                    "exactly what happened."
-                )
-            else:
-                await self._approvals.mark_executed(approval.id)
-                log.info("approval %s executed", approval.id)
-                trace["result"] = result
-                trace["is_error"] = False
-                outcome = f"The user approved it and it ran. The action's own report: {result}"
-                # plain words only — the exact result stays in the decision
-                # record and the trace; a raw dump never reaches the user
-                fallback = describe_outcome(approval.tool_name, approval.params)
+            approval.status = "failed"
+            kind = "action_failed"
+            instruction = f"The approved action was not completed. Explain the reason plainly: {outcome.message}"
         await self._remember_outcome(
-            approval,
-            "action_failed" if trace["is_error"] else "action_done",
-            str(trace["result"]),
+            approval, kind, fallback if unresolved else outcome.message, trace
         )
         await self._save_trace(
             kind=CARRY_OUT,
             label=f"approval #{approval.id} — {approval.tool_name}",
             payload=trace,
         )
-        # the record is complete — only now does anyone speak
-        await self._acknowledge_decision(approval, outcome=outcome, fallback=fallback)
+        if not claimed or outcome.status == "refused":
+            await self._surfaces.send_to_user(fallback if not claimed else outcome.message)
+        elif unresolved:
+            await self._surfaces.send_to_user(fallback)
+        else:
+            await self._acknowledge_decision(approval, outcome=instruction, fallback=fallback)
 
     async def _acknowledge_decision(self, approval: Approval, outcome: str, fallback: str) -> None:
         """One reply about the decision the user just made. With a
@@ -4424,7 +4678,7 @@ class AgentLoop:
         complete() under the turn ceiling, no tools, then the reply
         straight to the user's chat surfaces — the same direct path the
         turn's own replies take, so quiet hours never swallow it."""
-        ask = describe_ask(approval.tool_name, approval.params)
+        ask = describe_ask(approval.tool_name, approval.params, approval.note)
         try:
             turn = await asyncio.wait_for(
                 provider.complete(
@@ -4440,7 +4694,9 @@ class AgentLoop:
             text = ""
         await self._surfaces.send_to_user(text or fallback)
 
-    async def _remember_outcome(self, approval: Approval, kind: str, detail: str) -> None:
+    async def _remember_outcome(
+        self, approval: Approval, kind: str, detail: str, trace: dict | None = None
+    ) -> None:
         """Close the loop in memory. The model's only picture of past turns
         is the event store — every turn rebuilds its history from memorable
         events — and nothing else records the agent's *own* acts: an
@@ -4455,9 +4711,14 @@ class AgentLoop:
                 kind=kind,
                 payload={
                     "tool": approval.tool_name,
-                    "params": dict(approval.params),
+                    "params": approval.params,
                     "plain": plain_outcome(approval.tool_name, approval.params, kind),
                     "detail": detail[:1000],
+                    **{
+                        k: v
+                        for k, v in (trace or {}).items()
+                        if k in ("pending_ref", "receipt", "operation_id")
+                    },
                     # unique per approval, so two identical sends both record
                     "approval_id": approval.id,
                 },
@@ -4470,7 +4731,7 @@ class AgentLoop:
 
     # -- scheduled actions ------------------------------------------------------------
 
-    async def execute_scheduled(self, action: ScheduledAction) -> str:
+    async def execute_scheduled(self, action: ScheduledAction) -> ToolResult:
         """What the scheduler worker runs for each due row. The payload is a
         tool call — and it passes the same gate as the model's proposals."""
         payload = action.payload or {}
@@ -4479,12 +4740,11 @@ class AgentLoop:
         call = ToolCall(
             id=f"sched-{action.id}",
             name=str(payload.get("tool", "")),
-            arguments=dict(payload.get("params") or {}),
+            arguments=payload.get("params", {}),
         )
         calls: list[dict[str, Any]] = []
         with use_origin(scheduled(action.id)):
             result = await self._execute(call, trace=calls)
-        # recorded before any raise, so a failed fire still has its trace
         await self._save_trace(
             kind=SCHEDULED,
             label=action.label,
@@ -4495,22 +4755,20 @@ class AgentLoop:
                     "run_at": f"{action.run_at:%Y-%m-%d %H:%M:%S%z}",
                 },
                 "calls": calls,
+                **result.envelope(),
                 "result": result.content,
                 "is_error": result.is_error,
             },
         )
-        if result.is_error:
-            raise RuntimeError(result.content)
-        return result.content
+        if result.status in ("uncertain", "partial"):
+            await self._surfaces.send_to_user(
+                render_message(f"results.{result.status}", locale=self._config.agent.locale)
+            )
+        return result
 
-    async def execute_tool(self, call: ToolCall) -> str:
-        """One tool call through the full gate — policy, audit, approval
-        parking — for a caller that is not the model: the background
-        worker's skills. Returns the tool's content, parked or not, so a
-        skill can tell a staged action from a settled one by its words
-        (no trace is kept; the proactive task's own row is the record)."""
-        result = await self._execute(call)
-        return result.content
+    async def execute_tool(self, call: ToolCall) -> ToolResult:
+        """Use the same gate and typed result for skill calls."""
+        return await self._execute(call)
 
     # -- traces -------------------------------------------------------------------
 

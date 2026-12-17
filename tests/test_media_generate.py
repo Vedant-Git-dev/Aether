@@ -53,6 +53,16 @@ class FakeCounters:
         self.values = dict(values or {})
         self.bumps: list[tuple[str, str, int]] = []
 
+    async def reserve(self, day, field, limit):
+        if await self.value(day, field) >= limit:
+            return False
+        await self.bump(day, field)
+        return True
+
+    async def release(self, day, field):
+        self.bumps.pop()
+        self.values[(day, field)] -= 1
+
     async def value(self, day: str, field: str) -> int:
         return self.values.get((day, field), 0)
 

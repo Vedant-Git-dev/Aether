@@ -7,6 +7,21 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+- Aether now waits for action results before accepting a final response. If the same authorized action is proposed twice, Aether asks before doing it again. Resuming after a provider outage keeps the remaining tool budget.
+
+- Repeated proposals for the same request now share one review and one send attempt across workers. After a restart, Aether rechecks approved actions that never started. Check `/status` and the destination before requesting an uncertain action again. When rotating encryption keys, [rebuild the lookup tokens](docs/concepts/sealed-storage.md#key-rotation) before restarting workers.
+
+- Review the connected account and full message before sending. Aether checks Gmail drafts again before sending the original and stops if it detects an edit. Avoid editing during the send because Gmail can still apply a last-moment change. Calendar edits and deletions and Google Docs appends now require the reviewed version.
+- Request a fresh review for approvals from older versions. Stop workers before upgrading and restart them together after migration. Keep the upgraded approval reader on rollback so a claimed action cannot run again.
+
+- Scheduled actions awaiting approval stay open. If a change cannot be confirmed, including a custom MCP action without a verifiable receipt, check the destination before trying again. Upgrade workers together so they recognize waiting, partial and uncertain results.
+
+- Aether checks action details before asking for approval and again before running them. If a saved action has broken or missing details, Aether asks you to correct them. Editing an alert now saves its status and content together.
+
+- Custom MCP actions now ask for approval on each model request, including reads. If an action changes, load it again. Request fresh approval for pending actions from older versions. Upgrade all workers together before processing approvals.
+
+- Set a reminder with a local time like `815` or `8:15 AM`. Aether checks the requested time independently of background scans. Separate reminders can share a time, and reminder requests no longer generate follow-up cards or expose chat IDs.
+
 - Enroll your numeric Telegram or Discord user ID in the setup wizard or under **Settings → Chat surfaces**. Saving an owner ID in the panel restarts Aether. Send a private message from that account after startup. Listed contacts can contribute text without gaining owner access.
 - Chat and attachment submissions now use connected apps only. Refresh Tasks to review pending approvals after a restart. Older buttons and requests without a matching decision reference no longer work.
 

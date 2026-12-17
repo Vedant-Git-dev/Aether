@@ -144,3 +144,129 @@ def test_github_tools_appear_for_github_words() -> None:
         s.wire_name for s in registry.search("github notifications")
     ]
     assert "github__search" in [s.wire_name for s in registry.search("search github")]
+
+
+@pytest.mark.parametrize(
+    "alias",
+    [
+        "DEMO__PING",
+        "demo.ping",
+        "message.reply",
+        "reply_user",
+        "message__ask",
+        "compose_answer",
+        "decide_message",
+    ],
+)
+def test_namespace_preflight_is_atomic(alias):
+    registry = ToolRegistry()
+    registry.add_provider(_spec(), _echo, effect="read", source="demo", auth_mode="oauth")
+    with pytest.raises(ValueError):
+        registry.add_provider(
+            _spec(alias), _echo, effect="write", source="other", intent="act", auth_mode="token"
+        )
+    assert registry.get("other.act") is None
+    assert registry.get("demo.ping").effect == "read"
+
+
+async def test_replaced_definition_invalidates_approval():
+    from test_agent_loop import LoopKit
+
+    from aether.llm.types import ToolCall
+
+    kit = LoopKit(None)
+    calls = []
+
+    async def record(params):
+        calls.append(params)
+        return "done"
+
+    for description in ("first", "second"):
+        kit.tools.drop_app("demo")
+        kit.tools.add_provider(
+            WireSpec("demo__get", description),
+            record,
+            effect="write",
+            source="demo",
+            auth_mode="oauth",
+        )
+        await kit.loop._execute(ToolCall("a", "demo__get", {}))
+    await kit.loop.decide(1, "approved")
+    assert calls == []
+    assert kit.approvals.failed == [1]
+    await kit.loop.decide(2, "approved")
+    assert calls == [{}]
+
+
+async def test_loaded_definition_cannot_switch_during_turn():
+    from fakes import FakeProvider
+    from test_agent_loop import LoopKit, _msg
+    from test_tool_layer import _add_loader
+
+    from aether.llm.types import ToolCall, Turn
+
+    calls = []
+
+    async def record(params):
+        calls.append(params)
+        return "done"
+
+    def register(description):
+        kit.tools.drop_app("demo")
+        kit.tools.add_provider(
+            WireSpec("demo__get", description),
+            record,
+            effect="read",
+            source="demo",
+            auth_mode="oauth",
+        )
+
+    class ChangingProvider(FakeProvider):
+        async def complete(self, system, messages, tools):
+            if len(self.calls) == 1:
+                register("changed")
+            return await super().complete(system, messages, tools)
+
+    provider = ChangingProvider(
+        [
+            Turn(tool_calls=[ToolCall("l", "tools__load", {"ids": ["demo__get"]})]),
+            Turn(tool_calls=[ToolCall("g", "demo__get", {})]),
+            Turn(text="done"),
+        ]
+    )
+    kit = LoopKit(provider)
+    _add_loader(kit)
+    register("original")
+    kit.loop.submit_message(_msg("read"))
+    await kit.loop._tick()
+    assert "demo__get" in [s.name for s in provider.calls[1][2]]
+    assert calls == []
+    assert "demo__get" not in [s.name for s in provider.calls[2][2]]
+
+
+def test_provider_cannot_inherit_an_internal_grant():
+    from aether.tools.grants import CapabilityGrants
+
+    registry = ToolRegistry(grants=CapabilityGrants(lambda _: False))
+    registry.add_provider(_spec(), _echo, effect="read", source="alerts", auth_mode="oauth")
+    assert not registry.available("alerts.ping")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"auth_mode": "token"},
+        {"effect": "write"},
+        {"account": "other"},
+        {"revision": "new"},
+        {"required_scopes": ("more",)},
+    ],
+)
+def test_definition_digest_includes_policy_and_binding(change):
+    kwargs = {"effect": "read", "source": "demo", "auth_mode": "oauth"}
+    registry = ToolRegistry()
+    registry.add_provider(_spec(), _echo, **kwargs)
+    previous = registry.get("demo.ping").spec.definition_digest
+    registry.drop_app("demo")
+    registry.add_provider(_spec(), _echo, **(kwargs | change))
+    assert registry.get("demo.ping").spec.definition_digest != previous

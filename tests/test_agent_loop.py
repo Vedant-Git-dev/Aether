@@ -76,6 +76,7 @@ from aether.proactive.path import DueReminder
 from aether.providers.types import ConnectResult, PollResult
 from aether.scheduler.jobs import ScheduledAction
 from aether.secret_env import EnvResolver
+from aether.tools.result import ToolOutcome
 from aether.workspace import Workspace
 
 
@@ -254,21 +255,35 @@ class LoopKit:
             executed.append((name, dict(params)))
             return result
 
-        self.tools.add_native(WireSpec(name=name, description=f"test {name}"), handler)
+        self.tools.add_native(
+            WireSpec(
+                name=name,
+                description=f"test {name}",
+                input_schema={"type": "object", "additionalProperties": True},
+            ),
+            handler,
+        )
 
     def add_send_chat_message(self) -> None:
         """The real native tool's mirror: fans out through the loop's own
         surfaces and refuses empty text — so tests exercise the one-delivery
         guard against the true delivery shape."""
 
-        async def send(params: dict) -> str:
+        async def send(params: dict) -> ToolOutcome:
             text = str(params.get("text", "")).strip()
             if not text:
-                return "send_chat_message needs text."
-            await self.loop._surfaces.send_to_user(text)
-            return "Sent to the user's chat surfaces."
+                return ToolOutcome.refused("send_chat_message needs text.")
+            refs = await self.loop._surfaces.send_to_user(text)
+            return ToolOutcome.confirmed("Delivered.", chat_refs=refs)
 
-        self.tools.add_native(WireSpec(name="send_chat_message", description="send"), send)
+        self.tools.add_native(
+            WireSpec(
+                name="send_chat_message",
+                description="send",
+                input_schema={"type": "object", "properties": {"text": {"type": "string"}}},
+            ),
+            send,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -321,7 +336,14 @@ async def test_a_provider_write_parks_with_its_declared_effect() -> None:
         return "sent"
 
     kit.tools.add_provider(
-        WireSpec(name="gmail__send_email", description="send"),
+        WireSpec(
+            name="gmail__send_email",
+            description="send",
+            input_schema={
+                "type": "object",
+                "properties": {k: {"type": "string"} for k in ("to", "subject", "body")},
+            },
+        ),
         send,
         effect="write",
         source="gmail",
@@ -757,8 +779,58 @@ async def test_the_web_panel_decide_path_carries_out_a_fresh_approval() -> None:
     assert any("Sent the email" in s for s in kit.connector.sent)
 
 
+@pytest.mark.parametrize(
+    "result",
+    [
+        ToolOutcome.refused("Please give a future time."),
+        ToolOutcome.ok("Reminder set for 8:15 AM."),
+    ],
+)
+async def test_single_reminder_reply_uses_the_actual_save_result(result):
+    class FakeAlerts:
+        def prepare(self, spec):
+            return spec
+
+        async def create(self, spec, origin):
+            assert origin.may_mutate
+            return result
+
+    provider = FakeProvider(
+        [
+            Turn(
+                text="",
+                tool_calls=[
+                    ToolCall(
+                        id="r",
+                        name="alerts__create",
+                        arguments={"title": "Take a bath", "kind": "reminder", "remind_at": "815"},
+                    )
+                ],
+            ),
+            Turn(text="All set for 8:30 AM."),
+        ]
+    )
+    kit = LoopKit(provider)
+    register_native_tools(
+        registry=kit.tools,
+        events=kit.events,
+        entities=None,
+        approvals=kit.approvals,
+        scheduler=kit.scheduler,
+        surfaces=kit.loop._surfaces,
+        capture_box=kit.capture_box,
+        alerts=FakeAlerts(),
+    )
+    kit.loop.submit_message(_msg("Remind me to bath at 815"))
+    await kit.loop._tick()
+    assert kit.connector.sent == [result.message]
+
+
 async def test_an_alert_offer_parks_and_arms_only_on_approval() -> None:
     class FakeAlerts:
+        def prepare(self, spec):
+            return spec
+
         def __init__(self) -> None:
             self.created: list = []
 
@@ -824,6 +896,9 @@ async def test_a_direct_alert_create_on_an_unprompted_turn_is_refused() -> None:
     calls: list = []
 
     class FakeAlerts:
+        def prepare(self, spec):
+            return spec
+
         async def create(self, spec, origin):
             calls.append(spec)
             return "should not run"
@@ -867,6 +942,9 @@ async def test_a_direct_alert_create_on_an_unprompted_turn_is_refused() -> None:
 
 async def test_update_alert_merges_only_the_fields_given() -> None:
     class FakeAlerts:
+        def prepare(self, spec):
+            return spec
+
         def __init__(self) -> None:
             self.spec = None
             self.removed: list[int] = []
@@ -877,7 +955,7 @@ async def test_update_alert_merges_only_the_fields_given() -> None:
                 spec=AlertSpec(title="old", scope="mail", description="loose words", contains=""),
             )
 
-        async def update(self, alert_id: int, spec, origin) -> str:
+        async def update(self, alert_id: int, spec, origin, *, enabled=None) -> str:
             self.spec = spec
             return "Updated."
 
@@ -922,7 +1000,7 @@ async def test_update_alert_merges_only_the_fields_given() -> None:
     assert alerts.spec.contains == "invoice"
     # the loose legacy description no longer matches words the user replaced
     assert alerts.spec.description == ""
-    assert missing.content == "Tell me which alert — list them first."
+    assert missing.is_error and "alert_id" in missing.content
     assert alerts.removed == []
 
 
@@ -1046,7 +1124,14 @@ async def test_a_linked_app_that_dies_before_carry_out_is_said_plainly() -> None
     async def down(params: dict) -> str:
         raise ConnectorUnavailableError("mail server is not connected")
 
-    kit.tools.add_native(WireSpec(name="mail__send_message", description=""), down)
+    kit.tools.add_native(
+        WireSpec(
+            name="mail__send_message",
+            description="",
+            input_schema={"type": "object", "properties": {"to": {"type": "string"}}},
+        ),
+        down,
+    )
     # registered, so the gate parks it in good faith — the server is only
     # discovered down when the approved call runs
     result = await kit.loop._execute(
@@ -2010,6 +2095,17 @@ async def test_an_alert_action_runs_through_the_gate_and_records_a_trace() -> No
 # ---------------------------------------------------------------------------
 
 
+def _register_poll(kit: LoopKit, name: str) -> None:
+    spec = WireSpec(
+        name,
+        "read",
+        {"type": "object", "properties": {"limit": {"type": "integer"}}},
+        source=name.split("__")[0],
+    )
+    kit.tools.attach_mcp(SimpleNamespace(tool_specs=lambda: [spec]))
+    kit.tools.sync_mcp_tools()
+
+
 def _poll_host(kit: LoopKit, every_minutes: float = 5.0, handler=None) -> SimpleNamespace:
     """A host-shaped double: one server with one configured poll tool.
     `handler` overrides the poll call itself (e.g. to make it fail)."""
@@ -2024,9 +2120,14 @@ def _poll_host(kit: LoopKit, every_minutes: float = 5.0, handler=None) -> Simple
         calls.append((qualified, dict(args)))
         return "3 unread: alice re: demo, bob, carol"
 
+    _register_poll(kit, "mail__list_unread")
     kit.loop._poll_targets["mail:list_unread:0"] = ("mail", config.poll_tools[0])
     kit.loop._next_poll["mail:list_unread:0"] = datetime.now(UTC)
-    kit.loop._host = SimpleNamespace(connections=[connection], call=handler or call)
+
+    async def call_outcome(name, args):
+        return ToolOutcome.coerce(await (handler or call)(name, args))
+
+    kit.loop._host = SimpleNamespace(connections=[connection], call_outcome=call_outcome)
     return SimpleNamespace(calls=calls)
 
 
@@ -2076,14 +2177,15 @@ async def test_the_poll_path_filters_gmail_reads_through_the_allowlist() -> None
     poll_tool = PollTool(tool="list_messages", args={}, every_minutes=5.0)
     calls: list[tuple[str, dict]] = []
 
-    async def gmail_call(qualified: str, args: dict) -> str:
+    async def gmail_call(qualified: str, args: dict) -> ToolOutcome:
         calls.append((qualified, dict(args)))
-        return batch
+        return ToolOutcome.ok(batch)
 
     kit.loop._host = SimpleNamespace(
         connections=[SimpleNamespace(name="gmail", poll_tools=[poll_tool])],
-        call=gmail_call,
+        call_outcome=gmail_call,
     )
+    _register_poll(kit, "gmail__list_messages")
     kit.loop._poll_targets["gmail:list_messages:0"] = ("gmail", poll_tool)
     kit.loop._next_poll["gmail:list_messages:0"] = datetime.now(UTC)
     kit.loop._mail_filter = MailAllowlist(contacts, kit.audit)
@@ -2171,7 +2273,7 @@ async def test_scheduled_actions_pass_the_gate_at_fire_time() -> None:
     )
     kit.add_tool("mail__list_messages", result="all caught up")
     content = await kit.loop.execute_scheduled(action)
-    assert content == "all caught up"
+    assert content.status == "ok" and content.content == "all caught up"
     assert kit.executed[-1] == ("mail__list_messages", {"limit": 1})
 
     # a risky scheduled action parks for approval instead of running
@@ -2184,11 +2286,11 @@ async def test_scheduled_actions_pass_the_gate_at_fire_time() -> None:
         created_at=when,
     )
     content = await kit.loop.execute_scheduled(risky)
-    assert "held for approval" in content
+    assert content.status == "pending" and content.pending_ref == kit.approvals.created[-1].id
     assert kit.approvals.created[-1].tool_name == "mail__send_message"
 
 
-async def test_scheduled_denials_raise_for_the_worker_to_record() -> None:
+async def test_scheduled_denials_are_typed_for_the_worker() -> None:
     kit = LoopKit(None)
     kit.add_tool("mail__send_message")
     kit.loop._policy = Policy([AuthzRule(tool_pattern="mail__send_message", decision="deny")])
@@ -2200,11 +2302,8 @@ async def test_scheduled_denials_raise_for_the_worker_to_record() -> None:
         payload={"type": "tool", "tool": "mail__send_message", "params": {}},
         created_at=datetime.now(UTC),
     )
-    try:
-        await kit.loop.execute_scheduled(action)
-        raise AssertionError("a denied scheduled action must raise, not pass")
-    except RuntimeError as exc:
-        assert "denied by policy" in str(exc)
+    result = await kit.loop.execute_scheduled(action)
+    assert result.status == "refused" and result.is_error
 
 
 # ---------------------------------------------------------------------------
@@ -2561,7 +2660,9 @@ async def test_config_show_one_path_delegates_it() -> None:
 async def test_owner_only_trace_records_effective_denial() -> None:
     kit = LoopKit(None, config_manager=FakeConfigManager(), workspace=object())
     trace = []
-    result = await kit.loop._execute(ToolCall("t", "workspace__rewrite", {}), trace)
+    result = await kit.loop._execute(
+        ToolCall("t", "workspace__rewrite", {"file": "soul", "text": "test"}), trace
+    )
     assert result.status == "refused"
     assert trace[0]["decision"] == kit.audit.entries[-1]["decision"] == "deny"
     assert trace[0]["matched_rule"] == "builtin:owner-only"
@@ -2637,9 +2738,6 @@ async def test_config_aliases_have_identical_refusals(origin, path, preliminary)
             params = {
                 "op": "reset",
                 "path": spelling,
-                "_origin": "walk",
-                "_approved": True,
-                "_walk_connect": True,
             }
             with use_origin(origin):
                 result = await kit.loop._execute(ToolCall("t", name, params), trace)
@@ -2722,7 +2820,7 @@ async def test_unknown_setting_cannot_run_even_with_walk_and_allow(path) -> None
             call = ToolCall("t", name, {"op": "set", "path": path, "value": True})
             result = await kit.loop._execute(call, trace, origin="walk")
             assert result.status == "refused"
-            assert trace[0]["decision"] == "deny"
+            assert trace[0]["decision"] == "error" and not kit.audit.entries
     assert not kit.approvals.created and not store.upserts and not store.deletes
     assert config == before
 

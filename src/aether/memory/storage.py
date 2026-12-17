@@ -53,6 +53,14 @@ __all__ = [
 ]
 
 
+def operation_tokens(cipher: Cipher, binding: dict) -> tuple[bytes, bytes, bytes]:
+    return (
+        cipher.blind_token("write_intent", binding["intent"]),
+        cipher.blind_token("write_effect", binding["effect"]),
+        cipher.blind_token("write_key", "write_operations"),
+    )
+
+
 async def schema_violations(pool: asyncpg.Pool) -> list[str]:
     # base tables only: a view is a projection of storage that already
     # exists (the `watches` compatibility view over `alerts`), not a column

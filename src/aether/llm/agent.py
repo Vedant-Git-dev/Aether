@@ -14,8 +14,12 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from copy import deepcopy
+from dataclasses import dataclass, field, replace
 
+from ..config import AgentConfig
 from ..outbound import is_deliverable
+from ..tools.model import FieldError, digest, validate_arguments
 from .base import Provider, ProviderError
 from .types import Message, ToolCall, ToolResult, Turn, Usage, WireSpec
 
@@ -23,7 +27,7 @@ log = logging.getLogger("aether.llm.agent")
 
 ToolExecutor = Callable[[ToolCall], Awaitable[ToolResult]]
 
-DEFAULT_MAX_ITERATIONS = 12
+DEFAULT_MAX_ITERATIONS = AgentConfig().max_tool_iterations
 
 #: Callable that maps (already-active tool names, conversation so far) ->
 #: the next call's tool list. Injected by the agent loop so tools loaded
@@ -38,11 +42,96 @@ def _check_turn(turn: Turn) -> None:
         raise ProviderError("Incomplete model response")
     seen = set()
     for call in turn.tool_calls:
-        if any(not isinstance(v, str) or not v.strip() for v in (call.id, call.name)) or (
-            call.position is not None and call.id in seen
+        if (
+            any(not isinstance(v, str) or not v.strip() for v in (call.id, call.name))
+            or call.id in seen
         ):
             raise ProviderError(f"Cannot pair tool call at position {call.position}")
         seen.add(call.id)
+
+
+@dataclass
+class _Progress:
+    seen: set[str] = field(default_factory=set)
+    effects: dict[str, ToolResult] = field(default_factory=dict)
+    stalled: int = 0
+    rounds: int = 0
+
+    def remember_effect(self, call: ToolCall, result: ToolResult) -> None:
+        if call.effect and result.status in ("ok", "partial", "pending", "uncertain"):
+            self.effects[call.intent_key] = result
+
+    def observe(self, batch: list[ToolCall], results: list[ToolResult]) -> None:
+        self.rounds += 1
+        before = len(self.seen)
+        for call, result in zip(batch, results, strict=True):
+            outcome = result.outcome
+            self.remember_effect(call, result)
+            self.seen.add(
+                digest(
+                    [
+                        call.intent_key,
+                        outcome.status,
+                        outcome.code,
+                        outcome.cursor,
+                        outcome.receipt,
+                        outcome.data,
+                        outcome.pending_ref,
+                        outcome.operation_id,
+                    ]
+                )
+            )
+        self.stalled = self.stalled + 1 if len(self.seen) == before else 0
+
+
+async def _dispatch(
+    turn: Turn,
+    blocked: dict[str, ToolResult],
+    execute: ToolExecutor,
+    state: _Progress,
+    limits: AgentConfig,
+) -> list[ToolResult]:
+    batch = turn.tool_calls
+    capacity = asyncio.Semaphore(limits.max_parallel_reads)
+    runnable = [c for c in batch if c.id not in blocked]
+    locks = {c.intent_key: asyncio.Lock() for c in runnable if not c.effect}
+    effects = asyncio.Lock()
+
+    async def guarded(call: ToolCall) -> ToolResult:
+        lock = effects if call.effect else locks[call.intent_key]
+        async with lock, capacity:
+            if call.effect and call.intent_key in state.effects:
+                previous = state.effects[call.intent_key]
+                if previous.status != "ok":
+                    return replace(previous, tool_call_id=call.id, name=call.name)
+                turn.confirm_repeat = True
+                return ToolResult(
+                    call.id,
+                    call.name,
+                    "Check the earlier action before repeating it.",
+                    status="refused",
+                )
+            try:
+                result = await execute(call)
+            except Exception:
+                log.exception("tool %s raised during execution", call.name)
+                result = (
+                    ToolResult(
+                        call.id, call.name, "The action could not be confirmed.", status="uncertain"
+                    )
+                    if call.effect
+                    else ToolResult(
+                        call.id,
+                        call.name,
+                        "internal error: the tool raised during execution",
+                        is_error=True,
+                    )
+                )
+            state.remember_effect(call, result)
+            return replace(result, tool_call_id=call.id, name=call.name)
+
+    answers = iter(await asyncio.gather(*(guarded(c) for c in runnable)))
+    return [blocked[c.id] if c.id in blocked else next(answers) for c in batch]
 
 
 async def run_tool_loop(
@@ -54,15 +143,16 @@ async def run_tool_loop(
     max_iterations: int = DEFAULT_MAX_ITERATIONS,
     progress: list[Message] | None = None,
     terminal: frozenset[str] | set[str] | None = None,
+    limits: AgentConfig | None = None,
+    on_results: Callable[[list[ToolCall], list[ToolResult]], None] | None = None,
+    preflight: Callable[[list[ToolCall]], Awaitable[dict[str, ToolResult]]] | None = None,
 ) -> tuple[Turn, list[Message]]:
     """Run reason -> act -> observe until the model replies without tool calls.
 
     `execute` runs each proposed ToolCall (the caller interposes the authz
     gate there) and returns a ToolResult. Tool errors are fed back to the
-    model as error results instead of crashing the loop. The calls in one
-    proposal run concurrently — they are independent asks; an exact repeat
-    inside the same proposal waits out its first and then runs too, so
-    per-call guards in `execute` answer every call individually.
+    model as error results instead of crashing the loop. Independent reads
+    run within capacity. Effects run serially after batch validation.
 
     `tools` may be a plain list (static) or a ToolGate: called with the
     names already in play before every completion, returning that call's
@@ -80,11 +170,21 @@ async def run_tool_loop(
     turn = Turn()
     total = Usage()
     active: set[str] = {t.name for t in tools} if isinstance(tools, list) else set()
-    for _ in range(max_iterations):
+    limits = limits.model_copy() if limits else AgentConfig()
+    state = _Progress()
+    for proposal, reply in zip(history, history[1:], strict=False):
+        if reply.role == "tool" and proposal.tool_calls:
+            state.observe(proposal.tool_calls, reply.blocks)
+            active.update(c.name for c in proposal.tool_calls)
+    while state.rounds < max_iterations and state.stalled < limits.max_stalled_rounds:
         offered = tools(active, history) if callable(tools) else list(tools)
+        schemas = (
+            {spec.name: deepcopy(spec.input_schema) for spec in offered} if not preflight else {}
+        )
         turn = await provider.complete(system, history, offered)
         total = total + turn.usage
         _check_turn(turn)
+        turn.confirm_repeat = False
         if not turn.tool_calls:
             # a blank or a bare placeholder never joins the history: it is
             # not words the model said, and putting it back in would feed
@@ -96,74 +196,65 @@ async def run_tool_loop(
 
         # Record the proposal, then execute every call and feed results back.
         history.append(Message.assistant(turn.text, turn.tool_calls, turn.provider_extra))
-        if any(call.parse_error for call in turn.tool_calls):
-            history.append(
-                Message.tool_results(
-                    [
-                        ToolResult(
-                            call.id,
-                            call.name,
-                            call.parse_error or "Another call had invalid arguments. No calls ran.",
-                            is_error=True,
-                            status="error",
-                        )
-                        for call in turn.tool_calls
-                    ]
-                )
-            )
-            continue
-        active.update(c.name for c in turn.tool_calls)  # called tools stay offered
-
-        # one proposal's calls are independent asks — they run side by
-        # side, so a slow one delays nothing else. Exact repeats inside
-        # the batch are held back: each runs only after its first
-        # finished, so per-call guards in the executor (dedup, repeat
-        # refusals) answer it exactly as a later iteration's repeat
-        first_of: list[int] = []
-        distinct: list[int] = []
-        for pos, call in enumerate(turn.tool_calls):
-            repeat = next(
-                (
-                    q
-                    for q in distinct
-                    if turn.tool_calls[q].name == call.name
-                    and turn.tool_calls[q].arguments == call.arguments
-                ),
-                None,
-            )
-            first_of.append(pos if repeat is None else repeat)
-            if repeat is None:
-                distinct.append(pos)
-
-        async def _guarded(call: ToolCall) -> ToolResult:
+        batch = turn.tool_calls
+        blocked = {}
+        reason = ""
+        if len(batch) > limits.max_calls_per_batch:
+            reason = "Too many calls. Submit a smaller batch."
+        elif any(c.parse_error or not isinstance(c.arguments, dict) for c in batch):
+            reason = "Another call had invalid arguments. No calls ran."
+        elif terminal and sum(c.name in terminal for c in batch) > 1:
+            reason = "Choose a single final response."
+        if reason:
+            blocked = {
+                c.id: ToolResult(c.id, c.name, c.parse_error or reason, is_error=True)
+                for c in batch
+            }
+        elif preflight:
+            blocked = await preflight(batch)
+        else:
             try:
-                return await execute(call)
-            except Exception:
-                log.exception("tool %s raised during execution", call.name)
-                return ToolResult(
-                    tool_call_id=call.id,
-                    name=call.name,
-                    content="internal error: the tool raised during execution",
-                    is_error=True,
-                    status="error",
+                for c in batch:
+                    validate_arguments(schemas[c.name], c.arguments, plain=True)
+            except (KeyError, FieldError):
+                blocked = {
+                    c.id: ToolResult(
+                        c.id,
+                        c.name,
+                        "Choose an offered tool and check its arguments.",
+                        status="refused",
+                    )
+                    for c in batch
+                }
+        for call in batch:
+            if not call.intent_key:
+                args = call.arguments
+                if isinstance(args, dict):
+                    args = {k: v for k, v in args.items() if k != "_plain"}
+                call.intent_key = digest([call.name, args])
+            if (
+                terminal
+                and call.name in terminal
+                and (len(batch) > 1 or any(v.status != "ok" for v in state.effects.values()))
+            ):
+                blocked.setdefault(
+                    call.id,
+                    ToolResult(
+                        call.id, call.name, "Observe the other results first.", status="refused"
+                    ),
                 )
-
-        batch = await asyncio.gather(*(_guarded(turn.tool_calls[p]) for p in distinct))
-        by_pos = dict(zip(distinct, batch, strict=True))
-        results: list[ToolResult] = []
-        for pos, call in enumerate(turn.tool_calls):
-            if first_of[pos] == pos:
-                results.append(by_pos[pos])
-            else:
-                # the repeat of a call this batch already ran — executed
-                # now, in order, so its own result and the executor's
-                # record of it are real
-                results.append(await _guarded(call))
+        active.update(c.name for c in batch if c.id not in blocked)
+        results = await _dispatch(turn, blocked, execute, state, limits)
+        state.observe(batch, results)
+        if on_results:
+            on_results(batch, results)
         history.append(Message.tool_results(results))
         # A terminal outcome tool ends the turn. The caller records the
         # typed outcome from its call record; letting the model keep going
         # would invite a second, differently worded delivery.
-        if terminal and any(result.name in terminal for result in results):
+        if turn.confirm_repeat or (
+            terminal and results[0].name in terminal and results[0].status == "ok"
+        ):
             turn.usage = total
             return turn, history
 
@@ -171,8 +262,9 @@ async def run_tool_loop(
     # a text-only wrap-up turn so the conversation ends in words, not an
     # open tool chain.
     log.warning(
-        "tool loop reached max_iterations=%d — forcing a wrap-up turn without tools",
-        max_iterations,
+        "requesting a text-only wrap-up after %d tool rounds (%d stalled)",
+        state.rounds,
+        state.stalled,
     )
     turn = await provider.complete(system, history, tools=[])
     total = total + turn.usage

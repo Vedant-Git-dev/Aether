@@ -225,7 +225,10 @@ authz:
 | Key | Default | Notes |
 | --- | --- | --- |
 | `tick_seconds` | `30` | How often the loop checks its queue and due polls |
-| `max_tool_iterations` | `12` | Tool rounds per turn |
+| `max_tool_iterations` | `12` | Tool rounds per turn, including rounds before a resume |
+| `max_calls_per_batch` | `16` | Largest proposal Aether accepts in one round |
+| `max_parallel_reads` | `4` | Maximum simultaneous reads within a round |
+| `max_stalled_rounds` | `1` | Consecutive rounds with no new inputs, outcomes, cursors or evidence before Aether requests a final answer |
 | `daily_surface_cap` | `20` | Maximum of today's events included in the prompt context |
 | `turn_timeout_seconds` | `600` | One reply's hard ceiling |
 | `max_searches_per_day` | `25` | Shared by chat and background work |

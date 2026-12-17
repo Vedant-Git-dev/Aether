@@ -6,16 +6,24 @@ import asyncio
 import base64
 import json
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from email import policy
+from email.errors import MessageError
 from email.message import EmailMessage
+from email.parser import BytesParser
 from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import quote
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from ..authz.approvals import record_step
+from ..tools.model import FieldError, digest, validate_arguments
+from ..tools.result import ToolOutcome
 from .types import (
     AppDefinition,
     PollDefinition,
     ProviderDefinition,
+    ProviderError,
     ProviderHTTPError,
     ToolDefinition,
 )
@@ -221,7 +229,7 @@ async def send_email(ctx: Any, params: dict[str, Any]) -> Any:
     data = await ctx.json("POST", "/gmail/v1/users/me/messages/send", json=payload)
     return _ok(
         {
-            "id": str(data.get("id", "")),
+            "id": data.get("id") if isinstance(data.get("id"), str) else "",
             "thread_id": str(data.get("threadId", "")),
             "label_ids": list(data.get("labelIds", []) or []),
         }
@@ -237,7 +245,7 @@ async def create_draft(ctx: Any, params: dict[str, Any]) -> Any:
     returned = data.get("message") or {}
     return _ok(
         {
-            "id": str(data.get("id", "")),
+            "id": data.get("id") if isinstance(data.get("id"), str) else "",
             "message": {
                 "id": str(returned.get("id", "")),
                 "thread_id": str(returned.get("threadId", "")),
@@ -246,14 +254,74 @@ async def create_draft(ctx: Any, params: dict[str, Any]) -> Any:
     )
 
 
+async def _review_draft(ctx, params):
+    draft_id = params["draft_id"].strip()
+    draft = await ctx.json(
+        "GET", f"/gmail/v1/users/me/drafts/{quote(draft_id, safe='')}", params={"format": "raw"}
+    )
+    try:
+        message = draft["message"]
+        if draft["id"] != draft_id or not message["id"]:
+            raise ValueError
+        raw = base64.b64decode(
+            message["raw"] + "=" * (-len(message["raw"]) % 4), altchars=b"-_", validate=True
+        )
+        mail = BytesParser(policy=policy.default).parsebytes(raw)
+        details = {}
+        for key in ("From", "Sender", "Reply-To", "To", "Cc", "Bcc", "Subject"):
+            values = mail.get_all(key, [])
+            if values:
+                details[key.lower().replace("-", "_")] = ", ".join(map(str, values))
+        if not any(details.get(k) for k in ("to", "cc", "bcc")) or mail.defects:
+            raise ValueError
+        bodies, attachments = [], []
+        for part in mail.walk():
+            if part.is_multipart():
+                continue
+            if (
+                part.get_content_maintype() == "text"
+                and not part.get_filename()
+                and not part.is_attachment()
+            ):
+                bodies.append(part.get_content(errors="strict"))
+            else:
+                attachments.append(
+                    {
+                        "name": part.get_filename() or "Unnamed",
+                        "type": part.get_content_type(),
+                        "bytes": len(part.get_payload(decode=True)),
+                    }
+                )
+        details["body"] = "\n".join(bodies)
+        details["attachments"] = attachments
+    except (ValueError, LookupError, TypeError, AttributeError, MessageError) as exc:
+        raise ProviderError(
+            "I couldn't read the complete draft for review. Nothing was sent."
+        ) from exc
+    return {
+        "version": digest([message["id"], message.get("threadId"), message["raw"]]),
+        "details": details,
+    }
+
+
 async def send_draft(ctx: Any, params: dict[str, Any]) -> Any:
     draft_id = str(params.get("draft_id") or "").strip()
     if not draft_id:
         return {"successful": False, "error": "a draft id is required"}
+    if not getattr(ctx, "target", None):
+        return _err("This draft needs a review.")
+    try:
+        current = await _review_draft(ctx, params)
+    except ProviderError as exc:
+        raise ProviderError(
+            "I couldn't verify the draft. Nothing was sent. Please review it again."
+        ) from exc
+    if current != ctx.target:
+        raise ProviderError("The draft changed. Nothing was sent. Please review it again.")
     data = await ctx.json("POST", "/gmail/v1/users/me/drafts/send", json={"id": draft_id})
     return _ok(
         {
-            "id": str(data.get("id", "")),
+            "id": data.get("id") if isinstance(data.get("id"), str) else "",
             "thread_id": str(data.get("threadId", "")),
         }
     )
@@ -406,26 +474,56 @@ def _event_range(
     return _event_time(start, time_zone), _event_time(end, time_zone)
 
 
-def _attendees(value: Any) -> list[dict[str, Any]]:
-    if not isinstance(value, list):
-        return []
-    out: list[dict[str, Any]] = []
-    for item in value:
-        if isinstance(item, str) and item.strip():
-            out.append({"email": item.strip()})
-        elif isinstance(item, dict) and str(item.get("email") or "").strip():
-            person = {"email": str(item["email"]).strip()}
-            for key in ("displayName", "optional", "responseStatus"):
-                if key in item:
-                    person[key] = item[key]
-            out.append(person)
-    return out
+def _calendar_fields(params: dict[str, Any]) -> None:
+    if "time_zone" in params:
+        try:
+            ZoneInfo(params["time_zone"])
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise FieldError("time_zone", "Provide an IANA time zone.") from exc
+    if any(not email.strip() or "@" not in email for email in params.get("attendees", [])):
+        raise FieldError("attendees", "Provide a list of email addresses.")
+    if "event_id" in params and not params.keys() - {
+        "calendar_id",
+        "event_id",
+        "time_zone",
+        "all_day",
+    }:
+        raise FieldError("event_id", "Provide a change.")
+    if "start" in params or "end" in params:
+        first, last = "start", "end"
+    elif "time_min" in params or "time_max" in params:
+        first, last = "time_min", "time_max"
+        now = datetime.now(UTC)
+        params = {first: now.isoformat(), last: (now + timedelta(days=7)).isoformat(), **params}
+    else:
+        return
+    values = []
+    for field in (first, last):
+        try:
+            raw = params[field]
+            if params.get("all_day"):
+                value = date.fromisoformat(raw)
+                if value.isoformat() != raw:
+                    raise ValueError
+            else:
+                value = datetime.fromisoformat(raw)
+                if "T" not in raw or value.tzinfo is None:
+                    raise ValueError
+            values.append(value)
+        except (KeyError, ValueError) as exc:
+            raise FieldError(field, "Provide a valid date or time with timezone.") from exc
+    if len(values) == 2 and values[0] >= values[1]:
+        raise FieldError(last, "The end must follow the start.")
+
+
+def _attendees(value: list[str]) -> list[dict[str, str]]:
+    return [{"email": email.strip()} for email in value]
 
 
 def _event_view(event: dict[str, Any]) -> dict[str, Any]:
     organizer = event.get("organizer") or {}
     return {
-        "id": str(event.get("id", "")),
+        "id": event.get("id") if isinstance(event.get("id"), str) else "",
         "summary": str(event.get("summary", "")),
         "status": str(event.get("status", "")),
         "start": event.get("start") or {},
@@ -440,6 +538,11 @@ def _event_view(event: dict[str, Any]) -> dict[str, Any]:
 
 
 async def list_events(ctx: Any, params: dict[str, Any]) -> Any:
+    try:
+        validate_arguments(_TOOL_CAL_LIST.input_schema, params)
+        _calendar_fields(params)
+    except FieldError as exc:
+        return _err(str(exc))
     now = datetime.now(UTC)
     time_min = str(params.get("time_min") or now.isoformat())
     time_max = str(params.get("time_max") or (now + timedelta(days=7)).isoformat())
@@ -475,6 +578,11 @@ async def list_events(ctx: Any, params: dict[str, Any]) -> Any:
 
 
 async def create_event(ctx: Any, params: dict[str, Any]) -> Any:
+    try:
+        validate_arguments(_TOOL_CAL_CREATE.input_schema, params)
+        _calendar_fields(params)
+    except FieldError as exc:
+        return _err(str(exc))
     summary = str(params.get("summary") or "").strip()
     if not summary:
         return _err("an event summary is required")
@@ -486,14 +594,32 @@ async def create_event(ctx: Any, params: dict[str, Any]) -> Any:
         value = str(params.get(key) or "").strip()
         if value:
             body[key] = value
-    attendees = _attendees(params.get("attendees"))
-    if attendees:
-        body["attendees"] = attendees
+    if "attendees" in params:
+        body["attendees"] = _attendees(params["attendees"])
     data = await ctx.json("POST", _calendar_path(params, "/events"), json=body)
     return _ok({"event": _event_view(data)})
 
 
+async def _review_event(ctx, params):
+    event_id = params["event_id"].strip()
+    data = await ctx.json("GET", _calendar_path(params, f"/events/{quote(event_id, safe='')}"))
+    version = data.get("etag") if isinstance(data, dict) else None
+    if (
+        not isinstance(version, str)
+        or data.get("id") != event_id
+        or not version.startswith('"')
+        or not version.endswith('"')
+    ):
+        raise ProviderError("I couldn't verify the event version. Nothing changed.")
+    return {"version": version, "details": {"current_event": _event_view(data)}}
+
+
 async def update_event(ctx: Any, params: dict[str, Any]) -> Any:
+    try:
+        validate_arguments(_TOOL_CAL_UPDATE.input_schema, params)
+        _calendar_fields(params)
+    except FieldError as exc:
+        return _err(str(exc))
     event_id = str(params.get("event_id") or "").strip()
     if not event_id:
         return _err("an event id is required")
@@ -514,6 +640,7 @@ async def update_event(ctx: Any, params: dict[str, Any]) -> Any:
     data = await ctx.json(
         "PATCH",
         _calendar_path(params, f"/events/{quote(event_id, safe='')}"),
+        headers={"If-Match": ctx.target["version"]},
         json=patch,
     )
     return _ok({"event": _event_view(data)})
@@ -523,14 +650,24 @@ async def delete_event(ctx: Any, params: dict[str, Any]) -> Any:
     event_id = str(params.get("event_id") or "").strip()
     if not event_id:
         return _err("an event id is required")
-    await ctx.request(
+    response = await ctx.request(
         "DELETE",
         _calendar_path(params, f"/events/{quote(event_id, safe='')}"),
+        headers={"If-Match": ctx.target["version"]},
     )
-    return _ok({"deleted": event_id, "calendar_id": _calendar_id(params)})
+    if response.status_code != 204:
+        return ToolOutcome.uncertain()
+    return ToolOutcome.confirmed(
+        "The event was deleted.", deleted=event_id, calendar_id=_calendar_id(params)
+    )
 
 
 async def freebusy(ctx: Any, params: dict[str, Any]) -> Any:
+    try:
+        validate_arguments(_TOOL_CAL_FREEBUSY.input_schema, params)
+        _calendar_fields(params)
+    except FieldError as exc:
+        return _err(str(exc))
     time_min = str(params.get("time_min") or "").strip()
     time_max = str(params.get("time_max") or "").strip()
     if not time_min or not time_max:
@@ -562,7 +699,7 @@ def _drive_file(data: dict[str, Any]) -> dict[str, Any]:
         if isinstance(owner, dict)
     ]
     return {
-        "id": str(data.get("id", "")),
+        "id": data.get("id") if isinstance(data.get("id"), str) else "",
         "name": str(data.get("name", "")),
         "mime_type": str(data.get("mimeType", "")),
         "modified_time": str(data.get("modifiedTime", "")),
@@ -706,16 +843,35 @@ async def create_document(ctx: Any, params: dict[str, Any]) -> Any:
     if not title:
         return _err("a document title is required")
     data = await ctx.json("POST", "/documents", json={"title": title})
-    document_id = str(data.get("documentId", ""))
+    document_id = data.get("documentId")
+    if not isinstance(document_id, str) or not document_id.strip():
+        return ToolOutcome.uncertain()
     text = str(params.get("text") or "")
     if text:
-        if not document_id:
-            return _err("the document was created, but its id was missing")
-        await ctx.json(
-            "POST",
-            f"/documents/{quote(document_id, safe='')}:batchUpdate",
-            json={"requests": [{"insertText": {"text": text, "endOfSegmentLocation": {}}}]},
-        )
+        receipt = {"document_id": document_id}
+        await record_step(receipt)
+        try:
+            update = await ctx.json(
+                "POST",
+                f"/documents/{quote(document_id, safe='')}:batchUpdate",
+                json={"requests": [{"insertText": {"text": text, "endOfSegmentLocation": {}}}]},
+            )
+        except ProviderHTTPError as exc:
+            if exc.status in (400, 401, 403, 404, 409, 422, 429):
+                return ToolOutcome(
+                    "partial",
+                    "The document was created but the text was rejected.",
+                    receipt=receipt,
+                )
+            return ToolOutcome.uncertain(receipt)
+        except Exception:
+            return ToolOutcome.uncertain(receipt)
+        if (
+            not isinstance(update, dict)
+            or not isinstance(update.get("replies"), list)
+            or not update["replies"]
+        ):
+            return ToolOutcome.uncertain(receipt)
     return _ok(
         {
             "document": _document_view(data),
@@ -735,6 +891,17 @@ async def read_document(ctx: Any, params: dict[str, Any]) -> Any:
     return _ok({"document": document})
 
 
+async def _review_document(ctx, params):
+    doc = params["document_id"].strip()
+    data = await ctx.json(
+        "GET", f"/documents/{quote(doc, safe='')}", params={"fields": "documentId,revisionId,title"}
+    )
+    version = data.get("revisionId") if isinstance(data, dict) else None
+    if not isinstance(version, str) or data.get("documentId") != doc or not version.strip():
+        raise ProviderError("I couldn't verify the document version. Nothing changed.")
+    return {"version": version, "details": {"document": data.get("title", "")}}
+
+
 async def append_text(ctx: Any, params: dict[str, Any]) -> Any:
     document_id = str(params.get("document_id") or "").strip()
     if not document_id:
@@ -745,8 +912,13 @@ async def append_text(ctx: Any, params: dict[str, Any]) -> Any:
     data = await ctx.json(
         "POST",
         f"/documents/{quote(document_id, safe='')}:batchUpdate",
-        json={"requests": [{"insertText": {"text": text, "endOfSegmentLocation": {}}}]},
+        json={
+            "writeControl": {"requiredRevisionId": ctx.target["version"]},
+            "requests": [{"insertText": {"text": text, "endOfSegmentLocation": {}}}],
+        },
     )
+    if not isinstance(data.get("replies"), list) or not data["replies"]:
+        return ToolOutcome.uncertain()
     return _ok(
         {
             "document_id": document_id,
@@ -845,6 +1017,7 @@ _TOOL_SEND_DRAFT = ToolDefinition(
         "required": ["draft_id"],
     },
     handler=send_draft,
+    review=_review_draft,
 )
 
 _TOOL_PROFILE = ToolDefinition(
@@ -892,6 +1065,7 @@ _TOOL_CAL_LIST = ToolDefinition(
         "required": [],
     },
     handler=list_events,
+    validate=_calendar_fields,
 )
 
 _TOOL_CAL_CREATE = ToolDefinition(
@@ -923,16 +1097,19 @@ _TOOL_CAL_CREATE = ToolDefinition(
             },
             "visibility": {
                 "type": "string",
+                "enum": ["default", "public", "private", "confidential"],
                 "description": "default, public, private, or confidential.",
             },
             "transparency": {
                 "type": "string",
+                "enum": ["opaque", "transparent"],
                 "description": "opaque (busy) or transparent (free).",
             },
         },
         "required": ["summary", "start", "end"],
     },
     handler=create_event,
+    validate=_calendar_fields,
 )
 
 _TOOL_CAL_UPDATE = ToolDefinition(
@@ -959,12 +1136,17 @@ _TOOL_CAL_UPDATE = ToolDefinition(
             "description": {"type": "string"},
             "location": {"type": "string"},
             "attendees": {"type": "array", "items": {"type": "string"}},
-            "visibility": {"type": "string"},
-            "transparency": {"type": "string"},
+            "visibility": {
+                "type": "string",
+                "enum": ["default", "public", "private", "confidential"],
+            },
+            "transparency": {"type": "string", "enum": ["opaque", "transparent"]},
         },
         "required": ["event_id"],
     },
     handler=update_event,
+    review=_review_event,
+    validate=_calendar_fields,
 )
 
 _TOOL_CAL_DELETE = ToolDefinition(
@@ -981,6 +1163,7 @@ _TOOL_CAL_DELETE = ToolDefinition(
         "required": ["event_id"],
     },
     handler=delete_event,
+    review=_review_event,
 )
 
 _TOOL_CAL_FREEBUSY = ToolDefinition(
@@ -998,6 +1181,7 @@ _TOOL_CAL_FREEBUSY = ToolDefinition(
         "required": ["time_min", "time_max"],
     },
     handler=freebusy,
+    validate=_calendar_fields,
 )
 
 _TOOL_DRIVE_LIST = ToolDefinition(
@@ -1117,6 +1301,7 @@ _TOOL_DOC_APPEND = ToolDefinition(
         "required": ["document_id", "text"],
     },
     handler=append_text,
+    review=_review_document,
 )
 
 GMAIL_APP = AppDefinition(

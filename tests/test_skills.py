@@ -18,13 +18,13 @@ import pytest
 from fakes import FakeEventStore
 
 from aether.config import ProactiveConfig
-from aether.llm.types import ToolCall
+from aether.llm.types import ToolCall, ToolResult
 from aether.memory.events import Event
 from aether.proactive.store import Opportunity, ProactiveTask
 from aether.proactive.worker import READ_TOOLS, read_only
 from aether.skills import FollowupsSkill, MediaSkill, ResearchSkill, build_skills
-from aether.skills.base import held_approval
 from aether.skills.research import _week
+from aether.tools.result import ToolOutcome
 from aether.web import NOT_CONNECTED
 from aether.workbench.base import (
     BACKGROUND,
@@ -80,14 +80,20 @@ def _task(detail: dict[str, Any], *, skill: str = "followups", label: str = "x")
 class ScriptedExecutor:
     """The executor double: records every call, answers by tool name."""
 
-    def __init__(self, replies: dict[str, str] | None = None, default: str = "done") -> None:
+    def __init__(
+        self,
+        replies: dict[str, ToolOutcome | str] | None = None,
+        default: ToolOutcome | str = "done",
+    ) -> None:
         self.calls: list[ToolCall] = []
         self.replies = dict(replies or {})
         self.default = default
 
-    async def __call__(self, call: ToolCall) -> str:
+    async def __call__(self, call: ToolCall) -> ToolResult:
         self.calls.append(call)
-        return self.replies.get(call.name, self.default)
+        return ToolResult.from_outcome(
+            call.id, call.name, ToolOutcome.coerce(self.replies.get(call.name, self.default))
+        )
 
 
 class RecordingNotifier:
@@ -135,11 +141,11 @@ async def test_read_only_refuses_writes_before_the_executor_is_asked() -> None:
 
     write = ToolCall(id="w", name="workspace_remember", arguments={"text": "n", "kind": "fact"})
     reply = await guarded(write)
-    assert reply.startswith("not run — planning only looks things up")
+    assert reply.status == "refused"
     assert underlying.calls == []  # refused before the policy, before anything
 
     read = ToolCall(id="r", name="memory_search", arguments={"query": "promises"})
-    assert await guarded(read) == "done"
+    assert (await guarded(read)).content == "done"
     assert [c.name for c in underlying.calls] == ["memory_search"]
 
 
@@ -168,22 +174,28 @@ def test_the_read_vocabulary_is_the_research_and_memory_pair() -> None:
 async def test_followups_detects_promises_keyed_by_event() -> None:
     events = FakeEventStore(
         {
-            1: _event(1, payload={"text": "I'll get back to you on the deck"}),
+            1: _event(
+                1, payload={"text": "I'll get back to you on the deck", "chat_ref": "123456789"}
+            ),
             2: _event(2, payload={"text": "the meeting ran long"}),
             3: _event(3, payload={"text": "remind me to call the dentist"}),
         }
     )
     found = await FollowupsSkill().detect(FakeProfile(), events, None)
-    assert [o.key for o in found] == ["followup:3", "followup:1"]  # newest first
+    assert [o.key for o in found] == ["followup:1"]
     assert all(o.skill == "followups" for o in found)
-    assert found[1].detail["text"].endswith("the deck")
+    assert found[0].detail["promise"].endswith("the deck")
 
 
 async def test_followups_skips_plain_and_unmemorable_events() -> None:
     events = FakeEventStore(
         {
             1: _event(1, payload={"text": "I'll follow up"}, memorable=False),
-            2: _event(2, payload={"text": "no promise here"}),
+            2: _event(2, payload={"text": "no promise here", "chat_ref": "I will call"}),
+            3: _event(3, payload={"text": "Remind me to bath at 815"}),
+            4: _event(4, payload={"text": "Remind me to follow up at 8:15"}),
+            5: _event(5, payload={"text": "Set a reminder that I’ll call later"}),
+            6: _event(6, payload={"text": "Will you get back to me?"}),
         }
     )
     assert await FollowupsSkill().detect(FakeProfile(), events, None) == []
@@ -191,26 +203,33 @@ async def test_followups_skips_plain_and_unmemorable_events() -> None:
     assert await FollowupsSkill().detect(None, None, None) == []
 
 
-async def test_followups_run_sends_the_reminder_to_chat_when_no_send_is_known() -> None:
+async def test_followups_returns_a_single_note_for_the_worker() -> None:
     executor = ScriptedExecutor()
     notify = RecordingNotifier()
-    task = _task({"event_id": 7, "text": "I'll send the deck", "source": "telegram", "address": ""})
+    task = _task(
+        {"event_id": 7, "promise": "I'll send the deck", "source": "telegram", "address": ""}
+    )
     outcome = await FollowupsSkill().run(task, None, executor, notify)
-    assert outcome.summary == "the reminder is in your chat"
+    assert outcome.informational
     assert outcome.refused is False
     assert executor.calls == []  # no tool is used for an in-chat reminder
-    (note,) = notify.notes
-    assert "I'll send the deck" in note
+    assert notify.notes == []
+    assert "I'll send the deck" in outcome.summary
+
+
+async def test_old_followup_with_chat_metadata_is_never_sent() -> None:
+    notify = RecordingNotifier()
+    task = _task({"text": "Remind me to bath at 815 123456789", "source": "telegram"})
+    outcome = await FollowupsSkill().run(task, None, None, notify)
+    assert outcome.failed and not notify.notes
 
 
 async def test_followups_run_parks_an_external_reply_for_approval() -> None:
-    executor = ScriptedExecutor(
-        {"gmail__send_email": "held for approval (#9) — the user has been asked"}
-    )
+    executor = ScriptedExecutor({"gmail__send_email": ToolOutcome.pending("Already waiting.", 9)})
     task = _task(
         {
             "event_id": 7,
-            "text": "I'll send the deck",
+            "promise": "I'll send the deck",
             "source": "gmail",
             "address": "mike@example.com",
         }
@@ -224,32 +243,26 @@ async def test_followups_run_parks_an_external_reply_for_approval() -> None:
     assert call.arguments["to"] == "mike@example.com"
 
 
-def test_held_approval_reads_the_parked_id_from_a_reply() -> None:
-    assert held_approval("held for approval (#9) — the user has been asked") == 9
-    assert held_approval("denied by policy: that action is turned off") is None
-    assert held_approval("the reminder is in your chat") is None
-
-
 async def test_followups_run_reports_a_denial_as_refused() -> None:
-    executor = ScriptedExecutor(default="denied by policy: that action is turned off")
+    executor = ScriptedExecutor(default=ToolOutcome.refused("This action is off."))
     task = _task(
         {
             "event_id": 7,
-            "text": "I'll send the deck",
+            "promise": "I'll send the deck",
             "source": "gmail",
             "address": "mike@example.com",
         }
     )
     outcome = await FollowupsSkill().run(task, None, executor)
     assert outcome.refused is True
-    assert outcome.summary.startswith("denied by policy")
+    assert outcome.summary == "This action is off."
 
 
 async def test_followups_run_without_an_executor_fails_honestly() -> None:
     task = _task(
         {
             "event_id": 7,
-            "text": "I'll send the deck",
+            "promise": "I'll send the deck",
             "source": "gmail",
             "address": "mike@example.com",
         }
@@ -284,7 +297,7 @@ async def test_research_run_searches_and_keeps_the_digest() -> None:
     executor = ScriptedExecutor(
         {
             "web_search": "Vertical farming guide — https://example.com/guide\nGrows in stacks.",
-            "workspace_remember": "Saved to the workspace as entry e1.",
+            "workspace_remember": ToolOutcome.confirmed("Saved.", entry_id="e1"),
         }
     )
     task = _task({"topic": "vertical farming"}, skill="research")
@@ -300,18 +313,18 @@ async def test_research_run_searches_and_keeps_the_digest() -> None:
 
 
 async def test_research_run_never_saves_a_search_that_did_not_happen() -> None:
-    executor = ScriptedExecutor({"web_search": NOT_CONNECTED})
+    executor = ScriptedExecutor({"web_search": ToolOutcome.unavailable(NOT_CONNECTED)})
     task = _task({"topic": "vertical farming"}, skill="research")
     with pytest.raises(RuntimeError):
         await ResearchSkill().run(task, None, executor)
     # the transient refusals read the same way — nothing was looked at
-    executor = ScriptedExecutor({"web_search": "the daily search cap is reached (25 a day)"})
+    executor = ScriptedExecutor({"web_search": ToolOutcome.refused("Budget spent.")})
     with pytest.raises(RuntimeError):
         await ResearchSkill().run(task, None, executor)
 
 
 async def test_research_run_with_no_results_keeps_nothing() -> None:
-    executor = ScriptedExecutor({"web_search": "No results for 'x'."})
+    executor = ScriptedExecutor({"web_search": ToolOutcome.empty("Nothing visible.")})
     task = _task({"topic": "x"}, skill="research")
     outcome = await ResearchSkill().run(task, None, executor)
     assert outcome.summary == "I looked up x and found nothing to keep"

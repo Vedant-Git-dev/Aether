@@ -17,20 +17,8 @@ from typing import Any
 from ..llm.types import ToolCall
 from ..proactive.store import Opportunity, ProactiveTask
 from ..proactive.worker import RunOutcome
-from ..web import NOT_CONNECTED
 from ..workbench.base import ORDINARY
 from .base import EventReader, Executor, Notify, ProfileSource, Runner
-
-# the search's own plain sentences for "this did not run" — a look that
-# didn't happen must never be saved as though it did
-_NOT_RUN = (
-    "not searched:",
-    "the search took too long",
-    "the search couldn't",
-    "the daily search cap",
-    "web_search needs a query",
-)
-_SAVED = "Saved to the workspace"
 
 
 def _week(now: datetime | None = None) -> str:
@@ -94,14 +82,11 @@ class ResearchSkill:
                 plain="search the web",
             )
         )
-        if results == NOT_CONNECTED or results.startswith(_NOT_RUN):
-            # the look never happened — the row says so, honestly
-            raise RuntimeError(results)
-        if results.startswith("No results"):
+        if results.status not in ("ok", "empty"):
+            raise RuntimeError(results.content)
+        if results.status == "empty":
             return RunOutcome(summary=f"I looked up {topic[:60]} and found nothing to keep")
-        digest = (
-            f"Research notes on {topic} (looked up {datetime.now():%Y-%m-%d}):\n\n{results[:600]}"
-        )
+        digest = f"Research notes on {topic} (looked up {datetime.now():%Y-%m-%d}):\n\n{results.content[:600]}"
         saved = await executor(
             ToolCall(
                 id=f"task-{task.id}",
@@ -110,8 +95,14 @@ class ResearchSkill:
                 plain="keep the research note",
             )
         )
-        if not saved.startswith(_SAVED):
-            raise RuntimeError(saved)
+        if saved.status == "pending" and isinstance(saved.pending_ref, int):
+            return RunOutcome(
+                summary="The research note is waiting for approval.", approval_id=saved.pending_ref
+            )
+        if saved.status in ("partial", "uncertain"):
+            return RunOutcome(summary=saved.content, unresolved=saved.status, informational=True)
+        if saved.status != "ok" or not saved.outcome.receipt:
+            raise RuntimeError(saved.content)
         return RunOutcome(summary=f"I looked up {topic[:60]} and kept the notes in your workspace")
 
     async def revalidate(

@@ -221,10 +221,12 @@ def _card_key(request: Request) -> bytes:
 
 def _actions(request: Request, kind: str, row: Any, options: list[str]) -> dict[str, str]:
     details = (
-        [row.tool_name, row.params, row.expires_at.isoformat()]
+        [row.tool_name, row.params, row.expires_at.isoformat(), row.review]
         if kind == "approval"
         else [row.plan, row.result]
     )
+    if kind == "approval" and not row.review:
+        options = ["deny"]
     card = [kind, row.id, row.created_at.isoformat(), details]
     return {
         verb: hmac.digest(
@@ -256,7 +258,9 @@ async def list_approvals(
     approvals = request.app.state.approvals
     page = _page_limit(limit)
     pending = await approvals.list_pending(limit=page, offset=offset)
-    etag = f'W/"approvals-{hmac.digest(_card_key(request), b"etag", "sha256").hex()}-{max((a.id for a in pending), default=0)}-{len(pending)}-{offset}"'
+    actions = {a.id: _actions(request, "approval", a, ["approve", "deny"]) for a in pending}
+    tag = hmac.digest(_card_key(request), json.dumps(actions).encode(), "sha256").hex()
+    etag = f'W/"approvals-{tag}-{offset}"'
     if (not_modified := _conditional(request, etag)) is not None:
         return not_modified
     response.headers["ETag"] = etag
@@ -265,9 +269,9 @@ async def list_approvals(
         "pending": [
             {
                 "id": a.id,
-                "actions": _actions(request, "approval", a, ["approve", "deny"]),
+                "actions": actions[a.id],
                 "tool_name": a.tool_name,
-                "params": a.params,
+                "params": (a.review or {}).get("fields", a.params),
                 # why the gate parked it — the card's plain-language reason
                 "rules_matched": a.rules_matched,
                 "note": a.note,
@@ -304,6 +308,8 @@ async def decide_approval(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if approval is None:
         return {"ok": False, "reason": "already decided or expired"}
+    if approval.status == "failed":
+        return {"ok": False, "reason": "The action couldn't run. Please request a new review."}
     return {"ok": True, "status": approval.status}
 
 
@@ -1179,7 +1185,9 @@ _WORKSPACE_FILES = ("identity", "soul", "agents", "user", "memory")
 # the verdict buttons a finished row offers — the same options the chat
 # surfaces got, decided in one place so the panel can't drift from them
 def _verdict_options(task) -> list[str]:
-    if task.status != DONE or task.feedback is not None:
+    if task.status == "waiting" and not (task.plan or {}).get("approval_id"):
+        return []
+    if task.status not in (DONE, "waiting") or task.feedback is not None:
         return []  # no verdict applies to work that never finished or moved on
     return (
         ["approve", "revise", "discard"]

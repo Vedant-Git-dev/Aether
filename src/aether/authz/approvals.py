@@ -9,6 +9,8 @@ future calls; standing trust is expressed as a user rule in config.yaml.
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -16,6 +18,9 @@ from typing import Any
 import asyncpg
 
 from ..memory.crypto import Cipher, CryptoError
+from ..memory.storage import operation_tokens
+from ..tools.model import digest
+from ..tools.result import ToolOutcome
 from .audit import AuditLog
 
 log = logging.getLogger("aether.authz.approvals")
@@ -61,6 +66,86 @@ class Approval:
     # show the reason, not just the ask (empty for rows that predate 007)
     rules_matched: str = ""
     note: str = ""
+    definition_digest: str = ""
+    review: dict[str, Any] | None = None
+
+    @property
+    def preview(self) -> str:
+        return (self.review or {}).get("preview", "")
+
+    def seal(self, cipher: Cipher) -> bytes:
+        binding = {
+            "version": 1,
+            "tool": self.tool_name,
+            "expires": self.expires_at.isoformat(),
+            "rule": self.rules_matched,
+            "note": self.note,
+            "review": self.review,
+            "decision": self.status,
+            "by": self.decided_by,
+            "at": self.decided_at.isoformat() if self.decided_at else None,
+        }
+        return cipher.encrypt_json(
+            [self.definition_digest, self.params, binding], aad=_aad(self.id)
+        )
+
+
+def _unpack(value: Any) -> tuple[str, dict[str, Any]]:
+    if isinstance(value, dict):
+        return "", value
+    revision, params = value[:2]
+    return revision, params
+
+
+def already_waiting(approval_id: int) -> ToolOutcome:
+    return ToolOutcome.pending(
+        f"already waiting for the user (#{approval_id}) — do not propose it again.",
+        approval_id,
+    )
+
+
+def write_binding(action: str, account: str, inputs: str, origin: dict, definition: str) -> dict:
+    effect = digest([action, account, inputs])
+    return {
+        "intent": digest([effect, origin]),
+        "effect": effect,
+        "definition": definition,
+        "action": action,
+    }
+
+
+def _review_binding(review: dict) -> dict:
+    return {
+        **write_binding(
+            review["action"],
+            review["account"],
+            review["inputs"],
+            review["origin"],
+            review["definition"],
+        ),
+        "review": digest(review),
+    }
+
+
+_step_writer = ContextVar("write_step", default=None)
+
+
+@contextmanager
+def record_steps(store, *, operation_id=None, approval_id=None):
+    async def save(receipt):
+        await store.checkpoint(receipt, operation_id=operation_id, approval_id=approval_id)
+
+    token = _step_writer.set(save)
+    try:
+        yield
+    finally:
+        _step_writer.reset(token)
+
+
+async def record_step(receipt: dict) -> None:
+    writer = _step_writer.get()
+    if writer:
+        await writer(receipt)
 
 
 class Approvals:
@@ -81,6 +166,162 @@ class Approvals:
         authz.approval_ttl_hours takes effect on the next parked call."""
         self._ttl = timedelta(hours=hours)
 
+    async def _ready(self, conn) -> bool:
+        """Serialize the active-key check and reservation with token rebuilds."""
+        await conn.execute("LOCK TABLE write_operations IN SHARE ROW EXCLUSIVE MODE")
+        return not await conn.fetchval(
+            "SELECT EXISTS(SELECT FROM write_operations WHERE key_token <> $1)",
+            self._cipher.blind_token("write_key", "write_operations"),
+        )
+
+    async def _prior(self, conn, binding: dict) -> ToolOutcome | None:
+        if not await self._ready(conn):
+            return ToolOutcome.unavailable("Writes are paused until encryption key checks finish.")
+        intent, effect, _ = operation_tokens(self._cipher, binding)
+        row = await conn.fetchrow(
+            "SELECT w.*, a.status AS decision, w.expires_at <= clock_timestamp() AS expired"
+            " FROM write_operations w LEFT JOIN pending_approvals a ON a.id=w.approval_id"
+            " WHERE intent_token=$1 OR (effect_token=$2 AND w.status IN"
+            " ('dispatched','uncertain','partial','pending') AND $3)"
+            " ORDER BY (intent_token=$1) DESC LIMIT 1",
+            intent,
+            effect,
+            "review" not in binding,
+        )
+        if not row:
+            return None
+        if row["expired"]:
+            return ToolOutcome(
+                "refused", "This request expired. Please request a new review.", code="expired"
+            )
+        if row["intent_token"] != intent:
+            return ToolOutcome.uncertain()
+        try:
+            stored = self._cipher.decrypt_json(
+                row["binding_enc"], aad=f"write_operations:binding_enc:{row['id']}"
+            )
+            if (
+                stored["intent"] != binding["intent"]
+                or stored["definition"] != binding["definition"]
+            ):
+                return ToolOutcome.uncertain()
+            if row["receipt_enc"]:
+                if stored.get("review") != binding.get("review"):
+                    return ToolOutcome.uncertain()
+                record = self._cipher.decrypt_json(
+                    row["receipt_enc"], aad=f"write_operations:receipt_enc:{row['id']}"
+                )
+                return ToolOutcome.from_record(record)
+        except CryptoError:
+            return ToolOutcome.uncertain()
+        if row["status"] == "reserved":
+            if row["decision"] in (PENDING, APPROVED) and stored.get("review") == binding.get(
+                "review"
+            ):
+                return already_waiting(row["approval_id"])
+            return ToolOutcome.refused("This request needs a fresh review.")
+        return ToolOutcome.uncertain()
+
+    async def _reserve(
+        self, conn, binding: dict, expires: datetime, approval_id: int | None = None
+    ) -> int:
+        op = await conn.fetchval("SELECT nextval('write_operations_id_seq')")
+        await conn.execute(
+            "INSERT INTO write_operations(id,intent_token,effect_token,key_token,key_version,"
+            " approval_id,status,expires_at,binding_enc,dispatched_at)"
+            " VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,CASE WHEN $6::bigint IS NULL THEN clock_timestamp() END)",
+            op,
+            *operation_tokens(self._cipher, binding),
+            self._cipher.key_id,
+            approval_id,
+            "reserved" if approval_id else "dispatched",
+            expires,
+            self._cipher.encrypt_json(
+                {**binding, "approval_id": approval_id}, aad=f"write_operations:binding_enc:{op}"
+            ),
+        )
+        return op
+
+    async def claim_allowed(self, binding: dict) -> int | ToolOutcome:
+        async with self._pool.acquire() as conn, conn.transaction():
+            prior = await self._prior(conn, binding)
+            if prior:
+                return prior
+            if self._ttl <= timedelta(0):
+                return ToolOutcome.refused("The action window has expired.")
+            return await self._reserve(conn, binding, datetime.now(UTC) + self._ttl)
+
+    async def checkpoint(self, receipt: dict, *, operation_id=None, approval_id=None) -> None:
+        async with self._pool.acquire() as conn, conn.transaction():
+            saved = await self._record(
+                conn, ToolOutcome.uncertain(receipt), operation_id, approval_id, checkpoint=True
+            )
+            if not saved:
+                raise ValueError("write no longer active")
+
+    async def _record(self, conn, outcome, operation_id, approval_id, *, checkpoint=False):
+        op = operation_id
+        if approval_id is not None:
+            op = await conn.fetchval(
+                "SELECT id FROM write_operations WHERE approval_id=$1", approval_id
+            )
+        if op is None:
+            return False
+        ref = f"approval-{approval_id}" if approval_id else f"write-{op}"
+        record = outcome.envelope(ref)
+        record["operation_id"] = ref
+        return await conn.fetchval(
+            "UPDATE write_operations SET receipt_enc=$1, status=$2 WHERE id=$3"
+            " AND dispatched_at IS NOT NULL AND expires_at>clock_timestamp()"
+            " AND status IN ('dispatched','uncertain') RETURNING TRUE",
+            self._cipher.encrypt_json(record, aad=f"write_operations:receipt_enc:{op}"),
+            "dispatched" if checkpoint else outcome.status,
+            op,
+        )
+
+    async def finish_allowed(self, op: int, outcome: ToolOutcome) -> None:
+        async with self._pool.acquire() as conn, conn.transaction():
+            await self._record(conn, outcome, op, None)
+
+    async def unresolved_writes(self) -> list[str]:
+        rows = await self._pool.fetch(
+            "SELECT id,binding_enc FROM write_operations WHERE status IN ('uncertain','partial')"
+            " AND expires_at>now() ORDER BY id"
+        )
+        actions = []
+        for row in rows:
+            try:
+                binding = self._cipher.decrypt_json(
+                    row["binding_enc"], aad=f"write_operations:binding_enc:{row['id']}"
+                )
+                actions.append(binding["action"])
+            except CryptoError:
+                actions.append("")
+        return actions
+
+    async def recover(self) -> tuple[list[int], int]:
+        """Only untouched approvals may run. A marker without a final receipt is ambiguous."""
+        async with self._pool.acquire() as conn, conn.transaction():
+            if not await self._ready(conn):
+                return [], 0
+            interrupted = await conn.fetch(
+                "UPDATE write_operations SET status='uncertain' WHERE status='dispatched'"
+                " RETURNING approval_id"
+            )
+            reviewed = await conn.fetch(
+                "UPDATE pending_approvals SET status='uncertain' WHERE status='approved'"
+                " AND claimed_at IS NOT NULL AND (id=ANY($1::bigint[]) OR NOT EXISTS"
+                " (SELECT FROM write_operations WHERE approval_id=pending_approvals.id)) RETURNING id",
+                [r["approval_id"] for r in interrupted if r["approval_id"]],
+            )
+            ready = await conn.fetch(
+                "SELECT a.id FROM pending_approvals a JOIN write_operations w ON w.approval_id=a.id"
+                " WHERE a.status='approved' AND a.claimed_at IS NULL AND w.status='reserved'"
+                " AND w.dispatched_at IS NULL AND LEAST(a.expires_at,w.expires_at)>clock_timestamp()"
+            )
+            allowed = sum(r["approval_id"] is None for r in interrupted)
+            return [r["id"] for r in ready], len(reviewed) + allowed
+
     async def create(
         self,
         *,
@@ -89,15 +330,22 @@ class Approvals:
         actor: str = "agent",
         rules_matched: str = "",
         note: str = "",
+        definition_digest: str = "",
+        review: dict[str, Any] | None = None,
         media_id: int | None = None,
-    ) -> Approval:
+    ) -> Approval | ToolOutcome:
         """Park a call. The row is written (params encrypted, bound to the
         row id via AAD) and an audit entry records the hold. `media_id`
         stays supported for rows parked before media-carrying calls began
         being refused at the gate — those legacy references keep their
         blobs safe from eviction while their questions still wait."""
         expires_at = datetime.now(UTC) + self._ttl
+        binding = _review_binding(review) if review and "action" in review else None
         async with self._pool.acquire() as conn, conn.transaction():
+            if binding:
+                prior = await self._prior(conn, binding)
+                if prior:
+                    return prior
             row = await conn.fetchrow(
                 "INSERT INTO pending_approvals"
                 " (tool_name, params_enc, status, expires_at, media_id, key_version)"
@@ -109,8 +357,23 @@ class Approvals:
                 self._cipher.key_id,
             )
             approval_id = row["id"]
-            # encrypt only after the id exists so the AAD can bind to it
-            blob = self._cipher.encrypt_json(params, aad=_aad(approval_id))
+            if binding:
+                await self._reserve(conn, binding, expires_at, approval_id)
+            approval = Approval(
+                approval_id,
+                tool_name,
+                params,
+                PENDING,
+                row["created_at"],
+                expires_at,
+                None,
+                None,
+                rules_matched,
+                note,
+                definition_digest,
+                review,
+            )
+            blob = approval.seal(self._cipher)
             await conn.execute(
                 "UPDATE pending_approvals SET params_enc = $1, rules_matched_enc = $2,"
                 " note_enc = $3 WHERE id = $4",
@@ -130,18 +393,7 @@ class Approvals:
             params=params,
             outcome="parked for approval",
         )
-        return Approval(
-            id=approval_id,
-            tool_name=tool_name,
-            params=params,
-            status=PENDING,
-            created_at=row["created_at"],
-            expires_at=expires_at,
-            decided_at=None,
-            decided_by=None,
-            rules_matched=rules_matched,
-            note=note,
-        )
+        return approval
 
     async def decide(
         self, approval_id: int, decision: str, decided_by: str = "user"
@@ -152,22 +404,27 @@ class Approvals:
             raise ValueError(f"decision must be '{APPROVED}' or '{DENIED}', got {decision!r}")
         async with self._pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow(
-                # the media reference clears here too — hygiene only: the
-                # eviction query filters by pending status, so protection
-                # disengages with the status change even if this clear
-                # were ever missed
-                "UPDATE pending_approvals"
-                " SET status = $1, decided_at = now(), decided_by = $2, media_id = NULL"
-                " WHERE id = $3 AND status = 'pending' AND expires_at > now()"
-                " RETURNING id, tool_name, status, created_at, expires_at,"
-                " decided_at, decided_by, rules_matched_enc, note_enc, params_enc",
-                decision,
-                decided_by,
+                "SELECT * FROM pending_approvals WHERE id = $1 AND status = 'pending' FOR UPDATE",
                 approval_id,
             )
             if row is None:
                 return None
             approval = self._to_approval(row)
+            approval.status = decision
+            approval.decided_by = decided_by
+            approval.decided_at = datetime.now(UTC)
+            updated = await conn.fetchval(
+                "UPDATE pending_approvals SET status=$1, decided_by=$2, decided_at=$3,"
+                " media_id=NULL, params_enc=COALESCE($4,params_enc)"
+                " WHERE id=$5 AND expires_at > clock_timestamp() RETURNING id",
+                decision,
+                decided_by,
+                approval.decided_at,
+                approval.seal(self._cipher) if approval.review else None,
+                approval_id,
+            )
+            if updated is None:
+                return None
         params = approval.params
         await self._audit.append(
             actor="user",
@@ -179,21 +436,109 @@ class Approvals:
         log.info("approval %s decided %s by %s", approval_id, decision, decided_by)
         return approval
 
+    async def claim(self, approval: Approval, current: dict | None) -> bool | None:
+        """Only the winner may dispatch or report a stale review. A crash never reopens it."""
+        async with self._pool.acquire() as conn, conn.transaction():
+            if not await self._ready(conn) and approval.review:
+                return None
+            row = await conn.fetchrow(
+                "SELECT * FROM pending_approvals WHERE id=$1 AND status='approved'"
+                " AND claimed_at IS NULL FOR UPDATE",
+                approval.id,
+            )
+            if row is None:
+                return None
+            stored = self._to_approval(row)
+            valid = (
+                bool(current)
+                and stored == approval
+                and stored.review == current
+                and (stored.decided_by == "user" or stored.decided_by in current["destinations"])
+            )
+            operation = await conn.fetchrow(
+                "SELECT * FROM write_operations WHERE approval_id=$1 AND status='reserved'"
+                " AND dispatched_at IS NULL FOR UPDATE",
+                approval.id,
+            )
+            if valid and operation:
+                try:
+                    binding = self._cipher.decrypt_json(
+                        operation["binding_enc"],
+                        aad=f"write_operations:binding_enc:{operation['id']}",
+                    )
+                    valid = (
+                        binding == {**_review_binding(current), "approval_id": approval.id}
+                        and operation["expires_at"] == stored.expires_at
+                    )
+                except CryptoError:
+                    valid = False
+            else:
+                valid = False
+            task_id = (stored.review or {}).get("origin", {}).get("reference", {}).get("task_id")
+            if valid and task_id is not None:
+                task = await conn.fetchrow(
+                    "SELECT status, feedback, plan_enc FROM proactive_tasks WHERE id=$1 FOR UPDATE",
+                    task_id,
+                )
+                valid = bool(
+                    task
+                    and task["status"] == "waiting"
+                    and task["feedback"] in (None, "approved")
+                    and task["plan_enc"]
+                )
+                if valid:
+                    try:
+                        plan = self._cipher.decrypt_json(
+                            task["plan_enc"], aad=f"proactive_tasks:plan_enc:{task_id}"
+                        )
+                        valid = plan.get("approval_id") == approval.id
+                    except CryptoError:
+                        valid = False
+            claimed = await conn.fetchval(
+                "UPDATE pending_approvals SET claimed_at=clock_timestamp() WHERE id=$1"
+                " RETURNING $2::boolean AND expires_at > claimed_at",
+                approval.id,
+                valid,
+            )
+            if claimed:
+                await conn.execute(
+                    "UPDATE write_operations SET status='dispatched', dispatched_at=clock_timestamp()"
+                    " WHERE approval_id=$1",
+                    approval.id,
+                )
+            return claimed
+
+    async def finish_review(self, approval_id: int, outcome: ToolOutcome) -> None:
+        status = {
+            "ok": EXECUTED,
+            "empty": EXECUTED,
+            "pending": "waiting",
+            "partial": "partial",
+            "uncertain": "uncertain",
+        }.get(outcome.status, FAILED)
+        async with self._pool.acquire() as conn, conn.transaction():
+            await self._record(conn, outcome, None, approval_id)
+            tool = await conn.fetchval(
+                "UPDATE pending_approvals SET status=$1 WHERE id=$2"
+                " AND status IN ('approved','uncertain') RETURNING tool_name",
+                status,
+                approval_id,
+            )
+        if tool and status in (EXECUTED, FAILED):
+            await self._audit.append(
+                actor="agent",
+                tool_name=tool,
+                decision="info",
+                outcome="executed after approval"
+                if status == EXECUTED
+                else "could not run after approval",
+            )
+
     async def mark_executed(self, approval_id: int) -> None:
-        """Flip an approved call to executed after the tool ran."""
-        row = await self._pool.fetchrow(
-            "UPDATE pending_approvals SET status = 'executed'"
-            " WHERE id = $1 AND status = 'approved' RETURNING tool_name",
-            approval_id,
-        )
-        if row is None:
-            return
-        await self._audit.append(
-            actor="agent",
-            tool_name=row["tool_name"],
-            decision="info",
-            outcome="executed after approval",
-        )
+        await self.finish_review(approval_id, ToolOutcome.ok("Executed after approval."))
+
+    async def mark_failed(self, approval_id: int) -> None:
+        await self.finish_review(approval_id, ToolOutcome.error("Could not run after approval."))
 
     async def fail_pending_matching(self, tool_prefix: str, reason: str) -> int:
         """Fail every still-pending approval for one app. Used when a
@@ -214,34 +559,19 @@ class Approvals:
             )
         return len(rows)
 
-    async def mark_failed(self, approval_id: int) -> None:
-        """Flip an approved call to failed — the carried-out run couldn't
-        happen, and a broken approval must not linger as if it still owed
-        the user a run."""
-        row = await self._pool.fetchrow(
-            "UPDATE pending_approvals SET status = 'failed'"
-            " WHERE id = $1 AND status = 'approved' RETURNING tool_name",
-            approval_id,
-        )
-        if row is None:
-            return
-        await self._audit.append(
-            actor="agent",
-            tool_name=row["tool_name"],
-            decision="info",
-            outcome="could not run after approval",
-        )
-
     async def expire_overdue(self) -> int:
         """Flip pending rows past their TTL to expired; audit each."""
+        await self._pool.execute("DELETE FROM write_operations WHERE expires_at <= now()")
         rows = await self._pool.fetch(
             "UPDATE pending_approvals SET status = 'expired'"
-            " WHERE status = 'pending' AND expires_at <= now()"
+            " WHERE (status='pending' OR (status='approved' AND claimed_at IS NULL)) AND expires_at <= now()"
             " RETURNING id, tool_name, params_enc"
         )
         for row in rows:
             try:
-                params = self._cipher.decrypt_json(row["params_enc"], aad=_aad(row["id"]))
+                _, params = _unpack(
+                    self._cipher.decrypt_json(row["params_enc"], aad=_aad(row["id"]))
+                )
             except CryptoError:
                 log.warning("expired approval %s had undecryptable params", row["id"])
                 params = {}
@@ -265,11 +595,22 @@ class Approvals:
             return None
         return self._to_approval(row)
 
-    async def find_pending(self, tool_name: str, params: dict[str, Any]) -> Approval | None:
+    async def find_pending(
+        self,
+        tool_name: str,
+        params: dict[str, Any],
+        definition_digest: str = "",
+        review: dict | None = None,
+    ) -> Approval | None:
         """The still-pending approval for this exact call, if one exists —
         the park path asks the user once per request, never twice."""
         for approval in await self.list_pending():
-            if approval.tool_name == tool_name and approval.params == params:
+            if (
+                approval.tool_name == tool_name
+                and approval.params == params
+                and approval.definition_digest == definition_digest
+                and approval.review == review
+            ):
                 return approval
         return None
 
@@ -284,21 +625,21 @@ class Approvals:
             rows = await self._pool.fetch(query)
         else:
             rows = await self._pool.fetch(query + " LIMIT $1 OFFSET $2", limit, max(0, offset))
-        approvals: list[Approval] = []
-        for row in rows:
-            try:
-                approvals.append(self._to_approval(row))
-            except CryptoError:
-                log.warning("pending approval %s has undecryptable params — skipping", row["id"])
-        return approvals
+        return [self._to_approval(row) for row in rows]
 
     def _to_approval(self, row: asyncpg.Record) -> Approval:
-        params = self._cipher.decrypt_json(row["params_enc"], aad=_aad(row["id"]))
-        return Approval(
+        try:
+            value = self._cipher.decrypt_json(row["params_enc"], aad=_aad(row["id"]))
+            revision, params = _unpack(value)
+        except CryptoError:
+            value, revision, params = {}, "", {}
+        binding = value[2] if isinstance(value, list) and len(value) == 3 else {}
+        approval = Approval(
             id=row["id"],
             tool_name=row["tool_name"],
             params=params,
             status=row["status"],
+            definition_digest=revision,
             created_at=row["created_at"],
             expires_at=row["expires_at"],
             decided_at=row["decided_at"],
@@ -308,3 +649,20 @@ class Approvals:
             ),
             note=_sealed_text(self._cipher, row.get("note_enc"), _AAD_NOTE.format(row["id"])),
         )
+        if (
+            binding.get("version") == 1
+            and binding["tool"] == approval.tool_name
+            and binding["expires"] == approval.expires_at.isoformat()
+            and binding["rule"] == approval.rules_matched
+            and binding["note"] == approval.note
+            and binding["by"] == approval.decided_by
+            and binding["at"] == (approval.decided_at.isoformat() if approval.decided_at else None)
+            and (
+                approval.status not in (PENDING, APPROVED, DENIED)
+                or binding["decision"] == approval.status
+            )
+        ):
+            review = binding["review"]
+            if review and "action" in review:
+                approval.review = review
+        return approval

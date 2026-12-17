@@ -339,9 +339,6 @@ class MediaEditor:
                     "that has it is available right now"
                 )
             )
-        spent = await self._counters.value(today(), "sandbox_jobs")
-        if spent >= self._config.max_sandbox_jobs_per_day:
-            return EditOutcome(reason="today's video job budget is spent")
         record = await self._media.get(media_id)
         if record is None:
             return EditOutcome(
@@ -376,12 +373,17 @@ class MediaEditor:
             second = (other.data, other.media_type)
         label = f"{operation} on {record.filename or 'a stored video'}"
         spec = build_edit_spec(record.data, record.media_type, second, canonical, label)
+        day = today()
+        if not await self._counters.reserve(
+            day, "sandbox_jobs", self._config.max_sandbox_jobs_per_day
+        ):
+            return EditOutcome(reason="today's video job budget is spent")
         try:
             result = await self._runner(spec)
         except WorkbenchError as exc:
+            await self._counters.release(day, "sandbox_jobs")
             log.info("edit job found no workbench: %s", exc)
             return EditOutcome(reason="no cloud sandbox could take the job")
-        await self._counters.bump(today(), "sandbox_jobs")
         return await self._outcome(result, record)
 
     async def _outcome(self, result: JobResult, record: MediaRecord) -> EditOutcome:

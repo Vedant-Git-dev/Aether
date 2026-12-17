@@ -4,6 +4,7 @@ These pin the exact wire shapes each provider produces, so a change in a
 request body is caught even though the real API is never touched.
 """
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -103,6 +104,8 @@ def test_anthropic_tool_results_ride_in_user_message() -> None:
         [ToolResult(tool_call_id="t1", name="search", content="found", is_error=True)]
     )
     out = messages_to_anthropic([msg])
+    content = out[0]["content"][0]["content"][0]["text"]
+    assert json.loads(content)["status"] == "error"
     assert out == [
         {
             "role": "user",
@@ -110,7 +113,7 @@ def test_anthropic_tool_results_ride_in_user_message() -> None:
                 {
                     "type": "tool_result",
                     "tool_use_id": "t1",
-                    "content": [{"type": "text", "text": "found"}],
+                    "content": [{"type": "text", "text": content}],
                     "is_error": True,
                     "cache_control": {"type": "ephemeral"},
                 }
@@ -219,7 +222,8 @@ def test_openai_assistant_tool_calls_serialize_arguments() -> None:
 def test_openai_tool_result_shape() -> None:
     msg = Message.tool_results([ToolResult(tool_call_id="c1", name="f", content="res")])
     out = messages_to_openai("sys", [msg])
-    assert out[1] == {"role": "tool", "tool_call_id": "c1", "content": "res"}
+    assert out[1]["role"] == "tool" and out[1]["tool_call_id"] == "c1"
+    assert json.loads(out[1]["content"]) == msg.blocks[0].envelope()
 
 
 def test_openai_tools_shape() -> None:
@@ -299,7 +303,12 @@ def test_gemini_function_response_pairs_by_name() -> None:
         {
             "role": "user",
             "parts": [
-                {"function_response": {"name": "search", "response": {"result": "found it"}}}
+                {
+                    "function_response": {
+                        "name": "search",
+                        "response": {"result": msg.blocks[0].envelope()},
+                    }
+                }
             ],
         }
     ]

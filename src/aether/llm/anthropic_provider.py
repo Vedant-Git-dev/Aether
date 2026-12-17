@@ -107,7 +107,7 @@ def messages_to_anthropic(messages: list[Message]) -> list[dict[str, Any]]:
                         {
                             "type": "tool_result",
                             "tool_use_id": b.tool_call_id,
-                            "content": [{"type": "text", "text": b.content}],
+                            "content": [{"type": "text", "text": b.model_content()}],
                             "is_error": b.is_error,
                         }
                     )

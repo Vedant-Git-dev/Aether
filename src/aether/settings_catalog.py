@@ -147,7 +147,25 @@ SETTINGS_GROUPS: tuple[GroupSpec, ...] = (
             FieldSpec(
                 path="agent.max_tool_iterations",
                 label="Tool call limit",
-                hint="The most tool calls one reply may make before Aether stops and answers.",
+                hint="How many rounds of tool calls Aether can make before answering.",
+                note="applies from the next turn",
+            ),
+            FieldSpec(
+                path="agent.max_calls_per_batch",
+                label="Calls per round",
+                hint="Aether rejects a group of calls larger than this.",
+                note="applies from the next turn",
+            ),
+            FieldSpec(
+                path="agent.max_parallel_reads",
+                label="Simultaneous lookups",
+                hint="How many independent lookups can run at once.",
+                note="applies from the next turn",
+            ),
+            FieldSpec(
+                path="agent.max_stalled_rounds",
+                label="Rounds without progress",
+                hint="How many rounds can repeat the same work before Aether stops and answers.",
                 note="applies from the next turn",
             ),
             FieldSpec(

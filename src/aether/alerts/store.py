@@ -84,7 +84,7 @@ class AlertStore:
                 spec.channel,
                 ACTIVE,
                 b"",  # placeholder until the id exists; replaced below, same transaction
-                converted_from,
+                converted_from or None,
                 self._cipher.key_id,
             )
             alert_id = row["id"]
@@ -138,7 +138,7 @@ class AlertStore:
                 spec.channel,
                 ACTIVE,
                 b"",
-                converted_from,
+                converted_from or None,
                 self._cipher.key_id,
             )
             if row is None:
@@ -210,21 +210,23 @@ class AlertStore:
         )
         return alert
 
-    async def update(self, alert_id: int, *, spec: AlertSpec, origin: TurnOrigin) -> Alert | None:
-        """Replace one alert's stored condition. The id and its watermark
-        stay; only the sealed spec and the plaintext routing columns move."""
+    async def update(
+        self, alert_id: int, *, spec: AlertSpec, origin: TurnOrigin, enabled: bool | None = None
+    ) -> Alert | None:
+        """Save the condition and optional status together, preserving the watermark."""
         if not origin.may_mutate:
             log.warning("refused an alert change from a %s origin", origin.kind)
             return None
         spec = normalize_spec(spec)
         row = await self._pool.fetchrow(
             "UPDATE alerts SET spec_enc = $1, channel = $2, scope_token = $3,"
-            f" origin_enc = $4 WHERE id = $5 RETURNING {_COLUMNS}",
+            f" origin_enc = $4, status = COALESCE($6,status) WHERE id = $5 RETURNING {_COLUMNS}",
             self._cipher.encrypt_json(spec.to_payload(), aad=_SPEC_AAD.format(alert_id)),
             spec.channel,
             self._cipher.blind_token("alert_scope", spec.scope),
             self._cipher.encrypt_json(origin.payload(), aad=_ORIGIN_AAD.format(alert_id)),
             alert_id,
+            None if enabled is None else ACTIVE if enabled else PAUSED,
         )
         if row is None:
             return None

@@ -276,6 +276,12 @@ event (a source, a sender, some words, an optional folded action) and a **Remind
 fires at a time. Matching is pure code over a sealed spec; nothing in the decision is a
 model call.
 
+A separate delivery loop wakes at the next reminder or retry. Bare times such
+as `815` mean the next 08:15 in the configured time zone. Explicit reminders use
+the catalog sentence, respect quiet hours and skip digest batching and the event
+alert cap. Chat requests for reminders are excluded from inferred commitments
+and proactive follow-ups.
+
 Delivery is deterministic. A match enqueues a sealed candidate in
 `alert_notifications`, and code decides whether it is sent now, batched into a digest,
 held through quiet hours, suppressed as already told or over the daily cap, or retried

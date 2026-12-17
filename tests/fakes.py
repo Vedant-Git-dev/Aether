@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
 from aether.agent.traces import Trace
-from aether.authz.approvals import PENDING, Approval
+from aether.authz.approvals import PENDING, Approval, already_waiting
 from aether.llm.types import Message, ToolCall, ToolResult, Turn, WireSpec
 from aether.media.store import MediaRecord, MediaRef, MediaStoreFull, MediaSummary, sniff_media_type
 from aether.memory.context import AgentContext
@@ -19,6 +19,7 @@ from aether.proactive.store import DONE, FAILED, RUNNING, ProactiveTask
 from aether.proactive.store import PENDING as TASK_PENDING
 from aether.scheduler.jobs import PENDING as JOB_PENDING
 from aether.scheduler.jobs import ScheduledAction
+from aether.tools.result import ToolOutcome
 
 
 class FakeProvider:
@@ -146,6 +147,7 @@ class FakeApprovals:
         # the media id each parked call carried, parallel to created —
         # mirrors the real store's pending_approvals.media_id column
         self.media_ids: list[int | None] = []
+        self.claimed = set()
         self.executed: list[int] = []
         self.failed: list[int] = []
         self.ttl_updates: list[float] = []
@@ -163,8 +165,14 @@ class FakeApprovals:
         actor: str = "agent",
         rules_matched: str = "",
         note: str = "",
+        definition_digest: str = "",
+        review: dict | None = None,
         media_id: int | None = None,
-    ) -> Approval:
+    ) -> Approval | ToolOutcome:
+        if review and (
+            old := await self.find_pending(tool_name, params, definition_digest, review)
+        ):
+            return already_waiting(old.id)
         approval = Approval(
             id=len(self.created) + 1,
             tool_name=tool_name,
@@ -176,6 +184,8 @@ class FakeApprovals:
             decided_by=None,
             rules_matched=rules_matched,
             note=note,
+            definition_digest=definition_digest,
+            review=review,
         )
         self.created.append(approval)
         self.media_ids.append(media_id)
@@ -208,6 +218,8 @@ class FakeApprovals:
                 decided_by=decided_by,
                 rules_matched=approval.rules_matched,
                 note=approval.note,
+                definition_digest=approval.definition_digest,
+                review=approval.review,
             )
             self.created[i] = updated
             return updated
@@ -231,8 +243,35 @@ class FakeApprovals:
                 return approval
         return None
 
+    async def unresolved_writes(self):
+        return []
+
+    async def claim_allowed(self, binding):
+        return None
+
+    async def finish_review(self, approval_id, outcome):
+        if outcome.status in ("ok", "empty"):
+            await self.mark_executed(approval_id)
+        elif outcome.status in ("partial", "uncertain", "pending"):
+            await self.mark_unresolved(
+                approval_id, "waiting" if outcome.status == "pending" else outcome.status
+            )
+        else:
+            await self.mark_failed(approval_id)
+
+    async def claim(self, approval, current):
+        if approval.id in self.claimed:
+            return None
+        self.claimed.add(approval.id)
+        return bool(
+            current and current == approval.review and approval.expires_at > datetime.now(UTC)
+        )
+
     async def mark_executed(self, approval_id: int) -> None:
         self.executed.append(approval_id)
+
+    async def mark_unresolved(self, approval_id: int, status: str) -> None:
+        (await self.get(approval_id)).status = status
 
     async def mark_failed(self, approval_id: int) -> None:
         self.failed.append(approval_id)
@@ -244,10 +283,17 @@ class FakeApprovals:
         rows = [a for a in self.created if a.status == PENDING and a.expires_at > now]
         return rows[offset : offset + limit] if limit is not None else rows
 
-    async def find_pending(self, tool_name: str, params: dict) -> Approval | None:
+    async def find_pending(
+        self, tool_name: str, params: dict, definition_digest: str = "", review: dict | None = None
+    ) -> Approval | None:
         # mirrors the store: the still-pending row for this exact call
         for approval in await self.list_pending():
-            if approval.tool_name == tool_name and approval.params == params:
+            if (
+                approval.tool_name == tool_name
+                and approval.params == params
+                and approval.definition_digest == definition_digest
+                and approval.review == review
+            ):
                 return approval
         return None
 
@@ -807,6 +853,14 @@ class FakeConfigManager:
         self.show_calls: list[str | None] = []
         self.set_calls: list[dict] = []
 
+    def prepare_change(self, op, path, value):
+        from aether.config import AppConfig, Settings
+        from aether.config_store import ConfigManager
+
+        return ConfigManager(
+            FakeConfigStore(), Settings.without_env_file(), AppConfig()
+        ).prepare_change(op, path, value)
+
     def resolve_path(self, path: object) -> tuple[str, str] | None:
         from aether.config import AppConfig, Settings
         from aether.config_store import ConfigManager
@@ -827,8 +881,16 @@ class FakeConfigManager:
         return self.set_reply
 
     async def set_verdict(
-        self, *, op: str, path: str, value: object = None, source: str = "chat"
+        self,
+        *,
+        op: str,
+        path: str,
+        value: object = None,
+        source: str = "chat",
+        evidence: dict | None = None,
     ) -> tuple[bool, str]:
+        if evidence is not None and (self.verdict is None or self.verdict[0]):
+            evidence.update(persisted=True, activation="active")
         self.set_calls.append({"op": op, "path": path, "value": value, "source": source})
         if self.verdict is not None:
             return self.verdict
@@ -924,13 +986,19 @@ class FakeProactiveStore:
         self._find(task_id).plan = dict(plan)
 
     async def finish(
-        self, task_id: int, result: str, provider: str = "", actor: str = "worker"
+        self,
+        task_id: int,
+        result: str,
+        provider: str = "",
+        actor: str = "worker",
+        *,
+        status: str = DONE,
     ) -> None:
         task = self._find(task_id)
-        task.status = DONE
+        task.status = status
         task.result = result
         task.provider = provider or None
-        self.transitions.append((task_id, DONE))
+        self.transitions.append((task_id, status))
 
     async def fail(self, task_id: int, error: str, actor: str = "worker") -> None:
         task = self._find(task_id)

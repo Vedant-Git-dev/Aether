@@ -41,7 +41,7 @@ from .crypto import Cipher, CryptoError
 from .db import create_pool
 from .entities import normalize_handle
 from .events import canonical_payload
-from .storage import KEY_VERSION
+from .storage import KEY_VERSION, operation_tokens
 
 log = logging.getLogger("aether.memory.seal")
 
@@ -640,7 +640,29 @@ async def _retoken_summary(conn: asyncpg.Connection, cipher: Cipher, row: asyncp
     return True
 
 
+async def _retoken_write(conn: asyncpg.Connection, cipher: Cipher, row: asyncpg.Record) -> bool:
+    binding = cipher.decrypt_json(
+        row["binding_enc"], aad=f"write_operations:binding_enc:{row['id']}"
+    )
+    tokens = operation_tokens(cipher, binding)
+    await conn.execute(
+        "UPDATE write_operations SET intent_token=$1, effect_token=$2, key_token=$3"
+        " WHERE id=$4 AND binding_enc=$5",
+        *tokens,
+        row["id"],
+        row["binding_enc"],
+    )
+    found = await conn.fetchval(
+        "SELECT id FROM write_operations WHERE intent_token=$1 AND effect_token=$2 AND key_token=$3",
+        *tokens,
+    )
+    if found != row["id"]:
+        raise ValueError("write operation lookup could not be verified")
+    return True
+
+
 RETOKENIZE_JOBS: tuple[RetokenizeJob, ...] = (
+    RetokenizeJob("write_operations", "id, binding_enc", _retoken_write),
     RetokenizeJob("workspace_files", "id, name_enc", _retoken_workspace),
     RetokenizeJob("events", "id, payload_enc, meta_enc", _retoken_event),
     RetokenizeJob("identity_handles", "id, handle_enc", _retoken_handle),

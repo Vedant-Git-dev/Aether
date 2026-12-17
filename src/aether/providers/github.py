@@ -11,6 +11,7 @@ from urllib.parse import quote
 
 import httpx
 
+from ..tools.model import FieldError
 from .types import (
     AppDefinition,
     ProviderAuthError,
@@ -101,6 +102,14 @@ def _repo_path(params: dict[str, Any], suffix: str = "") -> str | None:
     if not sep or not owner or not name or "/" in name:
         return None
     return f"/repos/{quote(owner, safe='')}/{quote(name, safe='')}{suffix}"
+
+
+def _repository_fields(params: dict[str, Any]) -> None:
+    if not _repo_path(params):
+        raise FieldError("repo", "Provide a repository in owner/name form.")
+    for key in ("number", "milestone"):
+        if key in params and _bounded_int(params[key]) is None:
+            raise FieldError(key, "Provide a positive number.")
 
 
 def _number(params: dict[str, Any]) -> int | None:
@@ -455,6 +464,7 @@ _TOOL_LIST_ISSUES = ToolDefinition(
         "required": ["repo"],
     },
     handler=list_issues,
+    validate=_repository_fields,
 )
 
 _TOOL_GET_ISSUE = ToolDefinition(
@@ -470,6 +480,7 @@ _TOOL_GET_ISSUE = ToolDefinition(
         "required": ["repo", "number"],
     },
     handler=get_issue,
+    validate=_repository_fields,
 )
 
 _TOOL_CREATE_ISSUE = ToolDefinition(
@@ -500,6 +511,7 @@ _TOOL_CREATE_ISSUE = ToolDefinition(
         "required": ["repo", "title"],
     },
     handler=create_issue,
+    validate=_repository_fields,
 )
 
 _TOOL_COMMENT_ISSUE = ToolDefinition(
@@ -516,6 +528,7 @@ _TOOL_COMMENT_ISSUE = ToolDefinition(
         "required": ["repo", "number", "body"],
     },
     handler=comment_on_issue,
+    validate=_repository_fields,
 )
 
 _TOOL_LIST_PULL_REQUESTS = ToolDefinition(
@@ -560,6 +573,7 @@ _TOOL_LIST_PULL_REQUESTS = ToolDefinition(
         "required": ["repo"],
     },
     handler=list_pull_requests,
+    validate=_repository_fields,
 )
 
 _TOOL_GET_PULL_REQUEST = ToolDefinition(
@@ -575,6 +589,7 @@ _TOOL_GET_PULL_REQUEST = ToolDefinition(
         "required": ["repo", "number"],
     },
     handler=get_pull_request,
+    validate=_repository_fields,
 )
 
 _TOOL_COMMENT_PULL_REQUEST = ToolDefinition(
@@ -591,6 +606,7 @@ _TOOL_COMMENT_PULL_REQUEST = ToolDefinition(
         "required": ["repo", "number", "body"],
     },
     handler=comment_on_pull_request,
+    validate=_repository_fields,
 )
 
 _TOOL_LIST_NOTIFICATIONS = ToolDefinition(

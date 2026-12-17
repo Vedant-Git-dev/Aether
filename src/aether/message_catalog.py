@@ -34,7 +34,11 @@ class MessageCatalog:
         data = yaml.safe_load(target.read_text(encoding="utf-8")) or {}
         if not isinstance(data, dict):
             raise ValueError("the message catalog must be a mapping")
-        return cls(data, locale=locale)
+        catalog = cls(data, locale=locale)
+        if path is None:
+            for status in ("pending", "uncertain", "partial"):
+                catalog.render(f"results.{status}")
+        return catalog
 
     def has(self, key: str) -> bool:
         return key in self._locale_map(self._locale) or key in self._locale_map(self._default)

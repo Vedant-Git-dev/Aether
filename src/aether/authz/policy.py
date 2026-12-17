@@ -24,7 +24,7 @@ provider writes and destructive actions park.
 
 The verb ladders (5 and 6) run against the lowercased tool name: a verb is
 a verb in either case. Provider tools carry an explicit effect from their
-definition, so this heuristic is the fallback for MCP and native names.
+definition. MCP calls always require approval unless denied.
 
 The fail-safe direction matters: an unknown tool can never run silently —
 the worst case is an extra approval tap, never an unreviewed action.
@@ -39,6 +39,7 @@ from enum import StrEnum
 from typing import Any
 
 from ..config import AuthzRule
+from ..tools.model import digest
 
 
 class Decision(StrEnum):
@@ -147,6 +148,8 @@ def params_blob(params: dict[str, Any]) -> str:
     )
 
 
+MCP_WARNING = "This server action may change data."
+
 # config vocabulary ("approve") -> internal decision
 _DECISIONS = {
     "allow": Decision.ALLOW,
@@ -160,6 +163,7 @@ class Policy:
 
     def __init__(self, rules: list[AuthzRule]) -> None:
         self._rules: list[tuple[re.Pattern[str], re.Pattern[str] | None, Decision, str]] = []
+        self.revision = digest([rule.model_dump() for rule in rules])
         for rule in rules:
             try:
                 tool_re = re.compile(rule.tool_pattern)
@@ -187,11 +191,21 @@ class Policy:
             if any(tool_re.search(name) for name in names) and (
                 param_re is None or param_re.search(params_blob(params))
             ):
+                if (
+                    effect == "external" or "gmail__send_draft" in names
+                ) and decision is not Decision.DENY:
+                    continue
                 return Ruling(
                     decision,
                     f"user:{tool_re.pattern}",
                     note or f"user rule {tool_re.pattern!r}",
                 )
+        if effect == "external":
+            return Ruling(
+                Decision.REQUIRE_APPROVAL,
+                "builtin:mcp-approval",
+                MCP_WARNING,
+            )
         if tool_name in ("config.set", "set_config", "config__set"):
             if config_root is None:
                 config_root = str(params.get("path", "")).strip().partition(".")[0].lower()

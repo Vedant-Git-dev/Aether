@@ -228,6 +228,16 @@ class Enrichment:
         return extra
 
 
+def is_reminder_request(text: str) -> bool:
+    return bool(
+        re.search(
+            r"\b(?:remind\s+(?:me|us)|(?:set|create|schedule|add|cancel|delete|change|move|update)\s+(?:(?:a|an|the|my|this)\s+)?reminders?)\b",
+            text,
+            re.I,
+        )
+    )
+
+
 def enrichment_text(kind: str, payload: dict[str, Any]) -> str:
     """The text an event is understood from — its words, not its JSON.
 

@@ -206,6 +206,9 @@ class FakeApprovals:
             ),
         }
 
+        for approval in self._rows.values():
+            approval.review = {"fields": approval.params}
+
     async def get(self, approval_id: int):
         return self._rows.get(approval_id)
 

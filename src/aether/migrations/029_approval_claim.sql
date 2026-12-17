@@ -1,0 +1,1 @@
+ALTER TABLE pending_approvals ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ;

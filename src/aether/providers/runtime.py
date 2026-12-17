@@ -15,10 +15,12 @@ from ..authz.audit import AuditLog
 from ..config import AppConfig
 from ..connectors.polling import next_poll_delay
 from ..connectors.registry import ToolRegistry
-from ..llm.types import WireSpec, with_plain_param
+from ..llm.types import WireSpec
 from ..message_catalog import render as render_message
+from ..origin import current_origin
 from ..secret_env import EnvResolver
 from ..secret_store import SecretStore
+from ..tools.result import ToolOutcome
 from .oauth import OAuthEngine
 from .scopes import describe_many
 from .store import ProviderStore
@@ -36,12 +38,43 @@ from .types import (
     ProviderNotConfigured,
     ProviderRateLimited,
     ProviderReauthRequired,
+    ToolDefinition,
 )
 
 log = logging.getLogger("aether.providers")
 
 _REFRESH_WINDOW = timedelta(seconds=60)
 _RETRY_AFTER_CAP_SECONDS = 2.0
+
+
+_WRITE_RECEIPTS = {
+    "send_email": ("id",),
+    "create_draft": ("id",),
+    "send_draft": ("id",),
+    "create_post": ("id",),
+    "create_issue": ("issue", "number"),
+    "comment_on_issue": ("comment", "id"),
+    "comment_on_pull_request": ("comment", "id"),
+    "create_event": ("event", "id"),
+    "update_event": ("event", "id"),
+    "create_folder": ("folder", "id"),
+    "create_document": ("document", "id"),
+    "append_text": ("document_id",),
+}
+
+
+def _binding(connection: ProviderConnection) -> dict[str, Any]:
+    return {
+        "provider": connection.provider,
+        "app": connection.app,
+        "mode": connection.auth_mode,
+        "account": connection.account_id,
+        "label": connection.account_label,
+        "scopes": sorted(connection.scopes.split()),
+        "key": connection.key_id,
+        "created": str(connection.created_at),
+        "updated": str(connection.updated_at),
+    }
 
 
 class ProviderContext:
@@ -58,6 +91,9 @@ class ProviderContext:
         self.provider = provider
         self.app = app
         self.connection = connection
+        self.effect = None
+        self.write_response_received = False
+        self.target = {}
         # cursor values a poll earns but must not commit before the caller
         # has durably ingested the payload; the runtime owns the commit
         self._pending: dict[str, str] = {}
@@ -77,7 +113,12 @@ class ProviderContext:
     async def request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         base = self.app.api_base or self.provider.api_base
         url = path if path.startswith(("http://", "https://")) else f"{base}{path}"
-        return await self._runtime.request(self.connection, method, url, **kwargs)
+        response = await self._runtime.request(
+            self.connection, method, url, effect=self.effect, **kwargs
+        )
+        if method.upper() not in ("GET", "HEAD"):
+            self.write_response_received = True
+        return response
 
     async def json(self, method: str, path: str, **kwargs: Any) -> Any:
         response = await self.request(method, path, **kwargs)
@@ -166,26 +207,117 @@ class ProviderRuntime:
                 spec = WireSpec(
                     name=f"{app.key}__{tool.key}",
                     description=tool.description,
-                    input_schema=with_plain_param(tool.input_schema),
+                    input_schema=tool.input_schema,
                     source=app.key,
                 )
+
+                async def prepare(ready, validate=tool.validate):
+                    validate(ready.arguments)
+
                 self._registry.add_provider(
                     spec,
-                    self._handler(provider, app, tool.key),
+                    self._handler(provider, app, tool, connection),
                     effect=tool.effect,
+                    review=self._reviewer(provider, app, tool, connection),
+                    prepare=prepare if tool.validate else None,
                     source=app.key,
                     auth_mode=connection.auth_mode,
+                    required_scopes=tool.required_scopes,
+                    account=connection.account_id or connection.account_label,
+                    revision=tool.revision or tool.handler.__qualname__,
                 )
                 added += 1
         return added
 
-    def _handler(self, provider: ProviderDefinition, app: AppDefinition, tool_key: str):
-        tool = next(tool for tool in app.tools if tool.key == tool_key)
+    def _reviewer(self, provider, app, tool, registered):
+        account = registered.account_id or registered.account_label
+
+        async def review(params):
+            connection = await self._connection(provider.key)
+            if (
+                connection.account_id or connection.account_label
+            ) != account or tool not in self._available_tools(connection, app):
+                raise ProviderError(
+                    "The account or permissions changed. Please request a new review."
+                )
+            ctx = ProviderContext(self, provider, app, connection)
+            target = await tool.review(ctx, params) if tool.review else {}
+            return {"connection": _binding(connection), "target": target}
+
+        return review
+
+    def _handler(
+        self,
+        provider: ProviderDefinition,
+        app: AppDefinition,
+        tool: ToolDefinition,
+        registered: ProviderConnection,
+    ):
+        account = registered.account_id or registered.account_label
+        mode = registered.auth_mode
 
         async def handler(params: dict[str, Any]) -> Any:
             connection = await self._connection(provider.key)
+            if (
+                (connection.account_id or connection.account_label) != account
+                or connection.auth_mode != mode
+                or tool not in self._available_tools(connection, app)
+            ):
+                raise ProviderError(
+                    "The connected account or permissions changed. Please request the action again."
+                )
             ctx = ProviderContext(self, provider, app, connection)
-            return await tool.handler(ctx, params or {})
+            ctx.effect = tool.effect
+            review = current_origin().reference.get("provider")
+            if review:
+                if review["connection"] != _binding(connection):
+                    raise ProviderError("The connection changed. Please request a new review.")
+                ctx.target = review["target"]
+            elif tool.review:
+                raise ProviderError("This action needs a current review.")
+            try:
+                raw = await tool.handler(ctx, params)
+            except ProviderHTTPError as exc:
+                if exc.status == 412 or (exc.status == 400 and ctx.target):
+                    return ToolOutcome.refused(
+                        "The service rejected the reviewed change. Please request a new review."
+                    )
+                if tool.effect != "read" and exc.status not in (400, 401, 403, 404, 409, 422, 429):
+                    return ToolOutcome.uncertain()
+                return ToolOutcome(
+                    "error", exc.plain, code="transient" if exc.status >= 500 else "rejected"
+                )
+            except ProviderError:
+                raise
+            except Exception:
+                return (
+                    ToolOutcome.error("The lookup failed.")
+                    if tool.effect == "read"
+                    else ToolOutcome.uncertain()
+                )
+            outcome = ToolOutcome.coerce(raw)
+            if (
+                tool.effect != "read"
+                and ctx.write_response_received
+                and not isinstance(raw, ToolOutcome)
+                and outcome.is_error
+            ):
+                return ToolOutcome.uncertain()
+            if tool.effect == "read" or outcome.is_error or isinstance(raw, ToolOutcome):
+                return outcome
+            data = (
+                raw.get("data") if isinstance(raw, dict) and raw.get("successful") is True else None
+            )
+            if not isinstance(data, dict):
+                return ToolOutcome.uncertain()
+            ref = data
+            for field in _WRITE_RECEIPTS.get(tool.key, ()):
+                ref = ref.get(field) if isinstance(ref, dict) else None
+            if not ((type(ref) is int and ref > 0) or (isinstance(ref, str) and ref.strip())):
+                return ToolOutcome.uncertain()
+            if tool.key == "update_event" and ref != params.get("event_id"):
+                return ToolOutcome.uncertain()
+            return ToolOutcome.confirmed(outcome.message, kind=tool.key, ref=ref)
 
         return handler
 
@@ -818,11 +950,26 @@ class ProviderRuntime:
     # -- HTTP ---------------------------------------------------------------
 
     async def request(
-        self, connection: ProviderConnection, method: str, url: str, **kwargs: Any
+        self,
+        connection: ProviderConnection,
+        method: str,
+        url: str,
+        *,
+        effect: str | None = None,
+        **kwargs: Any,
     ) -> httpx.Response:
+        read = effect == "read" or method.upper() in ("GET", "HEAD")
         provider = self._provider(connection.provider)
         await self._ensure_access(connection)
+        reviewed = current_origin().reference.get("provider")
+        if reviewed and reviewed["connection"] != _binding(connection):
+            raise ProviderError("The connection changed. Please request a new review.")
         response = await self._send(connection, method, url, **kwargs)
+        if not read and response.status_code in (401, 429):
+            raise ProviderHTTPError(
+                response.status_code,
+                "The service refused this action. Please request a new review.",
+            )
         if response.status_code == 401 and connection.auth_mode == "oauth":
             await self._refresh(connection)
             response = await self._send(connection, method, url, **kwargs)
@@ -841,7 +988,7 @@ class ProviderRuntime:
                 response = await self._send(connection, method, url, **kwargs)
             if response.status_code == 429:
                 raise ProviderRateLimited(f"{provider.name} is asking me to slow down")
-        if response.status_code >= 500 and method.upper() in ("GET", "HEAD"):
+        if response.status_code >= 500 and read:
             # a read is safe to retry; a send may have left Aether before
             # the 5xx landed, so its outcome is unknown and it must not run
             # twice. The caller gets the plain failure and the user decides.
@@ -851,6 +998,8 @@ class ProviderRuntime:
             raise ProviderHTTPError(
                 response.status_code, _plain_http_error(provider, response.status_code)
             )
+        if not response.is_success or response.status_code == 202:
+            raise ProviderHTTPError(502, "The service did not confirm completion.")
         return response
 
     async def _send(

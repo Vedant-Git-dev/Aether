@@ -10,15 +10,19 @@ demand and capped.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
+from collections import Counter
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
+from uuid import NAMESPACE_URL, uuid5
 
 from ..config import ToolsConfig
 from ..llm.types import WireSpec
 from ..message_catalog import render
+from ..origin import OriginKind, current_origin
 from ..tools.grants import (
     ALL_GRANTED,
     ALL_HEALTHY,
@@ -26,7 +30,7 @@ from ..tools.grants import (
     BackendHealth,
     CapabilityGrants,
 )
-from ..tools.model import MAX_SUMMARY, ToolSpec
+from ..tools.model import MAX_SUMMARY, FieldError, PreparedCall, ToolSpec, claim_key
 from ..tools.result import ToolOutcome
 from .base import UnknownToolError
 from .mail_allowlist import MailAllowlist
@@ -35,6 +39,8 @@ from .mcp_host import MCPHost
 log = logging.getLogger("aether.connectors.registry")
 
 NativeHandler = Callable[[dict[str, Any]], Awaitable[Any]]
+Review = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
+Preparation = Callable[[PreparedCall], Awaitable[None]]
 Kind = Literal["native", "mcp", "provider"]
 
 _STOPWORDS = frozenset(
@@ -99,12 +105,6 @@ _STOPWORDS = frozenset(
     }
 )
 
-_RISKY = re.compile(
-    r"(^|__|_)(send|reply|forward|post|publish|delete|remove|cancel|pay"
-    r"|transfer|invite|book|create)([a-z_]|$)"
-)
-_READONLY = re.compile(r"(^|__)(list|search|get|read|fetch|find|query)([a-z_]|$)")
-
 # A provider app key becomes the user-facing capability. Gmail is the email
 # capability; the backend stays hidden in `backends`.
 _PROVIDER_CAPABILITY = {"gmail": "email"}
@@ -123,21 +123,22 @@ def _summarise(description: str, fallback: str) -> str:
     return (first or text)[:MAX_SUMMARY].rstrip()
 
 
-def _risk_for_mcp(name: str) -> Literal["read", "write", "external"]:
-    if _RISKY.search(name.lower()):
-        return "write"
-    if _READONLY.search(name.lower()):
-        return "read"
-    return "external"
-
-
 @dataclass
 class RegisteredTool:
     spec: ToolSpec
     kind: Kind
     handler: NativeHandler | None = None
-    effect: Literal["read", "write", "destructive"] | None = None
-    auth_mode: Literal["oauth", "token"] | None = None
+    prepare: Preparation | None = None
+    hints: dict[str, str] | None = None
+    review: Review | None = None
+
+    @property
+    def effect(self):
+        return self.spec.effect if self.kind != "native" else None
+
+    @property
+    def auth_mode(self):
+        return self.spec.auth_mode
 
     @property
     def wire(self) -> WireSpec:
@@ -168,6 +169,11 @@ class ToolRegistry:
         health: BackendHealth | None = None,
         max_loaded: int = ToolsConfig().max_loaded,
     ) -> None:
+        from ..agent.outcomes import TERMINAL_TOOLS
+
+        self._claims = dict.fromkeys(
+            map(claim_key, (*TERMINAL_TOOLS, "compose_answer", "decide_message")), "reserved"
+        )
         self._tools: dict[str, RegisteredTool] = {}
         self._aliases: dict[str, str] = {}
         self._intents: dict[tuple[str, str], str] = {}
@@ -179,23 +185,23 @@ class ToolRegistry:
 
     # -- registration ----------------------------------------------------------
 
-    def _claim(self, spec: ToolSpec, *, kind: Kind) -> None:
-        """Reserve an id and its (capability, intent) slot.
-
-        A duplicate id is always an error except when the MCP sync is
-        refreshing its own tool; a duplicate intent names the tool that
-        already owns it. Callers that replace their own set drop it first,
-        so a re-registration is deliberate, never a silent shadow.
-        """
-        existing = self._tools.get(spec.id)
-        refresh = kind == "mcp" and existing is not None and existing.kind == "mcp"
-        if existing is not None and not refresh:
-            raise ValueError(f"tool id {spec.id!r} is already registered by {existing.spec.id!r}")
+    def _claim(self, spec: ToolSpec) -> None:
         owner = self._intents.get((spec.capability, spec.intent))
-        if owner is not None and owner != spec.id:
+        if owner is not None:
             raise ValueError(f"{spec.capability}.{spec.intent} is already served by {owner!r}")
+        for name in spec.claim_keys:
+            owner = self._claims.get(name)
+            if owner is not None:
+                raise ValueError(f"tool name {name!r} is already registered by {owner!r}")
 
-    def add_native(self, spec: ToolSpec | WireSpec, handler: NativeHandler) -> None:
+    def add_native(
+        self,
+        spec: ToolSpec | WireSpec,
+        handler: NativeHandler,
+        *,
+        prepare: Preparation | None = None,
+        hints: dict[str, str] | None = None,
+    ) -> None:
         """Register one native tool.
 
         A ``ToolSpec`` carries the full identity; a bare ``WireSpec`` is
@@ -204,8 +210,10 @@ class ToolRegistry:
         """
         if isinstance(spec, WireSpec):
             spec = self._from_wire(spec)
-        self._claim(spec, kind="native")
-        self._tools[spec.id] = RegisteredTool(spec, "native", handler)
+        if not spec.revision:
+            spec = replace(spec, revision=getattr(handler, "__qualname__", ""))
+        self._claim(spec)
+        self._tools[spec.id] = RegisteredTool(spec, "native", handler, prepare, hints)
         self._intents[(spec.capability, spec.intent)] = spec.id
         self._index_aliases(spec)
 
@@ -218,6 +226,11 @@ class ToolRegistry:
         source: str,
         auth_mode: Literal["oauth", "token"],
         intent: str | None = None,
+        required_scopes: tuple[str, ...] = (),
+        account: str = "",
+        revision: str = "",
+        prepare: Preparation | None = None,
+        review: Review | None = None,
     ) -> None:
         """Register one direct-provider action.
 
@@ -241,11 +254,15 @@ class ToolRegistry:
             raw_schema=spec.input_schema,
             backends=(source,),
             aliases=(legacy,),
+            effect=effect,
+            auth_mode=auth_mode,
+            required_scopes=required_scopes,
+            account=account,
+            revision=revision or getattr(handler, "__qualname__", ""),
+            decision="allow" if effect == "read" else "approval",
         )
-        self._claim(rich, kind="provider")
-        self._tools[rich.id] = RegisteredTool(
-            rich, "provider", handler, effect=effect, auth_mode=auth_mode
-        )
+        self._claim(rich)
+        self._tools[rich.id] = RegisteredTool(rich, "provider", handler, prepare, review=review)
         self._intents[(rich.capability, rich.intent)] = rich.id
         self._index_aliases(rich)
 
@@ -264,52 +281,79 @@ class ToolRegistry:
         """
         if self._mcp_host is None:
             return 0
-        added = 0
-        reported: dict[str, set[str]] = {}
-        for wire in self._mcp_host.tool_specs():
-            server, sep, action = wire.name.partition("__")
-            if not sep:
-                server, action = wire.source, wire.name
-            rich = ToolSpec(
-                id=f"{server}.{action}",
-                capability=server,
-                intent=action,
-                summary=_summarise(wire.description, f"{server} {action}"),
-                description=wire.description or f"{server} {action}",
-                risk=_risk_for_mcp(action),
-                raw_schema=wire.input_schema,
-                backends=(server,),
-                aliases=(wire.name,),
-            )
-            reported.setdefault(server, set()).add(rich.id)
-            existing = self._tools.get(rich.id)
-            if existing is not None and existing.kind in ("native", "provider"):
-                log.warning(
-                    "mcp tool %s is shadowed by an existing %s tool", rich.id, existing.kind
+        host = self._mcp_host
+        offline = {
+            c.name
+            for c in getattr(host, "connections", ())
+            if not c.ready or not getattr(c, "listed", True)
+        }
+        revision_for = getattr(host, "revision", None)
+        pending: list[ToolSpec] = []
+        for wire in host.tool_specs():
+            server, sep, original = wire.name.partition("__")
+            if not sep or server in offline or (revision_for and server != wire.source):
+                continue
+            revision = revision_for(wire.name) if revision_for else ""
+            if revision is None:
+                continue
+            action = original.lower()
+            if not re.fullmatch(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*", action):
+                action = "action_" + uuid5(NAMESPACE_URL, wire.name).hex
+            pending.append(
+                ToolSpec(
+                    id=f"{server}.{action}",
+                    capability=server,
+                    intent=action,
+                    summary=f"{server} {action}"[:MAX_SUMMARY],
+                    description=wire.description,
+                    risk="external",
+                    effect="external",
+                    decision="approval",
+                    revision=revision,
+                    remote_name=original,
+                    raw_schema=wire.input_schema,
+                    backends=(server,),
+                    aliases=(wire.name,),
                 )
+            )
+
+        counts = Counter(key for spec in pending for key in spec.claim_keys)
+        unique = {}
+        for spec in pending:
+            if any(counts[key] > 1 for key in spec.claim_keys):
+                log.warning("MCP name conflict for %s needs review", spec.aliases[0])
                 continue
-            owner = self._intents.get((rich.capability, rich.intent))
-            if owner is not None and owner != rich.id:
-                log.warning("mcp tool %s collides with %s — skipped", rich.id, owner)
+            unique[spec.id] = spec
+
+        previous = {t.spec.id: t.spec for t in self._tools.values() if t.kind == "mcp"}
+        changed = {
+            spec.capability
+            for name, spec in previous.items()
+            if spec.capability not in offline
+            and (name not in unique or unique[name].definition_digest != spec.definition_digest)
+        }
+        for server in changed:
+            self.drop_server(server)
+
+        added = 0
+        for spec in unique.values():
+            if spec.id in previous and spec.capability not in changed:
                 continue
-            if existing is None:
-                added += 1
-            self._tools[rich.id] = RegisteredTool(rich, "mcp")
-            self._intents[(rich.capability, rich.intent)] = rich.id
-            self._index_aliases(rich)
-        for server, ids in reported.items():
-            for tool_id in list(self._tools):
-                tool = self._tools[tool_id]
-                if tool.kind == "mcp" and tool.spec.capability == server and tool_id not in ids:
-                    del self._tools[tool_id]
-                    self._intents.pop((tool.spec.capability, tool.spec.intent), None)
-                    self._drop_aliases(tool.spec)
-                    log.info("mcp tool %s left the namespace", tool_id)
+            try:
+                self._claim(spec)
+            except ValueError as exc:
+                log.warning("withholding MCP tool %s: %s", spec.id, exc)
+                continue
+            added += spec.id not in previous
+            self._tools[spec.id] = RegisteredTool(spec, "mcp")
+            self._intents[(spec.capability, spec.intent)] = spec.id
+            self._index_aliases(spec)
         return added
 
     def _index_aliases(self, spec: ToolSpec) -> None:
         for alias in (spec.id, spec.wire_name, *spec.aliases):
             if alias:
+                self._claims[claim_key(alias)] = spec.id
                 self._aliases[alias] = spec.id
 
     @staticmethod
@@ -341,15 +385,19 @@ class ToolRegistry:
         tool = self.resolve(id_or_alias)
         if tool is None:
             return False
-        return self.grants.granted(tool.spec.capability) and self._healthy(tool.spec)
+        spec = tool.spec
+        if tool.kind == "mcp" and (
+            self._mcp_host is None
+            or (spec.revision and self._mcp_host.revision(spec.aliases[0]) != spec.revision)
+        ):
+            return False
+        return self.grants.granted(
+            spec.grant_capability or spec.capability, native=tool.kind == "native"
+        ) and self._healthy(spec)
 
     def visible(self) -> list[ToolSpec]:
         """Granted and healthy tools, in registration order."""
-        return [
-            tool.spec
-            for tool in self._tools.values()
-            if self.grants.granted(tool.spec.capability) and self._healthy(tool.spec)
-        ]
+        return [tool.spec for tool in self._tools.values() if self.available(tool.spec.id)]
 
     def index(self) -> str:
         """The prompt index: one line per visible tool, nothing else."""
@@ -449,6 +497,7 @@ class ToolRegistry:
     def _drop_aliases(self, spec: ToolSpec) -> None:
         for alias in (spec.id, spec.wire_name, *spec.aliases):
             if alias and self._aliases.get(alias) == spec.id:
+                self._claims.pop(claim_key(alias), None)
                 del self._aliases[alias]
 
     def specs(self) -> list[WireSpec]:
@@ -570,9 +619,21 @@ class ToolRegistry:
 
     # -- use ------------------------------------------------------------------
 
+    async def prepare(self, tool: RegisteredTool, params: dict[str, Any]) -> PreparedCall:
+        try:
+            ready = tool.spec.prepare(params)
+            if tool.prepare:
+                await tool.prepare(ready)
+        except FieldError as exc:
+            if tool.hints and exc.field in tool.hints:
+                raise FieldError(exc.field, tool.hints[exc.field]) from exc
+            raise
+        return ready
+
     async def execute(self, name: str, params: dict[str, Any]) -> str:
-        """The plain sentence for one call — the shape the model reads."""
-        return (await self.execute_outcome(name, params)).message
+        """Legacy text view. Decisions use execute_outcome."""
+        outcome = await self.execute_outcome(name, params)
+        return outcome.data.get("server_reply", outcome.message)
 
     async def execute_outcome(self, name: str, params: dict[str, Any]) -> ToolOutcome:
         """The same call, typed: status plus the plain sentence."""
@@ -584,17 +645,42 @@ class ToolRegistry:
         # the model reached it through the prompt or a stale approval.
         if not self.available(tool.spec.id):
             raise UnknownToolError(f"tool not available: {name}")
+        try:
+            params = (await self.prepare(tool, params)).arguments
+        except FieldError as exc:
+            return ToolOutcome.refused(str(exc), field=exc.field)
         wire_name = tool.spec.wire_name
         if tool.kind in ("native", "provider"):
             assert tool.handler is not None
-            outcome = ToolOutcome.coerce(await tool.handler(params or {}))
+            raw = await tool.handler(params)
+            outcome = ToolOutcome.coerce(raw)
+            if (
+                tool.kind == "provider"
+                and tool.effect != "read"
+                and outcome.status in ("ok", "empty")
+                and not outcome.receipt
+            ):
+                outcome = ToolOutcome("uncertain", outcome.message)
         else:
+            if current_origin().kind != OriginKind.APPROVED_CALL:
+                raise UnknownToolError("This server action needs approval.")
             if self._mcp_host is None:
                 raise UnknownToolError(f"mcp tool {name} has no host to route through")
-            text = await self._mcp_host.call(wire_name, params or {})
-            outcome = ToolOutcome.ok(text)
+            outcome = await self._mcp_host.call_outcome(tool.spec.aliases[0], params)
+
         if self._mail_filter is not None and tool.kind in ("provider", "mcp"):
             filtered = await self._mail_filter.filter_result(wire_name, outcome.message)
             if filtered != outcome.message:
-                outcome = ToolOutcome(outcome.status, filtered, dict(outcome.data))
+                outcome = replace(outcome, message=filtered, data={})
+                if (
+                    outcome.status == "ok"
+                    and not outcome.cursor
+                    and json.loads(filtered)["data"]["messages"] == []
+                ):
+                    outcome = ToolOutcome.empty(filtered)
+        if tool.kind == "mcp":
+            return replace(
+                ToolOutcome.uncertain(),
+                data={"server_reply": outcome.message, "reported_error": outcome.is_error},
+            )
         return outcome

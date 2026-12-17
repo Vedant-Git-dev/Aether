@@ -4,6 +4,7 @@ ToolRegistry so the wiring (spec name → handler) is what's under test."""
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 from fakes import (
@@ -25,7 +26,7 @@ from aether.agent.loop import CaptureRequestBox, SurfaceFanout
 from aether.agent.tools import FAILURE_REPLY, plain_replay, register_native_tools
 from aether.authz.audit import ChainVerification
 from aether.connectors.registry import ToolRegistry
-from aether.llm.types import Turn
+from aether.llm.types import Turn, WireSpec
 from aether.media.editing import EditOutcome
 from aether.media.store import MediaRef
 from aether.memory.crypto import Cipher, generate_key_b64
@@ -126,7 +127,7 @@ async def test_memory_search_without_embeddings_says_the_failure_message() -> No
     off = NativeKit(vectors=FakeVectorMemory(enabled=False))
     assert await off.run("memory_search", {"query": "alice reply"}) == FAILURE_REPLY
     # input validation still comes first
-    assert await kit.run("memory_search", {"query": "  "}) == "memory_search needs a query."
+    assert await kit.run("memory_search", {"query": "  "}) == "query: memory_search needs a query."
 
 
 async def test_memory_search_reports_a_miss_plainly() -> None:
@@ -137,7 +138,7 @@ async def test_memory_search_reports_a_miss_plainly() -> None:
 async def test_memory_search_rejects_a_non_numeric_limit() -> None:
     kit = NativeKit(vectors=FakeVectorMemory())
     out = await kit.run("memory_search", {"query": "alice reply", "limit": "many"})
-    assert out == "memory_search needs limit to be a number."
+    assert out == "limit: Expected integer."
 
 
 async def test_memory_search_reads_a_shared_document_back_not_its_json() -> None:
@@ -246,7 +247,7 @@ async def test_note_entity_resolves_then_records() -> None:
 
     assert (
         await kit.run("note_entity", {"note": "no handle"})
-        == "note_entity needs a handle and a note."
+        == "handle: Provide this required field."
     )
 
 
@@ -266,6 +267,14 @@ async def test_get_pending_approvals_lists_the_queue() -> None:
 
 async def test_schedule_action_persists_a_future_call() -> None:
     kit = NativeKit()
+    kit.registry.add_native(
+        WireSpec(
+            "mail__send_message",
+            "send",
+            {"type": "object", "properties": {key: {"type": "string"} for key in ("to", "body")}},
+        ),
+        AsyncMock(),
+    )
     when = (datetime.now(UTC) + timedelta(hours=2)).isoformat()
     out = await kit.run(
         "schedule_action",
@@ -299,7 +308,7 @@ async def test_schedule_action_rejects_bad_times() -> None:
                 "tool_name": "t",
             },
         )
-        == "run_at must be in the future."
+        == "run_at: Choose a future time."
     )
     assert (
         await kit.run(
@@ -310,7 +319,7 @@ async def test_schedule_action_rejects_bad_times() -> None:
                 "tool_name": "t",
             },
         )
-        == "run_at 'tomorrow please' is not an ISO datetime (e.g. 2026-09-25T18:30:00+05:30)."
+        == "run_at: Provide an ISO datetime with timezone."
     )
     assert kit.scheduler.created == []
 
@@ -457,7 +466,9 @@ async def test_share_media_needs_the_id_and_the_note() -> None:
     kit = NativeKit(media=store, connector=surfaces)
 
     assert "needs media_id" in await kit.run("share_media", {"text": "here"})
-    assert "needs text" in await kit.run("share_media", {"media_id": kept.media_id})
+    assert "text: Provide this required field." in await kit.run(
+        "share_media", {"media_id": kept.media_id}
+    )
     assert surfaces.sends == []  # nothing went out on a bad call
 
 
@@ -534,7 +545,7 @@ async def test_edit_video_needs_an_id_and_an_operation() -> None:
     editor = FakeEditor()
     kit = NativeKit(editor=editor)
     assert "needs media_id" in await kit.run("edit_video", {"operation": "mute"})
-    assert "needs an operation" in await kit.run("edit_video", {"media_id": 3})
+    assert "operation: Provide this required field." in await kit.run("edit_video", {"media_id": 3})
     assert editor.calls == []  # nothing reached the editor
 
 
@@ -814,18 +825,13 @@ async def test_set_config_delegates_and_passes_explicit_null_through() -> None:
 async def test_set_config_refuses_incomplete_calls_in_plain_words() -> None:
     manager = FakeConfigManager()
     kit = NativeKit(config_manager=manager)
-    assert (
-        await kit.run("set_config", {"path": "llm.model"})
-        == "set_config needs an op: set, add, remove, or reset."
-    )
-    assert (
-        await kit.run("set_config", {"op": "set"})
-        == "set_config needs a config path — e.g. agent.tick_seconds."
-    )
-    assert (
-        await kit.run("set_config", {"op": "set", "path": "llm.model"})
-        == 'set needs a value — pass "value": null to clear one.'
-    )
+    for args, field in [
+        ({"path": "llm.model"}, "op"),
+        ({"op": "set"}, "path"),
+        ({"op": "set", "path": "llm.model"}, "value"),
+    ]:
+        result = await kit.registry.execute_outcome("set_config", args)
+        assert result.is_error and field in result.message
     assert manager.set_calls == []  # nothing incomplete was ever delegated
 
 
@@ -866,9 +872,7 @@ async def test_workspace_read_returns_scaffolded_files(db) -> None:
     assert "Name: Aether" in out
 
     assert "hasn't been introduced" in await kit.run("workspace_read", {"file": "bootstrap"})
-    assert await kit.run("workspace_read", {"file": ""}) == (
-        "workspace_read needs a file: identity, soul, agents, user, memory, bootstrap, or daily."
-    )
+    assert await kit.run("workspace_read", {"file": ""}) == ("file: Provide a non-empty value.")
 
 
 @pytest.mark.integration
@@ -883,7 +887,7 @@ async def test_workspace_remember_and_search_round_trip(db) -> None:
     assert "prefers concise notifications" in found
 
     assert await kit.run("workspace_remember", {"text": "x"}) == (
-        "workspace_remember needs text and a kind: preference, fact, daily, or profile."
+        "kind: Provide this required field."
     )
 
 
@@ -892,7 +896,7 @@ async def test_workspace_search_rejects_a_non_numeric_limit(db) -> None:
     kit = NativeKit(workspace=await _workspace(db))
     await kit.run("workspace_remember", {"text": "note about coffee", "kind": "fact"})
     out = await kit.run("workspace_search", {"query": "coffee", "limit": "many"})
-    assert out == "workspace_search needs limit to be a number."
+    assert out == "limit: Expected integer."
 
 
 @pytest.mark.integration
@@ -980,11 +984,11 @@ class FakeWebTools:
         self.search_reply = search_reply
         self.calls: list[tuple[str, dict]] = []
 
-    async def fetch_tool(self, params: dict) -> str:
+    async def fetch_outcome(self, params: dict) -> str:
         self.calls.append(("web_fetch", params))
         return self.fetch_reply
 
-    async def search_tool(self, params: dict) -> str:
+    async def search_outcome(self, params: dict) -> str:
         self.calls.append(("web_search", params))
         return self.search_reply
 
@@ -1018,7 +1022,7 @@ class FakeGenerator:
         self.reply = reply
         self.calls: list[dict] = []
 
-    async def generate_tool(self, params: dict) -> str:
+    async def generate_outcome(self, params: dict) -> str:
         self.calls.append(dict(params))
         return self.reply
 
