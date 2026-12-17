@@ -1,14 +1,4 @@
-"""Carry-out honesty, unit: what the user hears after tapping Approve is
-true. A tool that answers with a flattened "error: ..." string is a
-failure wearing a success's shape — the old carry-out read it as
-confirmation and said "Sent the email" about an email that never left.
-
-test_agent_loop.py owns the loop's general tests; this file pins the
-seam the dishonest success came from: only a clean answer reads as
-done, an error answer closes the approval as failed, and what the user
-hears — the model's own one reply when a reasoning provider is wired,
-the plain fallback line otherwise — never claims completion.
-"""
+"""Approval outcomes follow the adapter verdict, independent of wording."""
 
 from __future__ import annotations
 
@@ -38,12 +28,11 @@ async def test_legacy_approval_requires_new_review():
 
 
 async def test_a_tool_error_answer_never_reads_as_sent() -> None:
-    """The one observed lie, end to end: an approved email send whose
-    provider answered with an error string. The approval closes as
-    failed, the chat line says it did not go through, and the record —
-    not the chat — keeps the provider's own words."""
     kit = LoopKit(None)
-    kit.add_tool("mail__send_message", "error: the account is over its sending quota")
+    kit.add_tool(
+        "mail__send_message",
+        {"successful": False, "error": "the account is over its sending quota"},
+    )
     approval = await _park_send(kit)
     approval.status = APPROVED
 
@@ -70,9 +59,6 @@ async def test_a_tool_error_answer_never_reads_as_sent() -> None:
 
 
 async def test_a_clean_answer_still_reads_as_sent() -> None:
-    """The contrast that makes the first test mean anything: a real
-    answer — even one whose words mention trouble elsewhere — closes as
-    executed and says so, because it does not begin with the error mark."""
     kit = LoopKit(None)
     kit.add_tool("mail__send_message", "message id 12345 sent")
     approval = await _park_send(kit)
@@ -134,7 +120,10 @@ async def test_a_failed_send_gets_the_model_own_reply_with_the_real_reason() -> 
     closes as failed and never reads as ran."""
     provider = FakeProvider([Turn(text="It didn't go through — the account is out of quota.")])
     kit = LoopKit(provider)
-    kit.add_tool("mail__send_message", "error: the account is over its sending quota")
+    kit.add_tool(
+        "mail__send_message",
+        {"successful": False, "error": "the account is over its sending quota"},
+    )
     approval = await _park_send(kit)
     approval.status = APPROVED
 
@@ -195,3 +184,84 @@ async def test_an_empty_model_reply_falls_back_the_same_way() -> None:
     await kit.loop._decision_reply
 
     assert kit.connector.sent == ["Sent the email (to a@b.c)."]
+
+
+async def test_error_looking_success_is_not_a_refusal():
+    kit = LoopKit(None)
+    kit.add_tool("mail__send_message", "error: budget report was the subject")
+    approval = await _park_send(kit)
+    await kit.loop.decide(approval.id, APPROVED)
+    assert kit.approvals.executed == [approval.id]
+
+
+async def test_lost_response_is_never_settled_or_replayed():
+    kit = LoopKit(None)
+    kit.add_tool("mail__send_message")
+    attempts = []
+
+    async def lost(params):
+        attempts.append(params)
+        raise TimeoutError()
+
+    kit.tools.get("mail__send_message").handler = lost
+    approval = await _park_send(kit)
+    await kit.loop.decide(approval.id, APPROVED)
+    assert not kit.approvals.executed and not kit.approvals.failed
+    trace = kit.traces.created[-1]["payload"]
+    assert trace["status"] == "uncertain" and trace["effect"] == "unknown"
+    assert trace["error"]["next"] == "reconcile"
+    assert "check" in kit.connector.sent[-1].lower()
+    await kit.loop.execute_decision(approval.id, APPROVED)
+    assert len(attempts) == 1
+
+
+async def test_unresolved_turn_overrides_model_and_blocks_repetition():
+    from test_agent_loop import _msg
+
+    from aether.llm.types import ToolCall
+    from aether.message_catalog import render
+    from aether.tools.result import ToolOutcome
+
+    name = "note_entity"
+    provider = FakeProvider(
+        [Turn(tool_calls=[ToolCall("a", name, {}), ToolCall("b", name, {})]), Turn(text="Done.")]
+    )
+    kit = LoopKit(provider)
+    kit.add_tool(name, ToolOutcome.uncertain())
+    kit.loop.submit_message(_msg("remember this"))
+    await kit.loop._tick()
+    assert kit.executed == [(name, {})]
+    assert kit.connector.sent == [render("results.uncertain")]
+
+
+async def test_unresolved_observation_cannot_become_a_success():
+    from dataclasses import replace
+
+    from test_agent_loop import _agent_outcome_event
+
+    from aether.llm.types import ToolCall, ToolResult
+    from aether.message_catalog import render
+
+    event = _agent_outcome_event(1)
+    event = replace(
+        event,
+        kind="action_uncertain",
+        payload={
+            **event.payload,
+            "plain": render("results.uncertain"),
+            "operation_id": "approval-1",
+        },
+    )
+    provider = FakeProvider(
+        [
+            Turn(tool_calls=[ToolCall("a", event.payload["tool"], event.payload["params"])]),
+            Turn(text=""),
+        ]
+    )
+    kit = LoopKit(provider)
+    kit.add_tool(event.payload["tool"])
+    kit.events.events[1] = event
+    await kit.loop._tick()
+    assert not kit.executed and not kit.approvals.created
+    result = next(b for m in provider.calls[1][1] for b in m.blocks if isinstance(b, ToolResult))
+    assert result.status == "uncertain" and result.envelope()["operation_id"] == "approval-1"

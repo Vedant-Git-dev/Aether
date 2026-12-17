@@ -14,6 +14,7 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..tools.model import FieldError, validate_arguments
+from ..tools.result import ToolOutcome
 from .types import (
     AppDefinition,
     PollDefinition,
@@ -223,7 +224,7 @@ async def send_email(ctx: Any, params: dict[str, Any]) -> Any:
     data = await ctx.json("POST", "/gmail/v1/users/me/messages/send", json=payload)
     return _ok(
         {
-            "id": str(data.get("id", "")),
+            "id": data.get("id") if isinstance(data.get("id"), str) else "",
             "thread_id": str(data.get("threadId", "")),
             "label_ids": list(data.get("labelIds", []) or []),
         }
@@ -239,7 +240,7 @@ async def create_draft(ctx: Any, params: dict[str, Any]) -> Any:
     returned = data.get("message") or {}
     return _ok(
         {
-            "id": str(data.get("id", "")),
+            "id": data.get("id") if isinstance(data.get("id"), str) else "",
             "message": {
                 "id": str(returned.get("id", "")),
                 "thread_id": str(returned.get("threadId", "")),
@@ -255,7 +256,7 @@ async def send_draft(ctx: Any, params: dict[str, Any]) -> Any:
     data = await ctx.json("POST", "/gmail/v1/users/me/drafts/send", json={"id": draft_id})
     return _ok(
         {
-            "id": str(data.get("id", "")),
+            "id": data.get("id") if isinstance(data.get("id"), str) else "",
             "thread_id": str(data.get("threadId", "")),
         }
     )
@@ -457,7 +458,7 @@ def _attendees(value: list[str]) -> list[dict[str, str]]:
 def _event_view(event: dict[str, Any]) -> dict[str, Any]:
     organizer = event.get("organizer") or {}
     return {
-        "id": str(event.get("id", "")),
+        "id": event.get("id") if isinstance(event.get("id"), str) else "",
         "summary": str(event.get("summary", "")),
         "status": str(event.get("status", "")),
         "start": event.get("start") or {},
@@ -569,11 +570,15 @@ async def delete_event(ctx: Any, params: dict[str, Any]) -> Any:
     event_id = str(params.get("event_id") or "").strip()
     if not event_id:
         return _err("an event id is required")
-    await ctx.request(
+    response = await ctx.request(
         "DELETE",
         _calendar_path(params, f"/events/{quote(event_id, safe='')}"),
     )
-    return _ok({"deleted": event_id, "calendar_id": _calendar_id(params)})
+    if response.status_code != 204:
+        return ToolOutcome.uncertain()
+    return ToolOutcome.confirmed(
+        "The event was deleted.", deleted=event_id, calendar_id=_calendar_id(params)
+    )
 
 
 async def freebusy(ctx: Any, params: dict[str, Any]) -> Any:
@@ -613,7 +618,7 @@ def _drive_file(data: dict[str, Any]) -> dict[str, Any]:
         if isinstance(owner, dict)
     ]
     return {
-        "id": str(data.get("id", "")),
+        "id": data.get("id") if isinstance(data.get("id"), str) else "",
         "name": str(data.get("name", "")),
         "mime_type": str(data.get("mimeType", "")),
         "modified_time": str(data.get("modifiedTime", "")),
@@ -757,16 +762,34 @@ async def create_document(ctx: Any, params: dict[str, Any]) -> Any:
     if not title:
         return _err("a document title is required")
     data = await ctx.json("POST", "/documents", json={"title": title})
-    document_id = str(data.get("documentId", ""))
+    document_id = data.get("documentId")
+    if not isinstance(document_id, str) or not document_id.strip():
+        return ToolOutcome.uncertain()
     text = str(params.get("text") or "")
     if text:
-        if not document_id:
-            return _err("the document was created, but its id was missing")
-        await ctx.json(
-            "POST",
-            f"/documents/{quote(document_id, safe='')}:batchUpdate",
-            json={"requests": [{"insertText": {"text": text, "endOfSegmentLocation": {}}}]},
-        )
+        receipt = {"document_id": document_id}
+        try:
+            update = await ctx.json(
+                "POST",
+                f"/documents/{quote(document_id, safe='')}:batchUpdate",
+                json={"requests": [{"insertText": {"text": text, "endOfSegmentLocation": {}}}]},
+            )
+        except ProviderHTTPError as exc:
+            if exc.status in (400, 403, 404, 409, 422):
+                return ToolOutcome(
+                    "partial",
+                    "The document was created but the text was rejected.",
+                    receipt=receipt,
+                )
+            return ToolOutcome.uncertain(receipt)
+        except Exception:
+            return ToolOutcome.uncertain(receipt)
+        if (
+            not isinstance(update, dict)
+            or not isinstance(update.get("replies"), list)
+            or not update["replies"]
+        ):
+            return ToolOutcome.uncertain(receipt)
     return _ok(
         {
             "document": _document_view(data),
@@ -798,6 +821,8 @@ async def append_text(ctx: Any, params: dict[str, Any]) -> Any:
         f"/documents/{quote(document_id, safe='')}:batchUpdate",
         json={"requests": [{"insertText": {"text": text, "endOfSegmentLocation": {}}}]},
     )
+    if not isinstance(data.get("replies"), list) or not data["replies"]:
+        return ToolOutcome.uncertain()
     return _ok(
         {
             "document_id": document_id,

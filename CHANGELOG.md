@@ -7,6 +7,8 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+- Scheduled actions awaiting approval stay open. If a change cannot be confirmed, including a custom MCP action without a verifiable receipt, check the destination before trying again. Upgrade workers together so they recognize waiting, partial and uncertain results.
+
 - Aether checks action details before asking for approval and again before running them. If a saved action has broken or missing details, Aether asks you to correct them. Editing an alert now saves its status and content together.
 
 - Custom MCP actions now ask for approval on each model request, including reads. If an action changes, load it again. Request fresh approval for pending actions from older versions. Upgrade all workers together before processing approvals.

@@ -16,6 +16,7 @@ from test_agent_loop import LoopKit, _event, _msg, _register_poll
 
 from aether.config import MCPServerConfig, PollTool
 from aether.llm.types import ToolCall, Turn
+from aether.tools.result import ToolOutcome
 
 
 class SlowSalience:
@@ -45,16 +46,16 @@ def _tick_host(kit: LoopKit, order: list[str]) -> list[tuple[str, dict]]:
     )
     calls: list[tuple[str, dict]] = []
 
-    async def call(qualified: str, args: dict) -> str:
+    async def call(qualified: str, args: dict) -> ToolOutcome:
         calls.append((qualified, dict(args)))
         order.append("poll")
-        return "3 unread: alice re: demo, bob, carol"
+        return ToolOutcome.ok("3 unread: alice re: demo, bob, carol")
 
     connection = SimpleNamespace(name="mail", poll_tools=config.poll_tools, ready=False)
     _register_poll(kit, "mail__list_unread")
     kit.loop._poll_targets["mail:list_unread:0"] = ("mail", config.poll_tools[0])
     kit.loop._next_poll["mail:list_unread:0"] = datetime.now(UTC)
-    kit.loop._host = SimpleNamespace(connections=[connection], call=call)
+    kit.loop._host = SimpleNamespace(connections=[connection], call_outcome=call)
     return calls
 
 

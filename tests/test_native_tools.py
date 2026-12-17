@@ -984,11 +984,11 @@ class FakeWebTools:
         self.search_reply = search_reply
         self.calls: list[tuple[str, dict]] = []
 
-    async def fetch_tool(self, params: dict) -> str:
+    async def fetch_outcome(self, params: dict) -> str:
         self.calls.append(("web_fetch", params))
         return self.fetch_reply
 
-    async def search_tool(self, params: dict) -> str:
+    async def search_outcome(self, params: dict) -> str:
         self.calls.append(("web_search", params))
         return self.search_reply
 
@@ -1022,7 +1022,7 @@ class FakeGenerator:
         self.reply = reply
         self.calls: list[dict] = []
 
-    async def generate_tool(self, params: dict) -> str:
+    async def generate_outcome(self, params: dict) -> str:
         self.calls.append(dict(params))
         return self.reply
 

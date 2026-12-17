@@ -22,7 +22,9 @@ from typing import Any
 import asyncpg
 
 from ..authz.audit import AuditLog
+from ..llm.types import ToolResult
 from ..memory.crypto import Cipher
+from ..tools.result import ToolOutcome
 
 log = logging.getLogger("aether.scheduler")
 
@@ -32,7 +34,7 @@ RUNNING = "running"
 DONE = "done"
 FAILED = "failed"
 
-ActionRunner = Callable[["ScheduledAction"], Awaitable[str]]
+ActionRunner = Callable[["ScheduledAction"], Awaitable[ToolResult | ToolOutcome | str]]
 
 
 def _aad(action_id: int) -> str:
@@ -213,15 +215,22 @@ async def process_due(scheduler: Scheduler, run: ActionRunner) -> int:
     for action in await scheduler.claim_due():
         try:
             result = await run(action)
-            digest = hashlib.sha256(result.encode("utf-8")).hexdigest()[:16]
-            await scheduler.mark(action.id, DONE, digest)
-            log.info("scheduled action %d done", action.id)
+            outcome = (
+                result.outcome if isinstance(result, ToolResult) else ToolOutcome.coerce(result)
+            )
+            status = {
+                "ok": DONE,
+                "empty": DONE,
+                "pending": "waiting",
+                "uncertain": "uncertain",
+                "partial": "partial",
+            }.get(outcome.status, FAILED)
+            text = outcome.message
         except Exception as exc:
-            log.exception("scheduled action %d failed", action.id)
-            # the column is a digest, and an executor's error can quote the
-            # action's own content — hash it rather than write it down
-            digest = hashlib.sha256(str(exc).encode("utf-8")).hexdigest()[:16]
-            await scheduler.mark(action.id, FAILED, digest)
+            log.warning("scheduled action %d raised", action.id)
+            status, text = FAILED, str(exc)
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+        await scheduler.mark(action.id, status, digest)
         ran += 1
     return ran
 

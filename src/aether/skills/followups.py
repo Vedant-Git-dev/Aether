@@ -10,7 +10,7 @@ from ..memory.enrich import is_reminder_request
 from ..proactive.store import Opportunity, ProactiveTask
 from ..proactive.worker import RunOutcome
 from ..workbench.base import SENSITIVE
-from .base import DENIED, HELD, EventReader, Executor, Notify, ProfileSource, Runner, held_approval
+from .base import EventReader, Executor, Notify, ProfileSource, Runner
 
 _PROMISE = re.compile(r"\bi(?:['’]ll|\s+will)\s+(?!not\b)\w+", re.I)
 _REPLY_TOOLS = {"gmail": "gmail__send_email"}
@@ -103,17 +103,19 @@ class FollowupsSkill:
                 plain="send the follow-up reply",
             )
             reply = await executor(call)
-            if reply.startswith(DENIED):
-                return RunOutcome(summary=reply, refused=True)
-            if reply.startswith(HELD):
-                # the staged action's id rides back so the task's own
-                # Approve button carries exactly this one out (after
-                # revalidation)
+            if reply.status == "refused":
+                return RunOutcome(summary=reply.content, refused=True)
+            if reply.status == "pending" and isinstance(reply.pending_ref, int):
                 return RunOutcome(
                     summary="I drafted the follow-up reply and it's waiting for your OK",
-                    tokens=0,
-                    approval_id=held_approval(reply),
+                    approval_id=reply.pending_ref,
                 )
+            if reply.status in ("partial", "uncertain"):
+                return RunOutcome(
+                    summary=reply.content, unresolved=reply.status, informational=True
+                )
+            if reply.status != "ok" or not reply.outcome.receipt:
+                return RunOutcome(summary=reply.content, failed=True)
             return RunOutcome(summary="I sent the follow-up reply.", informational=True)
         return RunOutcome(summary=f"You said you’d do this: {text[:200]}", informational=True)
 

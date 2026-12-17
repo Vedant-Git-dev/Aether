@@ -6,6 +6,9 @@
 default_locale: en
 locales:
   en:
+    results.uncertain: "I couldn't confirm the change. Check the destination before deciding whether to try again."
+    results.pending: "This is waiting for your one-tap approval."
+    results.partial: "Only part of the request was completed. Check the remaining work before trying again."
     ask.options: "{question}\n\nOptions: {options}"
     verification.caveat: "I left out {count} detail(s) I could not confirm."
     verification.safe_fallback: "I could not put that answer together reliably. Could you ask me again?"

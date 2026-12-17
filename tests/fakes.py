@@ -237,6 +237,9 @@ class FakeApprovals:
     async def mark_executed(self, approval_id: int) -> None:
         self.executed.append(approval_id)
 
+    async def mark_unresolved(self, approval_id: int, status: str) -> None:
+        (await self.get(approval_id)).status = status
+
     async def mark_failed(self, approval_id: int) -> None:
         self.failed.append(approval_id)
 
@@ -844,8 +847,16 @@ class FakeConfigManager:
         return self.set_reply
 
     async def set_verdict(
-        self, *, op: str, path: str, value: object = None, source: str = "chat"
+        self,
+        *,
+        op: str,
+        path: str,
+        value: object = None,
+        source: str = "chat",
+        evidence: dict | None = None,
     ) -> tuple[bool, str]:
+        if evidence is not None and (self.verdict is None or self.verdict[0]):
+            evidence.update(persisted=True, activation="active")
         self.set_calls.append({"op": op, "path": path, "value": value, "source": source})
         if self.verdict is not None:
             return self.verdict
@@ -941,13 +952,19 @@ class FakeProactiveStore:
         self._find(task_id).plan = dict(plan)
 
     async def finish(
-        self, task_id: int, result: str, provider: str = "", actor: str = "worker"
+        self,
+        task_id: int,
+        result: str,
+        provider: str = "",
+        actor: str = "worker",
+        *,
+        status: str = DONE,
     ) -> None:
         task = self._find(task_id)
-        task.status = DONE
+        task.status = status
         task.result = result
         task.provider = provider or None
-        self.transitions.append((task_id, DONE))
+        self.transitions.append((task_id, status))
 
     async def fail(self, task_id: int, error: str, actor: str = "worker") -> None:
         task = self._find(task_id)

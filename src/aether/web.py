@@ -35,6 +35,7 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 from .counters import today
+from .tools.result import ToolOutcome
 
 if TYPE_CHECKING:
     from .config import AppConfig
@@ -407,56 +408,66 @@ class WebTools:
         return await self._resolver.resolve("TAVILY_API_KEY")
 
     async def fetch_tool(self, params: dict) -> str:
+        return (await self.fetch_outcome(params)).message
+
+    async def fetch_outcome(self, params: dict) -> ToolOutcome:
         """The web_fetch tool handler — one page, plain text, capped."""
         url = str(params.get("url", "")).strip()
         if not url:
-            return "web_fetch needs a url."
+            return ToolOutcome.refused("web_fetch needs a url.")
         if "://" not in url:
             url = f"https://{url}"
         try:
             page = await fetch_page(url, client=self._client)
         except WebRefused as exc:
-            return f"not fetched: {exc}"
+            return ToolOutcome.refused(f"not fetched: {exc}")
         except (httpx.TimeoutException, TimeoutError):
-            return "the page took too long to answer — not fetched."
+            return ToolOutcome.error("the page took too long to answer — not fetched.")
         except httpx.HTTPError:
-            return "the page couldn't be reached — not fetched."
+            return ToolOutcome.error("the page couldn't be reached — not fetched.")
         text = _clip(page.text, _TOOL_TEXT_LIMIT)
         header = f"{page.title or '(no title)'} — {page.url}"
         note = ""
         if page.truncated or len(page.text) > _TOOL_TEXT_LIMIT:
             note = "\n\n(the page was longer than what was kept here)"
         body = f"{header}\n\n{text}" if text else header
-        return f"{body}{note}"
+        return ToolOutcome("ok" if text else "empty", f"{body}{note}", truncated=bool(note))
 
     async def search_tool(self, params: dict) -> str:
+        return (await self.search_outcome(params)).message
+
+    async def search_outcome(self, params: dict) -> ToolOutcome:
         """The web_search tool handler — key-gated, capped per day. The cap
         counts a search only when it ran; a failed call spends nothing."""
         query = str(params.get("query", "")).strip()
         if not query:
-            return "web_search needs a query."
+            return ToolOutcome.refused("web_search needs a query.")
         max_results = _int_param(params, "max_results", 5, _MAX_RESULTS)
         key = await self._search_key()
         if not key:
-            return NOT_CONNECTED
+            return ToolOutcome.unavailable(NOT_CONNECTED)
         cap = self._config.agent.max_searches_per_day
         day = today()
         if await self._counters.value(day, "searches") >= cap:
-            return _CAP_REACHED.format(cap=cap)
+            return ToolOutcome.refused(_CAP_REACHED.format(cap=cap))
         try:
             results = await tavily_search(
                 query, api_key=key, max_results=max_results, client=self._client
             )
         except WebRefused as exc:
-            return f"not searched: {exc}"
+            return ToolOutcome.refused(f"not searched: {exc}")
         except (httpx.TimeoutException, TimeoutError):
-            return "the search took too long — not run."
+            return ToolOutcome.error("the search took too long — not run.")
         except httpx.HTTPError:
-            return "the search couldn't be run just now — nothing else is affected."
+            return ToolOutcome.error(
+                "the search couldn't be run just now — nothing else is affected."
+            )
         await self._counters.bump(day, "searches")
         if not results:
-            return f"No results for {query!r}."
-        return "\n\n".join(
-            f"{r['title'] or '(no title)'} — {r['url']}\n{_clip(r['snippet'], _SNIPPET_LIMIT)}"
-            for r in results
+            return ToolOutcome.empty(f"No results for {query!r}.")
+        return ToolOutcome.ok(
+            "\n\n".join(
+                f"{r['title'] or '(no title)'} — {r['url']}\n{_clip(r['snippet'], _SNIPPET_LIMIT)}"
+                for r in results
+            )
         )

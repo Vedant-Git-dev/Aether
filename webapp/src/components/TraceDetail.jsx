@@ -1,7 +1,7 @@
 // The expanded trace: what triggered it, every gated call with its ruling,
 // the reasoning, the reply, and the result. All plain text, colored only by
 // the decision classes.
-import { appLabel, personName, describeTool, describeRule, describeObservation, describeRecall, describeTrigger, humanize, plainText, summarizeResult, quote, paramRows, AUDIT_DECISIONS, TRACE_SECTIONS } from "../lib/describe.js";
+import { appLabel, personName, describeTool, describeRule, describeObservation, describeRecall, describeTrigger, humanize, plainText, describeResult, quote, paramRows, AUDIT_DECISIONS, TRACE_SECTIONS } from "../lib/describe.js";
 import { fmtTime } from "../lib/format.js";
 import { statusColor } from "../lib/status.js";
 
@@ -24,7 +24,7 @@ function CallRow({ c }) {
           approval (#N) — …"), never human text — the Parked line says it */}
       {c.result && !c.approval_id ? (
         <div className={`mt-1 text-xs ${c.is_error ? "text-danger" : "text-ink-3"}`}>
-          {c.is_error ? `failed: ${quote(plainText(c.result), 160)}` : summarizeResult(c.result)}
+          {describeResult(c, 160)}
         </div>
       ) : null}
       {c.approval_id ? (
@@ -148,11 +148,11 @@ export default function TraceDetail({ t }) {
 
       {p.result !== undefined && t.kind !== "turn" && (
         <div className={`mt-3 text-xs ${p.is_error ? "text-danger" : "text-ink-3"}`}>
-          {p.is_error ? `failed: ${quote(plainText(String(p.result)), 200)}` : summarizeResult(String(p.result))}
+          {describeResult(p, 200)}
         </div>
       )}
 
-      {p.error && (
+      {typeof p.error === "string" && p.error && (
         <div className="mt-2 text-xs text-danger">What stopped it: {plainText(p.error)}</div>
       )}
     </div>

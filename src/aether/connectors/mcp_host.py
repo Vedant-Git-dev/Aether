@@ -22,6 +22,7 @@ from ..config import MCPServerConfig, PollTool, is_legacy_composio_server
 from ..llm.types import WireSpec, with_plain_param
 from ..secret_env import EnvResolver
 from ..tools.model import digest
+from ..tools.result import ToolOutcome
 from .base import ConnectorUnavailableError, UnknownToolError
 
 log = logging.getLogger("aether.connectors.mcp")
@@ -274,7 +275,7 @@ class MCPServerConnection:
             )
         return specs
 
-    async def call(self, tool: str, args: dict[str, Any]) -> str:
+    async def call(self, tool: str, args: dict[str, Any]) -> ToolOutcome:
         if self._stopping or self._task is None:
             raise ConnectorUnavailableError(f"mcp server {self.name} is not running")
         if not self.ready and not await self.wait_ready():
@@ -286,30 +287,24 @@ class MCPServerConnection:
             result = await session.call_tool(tool, args or {})
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
-            # the session is suspect — break the hold so the runner reconnects
+        except Exception:
             self._hold.set()
-            raise ConnectorUnavailableError(f"mcp call {self.name}__{tool} failed: {exc}") from exc
+            return ToolOutcome.uncertain()
         return _flatten(result)
 
 
-def _flatten(result: Any) -> str:
-    """A CallToolResult as plain text for the agent to read."""
-    parts: list[str] = []
-    for block in getattr(result, "content", None) or []:
-        kind = getattr(block, "type", "")
-        if kind == "text":
-            parts.append(str(getattr(block, "text", "")))
-        elif kind == "image":
-            parts.append("[image omitted]")
-        else:
-            parts.append(f"[{kind}]")
-    if getattr(result, "is_error", False):
-        return "error: " + ("\n".join(parts) or "the tool reported an error")
-    if parts:
-        return "\n".join(parts)
-    structured = getattr(result, "structured_content", None)
-    return json.dumps(structured) if structured else "(no content)"
+def _flatten(result: Any) -> ToolOutcome:
+    blocks = getattr(result, "content", None) or []
+    parts = [block.text for block in blocks if getattr(block, "type", None) == "text"]
+    structured = getattr(result, "structuredContent", None) or getattr(
+        result, "structured_content", None
+    )
+    text = "\n".join(parts) or (json.dumps(structured) if structured else "")
+    if getattr(result, "isError", False) or getattr(result, "is_error", False):
+        return ToolOutcome.error("error: " + (text or "the tool reported an error"))
+    if not text.strip() or len(parts) != len(blocks):
+        return ToolOutcome.uncertain()
+    return ToolOutcome.ok(text)
 
 
 class MCPHost:
@@ -404,6 +399,12 @@ class MCPHost:
         return conn.revision(action)
 
     async def call(self, qualified_name: str, args: dict[str, Any]) -> str:
+        result = await self.call_outcome(qualified_name, args)
+        if result.status == "uncertain":
+            raise ConnectorUnavailableError("The server did not provide a usable response.")
+        return result.message
+
+    async def call_outcome(self, qualified_name: str, args: dict[str, Any]) -> ToolOutcome:
         server, sep, tool = qualified_name.partition("__")
         if not sep:
             raise UnknownToolError(

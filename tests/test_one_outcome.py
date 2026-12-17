@@ -17,6 +17,7 @@ from test_agent_loop import LoopKit, _msg
 
 from aether.connectors.base import ConnectorUnavailableError
 from aether.llm.types import ToolCall, Turn, WireSpec
+from aether.tools.result import ToolOutcome
 
 
 def _add_share_media(kit: LoopKit, *, refuse: bool = False) -> None:
@@ -25,18 +26,20 @@ def _add_share_media(kit: LoopKit, *, refuse: bool = False) -> None:
     is gone, the real refusal that delivered nothing."""
     surfaces = kit.loop._surfaces
 
-    async def share(params: dict) -> str:
+    async def share(params: dict) -> ToolOutcome:
         text = str(params.get("text", "")).strip()
         if not text:
-            return "share_media needs text — a short note to send with the file."
+            return ToolOutcome.refused(
+                "share_media needs text — a short note to send with the file."
+            )
         if refuse:
-            return (
+            return ToolOutcome.refused(
                 "That media is no longer stored — it may have been removed "
                 "to make room for newer files. Say so plainly; do not claim "
                 "it was sent."
             )
-        await surfaces.send_to_user(text)
-        return "Sent to the user's chat surfaces."
+        refs = await surfaces.send_to_user(text)
+        return ToolOutcome.confirmed("Delivered.", chat_refs=refs)
 
     kit.tools.add_native(WireSpec(name="share_media", description="share"), share)
 
@@ -190,13 +193,13 @@ async def test_a_failed_send_stays_retryable_in_the_same_turn() -> None:
     kit = LoopKit(provider)
     fails = 1
 
-    async def flaky(params: dict) -> str:
+    async def flaky(params: dict) -> ToolOutcome:
         nonlocal fails
         if fails:
             fails -= 1
             raise ConnectorUnavailableError("surface down for a moment")
-        await kit.loop._surfaces.send_to_user(str(params.get("text", "")))
-        return "Sent to the user's chat surfaces."
+        refs = await kit.loop._surfaces.send_to_user(str(params.get("text", "")))
+        return ToolOutcome.confirmed("Delivered.", chat_refs=refs)
 
     kit.tools.add_native(
         WireSpec(

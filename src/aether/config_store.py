@@ -420,21 +420,33 @@ class ConfigManager:
         return text
 
     async def set_verdict(
-        self, *, op: str, path: str, value: Any = None, source: str = "chat"
+        self,
+        *,
+        op: str,
+        path: str,
+        value: Any = None,
+        source: str = "chat",
+        evidence: dict | None = None,
     ) -> tuple[bool, str]:
         """The same one change with the verdict kept: True plus the
         confirmation when it landed, False plus the plain words when it was
         refused or failed. The panel's edit paths need the verdict (a 400
         vs a refreshed list); chat's callers only ever relay the words."""
         try:
-            return True, await self._set(op, path.strip(), value, source)
+            if evidence is None:
+                evidence = {}
+            note = await self._set(op, path.strip(), value, source, evidence)
+            return True, note
         except ConfigError as exc:
             return False, str(exc)
         except Exception:
-            log.exception("config %s %s failed", op, path)
-            return False, "that didn't work — nothing was changed."
+            log.warning("config %s %s failed", op, path)
+            if evidence.get("persisted"):
+                return False, "The setting was saved, but I couldn't confirm activation."
+            evidence["persisted"] = None
+            return False, "I couldn't confirm whether the setting was saved."
 
-    async def _set(self, op: str, raw_path: str, value: Any, source: str) -> str:
+    async def _set(self, op: str, raw_path: str, value: Any, source: str, evidence: dict) -> str:
         if op not in ("set", "add", "remove", "reset"):
             raise ConfigError("the operation is one of set, add, remove, or reset.")
         if not raw_path:
@@ -445,10 +457,10 @@ class ConfigManager:
             return await self._set_owner(raw_path, op, value)
         resolved = self._resolve(raw_path)
         if op == "reset":
-            return await self._reset(resolved)
+            return await self._reset(resolved, evidence)
         if op == "set":
-            return await self._write(resolved, value, source)
-        return await self._mutate_list(resolved, op, value)
+            return await self._write(resolved, value, source, evidence)
+        return await self._mutate_list(resolved, op, value, evidence)
 
     async def _set_owner(self, path: str, op: str, value: Any) -> str:
         """Keep the connector and loop on the same identity until both restart."""
@@ -468,31 +480,33 @@ class ConfigManager:
             return f"Restarting Aether to apply the {app.title()} owner change."
         return f"Restart Aether to apply the {app.title()} owner change."
 
-    async def _write(self, resolved: _Resolved, value: Any, source: str) -> str:
+    async def _write(self, resolved: _Resolved, value: Any, source: str, evidence: dict) -> str:
         """op=set on any path — scalar, list, or item."""
         validated = self._validate_value(resolved, value)
         old_entries = (
             list(getattr(resolved.container, resolved.field)) if resolved.kind == "list" else []
         )
         await self._store.upsert(resolved.canonical, self._persist_value(validated, resolved.kind))
+        evidence.update(persisted=True, activation="unverified")
         if resolved.root == "mcp_servers" and resolved.kind == "list":
             # names that left the list take their item rows with them
             await self._forget_gone_mcp_rows(old_entries, validated)
         self._mutate(resolved, validated)
-        note = await self._hooks(resolved) or apply_note(resolved.canonical)
+        note = await self._hooks(resolved, evidence) or apply_note(resolved.canonical)
         log.info("config %s set from %s", resolved.canonical, source)
         return self._confirm_set(resolved, validated) + note
 
-    async def _reset(self, resolved: _Resolved) -> str:
+    async def _reset(self, resolved: _Resolved, evidence: dict) -> str:
         """Back to config.yaml: delete the row (and, for the mcp list, its
         item rows), restore from the snapshot, re-apply the hooks."""
         path = resolved.canonical
         await self._store.delete(path)
+        evidence.update(persisted=True, activation="unverified")
         if resolved.root == "mcp_servers" and resolved.kind == "list":
             await self._store.delete_prefixed(path)
         if resolved.base_container is None:
             # a chat-added app — the yaml has nothing to fall back to
-            note = await self._hooks(resolved)
+            note = await self._hooks(resolved, evidence)
             return (
                 f"{path} reset — config.yaml doesn't name an app "
                 f"{resolved.container.name!r}, so the setting the list carries stands{note}."
@@ -507,7 +521,7 @@ class ConfigManager:
             base_value = getattr(resolved.base_container, resolved.field)
             setattr(resolved.container, resolved.field, base_value)
             body = f"{path} reset to config.yaml ({_plain_value(base_value)})."
-        note = await self._hooks(resolved) or apply_note(path)
+        note = await self._hooks(resolved, evidence) or apply_note(path)
         return body + note
 
     def prepare_change(self, op: str, path: str, value: Any) -> tuple[str, str]:
@@ -531,18 +545,19 @@ class ConfigManager:
             self._list_change(resolved, op, value)
         return resolved.canonical, resolved.root
 
-    async def _mutate_list(self, resolved: _Resolved, op: str, value: Any) -> str:
+    async def _mutate_list(self, resolved: _Resolved, op: str, value: Any, evidence: dict) -> str:
         """op=add/remove — build the full new list, persist it as the
         list-root row, swap it in. The whole list is what's stored; the
         add/remove split is only the chat-side sugar."""
         new_entries = self._list_change(resolved, op, value)
         await self._store.upsert(resolved.canonical, [e.model_dump() for e in new_entries])
+        evidence.update(persisted=True, activation="unverified")
         if resolved.root == "mcp_servers":
             await self._forget_gone_mcp_rows(
                 getattr(resolved.container, resolved.field), new_entries
             )
         getattr(resolved.container, resolved.field)[:] = new_entries
-        note = await self._hooks(resolved) or apply_note(resolved.canonical)
+        note = await self._hooks(resolved, evidence) or apply_note(resolved.canonical)
         base_count = len(getattr(resolved.base_container, resolved.field))
         return (
             f"{resolved.canonical} updated — {len(new_entries)} entries now "
@@ -781,18 +796,21 @@ class ConfigManager:
 
     # -- live-apply hooks -----------------------------------------------------------
 
-    async def _hooks(self, resolved: _Resolved) -> str:
+    async def _hooks(self, resolved: _Resolved, evidence: dict) -> str:
         """Make the change take effect now, per section. Returns the
         plain-words apply note ("" when there's nothing to say). Unwired
         refs log and continue — the row is already persisted."""
         root = resolved.root
         if root == "llm":
+            evidence["activation"] = "restart_required"
             if restart.request():
                 return " — restarting myself to load it, back in a few seconds"
             return " — it loads on the next boot"
         if root == "agent":
+            evidence["activation"] = "next_use"
             if resolved.canonical == "agent.quiet_hours" and self._loop is not None:
                 self._loop.reparse_quiet_hours()
+                evidence["activation"] = "active"
             return ""
         if root == "authz":
             if self._approvals is not None:
@@ -800,19 +818,22 @@ class ConfigManager:
             if self._loop is not None:
                 try:
                     self._loop._policy = Policy(self._live.authz.rules)
-                except PolicyError as exc:
-                    log.warning("the rebuilt gate rejected the rules (kept the old set): %s", exc)
+                    evidence["activation"] = "active"
+                except PolicyError:
+                    evidence["activation"] = "failed"
+                    return " — the previous rules are still active"
             if resolved.canonical == "authz.approval_ttl_hours":
                 hours = self._live.authz.approval_ttl_hours
                 return f" — new approvals now wait {hours:g}h before expiring"
             return " — the gate uses the new rules from the next call"
         if root == "messaging":
-            return await self._apply_messaging()
+            return await self._apply_messaging(evidence)
         if root == "mcp_servers":
-            return await self._apply_mcp()
+            return await self._apply_mcp(evidence)
+        evidence["activation"] = "next_use"
         return ""  # salience and contacts are read on every use
 
-    async def _apply_messaging(self) -> str:
+    async def _apply_messaging(self, evidence: dict) -> str:
         """Diff the live connectors against the toggles: stop what went off,
         start what went on (a half-configured platform is named honestly —
         it stays off until the token exists in .env). Runs on every
@@ -847,12 +868,14 @@ class ConfigManager:
                 await connector.start()
             except Exception:
                 log.exception("%s failed to start", connector.name)
+                evidence["activation"] = "failed"
                 notes.append(f"{connector.name} couldn't start — check its token")
                 continue
             self._surfaces.add_connectors([connector])
             notes.append(f"{connector.name} is starting up")
         for platform in ("telegram", "discord"):
             if getattr(self._live.messaging, platform).enabled and platform not in desired:
+                evidence["activation"] = "failed"
                 notes.append(f"{platform} has no token yet — it starts once one is pasted or set")
         if not notes:
             return ""
@@ -875,7 +898,7 @@ class ConfigManager:
         # the resolver is the source here — .env is deliberately not read
         return Settings.without_env_file(**values)
 
-    async def _apply_mcp(self) -> str:
+    async def _apply_mcp(self, evidence: dict) -> str:
         """Make the host match the list: stop what left or changed, start
         what's new, drop the stopped apps' actions from the namespace, and
         re-sync so the started ones' actions are callable. The note tells
@@ -891,6 +914,9 @@ class ConfigManager:
         self._tools.sync_mcp_tools()
         if self._loop is not None:
             self._loop.rebuild_poll_targets()
+        evidence["activation"] = (
+            "active" if all(conn.ready for conn in diff["started"]) else "unverified"
+        )
         notes = [self._server_note(conn) for conn in diff["started"]]
         restarted = {c.name for c in diff["started"]}
         if gone := [n for n in diff["stopped"] if n not in restarted]:

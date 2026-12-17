@@ -200,21 +200,30 @@ class ProactiveStore:
         )
 
     async def finish(
-        self, task_id: int, result: str, provider: str = "", actor: str = "worker"
+        self,
+        task_id: int,
+        result: str,
+        provider: str = "",
+        actor: str = "worker",
+        *,
+        status: str = DONE,
     ) -> None:
+        if status not in (DONE, "waiting", "partial", "uncertain"):
+            raise ValueError("invalid task outcome")
         await self._pool.execute(
-            "UPDATE proactive_tasks SET status = 'done', result_enc = $1,"
+            "UPDATE proactive_tasks SET status = $4, result_enc = $1,"
             " provider = $2, updated_at = now() WHERE id = $3",
             self._cipher.encrypt_text(result, aad=_aad("result_enc", task_id)),
             provider or None,
             task_id,
+            status,
         )
         await self._audit.append(
             actor=actor,
             tool_name="proactive_task",
             decision="info",
             params={"task_id": task_id},
-            outcome="task done",
+            outcome=f"task {status}",
         )
 
     async def fail(self, task_id: int, error: str, actor: str = "worker") -> None:

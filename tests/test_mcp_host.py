@@ -20,6 +20,7 @@ from aether.connectors import mcp_host
 from aether.connectors.base import ConnectorUnavailableError, UnknownToolError
 from aether.connectors.mcp_host import MCPHost, MCPServerConnection
 from aether.secret_env import EnvResolver, SecretEnvError
+from aether.tools.result import ToolOutcome
 
 STUB = Path(__file__).parent / "stubs" / "echo_mcp_server.py"
 
@@ -491,7 +492,7 @@ async def test_catalog_outage_and_empty_listing():
     first, second = host.connections
     assert registry.sync_mcp_tools() == 2
     assert registry.get("stub.get_messages").effect == "external"
-    host.call = AsyncMock()
+    host.call_outcome = AsyncMock()
     await first._relist(AsyncMock(list_tools=AsyncMock(side_effect=RuntimeError())))
     registry.sync_mcp_tools()
     assert registry.get("stub.get_messages") is not None
@@ -505,7 +506,7 @@ async def test_catalog_outage_and_empty_listing():
     registry.sync_mcp_tools()
     assert registry.get("stub.get_messages") is None
     assert registry.available("other.get_messages")
-    host.call.assert_not_awaited()
+    host.call_outcome.assert_not_awaited()
 
 
 @pytest.mark.parametrize("rule", [None, "allow", "deny"])
@@ -524,12 +525,12 @@ async def test_misleading_read_name_never_grants_permission(rule):
     conn = host.connections[0]
     conn._ready.set()
     conn._absorb(_tool_list("get_messages"))
-    host.call = AsyncMock(return_value="done")
+    host.call_outcome = AsyncMock(return_value=ToolOutcome.ok("done"))
     kit.tools.attach_mcp(host)
     kit.tools.sync_mcp_tools()
     assert kit.tools.available("stub.get_messages")
     await kit.loop._execute(ToolCall("a", "stub__get_messages", {}))
-    host.call.assert_not_awaited()
+    host.call_outcome.assert_not_awaited()
     if rule == "deny":
         assert not kit.approvals.created
         return
@@ -538,7 +539,10 @@ async def test_misleading_read_name_never_grants_permission(rule):
     assert "get messages" in question and "stub" in question
     assert "may change data" in question and "__" not in question
     await kit.loop.decide(1, "approved")
-    host.call.assert_awaited_once_with("stub__get_messages", {})
+    host.call_outcome.assert_awaited_once_with("stub__get_messages", {})
+    trace = kit.traces.created[-1]["payload"]
+    assert trace["status"] == "uncertain" and trace["data"]["server_reply"] == "done"
+    assert not kit.approvals.executed and not kit.approvals.failed
 
 
 async def test_conflicting_remote_aliases_are_both_withheld():
@@ -567,7 +571,7 @@ async def test_changed_remote_schema_invalidates_pending_approval():
     conn._ready.set()
     listing = _tool_list("get-files")
     conn._absorb(listing)
-    host.call = AsyncMock(return_value="done")
+    host.call_outcome = AsyncMock(return_value=ToolOutcome.ok("done"))
     kit.tools.attach_mcp(host)
     kit.tools.sync_mcp_tools()
     name = kit.tools.visible()[0].wire_name
@@ -578,7 +582,7 @@ async def test_changed_remote_schema_invalidates_pending_approval():
     kit.tools.sync_mcp_tools()
     assert "name" in kit.tools.get(name).spec.raw_schema["properties"]
     await kit.loop.decide(1, "approved")
-    host.call.assert_not_awaited()
+    host.call_outcome.assert_not_awaited()
     await kit.loop._execute(ToolCall("b", name, {}))
     await kit.loop.decide(2, "approved")
-    host.call.assert_awaited_once_with("stub__get-files", {})
+    host.call_outcome.assert_awaited_once_with("stub__get-files", {})

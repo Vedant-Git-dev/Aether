@@ -225,6 +225,15 @@ class Approvals:
             )
         return len(rows)
 
+    async def mark_unresolved(self, approval_id: int, status: str) -> None:
+        if status not in ("partial", "uncertain", "waiting"):
+            raise ValueError("invalid unresolved status")
+        await self._pool.execute(
+            "UPDATE pending_approvals SET status = $1 WHERE id = $2 AND status = 'approved'",
+            status,
+            approval_id,
+        )
+
     async def mark_failed(self, approval_id: int) -> None:
         """Flip an approved call to failed — the carried-out run couldn't
         happen, and a broken approval must not linger as if it still owed

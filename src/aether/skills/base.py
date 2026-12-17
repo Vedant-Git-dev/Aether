@@ -22,42 +22,19 @@ a sandbox job) without pretending to more judgment than code has.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
-from ..llm.types import ToolCall
 from ..proactive.store import Opportunity, ProactiveTask
+from ..proactive.worker import Executor as Executor
 from ..proactive.worker import RunOutcome
 from ..workbench.base import JobResult, JobSpec
 
-# one tool call in, the tool's content out — parked or not
-Executor = Callable[[ToolCall], Awaitable[str]]
 # one job spec in, one result out — the routing ladder already walked
 Runner = Callable[[JobSpec], Awaitable[JobResult]]
 # one plain note out through the worker's interruption budget — the only
 # send a skill may use, so it can never bypass quiet hours or the policy
 Notify = Callable[[str], Awaitable[Any]]
-
-# how a skill reads the replies the loop's executor gives it. The
-# wording lives in agent/loop.py; the skills match the prefixes so a
-# staged action can be told from a settled one without parsing anything
-HELD = "held for approval"  # the call parked — the user has been asked
-DENIED = "denied by policy"  # the call was refused outright
-
-# the parked call's id inside its reply — "held for approval (#9) — …".
-# Reading it back is the only way a skill can tell the worker WHICH
-# staged action its task is waiting on, so the task's own Approve button
-# can carry exactly that one out.
-_HELD_ID = re.compile(rf"{re.escape(HELD)} \(#(\d+)\)")
-
-
-def held_approval(reply: str) -> int | None:
-    """The approval id from a parked call's reply, or None when the reply
-    isn't a parked one. The number is the loop's own — the same one the
-    one-tap buttons answer."""
-    found = _HELD_ID.search(reply)
-    return int(found.group(1)) if found else None
 
 
 class ProfileSource(Protocol):

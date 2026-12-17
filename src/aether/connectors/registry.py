@@ -10,6 +10,7 @@ demand and capped.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections import Counter
@@ -627,8 +628,9 @@ class ToolRegistry:
         return ready
 
     async def execute(self, name: str, params: dict[str, Any]) -> str:
-        """The plain sentence for one call — the shape the model reads."""
-        return (await self.execute_outcome(name, params)).message
+        """Legacy text view. Decisions use execute_outcome."""
+        outcome = await self.execute_outcome(name, params)
+        return outcome.data.get("server_reply", outcome.message)
 
     async def execute_outcome(self, name: str, params: dict[str, Any]) -> ToolOutcome:
         """The same call, typed: status plus the plain sentence."""
@@ -647,16 +649,35 @@ class ToolRegistry:
         wire_name = tool.spec.wire_name
         if tool.kind in ("native", "provider"):
             assert tool.handler is not None
-            outcome = ToolOutcome.coerce(await tool.handler(params))
+            raw = await tool.handler(params)
+            outcome = ToolOutcome.coerce(raw)
+            if (
+                tool.kind == "provider"
+                and tool.effect != "read"
+                and outcome.status in ("ok", "empty")
+                and not outcome.receipt
+            ):
+                outcome = ToolOutcome("uncertain", outcome.message)
         else:
             if current_origin().kind != OriginKind.APPROVED_CALL:
                 raise UnknownToolError("This server action needs approval.")
             if self._mcp_host is None:
                 raise UnknownToolError(f"mcp tool {name} has no host to route through")
-            text = await self._mcp_host.call(tool.spec.aliases[0], params)
-            outcome = ToolOutcome.ok(text)
+            outcome = await self._mcp_host.call_outcome(tool.spec.aliases[0], params)
+
         if self._mail_filter is not None and tool.kind in ("provider", "mcp"):
             filtered = await self._mail_filter.filter_result(wire_name, outcome.message)
             if filtered != outcome.message:
-                outcome = ToolOutcome(outcome.status, filtered, dict(outcome.data))
+                outcome = replace(outcome, message=filtered, data={})
+                if (
+                    outcome.status == "ok"
+                    and not outcome.cursor
+                    and json.loads(filtered)["data"]["messages"] == []
+                ):
+                    outcome = ToolOutcome.empty(filtered)
+        if tool.kind == "mcp":
+            return replace(
+                ToolOutcome.uncertain(),
+                data={"server_reply": outcome.message, "reported_error": outcome.is_error},
+            )
         return outcome

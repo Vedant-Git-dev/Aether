@@ -104,6 +104,7 @@ from ..scheduler.jobs import ScheduledAction, Scheduler
 from ..secret_env import EnvResolver
 from ..secret_store import SecretStore
 from ..tools.model import FieldError, validate_arguments
+from ..tools.result import ToolOutcome
 from ..workspace import SecretRejected, WorkspaceWriteError
 from .apps_wizard import AppsWizard
 from .composer import compose_answer, deterministic_compose, unresolved
@@ -577,9 +578,6 @@ def _settled_key(tool: str, params: Any) -> str:
 # the handler's own note, never by the text the model proposed (a refused
 # share_media still carries text in its params; only its result says
 # whether anything left the building)
-_DELIVERY_NOTE = "Sent to the user's chat surfaces."
-
-
 def _delivered_by_tool(calls: list[dict[str, Any]], tools: ToolRegistry | None = None) -> bool:
     """True when the turn already put words in front of the user through
     a sending tool — a media share, or a manually registered send helper —
@@ -601,7 +599,7 @@ def _delivered_by_tool(calls: list[dict[str, Any]], tools: ToolRegistry | None =
             continue
         if call.get("decision") != "allow" or call.get("is_error"):
             continue
-        if call.get("result") == _DELIVERY_NOTE:
+        if call.get("status") == "ok" and (call.get("receipt") or {}).get("chat_refs"):
             return True
     return False
 
@@ -1143,7 +1141,9 @@ class AgentLoop:
                 "audit_seq": seq,
             },
         )
-        return not result.is_error and not any(call.get("approval_id") for call in calls)
+        return result.status in ("ok", "empty") and not any(
+            call.get("approval_id") for call in calls
+        )
 
     async def present_result(
         self,
@@ -1877,12 +1877,8 @@ class AgentLoop:
             trace=calls,
             origin=origin,
         )
-        held = calls[0].get("approval_id") if calls else None
-        if held is not None:
-            return (
-                f"that one's security-shaped — held for your one-tap "
-                f"approval (#{held}). Tap approve and it's done."
-            )
+        if result.status in ("pending", "partial", "uncertain"):
+            return render_message(f"results.{result.status}", locale=self._config.agent.locale)
         return result.content
 
     # -- /profile: who the user is, seeded and confirmed deterministically ----
@@ -2150,7 +2146,13 @@ class AgentLoop:
                 if tool is None or tool.kind != "mcp" or tool.spec.aliases[0] != qualified:
                     raise UnknownToolError(qualified)
                 ready = await self._tools.prepare(tool, poll.args)
-                result = await self._host.call(qualified, ready.arguments)  # type: ignore[union-attr]
+                poll_result = await self._host.call_outcome(qualified, ready.arguments)
+                if poll_result.status == "uncertain":
+                    raise ConnectorUnavailableError("The server did not provide a usable response.")
+                if poll_result.status != "ok":
+                    self._next_poll[key] = now + timedelta(minutes=poll.every_minutes)
+                    continue
+                result = poll_result.message
             except FieldError as exc:
                 log.warning("Invalid source poll %s: %s", qualified, exc)
                 self._next_poll[key] = now + timedelta(minutes=poll.every_minutes)
@@ -2656,7 +2658,7 @@ class AgentLoop:
         # it again (see _execute), so one carried-out ask never repeats.
         # A turn with a message in it never builds this map: the user
         # typing "send it again" is a fresh request and must be heard.
-        settled: dict[str, str] = {}
+        settled: dict[str, ToolOutcome] = {}
         if not messages:
             for event in observations:
                 if event.source != "agent" or not isinstance(event.payload, dict):
@@ -2664,8 +2666,20 @@ class AgentLoop:
                 tool = event.payload.get("tool")
                 if isinstance(tool, str) and tool:
                     params = event.payload.get("params")
-                    settled[_settled_key(tool, params)] = str(
-                        event.payload.get("plain") or describe_call(tool, params)
+                    plain = event.payload.get("plain") or describe_call(tool, params)
+                    status = {
+                        "action_uncertain": "uncertain",
+                        "action_partial": "partial",
+                        "action_pending": "pending",
+                        "action_denied": "refused",
+                        "action_failed": "error",
+                    }.get(event.kind, "ok")
+                    settled[_settled_key(tool, params)] = ToolOutcome(
+                        status,
+                        plain,
+                        pending_ref=event.payload.get("pending_ref"),
+                        receipt=event.payload.get("receipt"),
+                        operation_id=event.payload.get("operation_id"),
                     )
 
         def _gate(active: set[str], so_far: list[Message]) -> list[WireSpec]:
@@ -2875,7 +2889,18 @@ class AgentLoop:
                         reply = clean_outbound(action["result"])
             delivered = _delivered_by_tool(calls, self._tools)
             parked = _parked_this_turn(calls)
-            reply_was_fallback = False
+            unresolved = next(
+                (
+                    state
+                    for state in ("uncertain", "partial", "pending")
+                    if any(c.get("status") == state and not c.get("approval_id") for c in calls)
+                ),
+                None,
+            )
+            if unresolved:
+                reply = render_message(f"results.{unresolved}", locale=self._config.agent.locale)
+                outcome = Reply(reply) if messages else Notify(reply)
+            reply_was_fallback = bool(unresolved)
             if messages and not reply and not delivered and not parked:
                 # a solicited turn that produced nothing usable is an agent
                 # error: one retry with an explicit instruction, then one
@@ -3911,7 +3936,7 @@ class AgentLoop:
                 "approval_id": approval_id,
                 "result": result.content,
                 "is_error": result.is_error,
-                "status": result.status,
+                **result.envelope(),
             }
         )
 
@@ -3943,7 +3968,9 @@ class AgentLoop:
         return render_message("tools.unresponsive", locale=self._config.agent.locale)
 
     def _invalid_call(self, trace, call: ToolCall, error: FieldError) -> ToolResult:
-        result = ToolResult(call.id, call.name, str(error), is_error=True, status="refused")
+        result = ToolResult.from_outcome(
+            call.id, call.name, ToolOutcome.refused(str(error), field=error.field)
+        )
         self._note_call(trace, call, result)
         return result
 
@@ -3965,7 +3992,7 @@ class AgentLoop:
         call: ToolCall,
         trace: list[dict[str, Any]] | None = None,
         origin: str | None = None,
-        settled: dict[str, str] | None = None,
+        settled: dict[str, ToolOutcome] | None = None,
     ) -> ToolResult:
         """The single choke point between a proposal and the world. `trace`,
         when given, is the call-record list of the decision trace being
@@ -4106,25 +4133,18 @@ class AgentLoop:
             return result
 
         if ruling.decision is Decision.ALLOW:
-            # the same allowed call proposed twice in one turn returns the
-            # first result instead of running again — a doubled send is
-            # how one request became two identical replies. The gate still
-            # rules and the repeat is still recorded; only the second
-            # execution is skipped, and failures stay retryable (an
-            # errored first call never satisfies the repeat).
+            # Reuse confirmed and unresolved effects so a repeated call cannot resend.
             if trace:
                 for entry in trace:
                     if (
                         entry.get("name") == call.name
                         and entry.get("params") == call.arguments
                         and entry.get("decision") == "allow"
-                        and not entry.get("is_error")
+                        and entry.get("status")
+                        in ("ok", "empty", "pending", "uncertain", "partial")
                     ):
-                        result = ToolResult(
-                            tool_call_id=call.id,
-                            name=requested_name,
-                            content=str(entry.get("result", "")),
-                            status=str(entry.get("status") or "ok"),
+                        result = ToolResult.from_outcome(
+                            call.id, requested_name, ToolOutcome.from_record(entry)
                         )
                         self._note_call(trace, call, result, ruling=ruling)
                         return result
@@ -4168,6 +4188,12 @@ class AgentLoop:
                 )
                 self._note_call(trace, call, result, ruling=ruling, audit_seq=seq)
                 return result
+            except Exception:
+                outcome = (
+                    ToolOutcome.error("The lookup failed.")
+                    if tool and tool.spec.effect == "read"
+                    else ToolOutcome.uncertain()
+                )
             seq = await self._audit.append(
                 actor="agent",
                 tool_name=requested_name,
@@ -4176,13 +4202,7 @@ class AgentLoop:
                 params=call.arguments,
                 outcome=ruling.reason,
             )
-            result = ToolResult(
-                tool_call_id=call.id,
-                name=requested_name,
-                content=outcome.message,
-                is_error=outcome.is_error,
-                status=outcome.status,
-            )
+            result = ToolResult.from_outcome(call.id, requested_name, outcome)
             self._note_call(trace, call, result, ruling=ruling, audit_seq=seq)
             return result
 
@@ -4210,12 +4230,12 @@ class AgentLoop:
         if settled:
             key = _settled_key(call.name, call.arguments)
             if key in settled:
-                result = ToolResult(
-                    tool_call_id=call.id,
-                    name=requested_name,
-                    content=(f"already settled — {settled[key]}. Do not propose it again."),
-                    status="ok",
-                )
+                previous = settled[key]
+                if previous.status == "ok":
+                    previous = ToolOutcome.ok(
+                        f"already settled — {previous.message}. Do not propose it again."
+                    )
+                result = ToolResult.from_outcome(call.id, requested_name, previous)
                 self._note_call(trace, call, result, ruling=ruling)
                 return result
 
@@ -4233,9 +4253,11 @@ class AgentLoop:
                         tool_call_id=call.id,
                         name=requested_name,
                         content=str(entry.get("result", "")),
-                        status="pending",
+                        outcome=ToolOutcome.pending(entry["result"], entry["approval_id"]),
                     )
-                    self._note_call(trace, call, result, ruling=ruling)
+                    self._note_call(
+                        trace, call, result, ruling=ruling, approval_id=entry["approval_id"]
+                    )
                     return result
 
         # the same call already parked and still waiting: one request means
@@ -4257,6 +4279,7 @@ class AgentLoop:
                     "propose it again."
                 ),
                 status="pending",
+                pending_ref=existing.id,
             )
             self._note_call(trace, call, result, ruling=ruling, approval_id=existing.id)
             return result
@@ -4317,6 +4340,7 @@ class AgentLoop:
                 "narrate the wait in your reply."
             ),
             status="pending",
+            pending_ref=approval.id,
         )
         self._note_call(trace, call, result, ruling=ruling, approval_id=approval.id)
         return result
@@ -4372,112 +4396,74 @@ class AgentLoop:
                     "The action needs a new review. Nothing ran. Please request it again."
                 )
             if tool.spec.id == "config.set" and run_params.pop("_walk_connect", None) is not True:
-                result = f"error: {_PANEL_ONLY}"
+                outcome = ToolOutcome.refused(_PANEL_ONLY)
             else:
                 with use_origin(approved_call(approval.id)):
                     outcome = await self._tools.execute_outcome(approval.tool_name, run_params)
-                    if outcome.is_error and "field" in outcome.data:
+                    if outcome.status == "refused" and "field" in outcome.data:
                         raise ProviderError(
                             "Please provide the missing or corrected details and request the action again."
                         )
-                    result = outcome.message
         except UnknownToolError as exc:
-            # rows parked before the up-front check — or an app unlinked
-            # while one sat pending — still land here. The user hears plain
-            # words; the exact name and error stay in the trace and the log.
-            log.warning("approved call %s can't run: %s", approval.tool_name, exc)
-            await self._approvals.mark_failed(approval.id)
-            trace["result"] = str(exc)
-            trace["is_error"] = True
-            outcome = (
-                "The user approved it, but it could not run — "
-                f"{self._plain_unavailable(approval.tool_name)}. Tell them plainly "
-                "it did not happen."
-            )
+            outcome = ToolOutcome.unavailable(str(exc))
             fallback = (
                 f"the approved action couldn't run — {self._plain_unavailable(approval.tool_name)}"
             )
-        except ConnectorUnavailableError as exc:
-            log.warning("approved call %s can't run: %s", approval.tool_name, exc)
-            await self._approvals.mark_failed(approval.id)
-            trace["result"] = str(exc)
-            trace["is_error"] = True
-            outcome = (
-                "The user approved it, but it could not run — "
-                f"{self._plain_unresponsive(approval.tool_name)}. Tell them plainly "
-                "it did not happen."
-            )
-            fallback = (
-                f"the approved action couldn't run — {self._plain_unresponsive(approval.tool_name)}"
-            )
+        except ConnectorUnavailableError:
+            outcome = ToolOutcome.unavailable(self._plain_unresponsive(approval.tool_name))
+            fallback = f"the approved action couldn't run — {outcome.message}"
         except ProviderError as exc:
-            log.warning("approved provider call %s can't run: %s", approval.tool_name, exc)
-            await self._approvals.mark_failed(approval.id)
-            trace["result"] = exc.plain
-            trace["is_error"] = True
-            outcome = (
-                "The user approved it, but it could not run — "
-                f"{exc.plain}. Tell them plainly it did not happen."
-            )
+            outcome = ToolOutcome.refused(exc.plain)
             fallback = f"the approved action couldn't run — {exc.plain}"
-        except Exception as exc:
-            log.exception("approved call %s failed to run", approval.tool_name)
-            await self._approvals.mark_failed(approval.id)
-            trace["result"] = str(exc)
-            trace["is_error"] = True
-            outcome = (
-                "The user approved it, but it failed unexpectedly — say so plainly "
-                "and give the reason in your own words. The error that came back: "
-                f"{exc}"
+        except Exception:
+            outcome = ToolOutcome.uncertain()
+        else:
+            fallback = (
+                "the approved action didn't go through — the service reported "
+                "an error, so it was not completed. The decision record has "
+                "exactly what happened."
+            )
+
+        trace.update(
+            outcome.envelope(f"approval-{approval.id}"),
+            result=outcome.message,
+            is_error=outcome.is_error,
+        )
+        trace["operation_id"] = f"approval-{approval.id}"
+        unresolved = outcome.status in ("pending", "uncertain", "partial")
+        if unresolved:
+            await self._approvals.mark_unresolved(
+                approval.id, "waiting" if outcome.status == "pending" else outcome.status
+            )
+            kind = f"action_{outcome.status}"
+            fallback = render_message(f"results.{outcome.status}", locale=self._config.agent.locale)
+        elif outcome.status in ("ok", "empty"):
+            await self._approvals.mark_executed(approval.id)
+            kind = "action_done"
+            instruction = (
+                f"The user approved it and it ran. The action's own report: {outcome.message}"
             )
             fallback = (
-                "the approved action couldn't run — it failed unexpectedly. "
-                "The decision record has exactly what happened."
+                describe_outcome(approval.tool_name, approval.params)
+                if outcome.status == "ok"
+                else outcome.message
             )
         else:
-            # a flattened "error: ..." answer is a failure wearing a
-            # success's shape — tool errors come back as strings, and this
-            # is the one place that used to read them as confirmation.
-            # "Sent" is only said when the action truly ran.
-            flat = str(result).strip()
-            if flat.startswith("error:"):
-                await self._approvals.mark_failed(approval.id)
-                log.warning(
-                    "approved call %s reported an error: %s", approval.tool_name, flat[:200]
-                )
-                trace["result"] = result
-                trace["is_error"] = True
-                outcome = (
-                    "The user approved it, but the service reported an error, so it "
-                    "was not completed — say so plainly and give the reason in your "
-                    f"own words. The service's error: {flat}"
-                )
-                fallback = (
-                    "the approved action didn't go through — the service reported "
-                    "an error, so it was not completed. The decision record has "
-                    "exactly what happened."
-                )
-            else:
-                await self._approvals.mark_executed(approval.id)
-                log.info("approval %s executed", approval.id)
-                trace["result"] = result
-                trace["is_error"] = False
-                outcome = f"The user approved it and it ran. The action's own report: {result}"
-                # plain words only — the exact result stays in the decision
-                # record and the trace; a raw dump never reaches the user
-                fallback = describe_outcome(approval.tool_name, approval.params)
+            await self._approvals.mark_failed(approval.id)
+            kind = "action_failed"
+            instruction = f"The approved action was not completed. Explain the reason plainly: {outcome.message}"
         await self._remember_outcome(
-            approval,
-            "action_failed" if trace["is_error"] else "action_done",
-            str(trace["result"]),
+            approval, kind, fallback if unresolved else outcome.message, trace
         )
         await self._save_trace(
             kind=CARRY_OUT,
             label=f"approval #{approval.id} — {approval.tool_name}",
             payload=trace,
         )
-        # the record is complete — only now does anyone speak
-        await self._acknowledge_decision(approval, outcome=outcome, fallback=fallback)
+        if unresolved:
+            await self._surfaces.send_to_user(fallback)
+        else:
+            await self._acknowledge_decision(approval, outcome=instruction, fallback=fallback)
 
     async def _acknowledge_decision(self, approval: Approval, outcome: str, fallback: str) -> None:
         """One reply about the decision the user just made. With a
@@ -4518,7 +4504,9 @@ class AgentLoop:
             text = ""
         await self._surfaces.send_to_user(text or fallback)
 
-    async def _remember_outcome(self, approval: Approval, kind: str, detail: str) -> None:
+    async def _remember_outcome(
+        self, approval: Approval, kind: str, detail: str, trace: dict | None = None
+    ) -> None:
         """Close the loop in memory. The model's only picture of past turns
         is the event store — every turn rebuilds its history from memorable
         events — and nothing else records the agent's *own* acts: an
@@ -4536,6 +4524,11 @@ class AgentLoop:
                     "params": approval.params,
                     "plain": plain_outcome(approval.tool_name, approval.params, kind),
                     "detail": detail[:1000],
+                    **{
+                        k: v
+                        for k, v in (trace or {}).items()
+                        if k in ("pending_ref", "receipt", "operation_id")
+                    },
                     # unique per approval, so two identical sends both record
                     "approval_id": approval.id,
                 },
@@ -4548,7 +4541,7 @@ class AgentLoop:
 
     # -- scheduled actions ------------------------------------------------------------
 
-    async def execute_scheduled(self, action: ScheduledAction) -> str:
+    async def execute_scheduled(self, action: ScheduledAction) -> ToolResult:
         """What the scheduler worker runs for each due row. The payload is a
         tool call — and it passes the same gate as the model's proposals."""
         payload = action.payload or {}
@@ -4562,7 +4555,6 @@ class AgentLoop:
         calls: list[dict[str, Any]] = []
         with use_origin(scheduled(action.id)):
             result = await self._execute(call, trace=calls)
-        # recorded before any raise, so a failed fire still has its trace
         await self._save_trace(
             kind=SCHEDULED,
             label=action.label,
@@ -4573,22 +4565,20 @@ class AgentLoop:
                     "run_at": f"{action.run_at:%Y-%m-%d %H:%M:%S%z}",
                 },
                 "calls": calls,
+                **result.envelope(),
                 "result": result.content,
                 "is_error": result.is_error,
             },
         )
-        if result.is_error:
-            raise RuntimeError(result.content)
-        return result.content
+        if result.status in ("uncertain", "partial"):
+            await self._surfaces.send_to_user(
+                render_message(f"results.{result.status}", locale=self._config.agent.locale)
+            )
+        return result
 
-    async def execute_tool(self, call: ToolCall) -> str:
-        """One tool call through the full gate — policy, audit, approval
-        parking — for a caller that is not the model: the background
-        worker's skills. Returns the tool's content, parked or not, so a
-        skill can tell a staged action from a settled one by its words
-        (no trace is kept; the proactive task's own row is the record)."""
-        result = await self._execute(call)
-        return result.content
+    async def execute_tool(self, call: ToolCall) -> ToolResult:
+        """Use the same gate and typed result for skill calls."""
+        return await self._execute(call)
 
     # -- traces -------------------------------------------------------------------
 

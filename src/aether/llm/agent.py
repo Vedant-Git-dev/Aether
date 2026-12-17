@@ -163,7 +163,9 @@ async def run_tool_loop(
         # A terminal outcome tool ends the turn. The caller records the
         # typed outcome from its call record; letting the model keep going
         # would invite a second, differently worded delivery.
-        if terminal and any(result.name in terminal and not result.is_error for result in results):
+        if terminal and any(
+            result.name in terminal and result.status == "ok" for result in results
+        ):
             turn.usage = total
             return turn, history
 

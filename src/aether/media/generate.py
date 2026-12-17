@@ -24,6 +24,7 @@ from google import genai
 from google.genai import types as gtypes
 
 from ..counters import today
+from ..tools.result import ToolOutcome
 from .store import MediaStoreFull, sniff_media_type
 
 log = logging.getLogger("aether.media")
@@ -86,45 +87,56 @@ class ImageGenerator:
         self._gemini = gemini
 
     async def generate_tool(self, params: dict) -> str:
+        return (await self.generate_outcome(params)).message
+
+    async def generate_outcome(self, params: dict) -> ToolOutcome:
         """The generate_image tool handler — a plain refusal at every
         gate, a made image stored when one comes back. The cap counts an
         image only when the provider delivered one; a failed call spends
         nothing."""
         prompt = str(params.get("prompt", "")).strip()
         if not prompt:
-            return "generate_image needs a prompt."
+            return ToolOutcome.refused("generate_image needs a prompt.")
         if self._config.media.image_provider == "none":
-            return _SWITCHED_OFF
+            return ToolOutcome.unavailable(_SWITCHED_OFF)
         max_chars = self._config.media.max_prompt_chars
         if len(prompt) > max_chars:
-            return (
+            return ToolOutcome.refused(
                 f"the prompt is longer than the {max_chars}-character limit — "
                 "ask for something shorter."
             )
         cap = self._config.media.max_images_per_day
         day = today()
         if await self._counters.value(day, "images") >= cap:
-            return f"the day's image limit ({cap}) is already used — more tomorrow."
+            return ToolOutcome.refused(
+                f"the day's image limit ({cap}) is already used — more tomorrow."
+            )
         try:
             if self._config.media.image_provider == "gemini":
                 key = await self._resolver.resolve("GEMINI_API_KEY")
                 if not key:
-                    return _NO_KEY
+                    return ToolOutcome.unavailable(_NO_KEY)
                 data = await self._via_gemini(prompt, key)
             else:
                 data = await self._via_pollinations(prompt)
         except (httpx.TimeoutException, TimeoutError):
-            return "making the image took too long — nothing else is affected."
+            return ToolOutcome.error("making the image took too long — nothing else is affected.")
         except (httpx.HTTPError, ValueError) as exc:
             log.info("image generation failed: %s", exc)
-            return "the image couldn't be made just now — nothing else is affected."
+            return ToolOutcome.error(
+                "the image couldn't be made just now — nothing else is affected."
+            )
         except Exception as exc:  # a provider error is a plain note, never a crash
             log.info("image generation failed: %s", exc)
-            return "the image couldn't be made just now — nothing else is affected."
+            return ToolOutcome.error(
+                "the image couldn't be made just now — nothing else is affected."
+            )
         sniffed = sniff_media_type(data)
         if not sniffed.startswith("image/") or len(data) > _MAX_IMAGE_BYTES:
             # the sniffer decides what came back, never the provider's word
-            return "the image service returned something that isn't an image — not kept."
+            return ToolOutcome.error(
+                "the image service returned something that isn't an image — not kept."
+            )
         await self._counters.bump(day, "images")
         try:
             kept = await self._media.put(
@@ -133,11 +145,14 @@ class ImageGenerator:
                 origin="generated",
             )
         except MediaStoreFull:
-            return "the image came back but media storage is full — nothing was kept."
-        return (
+            return ToolOutcome.error(
+                "the image came back but media storage is full — nothing was kept."
+            )
+        return ToolOutcome.confirmed(
             f"made the image and stored it — media_id {kept.media_id}. "
             "Show it to the user with share_media; sending it anywhere beyond "
-            "their own chats waits for approval."
+            "their own chats waits for approval.",
+            media_id=kept.media_id,
         )
 
     async def _via_pollinations(self, prompt: str) -> bytes:

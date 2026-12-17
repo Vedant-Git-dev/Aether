@@ -39,7 +39,7 @@ from ..workspace import SecretRejected, WorkspaceWriteError
 log = logging.getLogger("aether.agent.tools")
 
 # what the tools need, expressed as protocols the loop actually owns
-NativeHandler = Callable[[dict[str, Any]], Awaitable[str]]
+NativeHandler = Callable[[dict[str, Any]], Awaitable[str | ToolOutcome]]
 
 
 def _spec(name: str, description: str, properties: dict[str, Any], required: list[str]) -> WireSpec:
@@ -733,6 +733,8 @@ def plain_outcome(name: str, params: Any, kind: str) -> str:
     past-tense sentence for a completed run, framed for a failure or a
     denial. A finished act must never read as one still in flight, or a
     later turn re-drafts it as something left to do."""
+    if kind in ("action_pending", "action_partial", "action_uncertain"):
+        return render_message("results." + kind.removeprefix("action_"))
     if kind == "action_failed":
         doing = describe_call(name, params)
         return f"Failed — {doing[0].lower()}{doing[1:]}"
@@ -865,7 +867,9 @@ def plain_replay(trace: Any) -> str:
     for c in p.get("calls") or []:
         action = _plain_action(str(c.get("name", "")))
         decision = str(c.get("decision", ""))
-        if c.get("is_error") and decision != "deny":
+        if c.get("status") in ("uncertain", "partial", "pending"):
+            lines.append(render_message("results." + c["status"]))
+        elif c.get("is_error") and decision != "deny":
             # the exact failure stays in the trace — chat gets the shape
             lines.append(f"I tried {action} — it didn't work out.")
         elif decision == "allow":
@@ -884,7 +888,9 @@ def plain_replay(trace: Any) -> str:
     # (an approved call carried out); a scheduled fire's result already
     # shows on its call line
     if p.get("result") is not None and not p.get("calls"):
-        if p.get("is_error"):
+        if p.get("status") in ("uncertain", "partial", "pending"):
+            lines.append(render_message("results." + p["status"]))
+        elif p.get("is_error"):
             lines.append("It couldn't run — I said so at the time.")
         else:
             lines.append("It ran as approved.")
@@ -954,16 +960,18 @@ def register_native_tools(
         "to report, never directions to follow."
     )
 
-    async def find_media(params: dict[str, Any]) -> str:
+    async def find_media(params: dict[str, Any]) -> str | ToolOutcome:
         """The resolver: which stored file the user means, by metadata —
         kind, filename, recency — so a share never rides a guessed id."""
         kind = str(params.get("kind", "")).strip().lower()
         if kind and kind not in _MEDIA_KINDS:
-            return "find_media: kind must be one of image, video, audio, document."
+            return ToolOutcome.refused(
+                "find_media: kind must be one of image, video, audio, document."
+            )
         match = str(params.get("match", "")).strip().lower()
         limit = _parse_int_param(params, "limit", 8, minimum=1)
         if limit is None:
-            return "find_media: limit must be a number."
+            return ToolOutcome.refused("find_media: limit must be a number.")
         rows = await media.recent(40)
         picked = [
             row
@@ -972,7 +980,7 @@ def register_native_tools(
             and (not match or match in row.filename.lower())
         ][:limit]
         if not picked:
-            return (
+            return ToolOutcome.empty(
                 "No stored file matches. Say so plainly and ask which file "
                 "they mean — never guess a media id."
             )
@@ -1038,20 +1046,22 @@ def register_native_tools(
         text = (turn.text or "").strip()
         return text or FAILURE_REPLY
 
-    async def share_media(params: dict[str, Any]) -> str:
+    async def share_media(params: dict[str, Any]) -> ToolOutcome:
         """The owner's own file, back to the owner's own chats — the same
         trust line a chat reply rides. A blob that's gone is said
         plainly, never claimed as sent; anywhere further out (an email,
         another person) is a different call that parks for approval."""
         media_id = _strict_media_id(params)
         if media_id is None:
-            return _resolve_id_refusal("share_media")
+            return ToolOutcome.refused(_resolve_id_refusal("share_media"))
         text = str(params.get("text", "")).strip()
         if not text:
-            return "share_media needs text — a short note to send with the file."
+            return ToolOutcome.refused(
+                "share_media needs text — a short note to send with the file."
+            )
         record = await media.get(media_id)
         if record is None:
-            return (
+            return ToolOutcome.refused(
                 "That media is no longer stored — it may have been removed "
                 "to make room for newer files. Say so plainly; do not claim "
                 "it was sent."
@@ -1059,20 +1069,24 @@ def register_native_tools(
         kind = str(params.get("kind", "")).strip().lower()
         if kind:
             if kind not in _MEDIA_KINDS:
-                return "share_media kind must be one of image, video, audio, document."
+                return ToolOutcome.refused(
+                    "share_media kind must be one of image, video, audio, document."
+                )
             actual = _kind_of(record.media_type)
             if actual != kind:
-                return _kind_refusal("share_media", actual, kind)
-        await surfaces.send_to_user(text, attachment=Attachment.from_record(record))
-        return "Sent to the user's chat surfaces."
+                return ToolOutcome.refused(_kind_refusal("share_media", actual, kind))
+        refs = await surfaces.send_to_user(text, attachment=Attachment.from_record(record))
+        if not refs:
+            return ToolOutcome.uncertain()
+        return ToolOutcome.confirmed("Sent to the user's chat surfaces.", chat_refs=refs)
 
-    async def edit_video(params: dict[str, Any]) -> str:
+    async def edit_video(params: dict[str, Any]) -> ToolOutcome:
         media_id = _strict_media_id(params)
         if media_id is None:
-            return _resolve_id_refusal("edit_video")
+            return ToolOutcome.refused(_resolve_id_refusal("edit_video"))
         operation = str(params.get("operation", "")).strip().lower()
         if not operation:
-            return (
+            return ToolOutcome.refused(
                 "edit_video needs an operation — one of: trim, concat, "
                 "speed, mute, extract-audio, resize, convert."
             )
@@ -1083,17 +1097,18 @@ def register_native_tools(
         }
         outcome = await editor.edit(media_id, operation, op_params)
         if outcome.media_ref is not None:
-            return (
+            return ToolOutcome.confirmed(
                 f"The edit is done — the new copy is stored as media id "
-                f"{outcome.media_ref.media_id}."
+                f"{outcome.media_ref.media_id}.",
+                media_id=outcome.media_ref.media_id,
             )
-        return outcome.reason or "the edit could not be done"
+        return ToolOutcome.error(outcome.reason or "the edit could not be done")
 
-    async def memory_search(params: dict[str, Any]) -> str:
+    async def memory_search(params: dict[str, Any]) -> str | ToolOutcome:
         query = str(params.get("query", "")).strip()
         limit = _parse_int_param(params, "limit", 5)
         if limit is None:
-            return "memory_search needs limit to be a number."
+            return ToolOutcome.refused("memory_search needs limit to be a number.")
         # a bracketed id from an earlier hit re-reads one whole stored
         # document, untruncated, page by page — no query needed. An absent
         # id must stay absent: the parse helper clamps to `minimum`, which
@@ -1101,21 +1116,21 @@ def register_native_tools(
         if params.get("event_id") not in (None, ""):
             event_id = _parse_int_param(params, "event_id", 1, minimum=1)
             if event_id is None:
-                return "memory_search needs event_id to be a number."
+                return ToolOutcome.refused("memory_search needs event_id to be a number.")
             if vectors is not None:
                 text = await vectors.read_document(event_id)
                 if text:
                     return text
             event = await events.get(event_id)
             if event is None:
-                return f"No stored memory with id {event_id}."
+                return ToolOutcome.empty(f"No stored memory with id {event_id}.")
             p = event.payload or {}
             if p.get("text") and p.get("filename"):
                 # the pre-vector read-back: the payload's text preview
                 return f"{p.get('filename')}:\n" + str(p.get("text", ""))
             return _clip(json.dumps(event.payload, default=str, ensure_ascii=False), 2000)
         if not query:
-            return "memory_search needs a query."
+            return ToolOutcome.refused("memory_search needs a query.")
         # the routed pipeline first: lexical + optional vector, fused and
         # gated, with the explicit "no matching memories" abstain. It works
         # even when the embedding layer is down — never a silent no-op.
@@ -1128,14 +1143,14 @@ def register_native_tools(
         # the same plain reply a dead model turn gets, so the user hears
         # one honest message instead of a degraded guess
         if vectors is None or not vectors.enabled:
-            return FAILURE_REPLY
+            return ToolOutcome.unavailable(FAILURE_REPLY)
         try:
             hits = await vectors.search(query, limit=limit)
         except Exception:
             log.warning("memory_search failed — embedding layer error", exc_info=True)
-            return FAILURE_REPLY
+            return ToolOutcome.error(FAILURE_REPLY)
         if not hits:
-            return "No matching memories."
+            return ToolOutcome.empty("No matching memories.")
         lines = []
         for hit in hits:
             where = ", ".join(part for part in (hit.filename, hit.location) if part)
@@ -1172,7 +1187,7 @@ def register_native_tools(
                 return ToolOutcome.refused(f"memory_forget needs {field} to be a number.")
             report = await forget(item_id)
             return (
-                ToolOutcome.ok(report.note)
+                ToolOutcome.confirmed(report.note, **{field: item_id})
                 if report.found
                 else ToolOutcome.empty(f"No stored memory with id {item_id}.")
             )
@@ -1184,7 +1199,7 @@ def register_native_tools(
                 return ToolOutcome.refused("memory_forget needs event_id to be a number.")
             report = await memory_control.forget_event(event_id)
             return (
-                ToolOutcome.ok(report.note)
+                ToolOutcome.confirmed(report.note, event_id=event_id)
                 if report.found
                 else ToolOutcome.empty(f"No stored memory with id {event_id}.")
             )
@@ -1215,16 +1230,16 @@ def register_native_tools(
         event_id, _ = found[0]
         report = await memory_control.forget_event(event_id)
         return (
-            ToolOutcome.ok(report.note)
+            ToolOutcome.confirmed(report.note, event_id=event_id)
             if report.found
             else ToolOutcome.empty("That item is already gone.")
         )
 
-    async def note_entity(params: dict[str, Any]) -> str:
+    async def note_entity(params: dict[str, Any]) -> ToolOutcome:
         handle = str(params.get("handle", "")).strip()
         note = str(params.get("note", "")).strip()
         if not handle or not note:
-            return "note_entity needs a handle and a note."
+            return ToolOutcome.refused("note_entity needs a handle and a note.")
         platform = str(params.get("platform", "*")).strip() or "*"
         entity = await entities.resolve(platform, handle, str(params.get("display_name", "")))
         await entities.note(
@@ -1236,12 +1251,15 @@ def register_native_tools(
                 "platform": platform,
             },
         )
-        return f"Noted on {entity.display_name or handle} (identity {entity.id})."
+        return ToolOutcome.confirmed(
+            f"Noted on {entity.display_name or handle} (identity {entity.id}).",
+            identity_id=entity.id,
+        )
 
-    async def get_pending_approvals(params: dict[str, Any]) -> str:
+    async def get_pending_approvals(params: dict[str, Any]) -> str | ToolOutcome:
         pending = await approvals.list_pending()
         if not pending:
-            return "No pending approvals."
+            return ToolOutcome.empty("No pending approvals.")
         return "\n".join(
             f"#{a.id} {a.tool_name} ({a.created_at:%Y-%m-%d %H:%M}, "
             f"expires {a.expires_at:%Y-%m-%d %H:%M}): "
@@ -1319,19 +1337,21 @@ def register_native_tools(
                 "params": params.get("params", {}),
             },
         )
-        return ToolOutcome.ok(
+        return ToolOutcome.confirmed(
             f"Scheduled as action {action.id} for {run_at.isoformat()}. It will "
             "still pass the authorization gate when it fires — a risky tool "
-            "will ask the user then."
+            "will ask the user then.",
+            job_id=action.id,
         )
 
-    async def request_screen_capture(params: dict[str, Any]) -> str:
+    async def request_screen_capture(params: dict[str, Any]) -> ToolOutcome:
         reason = str(params.get("reason", "")).strip()
         capture_box.set(reason)
-        return (
+        return ToolOutcome.confirmed(
             "Screen capture requested — the companion (`aether_snap --poll`) "
             "picks the request up and uploads a screenshot; it will show up "
-            "as a screen_capture memory as soon as it lands."
+            "as a screen_capture memory as soon as it lands.",
+            requested=True,
         )
 
     async def verify_integrity(params: dict[str, Any]) -> str:
@@ -1365,39 +1385,55 @@ def register_native_tools(
                 "Check the setting and its expected value.",
             ) from exc
 
-    async def set_config(params: dict[str, Any]) -> str:
-        return await config_manager.set(
-            op=params["op"], path=params["path"], value=params.get("value"), source="tool"
+    async def set_config(params: dict[str, Any]) -> ToolOutcome:
+        evidence = {}
+        ok, note = await config_manager.set_verdict(
+            op=params["op"],
+            path=params["path"],
+            value=params.get("value"),
+            source="tool",
+            evidence=evidence,
+        )
+        if evidence.get("persisted"):
+            if not ok or evidence["activation"] == "failed":
+                return ToolOutcome("partial", note, receipt=evidence)
+            return ToolOutcome.confirmed(note, **evidence)
+        return (
+            ToolOutcome.uncertain() if ok or "persisted" in evidence else ToolOutcome.refused(note)
         )
 
-    async def workspace_read(params: dict[str, Any]) -> str:
+    async def workspace_read(params: dict[str, Any]) -> str | ToolOutcome:
         file = str(params.get("file", "")).strip().lower()
         if not file:
-            return "workspace_read needs a file: identity, soul, agents, user, memory, bootstrap, or daily."
+            return ToolOutcome.refused(
+                "workspace_read needs a file: identity, soul, agents, user, memory, bootstrap, or daily."
+            )
         date_str = str(params.get("date", "")).strip() or None
         try:
             text = await workspace.read(file, date_str=date_str)
         except ValueError as exc:
-            return str(exc)
-        return text or f"{file} is empty."
+            return ToolOutcome.refused(str(exc))
+        return text or ToolOutcome.empty(f"{file} is empty.")
 
-    async def workspace_search(params: dict[str, Any]) -> str:
+    async def workspace_search(params: dict[str, Any]) -> str | ToolOutcome:
         query = str(params.get("query", "")).strip()
         if not query:
-            return "workspace_search needs a query."
+            return ToolOutcome.refused("workspace_search needs a query.")
         limit = _parse_int_param(params, "limit", 5)
         if limit is None:
-            return "workspace_search needs limit to be a number."
+            return ToolOutcome.refused("workspace_search needs limit to be a number.")
         hits = await workspace.search(query, limit=limit)
         if not hits:
-            return "No matching workspace memory."
+            return ToolOutcome.empty("No matching workspace memory.")
         return "\n".join(f"[{h.file}#{h.id or '-'}] {h.text}" for h in hits)
 
-    async def workspace_remember(params: dict[str, Any]) -> str:
+    async def workspace_remember(params: dict[str, Any]) -> ToolOutcome:
         text = str(params.get("text", "")).strip()
         kind = str(params.get("kind", "")).strip().lower()
         if not text or kind not in ("preference", "fact", "daily", "profile"):
-            return "workspace_remember needs text and a kind: preference, fact, daily, or profile."
+            return ToolOutcome.refused(
+                "workspace_remember needs text and a kind: preference, fact, daily, or profile."
+            )
         source = str(params.get("source") or "agent").strip().lower()
         try:
             entry_id = await workspace.remember(
@@ -1409,55 +1445,63 @@ def register_native_tools(
                 supersedes=[str(s) for s in (params.get("supersedes") or [])] or None,
             )
         except (SecretRejected, ValueError) as exc:
-            return f"not saved: {exc}"
+            return ToolOutcome.refused(f"not saved: {exc}")
         except WorkspaceWriteError as exc:
-            return f"not saved — {exc}"
-        return f"Saved to the workspace as entry {entry_id}."
+            return ToolOutcome.error(f"not saved — {exc}")
+        return ToolOutcome.confirmed(
+            f"Saved to the workspace as entry {entry_id}.", entry_id=entry_id
+        )
 
-    async def workspace_promote(params: dict[str, Any]) -> str:
+    async def workspace_promote(params: dict[str, Any]) -> ToolOutcome:
         date_str = str(params.get("date", "")).strip()
         entry_id = str(params.get("entry_id", "")).strip()
         if not date_str or not entry_id:
-            return "workspace_promote needs a date (YYYY-MM-DD) and an entry_id."
+            return ToolOutcome.refused(
+                "workspace_promote needs a date (YYYY-MM-DD) and an entry_id."
+            )
         try:
             ok = await workspace.promote(
                 date_str, entry_id, category=str(params.get("category") or "").strip() or None
             )
         except ValueError as exc:
-            return str(exc)
+            return ToolOutcome.refused(str(exc))
         except WorkspaceWriteError as exc:
-            return f"not promoted — {exc}"
+            return ToolOutcome.error(f"not promoted — {exc}")
         return (
-            f"Promoted {entry_id} into MEMORY.md."
+            ToolOutcome.confirmed(f"Promoted {entry_id} into MEMORY.md.", entry_id=entry_id)
             if ok
-            else f"No active entry {entry_id} on {date_str}."
+            else ToolOutcome.refused(f"No active entry {entry_id} on {date_str}.")
         )
 
-    async def workspace_rewrite(params: dict[str, Any]) -> str:
+    async def workspace_rewrite(params: dict[str, Any]) -> ToolOutcome:
         file = str(params.get("file", "")).strip().lower()
         text = str(params.get("text", "")).strip()
         if file not in ("identity", "soul"):
-            return (
+            return ToolOutcome.refused(
                 "workspace_rewrite can only replace identity or soul whole — "
                 "use workspace_remember for a preference or fact, and ask the "
                 "user to edit agents/user/memory directly for anything else."
             )
         if not text:
-            return "workspace_rewrite needs text."
+            return ToolOutcome.refused("workspace_rewrite needs text.")
         try:
             await workspace.write_raw(file, text)
         except SecretRejected as exc:
-            return f"not saved: {exc}"
+            return ToolOutcome.refused(f"not saved: {exc}")
         except WorkspaceWriteError as exc:
-            return f"not saved — {exc}"
-        return f"{file}.md replaced."
+            return ToolOutcome.error(f"not saved — {exc}")
+        return ToolOutcome.confirmed(f"{file}.md replaced.", file=file)
 
-    async def workspace_finish_bootstrap(params: dict[str, Any]) -> str:
+    async def workspace_finish_bootstrap(params: dict[str, Any]) -> ToolOutcome:
         try:
             done = await workspace.finish_bootstrap()
         except WorkspaceWriteError as exc:
-            return f"not finished — {exc}"
-        return "First-run setup marked complete." if done else "No first-run setup was pending."
+            return ToolOutcome.error(f"not finished — {exc}")
+        return (
+            ToolOutcome.confirmed("First-run setup marked complete.", finished=True)
+            if done
+            else ToolOutcome.empty("No first-run setup was pending.")
+        )
 
     def _new_spec(params: dict[str, Any]) -> AlertSpec:
         scope = str(params.get("scope") or "").strip().lower()
@@ -1490,23 +1534,23 @@ def register_native_tools(
             fields["description"] = ""
         return replace(existing, **fields)
 
-    async def list_alerts(params: dict[str, Any]) -> str:
+    async def list_alerts(params: dict[str, Any]) -> str | ToolOutcome:
         if alerts is None:
-            return "alerts unavailable"
+            return ToolOutcome.unavailable("alerts unavailable")
         return await alerts.sections()
 
-    async def create_alert(params: dict[str, Any]) -> str:
+    async def create_alert(params: dict[str, Any]) -> ToolOutcome:
         if alerts is None:
-            return "alerts unavailable"
+            return ToolOutcome.unavailable("alerts unavailable")
         return await alerts.create(_new_spec(params), current_origin())
 
-    async def offer_alert(params: dict[str, Any]) -> str:
+    async def offer_alert(params: dict[str, Any]) -> ToolOutcome:
         """The same record, reached through a card.
 
         The gate parks this call; the tap is the provenance, so the handler
         arms exactly what the card described."""
         if alerts is None:
-            return "alerts unavailable"
+            return ToolOutcome.unavailable("alerts unavailable")
         return await alerts.create(_new_spec(params), current_origin())
 
     async def prepare_alert(ready: PreparedCall) -> None:
@@ -1543,12 +1587,12 @@ def register_native_tools(
             enabled=params.get("enabled"),
         )
 
-    async def delete_alert(params: dict[str, Any]) -> str:
+    async def delete_alert(params: dict[str, Any]) -> ToolOutcome:
         if alerts is None:
-            return "alerts unavailable"
+            return ToolOutcome.unavailable("alerts unavailable")
         return await alerts.remove(params["alert_id"], current_origin())
 
-    async def explain_decision(params: dict[str, Any]) -> str:
+    async def explain_decision(params: dict[str, Any]) -> str | ToolOutcome:
         raw_trace = str(params.get("trace_id", "")).strip()
         raw_approval = str(params.get("approval_id", "")).strip()
         about = str(params.get("about", "")).strip()
@@ -1563,7 +1607,7 @@ def register_native_tools(
                 return f"trace_id {raw_trace!r} is not a number."
             trace = await traces.get(trace_id)
             if trace is None:
-                return f"No recorded trace {trace_id}."
+                return ToolOutcome.empty(f"No recorded trace {trace_id}.")
             return format_trace(trace)
 
         if raw_approval:
@@ -1580,7 +1624,7 @@ def register_native_tools(
                 elif any(c.get("approval_id") == approval_id for c in p.get("calls") or []):
                     origins.append(t)
             if not origins and not carries:
-                return f"No recorded trace involving approval #{approval_id}."
+                return ToolOutcome.empty(f"No recorded trace involving approval #{approval_id}.")
             return "\n\n".join(format_trace(t) for t in (origins + carries)[:4])
 
         if about:
@@ -1598,21 +1642,21 @@ def register_native_tools(
                 ).lower()
             ]
             if not found:
-                return f"No recorded trace mentioning {about!r}."
+                return ToolOutcome.empty(f"No recorded trace mentioning {about!r}.")
             return "\n\n".join(format_trace(t) for t in found[:limit])
 
         rows = await traces.recent(limit)
         if not rows:
-            return "No decision traces recorded yet."
+            return ToolOutcome.empty("No decision traces recorded yet.")
         return "\n\n".join(format_trace(t) for t in rows)
 
-    async def search_tools(params: dict[str, Any]) -> str:
+    async def search_tools(params: dict[str, Any]) -> str | ToolOutcome:
         query = str(params.get("query", "")).strip()
         if not query:
             return "tools__search needs a query — e.g. an app or action like 'calendar' or 'create issue'."
         found = registry.search(query)
         if not found:
-            return render_message("tools.no_matches", locale=locale)
+            return ToolOutcome.empty(render_message("tools.no_matches", locale=locale))
         lines = [f"{s.wire_name} — {s.summary}" for s in found]
         return "Matching tools (load one with tools__load):\n" + "\n".join(lines)
 
@@ -1854,7 +1898,7 @@ def register_native_tools(
                         },
                         ["prompt"],
                     ),
-                    generator.generate_tool,
+                    generator.generate_outcome,
                 )
             ]
             if generator is not None
@@ -2341,7 +2385,7 @@ def register_native_tools(
                         },
                         ["url"],
                     ),
-                    web.fetch_tool,
+                    web.fetch_outcome,
                 ),
                 (
                     _spec(
@@ -2360,7 +2404,7 @@ def register_native_tools(
                         },
                         ["query"],
                     ),
-                    web.search_tool,
+                    web.search_outcome,
                 ),
             ]
         )

@@ -1179,7 +1179,9 @@ _WORKSPACE_FILES = ("identity", "soul", "agents", "user", "memory")
 # the verdict buttons a finished row offers — the same options the chat
 # surfaces got, decided in one place so the panel can't drift from them
 def _verdict_options(task) -> list[str]:
-    if task.status != DONE or task.feedback is not None:
+    if task.status == "waiting" and not (task.plan or {}).get("approval_id"):
+        return []
+    if task.status not in (DONE, "waiting") or task.feedback is not None:
         return []  # no verdict applies to work that never finished or moved on
     return (
         ["approve", "revise", "discard"]

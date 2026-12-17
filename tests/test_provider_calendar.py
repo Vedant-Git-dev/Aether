@@ -150,8 +150,8 @@ async def test_update_event_can_change_the_title_without_touching_the_time() -> 
 async def test_delete_event_uses_delete_and_returns_the_id() -> None:
     ctx = FakeCtx()
     result = await delete_event(ctx, {"event_id": "evt-1"})
-    assert result["successful"] is True
-    assert result["data"]["deleted"] == "evt-1"
+    assert result.effect == "confirmed"
+    assert result.receipt["deleted"] == "evt-1"
     assert ctx.calls == [("DELETE", "/calendars/primary/events/evt-1", {})]
 
 

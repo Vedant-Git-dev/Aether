@@ -269,12 +269,12 @@ class LoopKit:
         surfaces and refuses empty text — so tests exercise the one-delivery
         guard against the true delivery shape."""
 
-        async def send(params: dict) -> str:
+        async def send(params: dict) -> ToolOutcome:
             text = str(params.get("text", "")).strip()
             if not text:
-                return "send_chat_message needs text."
-            await self.loop._surfaces.send_to_user(text)
-            return "Sent to the user's chat surfaces."
+                return ToolOutcome.refused("send_chat_message needs text.")
+            refs = await self.loop._surfaces.send_to_user(text)
+            return ToolOutcome.confirmed("Delivered.", chat_refs=refs)
 
         self.tools.add_native(
             WireSpec(
@@ -2123,7 +2123,11 @@ def _poll_host(kit: LoopKit, every_minutes: float = 5.0, handler=None) -> Simple
     _register_poll(kit, "mail__list_unread")
     kit.loop._poll_targets["mail:list_unread:0"] = ("mail", config.poll_tools[0])
     kit.loop._next_poll["mail:list_unread:0"] = datetime.now(UTC)
-    kit.loop._host = SimpleNamespace(connections=[connection], call=handler or call)
+
+    async def call_outcome(name, args):
+        return ToolOutcome.coerce(await (handler or call)(name, args))
+
+    kit.loop._host = SimpleNamespace(connections=[connection], call_outcome=call_outcome)
     return SimpleNamespace(calls=calls)
 
 
@@ -2173,13 +2177,13 @@ async def test_the_poll_path_filters_gmail_reads_through_the_allowlist() -> None
     poll_tool = PollTool(tool="list_messages", args={}, every_minutes=5.0)
     calls: list[tuple[str, dict]] = []
 
-    async def gmail_call(qualified: str, args: dict) -> str:
+    async def gmail_call(qualified: str, args: dict) -> ToolOutcome:
         calls.append((qualified, dict(args)))
-        return batch
+        return ToolOutcome.ok(batch)
 
     kit.loop._host = SimpleNamespace(
         connections=[SimpleNamespace(name="gmail", poll_tools=[poll_tool])],
-        call=gmail_call,
+        call_outcome=gmail_call,
     )
     _register_poll(kit, "gmail__list_messages")
     kit.loop._poll_targets["gmail:list_messages:0"] = ("gmail", poll_tool)
@@ -2269,7 +2273,7 @@ async def test_scheduled_actions_pass_the_gate_at_fire_time() -> None:
     )
     kit.add_tool("mail__list_messages", result="all caught up")
     content = await kit.loop.execute_scheduled(action)
-    assert content == "all caught up"
+    assert content.status == "ok" and content.content == "all caught up"
     assert kit.executed[-1] == ("mail__list_messages", {"limit": 1})
 
     # a risky scheduled action parks for approval instead of running
@@ -2282,11 +2286,11 @@ async def test_scheduled_actions_pass_the_gate_at_fire_time() -> None:
         created_at=when,
     )
     content = await kit.loop.execute_scheduled(risky)
-    assert "held for approval" in content
+    assert content.status == "pending" and content.pending_ref == kit.approvals.created[-1].id
     assert kit.approvals.created[-1].tool_name == "mail__send_message"
 
 
-async def test_scheduled_denials_raise_for_the_worker_to_record() -> None:
+async def test_scheduled_denials_are_typed_for_the_worker() -> None:
     kit = LoopKit(None)
     kit.add_tool("mail__send_message")
     kit.loop._policy = Policy([AuthzRule(tool_pattern="mail__send_message", decision="deny")])
@@ -2298,11 +2302,8 @@ async def test_scheduled_denials_raise_for_the_worker_to_record() -> None:
         payload={"type": "tool", "tool": "mail__send_message", "params": {}},
         created_at=datetime.now(UTC),
     )
-    try:
-        await kit.loop.execute_scheduled(action)
-        raise AssertionError("a denied scheduled action must raise, not pass")
-    except RuntimeError as exc:
-        assert "denied by policy" in str(exc)
+    result = await kit.loop.execute_scheduled(action)
+    assert result.status == "refused" and result.is_error
 
 
 # ---------------------------------------------------------------------------

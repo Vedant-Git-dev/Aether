@@ -212,3 +212,36 @@ async def test_overdue_pending_survives_a_restart(db) -> None:
     assert await process_due(second, run) == 1
     assert ran == ["send while I was down"]
     assert await second.overdue_pending() == []
+
+
+@pytest.mark.parametrize(
+    ("status", "state"),
+    [("pending", "waiting"), ("uncertain", "uncertain"), ("partial", "partial"), ("empty", DONE)],
+)
+async def test_job_preserves_unsettled_results(status, state):
+    from aether.llm.types import ToolResult
+
+    store = FakeSchedStore([_action(1)])
+
+    async def run(action):
+        return ToolResult("a", "example", "response", status=status)
+
+    await process_due(store, run)
+    assert store.marks == [(1, state)]
+    assert await process_due(store, run) == 0
+
+
+@pytest.mark.integration
+async def test_waiting_job_survives_restart_without_replay(db):
+    from aether.tools.result import ToolOutcome
+
+    scheduler = _make_scheduler(db)
+    job = await scheduler.create(label="waiting", run_at=datetime.now(UTC), payload={})
+
+    async def run(action):
+        return ToolOutcome.pending("Waiting.", 9)
+
+    await process_due(scheduler, run)
+    restarted = Scheduler(db, scheduler._cipher, AuditLog(db))
+    assert (await restarted.get(job.id)).status == "waiting"
+    assert await restarted.claim_due() == []

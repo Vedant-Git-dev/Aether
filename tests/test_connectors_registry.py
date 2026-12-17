@@ -15,6 +15,7 @@ from aether.llm.types import WireSpec
 from aether.origin import approved_call, use_origin
 from aether.tools.grants import BackendHealth, CapabilityGrants
 from aether.tools.model import ToolSpec
+from aether.tools.result import ToolOutcome
 
 
 class FakeHost:
@@ -27,9 +28,9 @@ class FakeHost:
     def tool_specs(self) -> list[WireSpec]:
         return self.specs_list
 
-    async def call(self, name: str, args: dict) -> str:
+    async def call_outcome(self, name: str, args: dict) -> ToolOutcome:
         self.calls.append((name, args))
-        return f"mcp:{name}"
+        return ToolOutcome.ok(f"mcp:{name}")
 
 
 def _native(name: str, source: str = "native") -> WireSpec:
@@ -127,9 +128,9 @@ class GmailHost(FakeHost):
         )
         self.batch = batch
 
-    async def call(self, name: str, args: dict) -> str:
+    async def call_outcome(self, name: str, args: dict) -> ToolOutcome:
         self.calls.append((name, args))
-        return self.batch
+        return ToolOutcome.ok(self.batch)
 
 
 async def test_attached_mail_filter_trims_mcp_gmail_results() -> None:

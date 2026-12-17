@@ -80,7 +80,7 @@ def messages_to_openai(system: str, messages: list[Message]) -> list[dict[str, A
                         {
                             "role": "tool",
                             "tool_call_id": b.tool_call_id,
-                            "content": b.content,
+                            "content": b.model_content(),
                         }
                     )
     return out

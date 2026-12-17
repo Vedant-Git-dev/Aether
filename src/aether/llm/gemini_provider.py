@@ -145,7 +145,7 @@ def messages_to_gemini(messages: list[Message]) -> list[dict[str, Any]]:
             parts = []
             for b in msg.blocks:
                 if isinstance(b, ToolResult):
-                    response = {"name": b.name or "tool", "response": {"result": b.content}}
+                    response = {"name": b.name or "tool", "response": {"result": b.envelope()}}
                     if b.tool_call_id in original_ids:
                         response["id"] = b.tool_call_id
                     parts.append({"function_response": response})

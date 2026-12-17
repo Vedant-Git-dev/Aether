@@ -826,3 +826,11 @@ export function hasContent(value) {
 }
 
 export const ID_REFERRAL = "(kept in the decision record)";
+
+export function describeResult(result, limit) {
+  if (result.status === "uncertain") return "Unconfirmed. Check the destination before trying again.";
+  if (result.status === "partial") return "Partly complete. Check the remaining work.";
+  if (result.status === "pending") return "Waiting for review.";
+  const summary = summarizeResult(String(result.result));
+  return result.is_error ? `Failed — ${quote(summary, limit)}` : summary;
+}

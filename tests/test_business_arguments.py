@@ -186,8 +186,7 @@ async def test_saved_arguments_need_details(bad):
     now = datetime.now(UTC)
     payload = {"type": "tool", "tool": "memory_search", "params": bad}
     job = ScheduledAction(1, "digest", now, "pending", payload, now)
-    with pytest.raises(RuntimeError):
-        await kit.loop.execute_scheduled(job)
+    assert (await kit.loop.execute_scheduled(job)).is_error
     assert not kit.executed and kit.connector.sent
     assert AlertSpec.from_payload({"action": payload}).action["params"] == bad
 

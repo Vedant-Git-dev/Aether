@@ -8,8 +8,11 @@ OpenAI, Gemini, or Ollama actually speak.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from typing import Any, Literal
+
+from ..tools.result import ToolOutcome
 
 Role = Literal["user", "assistant", "tool"]
 
@@ -84,10 +87,30 @@ class ToolResult:
     name: str
     content: str
     is_error: bool = False
-    # One word for code: ok | empty | refused | pending | unavailable | error.
-    # The model never sees it; the trace records it and callers branch on it
-    # instead of matching prefixes of `content`.
     status: str = "ok"
+    outcome: ToolOutcome | None = None
+    pending_ref: int | str | None = None
+
+    def __post_init__(self) -> None:
+        if self.outcome is None:
+            if self.is_error and self.status == "ok":
+                self.status = "error"
+            self.outcome = ToolOutcome(
+                self.status, self.content or "No visible results.", pending_ref=self.pending_ref
+            )
+        self.pending_ref = self.outcome.pending_ref
+        self.status = self.outcome.status
+        self.is_error = self.outcome.is_error
+
+    @classmethod
+    def from_outcome(cls, call_id: str, name: str, outcome: ToolOutcome) -> ToolResult:
+        return cls(call_id, name, outcome.message, outcome=outcome)
+
+    def envelope(self) -> dict[str, Any]:
+        return self.outcome.envelope(self.tool_call_id)
+
+    def model_content(self) -> str:
+        return json.dumps(self.envelope(), ensure_ascii=False, separators=(",", ":"))
 
 
 Block = TextBlock | ImageBlock | VideoBlock | AudioBlock | ToolCall | ToolResult

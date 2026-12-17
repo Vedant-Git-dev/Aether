@@ -604,7 +604,7 @@ class AlertEngine:
             if made is None:
                 return ToolOutcome.refused(self.refusal("alerts.refused"))
             await self.refresh()
-        return ToolOutcome.ok(self.confirmation("created", made))
+        return ToolOutcome.confirmed(self.confirmation("created", made), alert_id=made.id)
 
     async def update(
         self, alert_id: int, spec: AlertSpec, origin: TurnOrigin, *, enabled: bool | None = None
@@ -618,7 +618,7 @@ class AlertEngine:
         if updated is None:
             return ToolOutcome.refused(self.refusal("alerts.refused"))
         await self.refresh()
-        return ToolOutcome.ok(self.confirmation("updated", updated))
+        return ToolOutcome.confirmed(self.confirmation("updated", updated), alert_id=updated.id)
 
     async def set_enabled(self, alert_id: int, enabled: bool, origin: TurnOrigin) -> ToolOutcome:
         if await self._store.get(alert_id) is None:
@@ -627,7 +627,9 @@ class AlertEngine:
         if changed is None:
             return ToolOutcome.refused(self.refusal("alerts.refused"))
         await self.refresh()
-        return ToolOutcome.ok(self.confirmation("resumed" if enabled else "paused", changed))
+        return ToolOutcome.confirmed(
+            self.confirmation("resumed" if enabled else "paused", changed), alert_id=changed.id
+        )
 
     async def remove(self, alert_id: int, origin: TurnOrigin) -> ToolOutcome:
         existing = await self._store.get(alert_id)
@@ -637,7 +639,7 @@ class AlertEngine:
         if not removed:
             return ToolOutcome.refused(self.refusal("alerts.refused"))
         await self.refresh()
-        return ToolOutcome.ok(self.confirmation("removed", existing))
+        return ToolOutcome.confirmed(self.confirmation("removed", existing), alert_id=existing.id)
 
     # -- clock helpers -------------------------------------------------------
 
