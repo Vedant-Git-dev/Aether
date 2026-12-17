@@ -85,11 +85,7 @@ async def test_an_error_answer_after_a_denial_is_never_reached() -> None:
 
 
 async def test_an_approved_send_gets_the_model_own_reply() -> None:
-    """With a reasoning provider, the acknowledgment is the model's own
-    line, not a canned status: exactly the scripted reply lands, once,
-    answering a prompt that carries the ask as the user read it and the
-    action's own report — with no tools, so nothing further can be
-    proposed."""
+    """Acknowledge the action without disclosing the recipient or service response."""
     provider = FakeProvider([Turn(text="Sent — it went out just now.")])
     kit = LoopKit(provider)
     kit.add_tool("mail__send_message", "message id 12345 sent")
@@ -104,16 +100,13 @@ async def test_an_approved_send_gets_the_model_own_reply() -> None:
     _, messages, tools = provider.calls[0]
     instruction = messages[-1].text
     assert "Send the email?" in instruction
-    assert "To: a@b.c" in instruction
-    assert "message id 12345 sent" in instruction
+    assert "a@b.c" not in instruction
+    assert "message id 12345 sent" not in instruction
     assert tools == []
     assert "chat_refs" not in kit.traces.created[-1]["payload"]
 
 
-async def test_a_failed_send_gets_the_model_own_reply_with_the_real_reason() -> None:
-    """The failure path: the model's prompt carries the service's own error
-    words, so its reply can say what went wrong — while the approval still
-    closes as failed and never reads as ran."""
+async def test_a_failed_send_keeps_service_details_out_of_the_acknowledgment() -> None:
     provider = FakeProvider([Turn(text="It didn't go through — the account is out of quota.")])
     kit = LoopKit(provider)
     kit.add_tool(
@@ -131,7 +124,7 @@ async def test_a_failed_send_gets_the_model_own_reply_with_the_real_reason() -> 
     assert kit.connector.sent == ["It didn't go through — the account is out of quota."]
     instruction = provider.calls[0][1][-1].text
     assert "Send the email?" in instruction
-    assert "over its sending quota" in instruction  # the model sees the real error
+    assert "over its sending quota" not in instruction
 
 
 async def test_a_denial_gets_the_model_own_acknowledgment() -> None:

@@ -408,7 +408,10 @@ class TelegramConnector(MessagingConnector):
         latest message must not look like a replay."""
         if not is_deliverable(text):
             return None
-        return await self._send(text, reply_markup=None, attachment=attachment, reply_to=reply_to)
+        ref = await self._send(text, reply_markup=None, attachment=attachment, reply_to=reply_to)
+        if attachment and len(attachment.data) > DOCUMENT_CAP_BYTES:
+            return None
+        return ref
 
     @property
     def approval_destination(self):
@@ -561,7 +564,9 @@ class TelegramConnector(MessagingConnector):
         if caption is None and text:
             # the words didn't fit the caption — they follow as their own
             # message, carrying the buttons so the one-tap path stays
-            return await app.bot.send_message(
+            note = await app.bot.send_message(
                 chat_id=chat_id, text=text, reply_markup=reply_markup, **kwargs
             )
+            if reply_markup is not None:
+                return note
         return sent

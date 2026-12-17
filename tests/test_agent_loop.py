@@ -195,7 +195,7 @@ class LoopKit:
         self.context = FakeContextBuilder()
         self.scheduler = FakeScheduler()
         self.traces = FakeTraces()
-        self.connector = FakeSurfaceConnector()
+        self.connector = FakeSurfaceConnector("telegram")
         self.capture_box = CaptureRequestBox()
         self.executed: list[tuple[str, dict]] = []
         config = config or AppConfig()
@@ -2403,7 +2403,7 @@ async def test_system_prompt_is_unchanged_with_no_settings_store_wired() -> None
 async def test_system_prompt_carries_the_workspace_context(db) -> None:
     workspace = Workspace(db, cipher=Cipher.from_b64(generate_key_b64()))
     await workspace.ensure_scaffold()
-    await workspace.remember("prefers concise notifications", "preference")
+    await workspace.remember("prefers concise notifications", "preference", source="user")
     kit = LoopKit(None, workspace=workspace)
     prompt = await kit.loop._system_prompt()
     base = SYSTEM_PROMPT.format(owner="the user", apps=kit.loop._connected_apps())
@@ -2503,7 +2503,7 @@ async def test_a_replied_turn_records_where_the_words_landed() -> None:
     await kit.loop._tick()
 
     payload = kit.traces.created[-1]["payload"]
-    assert payload["chat_refs"] == {"fake": "m1"}  # what a later why? finds
+    assert payload["chat_refs"] == {"telegram": "m1"}  # what a later why? finds
 
 
 async def test_a_held_note_records_no_chat_refs() -> None:

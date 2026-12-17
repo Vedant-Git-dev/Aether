@@ -445,9 +445,16 @@ async def test_share_media_sends_the_stored_file_with_the_note() -> None:
     surfaces = RecordingSurfaces()
     kit = NativeKit(media=store, connector=surfaces)
 
-    out = await kit.run(
-        "share_media", {"media_id": kept.media_id, "text": "here is the laptop video"}
-    )
+    import hashlib
+
+    from aether.origin import approved_call, use_origin
+
+    origin = approved_call(1)
+    origin.reference.update(surface=surfaces.name, file_digest=hashlib.sha256(clip).hexdigest())
+    with use_origin(origin):
+        out = await kit.run(
+            "share_media", {"media_id": kept.media_id, "text": "here is the laptop video"}
+        )
 
     assert out == "Sent to the user's chat surfaces."
     sent = surfaces.sends[-1]
@@ -929,7 +936,7 @@ async def test_workspace_promote_moves_a_daily_entry_into_memory(db) -> None:
 
 
 @pytest.mark.integration
-async def test_workspace_remember_records_user_vs_agent_origin(db) -> None:
+async def test_workspace_remember_excludes_model_authority(db) -> None:
     workspace = await _workspace(db)
     kit = NativeKit(workspace=workspace)
     await kit.run(
@@ -937,7 +944,7 @@ async def test_workspace_remember_records_user_vs_agent_origin(db) -> None:
     )
     await kit.run("workspace_remember", {"text": "inferred this", "kind": "fact"})
     sources = {e.text: e.source for e in await workspace.entries("memory")}
-    assert sources["told me directly"] == "user"
+    assert sources.get("told me directly") != "user"
     assert sources["inferred this"] == "agent"  # the default when the tool call omits it
 
 

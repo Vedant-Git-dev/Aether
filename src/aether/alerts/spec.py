@@ -315,6 +315,7 @@ class Alert:
     last_notified_at: Any
     created_at: Any
     converted_from: str = ""
+    grant: str = ""
 
     @property
     def title(self) -> str:

@@ -34,7 +34,7 @@ _LEGACY_SPEC_AAD = "watches:spec_enc:{}"
 _ORIGIN_AAD = "alerts:origin_enc:{}"
 
 _COLUMNS = (
-    "id, status, spec_enc, channel, converted_from, last_event_id,"
+    "id, status, spec_enc, origin_enc, channel, converted_from, last_event_id,"
     " last_run_at, last_notified_at, created_at"
 )
 
@@ -306,9 +306,20 @@ class AlertStore:
                 continue
         else:
             log.warning("alert %s spec undecryptable — treated as empty", alert_id)
+        grant = ""
+        if row["origin_enc"]:
+            try:
+                origin = self._cipher.decrypt_json(
+                    row["origin_enc"], aad=_ORIGIN_AAD.format(alert_id)
+                )
+                if origin["kind"] == "approved_call":
+                    grant = origin["reference"].get("grant", "")
+            except Exception:
+                log.warning("Could not verify alert %s permission", alert_id)
         return Alert(
             id=alert_id,
             spec=spec,
+            grant=grant,
             status=row["status"],
             last_event_id=int(row["last_event_id"] or 0),
             last_run_at=row["last_run_at"],

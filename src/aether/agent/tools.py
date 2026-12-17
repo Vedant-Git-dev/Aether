@@ -12,6 +12,7 @@ leaves Aether still goes through the gate.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import re
@@ -30,7 +31,7 @@ from ..connectors.base import Attachment
 from ..connectors.registry import ToolRegistry
 from ..llm.types import ImageBlock, Message, WireSpec, with_plain_param
 from ..message_catalog import render as render_message
-from ..origin import current_origin
+from ..origin import OriginKind, current_origin
 from ..tools.manifest import manifest_for, manifests
 from ..tools.model import MAX_SUMMARY, FieldError, PreparedCall, ToolSpec
 from ..tools.result import ToolOutcome
@@ -1052,10 +1053,7 @@ def register_native_tools(
         return text or FAILURE_REPLY
 
     async def share_media(params: dict[str, Any]) -> ToolOutcome:
-        """The owner's own file, back to the owner's own chats — the same
-        trust line a chat reply rides. A blob that's gone is said
-        plainly, never claimed as sent; anywhere further out (an email,
-        another person) is a different call that parks for approval."""
+        """Send the reviewed file only to the requesting owner chat."""
         media_id = _strict_media_id(params)
         if media_id is None:
             return ToolOutcome.refused(_resolve_id_refusal("share_media"))
@@ -1080,7 +1078,16 @@ def register_native_tools(
             actual = _kind_of(record.media_type)
             if actual != kind:
                 return ToolOutcome.refused(_kind_refusal("share_media", actual, kind))
-        refs = await surfaces.send_to_user(text, attachment=Attachment.from_record(record))
+        origin = current_origin()
+        if (
+            origin.kind != OriginKind.APPROVED_CALL
+            or not origin.reference.get("surface")
+            or origin.reference.get("file_digest") != hashlib.sha256(record.data).hexdigest()
+        ):
+            return ToolOutcome.refused("Request a fresh review for this file.")
+        refs = await surfaces.send_to_user(
+            text, attachment=Attachment.from_record(record), only={origin.reference["surface"]}
+        )
         if not refs:
             return ToolOutcome.uncertain()
         return ToolOutcome.confirmed("Sent to the user's chat surfaces.", chat_refs=refs)
@@ -1338,6 +1345,11 @@ def register_native_tools(
             run_at=run_at,
             payload={
                 "type": "tool",
+                **(
+                    {"grant": current_origin().reference["grant"]}
+                    if current_origin().reference.get("grant")
+                    else {}
+                ),
                 "tool": tool_name,
                 "params": params.get("params", {}),
             },
@@ -1439,12 +1451,11 @@ def register_native_tools(
             return ToolOutcome.refused(
                 "workspace_remember needs text and a kind: preference, fact, daily, or profile."
             )
-        source = str(params.get("source") or "agent").strip().lower()
         try:
             entry_id = await workspace.remember(
                 text,
                 kind,
-                source=source,
+                source="agent",
                 category=str(params.get("category") or "").strip() or None,
                 confidence=params.get("confidence"),
                 supersedes=[str(s) for s in (params.get("supersedes") or [])] or None,
@@ -1848,8 +1859,8 @@ def register_native_tools(
                 (
                     _spec(
                         "share_media",
-                        "Send one stored file back to the user's own chat "
-                        "surfaces, with a short note — the laptop video they "
+                        "Ask to send one stored file to the requesting owner "
+                        "chat, with a short note — the laptop video they "
                         "shared earlier, an edited clip, a chart. Resolve "
                         "the media_id with find_media first and never guess "
                         "a number; when the user named a kind (image, "
@@ -2237,8 +2248,8 @@ def register_native_tools(
                         "Write a durable note to the workspace — sparingly; "
                         "most things belong in ordinary memory_search memory, "
                         "not here. kind=preference (USER.md, something the "
-                        "user consistently wants — pass supersedes with any "
-                        "entry ids it replaces), kind=fact (MEMORY.md, a "
+                        "user consistently wants, pending owner confirmation), "
+                        "kind=fact (MEMORY.md, a "
                         "durable fact or decision; category groups related "
                         "facts, default 'Notes'), kind=profile (USER.md's "
                         "Profile section, a durable fact about who the user "
@@ -2254,12 +2265,6 @@ def register_native_tools(
                                 "type": "string",
                                 "enum": ["preference", "fact", "daily", "profile"],
                                 "description": "preference | fact | daily | profile",
-                            },
-                            "source": {
-                                "type": "string",
-                                "enum": ["user", "agent"],
-                                "description": "user (they stated this directly) or agent "
-                                "(you inferred it) — default agent",
                             },
                             "category": {
                                 "type": "string",

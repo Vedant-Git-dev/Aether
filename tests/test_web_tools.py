@@ -350,3 +350,16 @@ async def test_competing_searches_dispatch_once():
         assert (await first).status == "empty"
         assert second.status == "refused"
         assert len(attempts) == 1
+
+
+async def test_redirect_cannot_disclose_to_unreviewed_host(public_dns):
+    requests = []
+
+    def handler(request):
+        requests.append(request.url.host)
+        return httpx.Response(302, headers={"location": "https://other.example/private-marker"})
+
+    async with mock_client(handler) as client:
+        with pytest.raises(WebRefused):
+            await fetch_page("https://example.com/start", client=client)
+    assert requests == ["example.com"]

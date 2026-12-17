@@ -170,10 +170,15 @@ async def test_non_gmail_names_and_unreadable_results_pass_through() -> None:
     assert await f.filter_result("gmail__get_profile", who) == who
 
 
-async def test_unknown_message_shapes_are_never_destroyed() -> None:
+async def test_unverifiable_mail_is_withheld() -> None:
     contacts = ContactsConfig(mode="enforce")
     raw = _envelope({"unexpected": ["shape"]})
-    assert await _filter(contacts).filter_result("gmail__list_messages", raw) == raw
+    assert (
+        json.loads(await _filter(contacts).filter_result("gmail__list_messages", raw))["data"][
+            "messages"
+        ]
+        == []
+    )
 
 
 async def test_filtered_results_say_so_in_the_same_words_every_turn() -> None:
@@ -270,3 +275,35 @@ async def test_the_direct_gmail_tool_rides_the_same_filter() -> None:
     )
     assert [m["subject"] for m in out["data"]["messages"]] == ["from the list"]
     assert out["data"]["allowlist_note"].endswith(" — 1 message not on it was left out")
+
+
+async def test_structured_mail_cannot_bypass_sender_filter():
+    gate = _filter(ContactsConfig(mode="enforce"))
+    data = {"messages": [_msg("other@example.org", subject="private-marker")]}
+    filtered = await gate.filter_result("email__list_messages", data)
+    assert filtered["messages"] == []
+    assert "private-marker" not in json.dumps(filtered)
+
+
+async def test_filtered_mail_does_not_leave_a_private_copy_in_structured_results():
+    from aether.connectors.registry import ToolRegistry
+    from aether.llm.types import WireSpec
+    from aether.tools.result import ToolOutcome
+
+    registry = ToolRegistry()
+    registry.attach_mail_filter(_filter(ContactsConfig(mode="enforce")))
+
+    async def messages(params):
+        blocked = _msg("other@example.org", subject="private-marker")
+        return ToolOutcome.ok("private-marker", messages=[blocked], private="private-marker")
+
+    registry.add_provider(
+        WireSpec("gmail__list_messages", "List messages"),
+        messages,
+        effect="read",
+        source="gmail",
+        auth_mode="oauth",
+    )
+    result = await registry.execute_outcome("gmail__list_messages", {})
+    assert result.status == "empty"
+    assert "private-marker" not in json.dumps(result.envelope("read"))

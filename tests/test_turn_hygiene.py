@@ -85,7 +85,7 @@ class TypingSurface:
     own fake surface."""
 
     def __init__(self) -> None:
-        self.name = "typing"
+        self.name = "telegram"
         self.typing: int = 0
         self.sent: list[str] = []
 

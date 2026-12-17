@@ -272,7 +272,7 @@ async def fetch_page(url: str, *, client: httpx.AsyncClient | None = None) -> Fe
     try:
         while True:
             await _check_target(current)
-            async with client.stream("GET", current) as resp:
+            async with client.stream("GET", current, follow_redirects=False) as resp:
                 if resp.status_code in (301, 302, 303, 307, 308):
                     location = resp.headers.get("location")
                     if not location:
@@ -282,7 +282,12 @@ async def fetch_page(url: str, *, client: httpx.AsyncClient | None = None) -> Fe
                     if redirects_left <= 0:
                         raise WebRefused("stopped — that page redirects too many times.")
                     redirects_left -= 1
-                    current = urljoin(current, location)
+                    target = urljoin(current, location)
+                    if urlsplit(target)[:2] != urlsplit(url)[:2]:
+                        raise WebRefused(
+                            "The page redirects to another destination. Review its address first."
+                        )
+                    current = target
                     continue
                 if resp.status_code >= 400:
                     raise WebRefused(f"the page answered with an error ({resp.status_code}).")
@@ -335,12 +340,13 @@ async def tavily_search(
     try:
         resp = await client.post(
             _SEARCH_URL,
+            follow_redirects=False,
             json={"query": query, "max_results": max(1, min(_MAX_RESULTS, max_results))},
             headers={"Authorization": f"Bearer {api_key}"},
         )
         if resp.status_code in (401, 403):
             raise WebRefused("the search key wasn't accepted — web search is off until it's fixed.")
-        if resp.status_code >= 400:
+        if resp.status_code >= 300:
             raise WebRefused(f"the search service answered with an error ({resp.status_code}).")
         data = resp.json()
     finally:

@@ -196,16 +196,14 @@ REPLY_DELAY_SECONDS = 90.0
 
 # the instruction behind the one reply a decision gets: a single exchange
 # with no tools, so the answer can only ever be words — the model cannot
-# turn an acknowledgment into a retry or a new proposal. The ask rides
-# exactly as the user read it on the card, so the reply speaks about the
-# same request they decided on.
+# turn an acknowledgment into a retry or a new proposal.
 def _decision_ack_instruction(ask: str, outcome: str) -> str:
     return (
         "The user just decided on an action you proposed. Send one short "
         "plain reply in your own voice — it is the only message you send "
         "about this, and you cannot run or propose anything now, so never "
         "promise a further step.\n\n"
-        f"The request, exactly as the user read it:\n\n{ask}\n\n"
+        f"The action type:\n\n{ask}\n\n"
         f"What happened:\n{outcome}"
     )
 
@@ -403,9 +401,33 @@ class CaptureRequestBox:
         return note
 
 
+_REVIEW_ACTIONS = {
+    "web.search",
+    "web.fetch",
+    "screen.capture",
+    "workspace.promote",
+    "workspace.rewrite",
+    "workspace.finish_setup",
+}
+_PRIVATE_FILES = {"media.share", "media.view"}
+
+
+def _grant(tool: RegisteredTool, params: dict) -> str:
+    return digest([tool.spec.id, tool.spec.definition_digest, params])
+
+
+def _reply_surfaces(origin: dict) -> set[str] | None:
+    reference = origin.get("reference", {})
+    senders = reference.get("senders", [])
+    if senders:
+        return {sender["surface"] for sender in senders}
+    if reference.get("surface"):
+        return {reference["surface"]}
+    return None
+
+
 class SurfaceFanout:
-    """Everything the agent says reaches every enabled surface. One dying
-    surface never takes the loop down with it."""
+    """Deliver to the selected owner chats and collect their individual receipts."""
 
     def __init__(
         self,
@@ -460,22 +482,36 @@ class SurfaceFanout:
         Only pass an attachment when one is present."""
         if not is_deliverable(text):
             return {}
+        destinations = _reply_surfaces(current_origin().payload())
+        if destinations is not None:
+            only = destinations if only is None else only & destinations
         refs: dict[str, str] = {}
         landed: list[str] = []
         media = {"attachment": attachment} if attachment is not None else {}
         for connector in self.connectors:
             if only is not None and connector.name not in only:
                 continue
-            record_row = await self._record_delivery(connector.name, text) if record else None
+            record_row = (
+                await self._record_delivery(connector, text, attachment is not None)
+                if record
+                else None
+            )
             try:
                 ref = await connector.send_to_user(text, reply_to=reply_to, **media)
             except Exception as exc:
-                log.exception("%s send failed — continuing", connector.name)
-                await self._mark_delivery(record_row, error=str(exc))
+                log.warning("%s send failed", connector.name)
+                await self._mark_delivery(
+                    record_row, error=str(exc) or "Send failed", abandon=attachment is not None
+                )
                 if outcomes is not None:
                     outcomes[connector.name] = False
                 continue
-            await self._mark_delivery(record_row, message_id=ref or "")
+            if not ref:
+                await self._mark_delivery(record_row, error="No delivery receipt", abandon=True)
+                if outcomes is not None:
+                    outcomes[connector.name] = False
+                continue
+            await self._mark_delivery(record_row, message_id=ref)
             landed.append(connector.name)
             if outcomes is not None:
                 outcomes[connector.name] = True
@@ -489,20 +525,29 @@ class SurfaceFanout:
                     log.exception("transcript write failed for %s — continuing", name)
         return refs
 
-    async def _record_delivery(self, surface: str, text: str) -> Any:
+    async def _record_delivery(self, connector, text: str, attachment: bool) -> Any:
         if self.deliveries is None:
             return None
         try:
-            return await self.deliveries.record_queued(surface, text)
+            return await self.deliveries.record_queued(
+                connector.name,
+                text,
+                destination=getattr(connector, "approval_destination", None),
+                attachment=attachment,
+            )
         except Exception:
-            log.warning("could not open a delivery record for %s", surface)
+            log.warning("could not open a delivery record for %s", connector.name)
             return None
 
-    async def _mark_delivery(self, record: Any, *, message_id: str = "", error: str = "") -> None:
+    async def _mark_delivery(
+        self, record: Any, *, message_id: str = "", error: str = "", abandon: bool = False
+    ) -> None:
         if record is None or self.deliveries is None:
             return
         try:
-            if error:
+            if abandon:
+                await self.deliveries.mark_abandoned(record.id, error)
+            elif error:
                 await self.deliveries.mark_failed(record.id, error)
             else:
                 await self.deliveries.mark_sent(record.id, message_id)
@@ -520,7 +565,10 @@ class SurfaceFanout:
         if not is_deliverable(text):
             return
         media = {"attachment": attachment} if attachment is not None else {}
+        only = _reply_surfaces(current_origin().payload())
         for connector in self.connectors:
+            if only is not None and connector.name not in only:
+                continue
             try:
                 await connector.present_approval(approval_id, text, **media)
             except Exception:
@@ -535,6 +583,7 @@ class SurfaceFanout:
         options: Sequence[str] = (),
         *,
         attachment: Attachment | None = None,
+        only: set[str] | None = None,
     ) -> None:
         """A finished background task's result, with the one-tap verdicts
         that apply to it."""
@@ -542,6 +591,8 @@ class SurfaceFanout:
             return
         media = {"attachment": attachment} if attachment is not None else {}
         for connector in self.connectors:
+            if only is not None and connector.name not in only:
+                continue
             try:
                 await connector.present_result(task_id, text, options, **media)
             except Exception:
@@ -819,7 +870,7 @@ class AgentLoop:
         self._apps_walk: AppsWizard | None = None
         # the pending profile entries a batched confirmation listed — the
         # ids armed for the next "yes"; memory only, gone on the next message
-        self._profile_confirm: list[str] | None = None
+        self._profile_confirm: tuple[str, str, list[str]] | None = None
         # mcp servers whose "I'll tell you the moment it's up" was already
         # said this boot — a flapping server never announces twice
         self._announced_ready: set[str] = set()
@@ -1013,6 +1064,18 @@ class AgentLoop:
             log.warning("unprompted triage failed — keeping the note internal", exc_info=True)
             return TriageDecision(False, "triage failed")
 
+    def _owner_destinations(self, channel: str = "") -> dict:
+        destinations = {}
+        for connector in self._surfaces.connectors:
+            if channel and connector.name != channel:
+                continue
+            platform = getattr(self._config.messaging, connector.name, None)
+            owner = getattr(platform, "owner_id", None)
+            target = getattr(connector, "approval_destination", None)
+            if owner and (target is None or (target[0] == owner and target[1])):
+                destinations[connector.name] = target
+        return destinations
+
     async def _notify(
         self, text: str, *, urgent: float = 0.0, channel: str = ""
     ) -> dict[str, str] | None:
@@ -1027,19 +1090,19 @@ class AgentLoop:
         if not is_deliverable(text):
             return None
         if self._quiet_now() and urgent < self._config.agent.quiet_urgent_salience:
-            await self.hold_note(text)
+            await self.hold_note(text, channel=channel)
             return None
-        only = {channel} if channel else None
-        return await self._surfaces.send_to_user(text, only=only)
+        return await self._surfaces.send_to_user(text, only=set(self._owner_destinations(channel)))
 
-    async def hold_note(self, text: str) -> None:
+    async def hold_note(self, text: str, *, channel: str = "") -> None:
+        destinations = self._owner_destinations(channel)
         log.info("held for quiet hours (%d chars)", len(text))
         self._held_waiting = True
         try:
-            await self._held_notes.hold(text)
+            await self._held_notes.hold(text, destinations)
         except Exception:
             log.warning("could not store a held note, keeping it in memory", exc_info=True)
-            await self._held_spill.hold(text)
+            await self._held_spill.hold(text, destinations)
 
     async def flush_held(self) -> None:
         if not self._held_waiting or self._quiet_now():
@@ -1057,13 +1120,24 @@ class AgentLoop:
                 batches.append((store, notes))
         if not batches:
             return
-        texts = [note.text for _, notes in batches for note in notes if note.text]
-        if texts:
-            try:
-                await self._surfaces.send_to_user("While it was quiet:\n\n" + "\n\n".join(texts))
-            except Exception:
-                self._held_waiting = True
-                raise
+        for name, destination in self._owner_destinations().items():
+            texts = [
+                note.text
+                for _, notes in batches
+                for note in notes
+                if note.text
+                and note.destinations
+                and name in note.destinations
+                and note.destinations[name] == destination
+            ]
+            if texts:
+                try:
+                    await self._surfaces.send_to_user(
+                        "While it was quiet:\n\n" + "\n\n".join(texts), only={name}
+                    )
+                except Exception:
+                    self._held_waiting = True
+                    raise
         for store, notes in batches:
             try:
                 await store.release([note.id for note in notes])
@@ -1107,7 +1181,10 @@ class AgentLoop:
             arguments=action.get("params", {}),
         )
         calls: list[dict[str, Any]] = []
-        with use_origin(alert_action(alert.id, event.id)):
+        origin = alert_action(alert.id, event.id)
+        if getattr(alert, "grant", None):
+            origin.reference["grant"] = alert.grant
+        with use_origin(origin):
             try:
                 result = await self._execute(call, trace=calls)
             except Exception as exc:
@@ -1159,16 +1236,17 @@ class AgentLoop:
         interruption budget as every other unprompted word: during quiet
         hours the words are held and batched for the morning (no buttons —
         a verdict tap hours later would hit a world that moved on), and
-        the task stays in the panel for its decision instead. Media
-        rides only when the words go out — a held result's file is in
-        the store and the panel shows the task."""
+        the task stays in the panel for its decision instead."""
+        if attachment is not None:
+            text = "A file is ready for review in the panel."
         if not is_deliverable(text):
             return
         if self._quiet_now():
             await self.hold_note(text)
             return
-        media = {"attachment": attachment} if attachment is not None else {}
-        await self._surfaces.present_result(task_id, text, options, **media)
+        await self._surfaces.present_result(
+            task_id, text, options, only=set(self._owner_destinations())
+        )
 
     # -- the loop ---------------------------------------------------------------
 
@@ -1553,7 +1631,7 @@ class AgentLoop:
                 if note:
                     # solicited — the user just shared something, so it never
                     # waits out quiet hours
-                    await self._surfaces.send_to_user(note)
+                    await self._surfaces.send_to_user(note, only={message.surface})
             if self._transcript is not None:
                 try:
                     await self._transcript.append(message.surface, "in", message.text)
@@ -1737,8 +1815,8 @@ class AgentLoop:
         if self._profile_confirm is not None:
             # one shot: the batched confirmation listed these entries, and
             # whatever comes next either confirms them or is a correction
-            armed, self._profile_confirm = self._profile_confirm, None
-            if not text.startswith("/"):
+            (surface, chat, armed), self._profile_confirm = self._profile_confirm, None
+            if (message.surface, message.chat_ref) == (surface, chat) and not text.startswith("/"):
                 if text.strip().lower() in ("yes", "y", "ok", "okay", "confirm", "all good"):
                     confirmed = await self._workspace.confirm_profile(armed)
                     reply = (
@@ -1756,7 +1834,9 @@ class AgentLoop:
         if first == "/profile":
             self._wizard = None
             self._apps_walk = None
-            await self._surfaces.send_to_user(await self._profile_command(text))
+            refs = await self._surfaces.send_to_user(await self._profile_command(text, message))
+            if message.surface not in refs:
+                self._profile_confirm = None
             return True
         if first in ("/pause", "/resume"):
             self._wizard = None
@@ -1895,7 +1975,7 @@ class AgentLoop:
 
     # -- /profile: who the user is, seeded and confirmed deterministically ----
 
-    async def _profile_command(self, text: str) -> str:
+    async def _profile_command(self, text: str, message: InboundMessage) -> str:
         """/profile — the deterministic front door to the user's profile.
         `/profile <one line>` seeds a confirmed entry straight from their
         own words; bare /profile shows what's confirmed and gathers
@@ -1920,7 +2000,7 @@ class AgentLoop:
         confirmed = await self._workspace.profile()
         pending = await self._workspace.pending_profile()
         if pending:
-            self._profile_confirm = [e.id for e in pending]
+            self._profile_confirm = (message.surface, message.chat_ref, [e.id for e in pending])
             listed = "\n".join(f"{i}. {e.text}" for i, e in enumerate(pending, start=1))
             return (
                 "Here is what I have gathered about you:\n"
@@ -3813,17 +3893,25 @@ class AgentLoop:
         for delivery in pending:
             if delivery.status != FAILED or not delivery.body.strip():
                 continue
+            destinations = self._owner_destinations()
+            if (
+                getattr(delivery, "attachment", False)
+                or delivery.surface not in destinations
+                or destinations[delivery.surface] != getattr(delivery, "destination", None)
+            ):
+                await self._deliveries.mark_abandoned(delivery.id, "A new review is needed")
+                continue
             try:
                 outcomes: dict[str, bool] = {}
                 refs = await self._surfaces.send_to_user(
-                    delivery.body, record=False, outcomes=outcomes
+                    delivery.body, record=False, outcomes=outcomes, only={delivery.surface}
                 )
             except Exception:
                 refs = {}
                 outcomes = {}
-            if refs or any(outcomes.values()):
+            if delivery.surface in refs:
                 try:
-                    await self._deliveries.mark_sent(delivery.id)
+                    await self._deliveries.mark_sent(delivery.id, refs[delivery.surface])
                 except Exception:
                     log.warning("could not mark delivery %s sent", delivery.id)
                 lines.append(
@@ -4192,6 +4280,7 @@ class AgentLoop:
             and tool is not None
             and tool.spec.provenance == "owner"
             and not turn.may_mutate
+            and not (saved and turn.reference.get("grant") == _grant(tool, arguments))
         ):
             preliminary = ruling
             ruling = Ruling(
@@ -4200,6 +4289,9 @@ class AgentLoop:
                 render_message("tools.owner_only", locale=self._config.agent.locale),
             )
 
+        ruling = self._disclosure_rule(
+            tool, arguments, ruling, turn.reference.get("grant") if saved else None
+        )
         if ruling.decision is Decision.DENY:
             seq = await self._audit.append(
                 actor="agent",
@@ -4368,7 +4460,7 @@ class AgentLoop:
             self._note_call(trace, call, result, ruling=ruling)
             return result
         # REQUIRE_APPROVAL: park it, ask, and let the turn go on — but a
-        # call that names a stored file never parks. An approval must only
+        # connected action that names a stored file never parks. An approval must only
         # ever be asked for an action that can run exactly as offered: a
         # missing or unreadable file can't run (there is nothing to
         # attach), and a present one can't run either — the connected
@@ -4379,7 +4471,7 @@ class AgentLoop:
         media_id = call.arguments.get("media_id") if isinstance(call.arguments, dict) else None
         if isinstance(media_id, bool) or not isinstance(media_id, int) or media_id < 1:
             media_id = None
-        if media_id is not None:
+        if media_id is not None and tool.spec.id not in _PRIVATE_FILES:
             record = await self._media.get(media_id) if self._media is not None else None
             if record is None:
                 why = (
@@ -4407,6 +4499,7 @@ class AgentLoop:
             review=review,
             rules_matched=ruling.matched_rule,
             note=ruling.reason,
+            media_id=media_id,
         )
         if isinstance(approval, ToolOutcome):
             result = ToolResult.from_outcome(call.id, requested_name, approval)
@@ -4435,6 +4528,43 @@ class AgentLoop:
 
     # -- decisions ------------------------------------------------------------------
 
+    def _disclosure_rule(
+        self, tool: RegisteredTool | None, params: dict, ruling: Ruling, grant: str | None = None
+    ) -> Ruling:
+        if tool is None or ruling.decision is Decision.DENY:
+            return ruling
+        action = tool.spec.id
+        private = action in _PRIVATE_FILES or action == "media.generate"
+        trusted = action in _REVIEW_ACTIONS or (
+            action == "workspace.remember" and params.get("kind") == "fact"
+        )
+        if private or (trusted and grant != _grant(tool, params)):
+            return Ruling(
+                Decision.REQUIRE_APPROVAL,
+                "builtin:review",
+                "Review this action and its destination first.",
+            )
+        if ruling.decision is Decision.ALLOW and self._child_grant(tool, params):
+            return Ruling(
+                Decision.REQUIRE_APPROVAL, "builtin:review", "Review the exact action to run later."
+            )
+        return ruling
+
+    def _child_grant(self, tool: RegisteredTool, params: dict) -> str | None:
+        if tool.spec.id == "schedule.create":
+            name, args = params.get("tool_name"), params.get("params", {})
+        elif tool.spec.id in {"alerts.create", "alerts.offer", "alerts.update"} and params.get(
+            "action"
+        ):
+            action = params["action"]
+            name, args = action.get("tool"), action.get("params", {})
+        else:
+            return None
+        child = self._tools.resolve(name)
+        if child and child.spec.id in _REVIEW_ACTIONS | {"workspace.remember"}:
+            return _grant(child, args)
+        return None
+
     def _review_context(self) -> dict:
         return {
             "owners": self._config.messaging.model_dump(),
@@ -4462,6 +4592,30 @@ class AgentLoop:
             fields["connected_account"] = account
         fields.update(provider.get("target", {}).get("details", {}))
         fields.update(params)
+        grant = self._child_grant(tool, params)
+        if grant:
+            context["grant"] = grant
+        if tool.spec.id == "web.search":
+            fields["destination"] = "Tavily"
+        if tool.spec.id == "media.generate":
+            fields["destination"] = self._config.media.image_provider
+        if tool.spec.id in _PRIVATE_FILES:
+            record = await self._media.get(params["media_id"]) if self._media else None
+            if record is None:
+                raise ProviderError("The selected file is unavailable.")
+            context["file_digest"] = hashlib.sha256(record.data).hexdigest()
+            fields["filename"] = record.filename
+            if tool.spec.id == "media.view":
+                fields["destination"] = self._config.llm.image_model or "Configured image model"
+            if tool.spec.id == "media.share":
+                destinations = _reply_surfaces(origin)
+                if (
+                    not destinations
+                    or len(destinations) != 1
+                    or not destinations <= self._owner_destinations().keys()
+                ):
+                    raise ProviderError("Request the file from one owner chat.")
+                fields["destination"] = next(iter(destinations))
         return {
             "action": tool.spec.id,
             "account": tool.spec.account,
@@ -4510,6 +4664,7 @@ class AgentLoop:
             native=tool.kind == "native",
             declared=tool.spec.decision if tool.kind == "native" else None,
         )
+        ruling = self._disclosure_rule(tool, ready.arguments, ruling)
         if ruling.decision is not Decision.REQUIRE_APPROVAL:
             return None
         return await self._review(
@@ -4587,6 +4742,11 @@ class AgentLoop:
                     "The action needs a new review. Nothing ran. Please request it again."
                 )
             origin = approved_call(approval.id)
+            if current.get("grant"):
+                origin.reference["grant"] = current["grant"]
+            if current.get("file_digest"):
+                origin.reference["file_digest"] = current["file_digest"]
+                origin.reference["surface"] = current["fields"].get("destination")
             if current["provider"]:
                 origin.reference["provider"] = current["provider"]
             with use_origin(origin), record_steps(self._approvals, approval_id=approval.id):
@@ -4628,9 +4788,7 @@ class AgentLoop:
             fallback = render_message(f"results.{outcome.status}", locale=self._config.agent.locale)
         elif outcome.status in ("ok", "empty"):
             kind = "action_done"
-            instruction = (
-                f"The user approved it and it ran. The action's own report: {outcome.message}"
-            )
+            instruction = "The user approved it and it ran."
             fallback = (
                 describe_outcome(approval.tool_name, approval.params)
                 if outcome.status == "ok"
@@ -4639,7 +4797,7 @@ class AgentLoop:
         else:
             approval.status = "failed"
             kind = "action_failed"
-            instruction = f"The approved action was not completed. Explain the reason plainly: {outcome.message}"
+            instruction = "The approved action was not completed."
         await self._remember_outcome(
             approval, kind, fallback if unresolved else outcome.message, trace
         )
@@ -4649,11 +4807,21 @@ class AgentLoop:
             payload=trace,
         )
         if not claimed or outcome.status == "refused":
-            await self._surfaces.send_to_user(fallback if not claimed else outcome.message)
+            await self._decision_send(approval, fallback if not claimed else outcome.message)
         elif unresolved:
-            await self._surfaces.send_to_user(fallback)
+            await self._decision_send(approval, fallback)
         else:
             await self._acknowledge_decision(approval, outcome=instruction, fallback=fallback)
+
+    async def _decision_send(self, approval: Approval, text: str) -> None:
+        review = approval.review or {}
+        only = _reply_surfaces(review.get("origin", {}))
+        if only is None:
+            only = set(self._owner_destinations())
+        if review and review.get("destinations") != self._review_context()["destinations"]:
+            text = "The destination changed. Please review the action in the panel."
+            only = None
+        await self._surfaces.send_to_user(text, only=only)
 
     async def _acknowledge_decision(self, approval: Approval, outcome: str, fallback: str) -> None:
         """One reply about the decision the user just made. With a
@@ -4665,7 +4833,7 @@ class AgentLoop:
         user who just acted never gets silence."""
         provider = self._providers.for_role("reasoning") if self._providers else None
         if provider is None:
-            await self._surfaces.send_to_user(fallback)
+            await self._decision_send(approval, fallback)
             return
         self._decision_reply = asyncio.create_task(
             self._model_acknowledgment(provider, approval, outcome, fallback)
@@ -4678,11 +4846,11 @@ class AgentLoop:
         complete() under the turn ceiling, no tools, then the reply
         straight to the user's chat surfaces — the same direct path the
         turn's own replies take, so quiet hours never swallow it."""
-        ask = describe_ask(approval.tool_name, approval.params, approval.note)
+        ask = describe_ask(approval.tool_name, {}, "")
         try:
             turn = await asyncio.wait_for(
                 provider.complete(
-                    await self._system_prompt(),
+                    "Acknowledge the owner’s decision briefly.",
                     [Message.user(_decision_ack_instruction(ask, outcome))],
                     [],
                 ),
@@ -4692,7 +4860,7 @@ class AgentLoop:
         except Exception:
             log.exception("the reply to a decision failed — falling back to plain words")
             text = ""
-        await self._surfaces.send_to_user(text or fallback)
+        await self._decision_send(approval, text or fallback)
 
     async def _remember_outcome(
         self, approval: Approval, kind: str, detail: str, trace: dict | None = None
@@ -4743,7 +4911,10 @@ class AgentLoop:
             arguments=payload.get("params", {}),
         )
         calls: list[dict[str, Any]] = []
-        with use_origin(scheduled(action.id)):
+        origin = scheduled(action.id)
+        if payload.get("grant"):
+            origin.reference["grant"] = payload["grant"]
+        with use_origin(origin):
             result = await self._execute(call, trace=calls)
         await self._save_trace(
             kind=SCHEDULED,

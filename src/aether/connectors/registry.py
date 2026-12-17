@@ -669,15 +669,19 @@ class ToolRegistry:
             outcome = await self._mcp_host.call_outcome(tool.spec.aliases[0], params)
 
         if self._mail_filter is not None and tool.kind in ("provider", "mcp"):
-            filtered = await self._mail_filter.filter_result(wire_name, outcome.message)
-            if filtered != outcome.message:
-                outcome = replace(outcome, message=filtered, data={})
-                if (
-                    outcome.status == "ok"
-                    and not outcome.cursor
-                    and json.loads(filtered)["data"]["messages"] == []
-                ):
-                    outcome = ToolOutcome.empty(filtered)
+            source = outcome.data if "messages" in outcome.data else outcome.message
+            filtered = await self._mail_filter.filter_result(wire_name, source)
+            if filtered != source:
+                payload = json.loads(filtered) if isinstance(filtered, str) else filtered
+                data = payload.get("data", payload)
+                message = (
+                    filtered
+                    if isinstance(filtered, str)
+                    else json.dumps({"data": data}, ensure_ascii=False)
+                )
+                outcome = replace(outcome, message=message, data=data)
+                if outcome.status == "ok" and not outcome.cursor and data.get("messages") == []:
+                    outcome = ToolOutcome.empty(message)
         if tool.kind == "mcp":
             return replace(
                 ToolOutcome.uncertain(),

@@ -63,7 +63,7 @@ class _FakeDeliveries:
 class _FailedDelivery:
     def __init__(self, delivery_id: int, body: str, status: str = "failed") -> None:
         self.id = delivery_id
-        self.surface = "fake"
+        self.surface = "telegram"
         self.status = status
         self.body = body
         self.created_at = datetime.now(UTC)

@@ -108,10 +108,10 @@ async def test_share_media_refuses_a_kind_mismatch_in_plain_words() -> None:
         "share_media", {"media_id": video_id, "text": "here", "kind": "clip"}
     )
 
-    # the match sends: the file rides with the note, its stored name kept
+    # A matching kind still needs an approved destination.
     out = await kit.run("share_media", {"media_id": video_id, "text": "the video", "kind": "video"})
-    assert out == "Sent to the user's chat surfaces."
-    assert [(text, att.filename) for text, att in surface.sent] == [("the video", "laptop.mp4")]
+    assert out == "Request a fresh review for this file."
+    assert surface.sent == []
 
 
 async def test_the_guessing_id_refusals_reach_every_media_tool() -> None:

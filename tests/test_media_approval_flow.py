@@ -133,3 +133,71 @@ async def test_a_junk_media_id_is_ignored_rather_than_refused() -> None:
         )
     assert kit.approvals.media_ids == [None] * 6
     assert len(surface.approvals) == 6
+
+
+async def test_missing_upload_receipt_is_not_delivery():
+    from aether.connectors.base import Attachment
+
+    class NoReceipt:
+        name = "telegram"
+
+        async def send_to_user(self, text, **kwargs):
+            return None
+
+    outcomes = {}
+    refs = await SurfaceFanout([NoReceipt()]).send_to_user(
+        "caption", attachment=Attachment("video", "demo.mp4", "video/mp4", _MP4), outcomes=outcomes
+    )
+    assert refs == {}
+    assert outcomes == {"telegram": False}
+
+
+async def test_proactive_file_proposal_never_reaches_transport():
+    from test_native_tools import NativeKit, RecordingSurfaces
+
+    store = FakeMediaStore()
+    file = await store.put(_MP4, filename="demo.mp4", origin="telegram")
+    kit = LoopKit(None)
+    surface = RecordingSurfaces()
+    kit.loop._tools = NativeKit(media=store, connector=surface).registry
+    kit.loop._media = store
+    result = await kit.loop.execute_tool(
+        ToolCall("s", "share_media", {"media_id": file.media_id, "text": "private-marker"})
+    )
+    assert result.is_error and not surface.sends
+
+
+async def test_reviewed_file_only_goes_to_original_chat():
+    from test_native_tools import NativeKit, RecordingSurfaces
+
+    from aether.origin import owner_message, use_origin
+
+    store = FakeMediaStore()
+    file = await store.put(_MP4, filename="demo.mp4", origin="telegram")
+    kit = LoopKit(None)
+    destination = RecordingSurfaces()
+    destination.name = "telegram"
+    native = NativeKit(media=store, connector=destination)
+    kit.loop._tools = native.registry
+    kit.loop._media = store
+    call = ToolCall("s", "media__share", {"media_id": file.media_id, "text": "caption"})
+    with use_origin(owner_message({"surface": "telegram"})):
+        result = await kit.loop.execute_tool(call)
+    assert result.status == "pending"
+    assert not destination.sends
+    approval = kit.approvals.created[0]
+    assert approval.review["fields"]["destination"] == "telegram"
+    approval.status = "approved"
+    await kit.loop.execute_decision(approval.id, "approved")
+    assert [item["attachment"].data for item in destination.sends] == [_MP4]
+    assert kit.traces.created[-1]["payload"]["receipt"]["chat_refs"] == {"telegram": "r1"}
+
+
+async def test_background_result_does_not_upload_a_private_file():
+    from aether.connectors.base import Attachment
+
+    kit = LoopKit(None)
+    file = Attachment("video", "demo.mp4", "video/mp4", _MP4)
+    await kit.loop.present_result(1, "private-marker", attachment=file)
+    assert len(kit.connector.results_presented) == 1
+    assert "private-marker" not in kit.connector.results_presented[0][1]
