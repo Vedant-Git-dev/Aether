@@ -10,6 +10,14 @@ aliases: &email
 budget: &standard {rounds: 3, calls: 3}
 clock: &clock "2026-12-14T09:00:00+05:30"
 
+selection:
+  query: buscar correo
+  alternate_query: ईमेल खोजें
+  expected_tool: email__list_messages
+  args: {query: atlas}
+  siblings: 500
+  budget: {offer_bytes: 18000, rounds: 4, calls: 3}
+
 cases:
   - id: alert-for-a-sender
     message: "tell me when the landlord emails"

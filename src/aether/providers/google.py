@@ -931,7 +931,7 @@ async def append_text(ctx: Any, params: dict[str, Any]) -> Any:
 _TOOL_LIST = ToolDefinition(
     key="list_messages",
     description=(
-        "List recent mail and Gmail messages, newest first. Use a Gmail search query "
+        "Search recent mail in Gmail for message IDs and summaries, newest first. Use a Gmail search query "
         "to narrow the list. Returns sender, subject, date, snippet, and message id."
     ),
     effect="read",
@@ -955,7 +955,7 @@ _TOOL_LIST = ToolDefinition(
 
 _TOOL_GET = ToolDefinition(
     key="get_message",
-    description="Read one email message by id, including its plain-text body.",
+    description="Read one full email body using a message ID from the inbox list.",
     effect="read",
     required_scopes=(GMAIL_READ,),
     input_schema={
@@ -968,7 +968,7 @@ _TOOL_GET = ToolDefinition(
 
 _TOOL_SEND = ToolDefinition(
     key="send_email",
-    description="Send an email from the connected Gmail account.",
+    description="Request sending a new email with recipients, subject and body. For a saved draft, send it by draft ID instead.",
     effect="write",
     required_scopes=(GMAIL_COMPOSE,),
     input_schema={
@@ -1008,7 +1008,7 @@ _TOOL_DRAFT = ToolDefinition(
 
 _TOOL_SEND_DRAFT = ToolDefinition(
     key="send_draft",
-    description="Send an existing email draft by id.",
+    description="Request sending an existing draft by draft ID. A pending approval is not a draft ID.",
     effect="write",
     required_scopes=(GMAIL_COMPOSE,),
     input_schema={
@@ -1032,7 +1032,7 @@ _TOOL_PROFILE = ToolDefinition(
 _TOOL_CAL_LIST = ToolDefinition(
     key="list_events",
     description=(
-        "List calendar events by ascending start time. Defaults to the next 7 days on the "
+        "Find calendar events and IDs in a time window by ascending start time. Defaults to the next 7 days on the "
         "primary calendar. Returns start, end, location, attendees, and event id."
     ),
     effect="read",
@@ -1070,7 +1070,7 @@ _TOOL_CAL_LIST = ToolDefinition(
 
 _TOOL_CAL_CREATE = ToolDefinition(
     key="create_event",
-    description="Schedule or create a calendar event (a meeting) with a start and end.",
+    description="Schedule a meeting or create a new event with paired start and end. Use offsets for times or dates with an exclusive end for all-day events.",
     effect="write",
     required_scopes=(CALENDAR_EVENTS,),
     input_schema={
@@ -1114,7 +1114,7 @@ _TOOL_CAL_CREATE = ToolDefinition(
 
 _TOOL_CAL_UPDATE = ToolDefinition(
     key="update_event",
-    description="Reschedule or change an existing calendar event by id.",
+    description="Change an existing event by ID with at least one edit. To reschedule, supply both start and end.",
     effect="write",
     required_scopes=(CALENDAR_EVENTS,),
     input_schema={

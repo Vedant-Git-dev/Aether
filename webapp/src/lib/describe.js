@@ -356,7 +356,7 @@ export function renderLabels(value) {
 
 // keys that carry nothing a person reads — an "unread" flag is already said
 // through the "Unread" label above it
-const DROP_KEYS = new Set(["unread", "is_unread", "raw", "internal"]);
+const DROP_KEYS = new Set(["unread", "is_unread", "raw", "internal", "result_cursor"]);
 const LABEL_KEYS = new Set(["label_ids", "labels", "labelids"]);
 
 export function quote(text, max = 200) {
@@ -706,6 +706,7 @@ export const DECISION_LABELS = {
 };
 
 export const BUILTIN_PLAIN = {
+  "builtin:expired-page": ["Page unavailable", "The previous read no longer grants access to this page. Request a fresh read."],
   "builtin:mcp-approval": ["Connected server action", "This server action may change data and needs your approval each time."],
   "builtin:panel-only": ["Settings changes", "Only you can change settings in the panel. Approving a chat request cannot change them."],
   "builtin:config-tune": ["Chat-driven settings change", "A settings change made in chat (agent behavior, memory importance or provider settings) — it applies immediately."],

@@ -6,6 +6,11 @@
 default_locale: en
 locales:
   en:
+    results.page: "Read the returned records in the data field."
+    results.narrow: "This result is too large to return safely. Request a narrower selection."
+    results.expired: "This page is no longer available. Repeat the original read."
+    results.omitted: "Earlier result omitted for space."
+    tools.offer_full: "These actions do not fit together. Load fewer actions."
     results.uncertain: "I couldn't confirm the change. Check the destination before deciding whether to try again."
     results.pending: "This is waiting for your one-tap approval."
     results.partial: "Only part of the request was completed. Check the remaining work before trying again."
@@ -59,7 +64,7 @@ locales:
     tools.unavailable: "that action isn't available right now"
     tools.unavailable_in: "that action isn't available in {app} right now"
     tools.needs_ids: "tools__load needs a list of tool names."
-    tools.not_loaded: "that tool isn't loaded this turn — find it with tools__search and load it with tools__load first"
+    tools.not_loaded: "that tool isn't loaded this turn — load {name} with tools__load first"
     tools.no_matches: "No available tools match that search."
     tools.owner_only: "Only you can do that — I won't do it from a message I read or a feed I polled."
     alerts.fallback_alert: "Alert"

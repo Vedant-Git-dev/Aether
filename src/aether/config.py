@@ -128,6 +128,9 @@ class ToolRoute:
     sdk: str
     keyword: str
     single_fields: dict[tuple[str, str], dict[str, tuple[str, str]]] = field(default_factory=dict)
+    profile: Literal["rich", "compact"] = "rich"
+    offer_bytes: int = 65536
+    index_bytes: int = 8192
     fixture: str = "test_projection_round_trip"
     revision: str = "fixture-v1"
     template: str = "synthetic"
@@ -233,6 +236,9 @@ class LLMConfig(BaseModel):
 class AgentConfig(BaseModel):
     tick_seconds: float = 30.0
     max_tool_iterations: int = 12
+    result_bytes: int = Field(default=16384, gt=0)
+    total_result_bytes: int = Field(default=65536, gt=0)
+    result_lifetime_seconds: float = Field(default=300, gt=0)
     max_calls_per_batch: int = Field(default=16, ge=1)
     max_parallel_reads: int = Field(default=4, ge=1)
     max_stalled_rounds: int = Field(default=1, ge=1)
@@ -541,6 +547,7 @@ class ToolsConfig(BaseModel):
     """
 
     max_loaded: int = Field(default=8, ge=1)
+    search_results: int = Field(default=8, ge=1)
     schedule_lead_seconds: float = Field(default=5, ge=0)
     manifest_audit: Literal["off", "warn", "enforce"] = "enforce"
 

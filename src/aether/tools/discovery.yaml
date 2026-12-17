@@ -1,0 +1,39 @@
+email.list_messages:
+  terms: buscar correo correos ईमेल खोजें 邮件 搜索邮件
+  example: {query: "subject:Atlas"}
+email.get_message:
+  terms: leer mensaje पढ़ें 阅读邮件
+  example: {message_id: message-id}
+email.create_draft:
+  terms: crear borrador मसौदा 草稿
+  example: {to: sam@example.invalid, subject: Atlas, body: See you tomorrow.}
+email.send_email:
+  terms: enviar correo भेजें 发送邮件
+  example: {to: sam@example.invalid, subject: Atlas, body: See you tomorrow.}
+email.send_draft:
+  terms: enviar borrador
+  example: {draft_id: draft-id}
+calendar.list_events:
+  terms: calendario eventos बैठक कैलेंडर 日历
+  example: {time_min: "2026-12-14T09:00:00+05:30", time_max: "2026-12-15T09:00:00+05:30"}
+calendar.create_event:
+  terms: crear evento
+  example: {summary: Review, start: "2026-12-14T09:00:00+05:30", end: "2026-12-14T10:00:00+05:30"}
+calendar.update_event:
+  terms: cambiar evento
+  example: {event_id: event-id, summary: Updated review}
+media.find:
+  terms: archivos फ़ाइलें
+media.share:
+  terms: compartir archivo
+  example: {media_id: 42, text: Your report, kind: document}
+config.get:
+  terms: configuración सेटिंग्स
+  example: {path: agent.tick_seconds}
+workspace.read:
+  terms: notas
+  example: {file: daily, date: "2026-12-14"}
+workspace.remember:
+  example: {kind: fact, text: Atlas is the project name.}
+workspace.promote:
+  example: {date: "2026-12-14", entry_id: entry-id}

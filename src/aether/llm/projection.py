@@ -17,6 +17,14 @@ class Projection:
     strict_names: set[str] = field(default_factory=set)
     local: list[tuple] = field(default_factory=list)
 
+    def declarations(self, mapper):
+        payload = mapper(self.tools)
+        for item in payload:
+            declaration = item.get("function", item)
+            if declaration.get("name") in self.strict_names:
+                declaration["strict"] = True
+        return payload
+
     @property
     def strict(self) -> bool:
         return bool(self.strict_names)
@@ -231,14 +239,9 @@ class ToolAdapter:
     ) -> tuple[Projection, Any]:
         projection = self.projection(tools)
         if tools:
-            kwargs["tools"] = declarations(projection.tools)
-        if tools and projection.strict:
-            for tool in kwargs["tools"]:
-                declaration = tool.get("function", tool)
-                if declaration["name"] in projection.strict_names:
-                    declaration["strict"] = True
-            if self.name == "openai":
-                kwargs["parallel_tool_calls"] = False
+            kwargs["tools"] = projection.declarations(declarations)
+        if projection.strict and self.name == "openai":
+            kwargs["parallel_tool_calls"] = False
         try:
             try:
                 response = await create(**kwargs)
@@ -262,3 +265,26 @@ class ToolAdapter:
         except Exception as exc:
             raise ProviderError(f"{self.name} call failed: {exc}") from exc
         return projection, response
+
+
+def offer_size(provider, tools: list[WireSpec]) -> int:
+    """Count the actual adapter declarations including strict and cache metadata."""
+    import json
+
+    route = TOOL_ROUTES.get(provider.name)
+    projection = (
+        provider.projection(tools) if hasattr(provider, "projection") else Projection(tools)
+    )
+    if route and route.keyword == "parameters_json_schema":
+        from .gemini_provider import tools_to_gemini
+
+        payload = tools_to_gemini(projection.tools, keyword=route.keyword)
+    elif route and route.keyword == "input_schema":
+        from .anthropic_provider import tools_to_anthropic
+
+        payload = projection.declarations(tools_to_anthropic)
+    else:
+        from .openai_provider import tools_to_openai
+
+        payload = projection.declarations(tools_to_openai)
+    return len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode())

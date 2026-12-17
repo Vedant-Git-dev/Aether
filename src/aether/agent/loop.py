@@ -40,7 +40,7 @@ from ..alerts.engine import AlertEngine
 from ..authz.approvals import APPROVED, DENIED, Approval, Approvals, record_steps, write_binding
 from ..authz.audit import AuditLog, verification_text
 from ..authz.policy import Decision, Policy, Ruling, params_blob
-from ..config import AppConfig, PollTool, is_legacy_composio_server
+from ..config import TOOL_ROUTES, AppConfig, PollTool, ToolRoute, is_legacy_composio_server
 from ..config_store import ConfigManager
 from ..config_store import actions_word as _actions_word
 from ..connectors.attachments import AttachmentProcessor, attachments_note
@@ -61,6 +61,7 @@ from ..llm.agent import run_tool_loop
 from ..llm.base import Provider
 from ..llm.base import ProviderError as LLMProviderError
 from ..llm.failures import ProviderFailure, classify_provider_failure
+from ..llm.projection import offer_size
 from ..llm.registry import ProviderRegistry
 from ..llm.types import PLAIN_PARAM, Message, ToolCall, ToolResult, WireSpec
 from ..memory.conclusions import Conclusions
@@ -104,6 +105,7 @@ from ..scheduler.jobs import ScheduledAction, Scheduler
 from ..secret_env import EnvResolver
 from ..secret_store import SecretStore
 from ..tools.model import FieldError, PreparedCall, digest, validate_arguments
+from ..tools.pages import ResultPages
 from ..tools.result import ToolOutcome
 from ..workspace import SecretRejected, WorkspaceWriteError
 from .apps_wizard import AppsWizard
@@ -2484,7 +2486,7 @@ class AgentLoop:
             f"above:\n{personality}"
         )
 
-    def _tool_index(self, outcomes: list[WireSpec]) -> str:
+    def _tool_index(self, outcomes: list[WireSpec], route: ToolRoute | None = None) -> str:
         """The one-line index of every tool this turn can reach.
 
         The full schemas of the core tools ride the tool list; everything
@@ -2510,7 +2512,15 @@ class AgentLoop:
                 f"names you need (at most {self._tools.max_loaded} new per turn), then call "
                 "them on the next step:\n" + "\n".join(deferred)
             )
-        return "\n\n".join(blocks)
+        index = "\n\n".join(blocks)
+        if (
+            route
+            and len(index.encode()) > route.index_bytes
+            and self._tools.available("tools.search")
+            and self._tools.available("tools.load")
+        ):
+            return "Use tools__search to discover available actions, then tools__load to load them."
+        return index
 
     async def _typing_pulse(self) -> None:
         """The "typing…" indicator, refreshed until the turn that started
@@ -2774,6 +2784,19 @@ class AgentLoop:
                         operation_id=event.payload.get("operation_id"),
                     )
 
+        route = TOOL_ROUTES.get(provider.name, ToolRoute("openai", "parameters"))
+        index = self._tool_index(outcome_tools, route)
+        pages = ResultPages(self._config.agent)
+        cursors: dict[str, str] = {}
+
+        def offer(ids):
+            specs = self._tools.offer(ids, route.profile == "compact") + outcome_tools
+            if offer_size(provider, specs) + len(index.encode()) > route.offer_bytes:
+                raise LLMProviderError(
+                    render_message("tools.offer_full", locale=self._config.agent.locale)
+                )
+            return specs
+
         offered: dict[str, RegisteredTool] = {}
         round_start = len(calls)
         prepared: dict[str, PreparedCall] = {}
@@ -2785,11 +2808,11 @@ class AgentLoop:
             round_start = len(calls)
             reserved.clear()
             invalidate_changed()
-            specs = self._tools.core_specs() + self._tools.schemas(set(loaded))
+            specs = offer(set(loaded))
             offered = {
                 tool.spec.id: tool for spec in specs if (tool := self._tools.resolve(spec.name))
             }
-            return specs + outcome_tools
+            return specs
 
         def record_batch(batch: list[ToolCall], results: list[ToolResult]) -> None:
             entries = {entry["id"]: entry for entry in calls[round_start:]}
@@ -2808,6 +2831,7 @@ class AgentLoop:
         async def preflight(batch: list[ToolCall]) -> dict[str, ToolResult]:
             nonlocal searches
             prepared.clear()
+            cursors.clear()
             blocked = {}
             invalid = False
             for call in batch:
@@ -2832,7 +2856,9 @@ class AgentLoop:
                             load = self._tools.load_result([call.name], set(loaded))
                             if not load.refused:
                                 hint = render_message(
-                                    "tools.not_loaded", locale=self._config.agent.locale
+                                    "tools.not_loaded",
+                                    name=tool.spec.wire_name,
+                                    locale=self._config.agent.locale,
                                 )
                             elif load.refused[0].reason == "limit":
                                 hint = self._tools.render_load(load, self._config.agent.locale)
@@ -2850,6 +2876,19 @@ class AgentLoop:
                     if not isinstance(call.arguments.get(PLAIN_PARAM, ""), str):
                         raise FieldError(PLAIN_PARAM, "Provide text.")
                     arguments = {k: v for k, v in call.arguments.items() if k != PLAIN_PARAM}
+                    if (
+                        tool.spec.risk == "read"
+                        and "result_cursor" in arguments
+                        and "result_cursor" not in tool.spec.json_schema()["properties"]
+                    ):
+                        cursor = arguments.pop("result_cursor")
+                        if (
+                            not isinstance(cursor, str)
+                            or not cursor
+                            or tool.spec.id == "tools.search"
+                        ):
+                            raise FieldError("result_cursor", "Use the cursor from this read.")
+                        cursors[call.id] = cursor
                     ready = await self._tools.prepare(tool, arguments)
                     prepared[call.id] = ready
                     call.effect = tool.spec.risk != "read"
@@ -2859,6 +2898,7 @@ class AgentLoop:
                             tool.spec.account,
                             tool.spec.definition_digest,
                             ready.arguments,
+                            *([cursors[call.id]] if call.id in cursors else []),
                         ]
                     )
                 except FieldError as exc:
@@ -2916,6 +2956,12 @@ class AgentLoop:
                     name: self._tools.resolve(name).spec.definition_digest
                     for name in batch.accepted
                 }
+                try:
+                    offer(set(loaded) | set(bindings))
+                except (LLMProviderError, FieldError):
+                    return refuse(
+                        call, render_message("tools.offer_full", locale=self._config.agent.locale)
+                    )
                 loaded.update(bindings)
                 refused = not (batch.accepted or batch.present)
                 result = ToolResult(
@@ -2934,7 +2980,12 @@ class AgentLoop:
                 calls[-1]["loaded_definitions"] = bindings
                 return result
             return await self._execute(
-                call, trace=calls, settled=settled, prepared=prepared[call.id]
+                call,
+                trace=calls,
+                settled=settled,
+                prepared=prepared[call.id],
+                pages=pages,
+                cursor=cursors.get(call.id),
             )
 
         # "typing…" for as long as a solicited turn runs — the surface says
@@ -2973,7 +3024,7 @@ class AgentLoop:
             else unprompted()
         )
         system = await self._system_prompt()
-        system = f"{system}\n\n{self._tool_index(outcome_tools)}"
+        system = f"{system}\n\n{index}"
         completed = False
         try:
             # one turn's hard ceiling: a hung provider or a runaway tool
@@ -4173,6 +4224,8 @@ class AgentLoop:
         origin: str | None = None,
         settled: dict[str, ToolOutcome] | None = None,
         prepared: PreparedCall | None = None,
+        pages: ResultPages | None = None,
+        cursor: str | None = None,
     ) -> ToolResult:
         """The single choke point between a proposal and the world. `trace`,
         when given, is the call-record list of the decision trace being
@@ -4292,6 +4345,13 @@ class AgentLoop:
         ruling = self._disclosure_rule(
             tool, arguments, ruling, turn.reference.get("grant") if saved else None
         )
+        if cursor and ruling.decision is Decision.REQUIRE_APPROVAL:
+            preliminary = ruling
+            ruling = Ruling(
+                Decision.DENY,
+                "builtin:expired-page",
+                render_message("results.expired", locale=self._config.agent.locale),
+            )
         if ruling.decision is Decision.DENY:
             seq = await self._audit.append(
                 actor="agent",
@@ -4320,10 +4380,11 @@ class AgentLoop:
 
         if ruling.decision is Decision.ALLOW:
             # Reuse confirmed and unresolved effects so a repeated call cannot resend.
-            if trace:
+            if trace and not cursor:
                 for entry in trace:
                     if (
                         entry.get("name") == call.name
+                        and not (tool and tool.spec.risk == "read" and entry.get("truncated"))
                         and entry.get("params") == call.arguments
                         and entry.get("decision") == "allow"
                         and entry.get("status")
@@ -4359,6 +4420,22 @@ class AgentLoop:
                         raise ProviderError("Permissions changed. Please request a new review.")
                     with record_steps(self._approvals, operation_id=op):
                         outcome = await self._tools.execute_outcome(policy_name, call.arguments)
+                elif pages and tool and tool.spec.risk == "read" and tool.spec.id != "tools.search":
+                    scope = digest(
+                        [
+                            turn.payload(),
+                            self._review_context(),
+                            self._config.contacts.model_dump(),
+                            tool.spec.definition_digest,
+                            call.arguments,
+                        ]
+                    )
+                    if cursor:
+                        outcome = pages.resume(cursor, scope, call.id)
+                        call.arguments = {**arguments, "result_cursor": cursor}
+                    else:
+                        outcome = await self._tools.execute_outcome(policy_name, call.arguments)
+                        outcome = pages.page(call.id, outcome, scope)
                 else:
                     outcome = await self._tools.execute_outcome(policy_name, call.arguments)
             except UnknownToolError:

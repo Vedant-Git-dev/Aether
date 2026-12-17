@@ -13,11 +13,15 @@ from __future__ import annotations
 import json
 import logging
 import re
+import unicodedata
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any, Literal
 from uuid import NAMESPACE_URL, uuid5
+
+import yaml
 
 from ..config import ToolsConfig
 from ..llm.types import WireSpec
@@ -110,8 +114,17 @@ _STOPWORDS = frozenset(
 _PROVIDER_CAPABILITY = {"gmail": "email"}
 
 
+_DISCOVERY = yaml.safe_load(
+    (Path(__file__).parents[1] / "tools/discovery.yaml").read_text(encoding="utf-8")
+)
+
+
 def _tokens(text: str) -> set[str]:
-    return {t for t in re.findall(r"[a-z0-9]+", text.lower()) if len(t) > 1 and t not in _STOPWORDS}
+    text = unicodedata.normalize("NFKC", text).casefold()
+    words = "".join(
+        c if c.isalnum() or unicodedata.category(c).startswith("M") else " " for c in text
+    )
+    return {t for t in words.split() if (len(t) > 1 or not t.isascii()) and t not in _STOPWORDS}
 
 
 def _summarise(description: str, fallback: str) -> str:
@@ -423,6 +436,33 @@ class ToolRegistry:
             if tool.spec.id in wanted and self.available(tool.spec.id)
         ]
 
+    def offer(self, loaded: set[str], compact: bool) -> list[WireSpec]:
+        specs = self.core_specs() + self.schemas(loaded)
+        for wire in specs:
+            spec = self.resolve(wire.name).spec
+            props = wire.input_schema["properties"]
+            if compact:
+                props["_plain"] = {
+                    "type": "string",
+                    "description": "Plain activity sentence without secrets or identifiers.",
+                }
+            if (
+                spec.risk == "read"
+                and spec.id not in ("tools.load", "tools.search")
+                and "result_cursor" not in props
+            ):
+                props["result_cursor"] = {
+                    "type": "string",
+                    "description": "For a truncated page, repeat the same read with its cursor.",
+                }
+            example = _DISCOVERY.get(spec.id, {}).get("example")
+            if example is not None and not spec.core:
+                spec.prepare(example)
+                wire.description += " Example: " + json.dumps(
+                    example, ensure_ascii=False, separators=(",", ":")
+                )
+        return specs
+
     def load_result(self, ids: list[str], loaded: set[str]) -> LoadResult:
         """Classify each request without spending slots on core tools or aliases."""
         accepted: list[str] = []
@@ -506,18 +546,19 @@ class ToolRegistry:
     def defs(self) -> list[ToolSpec]:
         return [tool.spec for tool in self._tools.values()]
 
-    def search(self, query: str, limit: int = 8) -> list[ToolSpec]:
+    def search(self, query: str, limit: int = ToolsConfig().search_results) -> list[ToolSpec]:
         """Keyword search over id, intent and summary, visible tools only."""
         words = _tokens(query)
         if not words:
             return []
         scored: list[tuple[int, ToolSpec]] = []
         for spec in self.visible():
-            haystack = f"{spec.id} {spec.intent} {spec.summary}"
+            terms = _DISCOVERY.get(spec.id, {}).get("terms", "")
+            haystack = f"{spec.id} {spec.intent} {spec.summary} {terms}"
             hits = len(words & _tokens(haystack))
             if hits:
                 scored.append((hits, spec))
-        scored.sort(key=lambda pair: -pair[0])
+        scored.sort(key=lambda pair: (claim_key(query.strip()) not in pair[1].claim_keys, -pair[0]))
         return [spec for _, spec in scored[:limit]]
 
     def get(self, name: str) -> RegisteredTool | None:

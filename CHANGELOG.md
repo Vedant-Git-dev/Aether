@@ -7,6 +7,8 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+- Aether can read long documents and lists in pages during a request. If a page expires or a record is too large, ask again with a narrower selection.
+
 - Aether automatically requests strict tool inputs on supported Anthropic and OpenAI models and validated function calls on supported Gemini models. Incompatible schemas keep ordinary tool calling and local validation.
 
 - Aether keeps provider reasoning out of visible replies and rejects incomplete decisions about whether to send a message.

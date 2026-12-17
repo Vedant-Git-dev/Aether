@@ -915,6 +915,7 @@ def register_native_tools(
     *,
     registry: ToolRegistry,
     schedule_lead_seconds: float = ToolsConfig().schedule_lead_seconds,
+    search_results: int = ToolsConfig().search_results,
     locale: str = "en",
     events: Any,
     entities: Any,
@@ -1140,7 +1141,7 @@ def register_native_tools(
             if p.get("text") and p.get("filename"):
                 # the pre-vector read-back: the payload's text preview
                 return f"{p.get('filename')}:\n" + str(p.get("text", ""))
-            return _clip(json.dumps(event.payload, default=str, ensure_ascii=False), 2000)
+            return json.dumps(event.payload, default=str, ensure_ascii=False)
         if not query:
             return ToolOutcome.refused("memory_search needs a query.")
         # the routed pipeline first: lexical + optional vector, fused and
@@ -1272,11 +1273,18 @@ def register_native_tools(
         pending = await approvals.list_pending()
         if not pending:
             return ToolOutcome.empty("No pending approvals.")
-        return "\n".join(
-            f"#{a.id} {a.tool_name} ({a.created_at:%Y-%m-%d %H:%M}, "
-            f"expires {a.expires_at:%Y-%m-%d %H:%M}): "
-            + _clip(json.dumps(a.params, default=str, ensure_ascii=False), 200)
-            for a in pending
+        return json.dumps(
+            [
+                {
+                    "approval": f"#{a.id} {a.tool_name}",
+                    "created": a.created_at,
+                    "expires": a.expires_at,
+                    "params": a.params,
+                }
+                for a in pending
+            ],
+            default=str,
+            ensure_ascii=False,
         )
 
     async def prepare_media(ready: PreparedCall) -> None:
@@ -1670,10 +1678,10 @@ def register_native_tools(
         query = str(params.get("query", "")).strip()
         if not query:
             return "tools__search needs a query — e.g. an app or action like 'calendar' or 'create issue'."
-        found = registry.search(query)
+        found = registry.search(query, limit=search_results)
         if not found:
             return ToolOutcome.empty(render_message("tools.no_matches", locale=locale))
-        lines = [f"{s.wire_name} — {s.summary}" for s in found]
+        lines = [s.index_line() for s in found]
         return "Matching tools (load one with tools__load):\n" + "\n".join(lines)
 
     async def load_tools(params: dict[str, Any]) -> str:
@@ -1862,7 +1870,7 @@ def register_native_tools(
                         "Ask to send one stored file to the requesting owner "
                         "chat, with a short note — the laptop video they "
                         "shared earlier, an edited clip, a chart. Resolve "
-                        "the media_id with find_media first and never guess "
+                        "the media_id with media__find first and never guess "
                         "a number; when the user named a kind (image, "
                         "video, audio, document), pass it in kind — a file "
                         "that isn't that kind is refused, not sent. This "
@@ -2160,13 +2168,7 @@ def register_native_tools(
                 (
                     _spec(
                         "get_config",
-                        "Read Aether's current configuration in plain words: "
-                        "the overview (with everything changed from "
-                        "config.yaml marked), one section ('llm', 'agent', "
-                        "'salience', 'messaging', 'contacts', 'authz', "
-                        "'mcp_servers'), or one setting by its dotted path. "
-                        "Use it whenever the user asks what's set, what a "
-                        "setting is, or what they've changed from chat.",
+                        "Inspect current settings by section or dotted path. Only the owner can change settings in the panel.",
                         {
                             "path": {
                                 "type": "string",

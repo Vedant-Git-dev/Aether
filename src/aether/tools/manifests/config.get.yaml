@@ -5,4 +5,4 @@ risk: read
 decision: allow
 provenance: none
 core: false
-summary: Read the current configuration.
+summary: Inspect settings. Changes are available only in the panel.

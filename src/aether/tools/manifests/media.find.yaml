@@ -5,4 +5,4 @@ risk: read
 decision: allow
 provenance: none
 core: false
-summary: List stored files, newest first.
+summary: Find stored files and their IDs before viewing or sharing.
