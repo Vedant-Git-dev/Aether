@@ -39,6 +39,7 @@ from enum import StrEnum
 from typing import Any
 
 from ..config import AuthzRule
+from ..tools.model import digest
 
 
 class Decision(StrEnum):
@@ -162,6 +163,7 @@ class Policy:
 
     def __init__(self, rules: list[AuthzRule]) -> None:
         self._rules: list[tuple[re.Pattern[str], re.Pattern[str] | None, Decision, str]] = []
+        self.revision = digest([rule.model_dump() for rule in rules])
         for rule in rules:
             try:
                 tool_re = re.compile(rule.tool_pattern)
@@ -189,7 +191,9 @@ class Policy:
             if any(tool_re.search(name) for name in names) and (
                 param_re is None or param_re.search(params_blob(params))
             ):
-                if effect == "external" and decision is not Decision.DENY:
+                if (
+                    effect == "external" or "gmail__send_draft" in names
+                ) and decision is not Decision.DENY:
                     continue
                 return Ruling(
                     decision,

@@ -39,6 +39,7 @@ from .mcp_host import MCPHost
 log = logging.getLogger("aether.connectors.registry")
 
 NativeHandler = Callable[[dict[str, Any]], Awaitable[Any]]
+Review = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 Preparation = Callable[[PreparedCall], Awaitable[None]]
 Kind = Literal["native", "mcp", "provider"]
 
@@ -129,6 +130,7 @@ class RegisteredTool:
     handler: NativeHandler | None = None
     prepare: Preparation | None = None
     hints: dict[str, str] | None = None
+    review: Review | None = None
 
     @property
     def effect(self):
@@ -228,6 +230,7 @@ class ToolRegistry:
         account: str = "",
         revision: str = "",
         prepare: Preparation | None = None,
+        review: Review | None = None,
     ) -> None:
         """Register one direct-provider action.
 
@@ -259,7 +262,7 @@ class ToolRegistry:
             decision="allow" if effect == "read" else "approval",
         )
         self._claim(rich)
-        self._tools[rich.id] = RegisteredTool(rich, "provider", handler, prepare)
+        self._tools[rich.id] = RegisteredTool(rich, "provider", handler, prepare, review=review)
         self._intents[(rich.capability, rich.intent)] = rich.id
         self._index_aliases(rich)
 

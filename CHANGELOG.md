@@ -7,6 +7,9 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+- Review the connected account and full message before sending. Aether checks Gmail drafts again before sending the original and stops if it detects an edit. Avoid editing during the send because Gmail can still apply a last-moment change. Calendar edits and deletions and Google Docs appends now require the reviewed version.
+- Request a fresh review for approvals from older versions. Stop workers before upgrading and restart them together after migration. Keep the upgraded approval reader on rollback so a claimed action cannot run again.
+
 - Scheduled actions awaiting approval stay open. If a change cannot be confirmed, including a custom MCP action without a verifiable receipt, check the destination before trying again. Upgrade workers together so they recognize waiting, partial and uncertain results.
 
 - Aether checks action details before asking for approval and again before running them. If a saved action has broken or missing details, Aether asks you to correct them. Editing an alert now saves its status and content together.

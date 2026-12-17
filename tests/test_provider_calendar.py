@@ -29,6 +29,8 @@ from aether.secret_env import EnvResolver
 
 
 class FakeCtx:
+    target = {"version": "v1"}
+
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, dict]] = []
 
@@ -152,7 +154,9 @@ async def test_delete_event_uses_delete_and_returns_the_id() -> None:
     result = await delete_event(ctx, {"event_id": "evt-1"})
     assert result.effect == "confirmed"
     assert result.receipt["deleted"] == "evt-1"
-    assert ctx.calls == [("DELETE", "/calendars/primary/events/evt-1", {})]
+    assert ctx.calls == [
+        ("DELETE", "/calendars/primary/events/evt-1", {"headers": {"If-Match": "v1"}})
+    ]
 
 
 @pytest.mark.asyncio

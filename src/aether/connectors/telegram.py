@@ -410,6 +410,10 @@ class TelegramConnector(MessagingConnector):
             return None
         return await self._send(text, reply_markup=None, attachment=attachment, reply_to=reply_to)
 
+    @property
+    def approval_destination(self):
+        return [self._owner_id, self._chat_ref]
+
     async def present_approval(
         self, approval_id: int, text: str, *, attachment: Attachment | None = None
     ) -> None:

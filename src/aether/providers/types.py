@@ -42,6 +42,7 @@ class ToolDefinition:
     available_in: tuple[AuthMode, ...] = ("oauth", "token")
     revision: str = ""
     validate: Callable[[dict[str, Any]], None] | None = None
+    review: Callable[[ProviderContext, dict[str, Any]], Awaitable[dict[str, Any]]] | None = None
 
 
 @dataclass(frozen=True)

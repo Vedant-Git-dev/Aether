@@ -41,6 +41,7 @@ from ..config import AppConfig
 from ..connectors.base import TASK_VERDICTS, Attachment
 from ..counters import today
 from ..llm.types import ToolCall, ToolResult
+from ..origin import OriginKind, TurnOrigin, use_origin
 from .budget import Budget
 from .store import Opportunity, ProactiveStore, ProactiveTask
 
@@ -315,7 +316,8 @@ class ProactiveWorker:
         try:
             plan = await skill.plan(opportunity, self._workspace, self._read_executor)
             await self._store.set_plan(task.id, plan)
-            outcome = await skill.run(task, self._workbench, self._executor, self._notify)
+            with use_origin(TurnOrigin(OriginKind.UNPROMPTED, {"task_id": task.id})):
+                outcome = await skill.run(task, self._workbench, self._executor, self._notify)
         except Exception as exc:
             log.exception("proactive task %d failed", task.id)
             await self._store.fail(task.id, str(exc)[:200])

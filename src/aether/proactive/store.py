@@ -277,13 +277,16 @@ class ProactiveStore:
             if note
             else None
         )
-        await self._pool.execute(
+        updated = await self._pool.fetchval(
             "UPDATE proactive_tasks SET feedback = $1, feedback_note_enc = $2,"
-            " updated_at = now() WHERE id = $3",
+            " updated_at = now() WHERE id = $3"
+            " AND (status <> 'waiting' OR feedback IS NULL OR feedback = 'approved') RETURNING id",
             feedback,
             note_blob,
             task_id,
         )
+        if updated is None:
+            return
         await self._audit.append(
             actor=actor,
             tool_name="proactive_task",

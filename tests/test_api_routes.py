@@ -357,7 +357,7 @@ async def test_approvals_feed_lists_pending_rows() -> None:
 async def test_decide_runs_a_fresh_approval() -> None:
     agent = FakeAgent(decision_result=_approval(1, status="approved"))
     approvals = FakeApprovals()
-    await approvals.create(tool_name="send", params={})
+    await approvals.create(tool_name="send", params={}, review={"fields": {}})
     async with _client(_app(None, agent=agent, approvals=approvals)) as client:
         cards = (await client.get("/api/approvals", params={"token": "secret"})).json()["pending"]
         response = await client.post(
@@ -2315,7 +2315,7 @@ async def test_panel_rejects_swapped_or_missing_action_reference():
     approvals = FakeApprovals()
     agent = FakeAgent(decision_result=None)
     for name in ("one", "two"):
-        await approvals.create(tool_name=name, params={})
+        await approvals.create(tool_name=name, params={}, review={"fields": {}})
     async with _client(_app(None, approvals=approvals, agent=agent)) as client:
         auth = {"token": "secret"}
         cards = (await client.get("/api/approvals", params=auth)).json()["pending"]
@@ -2353,7 +2353,7 @@ async def test_panel_owner_field_preserves_discord_digits():
 
 async def test_owner_restart_invalidates_old_panel_cards():
     approvals = FakeApprovals()
-    await approvals.create(tool_name="send", params={})
+    await approvals.create(tool_name="send", params={}, review={"fields": {}})
     agent = FakeAgent()
     auth = {"token": "secret"}
     async with _client(_app(None, approvals=approvals, agent=agent)) as client:

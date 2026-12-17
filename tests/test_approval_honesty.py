@@ -6,16 +6,12 @@ from fakes import FakeProvider
 from test_agent_loop import LoopKit
 
 from aether.authz.approvals import APPROVED, DENIED
-from aether.llm.types import Turn
+from aether.llm.types import ToolCall, Turn
 
 
 async def _park_send(kit):
-    name = "mail__send_message"
-    return await kit.approvals.create(
-        tool_name=name,
-        params={"to": "a@b.c"},
-        definition_digest=kit.tools.get(name).spec.definition_digest,
-    )
+    held = await kit.loop._execute(ToolCall("send", "mail__send_message", {"to": "a@b.c"}))
+    return await kit.approvals.get(held.pending_ref)
 
 
 async def test_legacy_approval_requires_new_review():

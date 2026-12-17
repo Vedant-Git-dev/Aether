@@ -54,7 +54,7 @@ from ..connectors.base import (
 from ..connectors.mail_allowlist import MailAllowlist
 from ..connectors.mcp_host import MCPHost
 from ..connectors.polling import next_poll_delay
-from ..connectors.registry import ToolRegistry
+from ..connectors.registry import RegisteredTool, ToolRegistry
 from ..counters import today as counter_day
 from ..db_resilience import CircuitBreaker
 from ..llm.agent import run_tool_loop
@@ -103,7 +103,7 @@ from ..restart import pending as restart_pending
 from ..scheduler.jobs import ScheduledAction, Scheduler
 from ..secret_env import EnvResolver
 from ..secret_store import SecretStore
-from ..tools.model import FieldError, validate_arguments
+from ..tools.model import FieldError, digest, validate_arguments
 from ..tools.result import ToolOutcome
 from ..workspace import SecretRejected, WorkspaceWriteError
 from .apps_wizard import AppsWizard
@@ -134,6 +134,7 @@ from .tools import (
     describe_ask,
     describe_call,
     describe_dismissed,
+    describe_full,
     describe_outcome,
     plain_outcome,
     plain_replay,
@@ -4266,8 +4267,18 @@ class AgentLoop:
         approval_params = (
             {**call.arguments, "_walk_connect": True} if is_setting else call.arguments
         )
+        try:
+            review = await self._review(
+                tool, call.name, call.arguments, ruling, turn.payload(), origin
+            )
+        except ProviderError as exc:
+            result = ToolResult(
+                call.id, requested_name, exc.plain, is_error=True, status="unavailable"
+            )
+            self._note_call(trace, call, result, ruling=ruling)
+            return result
         existing = await self._approvals.find_pending(
-            call.name, approval_params, tool.spec.definition_digest
+            call.name, approval_params, tool.spec.definition_digest, review
         )
         if existing is not None:
             result = ToolResult(
@@ -4321,13 +4332,14 @@ class AgentLoop:
             tool_name=call.name,
             params=approval_params,
             definition_digest=tool.spec.definition_digest,
+            review=review,
             rules_matched=ruling.matched_rule,
             note=ruling.reason,
         )
         # the card is the ask itself — the action as a question, then the
         # request's own fields in their own order; the gate's reason is
         # wiring the user never reads
-        ask = describe_ask(call.name, call.arguments, approval.note)
+        ask = describe_ask(call.name, review["fields"], approval.note)
         await self._surfaces.present_approval(approval.id, ask)
         result = ToolResult(
             tool_call_id=call.id,
@@ -4346,6 +4358,88 @@ class AgentLoop:
         return result
 
     # -- decisions ------------------------------------------------------------------
+
+    def _review_context(self) -> dict:
+        return {
+            "owners": self._config.messaging.model_dump(),
+            "destinations": {
+                c.name: getattr(c, "approval_destination", None) for c in self._surfaces.connectors
+            },
+            "policy": self._policy.revision,
+        }
+
+    async def _review(
+        self,
+        tool: RegisteredTool,
+        name: str,
+        params: dict,
+        ruling: Ruling,
+        origin: dict,
+        source: str | None,
+    ) -> dict:
+        context = self._review_context()
+        provider = await tool.review(params) if tool.review else {}
+        connection = provider.get("connection", {})
+        account = connection.get("label") or tool.spec.account
+        fields = {}
+        if account:
+            fields["connected_account"] = account
+        fields.update(provider.get("target", {}).get("details", {}))
+        fields.update(params)
+        return {
+            "origin": origin,
+            "source": source,
+            **context,
+            "rule": ruling.matched_rule,
+            "reason": ruling.reason,
+            "definition": tool.spec.definition_digest,
+            "inputs": digest(params),
+            "provider": provider,
+            "fields": fields,
+            "preview": describe_full(name, fields, ruling.reason),
+        }
+
+    async def _current_review(
+        self, approval: Approval, tool: RegisteredTool | None, params: dict
+    ) -> dict | None:
+        previous = approval.review
+        if (
+            not previous
+            or not tool
+            or approval.definition_digest != tool.spec.definition_digest
+            or not self._tools.available(tool.spec.id)
+            or any(previous.get(k) != v for k, v in self._review_context().items())
+        ):
+            return None
+        if tool.spec.id == "config.set" and params.pop("_walk_connect", None) is not True:
+            return None
+        ready = await self._tools.prepare(tool, params)
+        if digest(ready.arguments) != previous["inputs"]:
+            return None
+        name = tool.spec.wire_name if tool.kind == "mcp" else approval.tool_name
+        if tool.spec.id == "config.set":
+            name = tool.spec.id
+        ruling = self._policy.classify(
+            name,
+            ready.arguments,
+            origin=previous["source"],
+            config_root=ready.references.get("root", ""),
+            effect=tool.effect,
+            internal=self._tools.is_internal(approval.tool_name),
+            aliases=self._tools.aliases_for(name),
+            native=tool.kind == "native",
+            declared=tool.spec.decision if tool.kind == "native" else None,
+        )
+        if ruling.decision is not Decision.REQUIRE_APPROVAL:
+            return None
+        return await self._review(
+            tool,
+            approval.tool_name,
+            ready.arguments,
+            ruling,
+            previous["origin"],
+            previous["source"],
+        )
 
     async def decide(self, approval_id: int, decision: str) -> Approval | None:
         """The web panel's path: decide, then carry out a fresh approval."""
@@ -4382,28 +4476,36 @@ class AgentLoop:
             "params": approval.params,
             "decided_by": approval.decided_by,
         }
+        tool = self._tools.get(approval.tool_name)
         try:
-            if not isinstance(approval.params, dict):
-                raise ProviderError(
-                    "Please provide the corrected details and request the action again."
-                )
             run_params = dict(approval.params)
-            tool = self._tools.get(approval.tool_name)
+            current = await self._current_review(approval, tool, run_params)
+        except (ProviderError, ValueError, TypeError, KeyError):
+            current = None
+        claimed = await self._approvals.claim(approval, current)
+        if claimed is None:
+            return
+        if claimed and (
+            self._tools.get(approval.tool_name) is not tool
+            or any(current.get(k) != v for k, v in self._review_context().items())
+        ):
+            claimed = False
+        try:
             if tool is None:
                 raise UnknownToolError(f"unknown tool: {approval.tool_name}")
-            if approval.definition_digest != tool.spec.definition_digest:
+            if not claimed:
                 raise ProviderError(
                     "The action needs a new review. Nothing ran. Please request it again."
                 )
-            if tool.spec.id == "config.set" and run_params.pop("_walk_connect", None) is not True:
-                outcome = ToolOutcome.refused(_PANEL_ONLY)
-            else:
-                with use_origin(approved_call(approval.id)):
-                    outcome = await self._tools.execute_outcome(approval.tool_name, run_params)
-                    if outcome.status == "refused" and "field" in outcome.data:
-                        raise ProviderError(
-                            "Please provide the missing or corrected details and request the action again."
-                        )
+            origin = approved_call(approval.id)
+            if current["provider"]:
+                origin.reference["provider"] = current["provider"]
+            with use_origin(origin):
+                outcome = await self._tools.execute_outcome(approval.tool_name, run_params)
+                if outcome.status == "refused" and "field" in outcome.data:
+                    raise ProviderError(
+                        "Please provide the missing or corrected details and request the action again."
+                    )
         except UnknownToolError as exc:
             outcome = ToolOutcome.unavailable(str(exc))
             fallback = (
@@ -4450,6 +4552,7 @@ class AgentLoop:
             )
         else:
             await self._approvals.mark_failed(approval.id)
+            approval.status = "failed"
             kind = "action_failed"
             instruction = f"The approved action was not completed. Explain the reason plainly: {outcome.message}"
         await self._remember_outcome(
@@ -4460,7 +4563,9 @@ class AgentLoop:
             label=f"approval #{approval.id} — {approval.tool_name}",
             payload=trace,
         )
-        if unresolved:
+        if not claimed or outcome.status == "refused":
+            await self._surfaces.send_to_user(fallback if not claimed else outcome.message)
+        elif unresolved:
             await self._surfaces.send_to_user(fallback)
         else:
             await self._acknowledge_decision(approval, outcome=instruction, fallback=fallback)

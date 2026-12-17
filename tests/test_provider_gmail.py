@@ -233,7 +233,7 @@ async def test_send_email_and_draft_tools_return_the_ids() -> None:
     assert draft["data"]["message"]["id"] == "m-draft"
 
     sent_draft = await send_draft(ctx, {"draft_id": "draft-1"})
-    assert sent_draft["data"]["id"] == "sent-draft"
+    assert sent_draft["successful"] is False
 
 
 class _RuntimeStore:

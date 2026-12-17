@@ -54,6 +54,7 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
             "status",
             "created_at",
             "decided_at",
+            "claimed_at",
             "expires_at",
             "decided_by",
             "media_id",

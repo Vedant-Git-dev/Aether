@@ -143,7 +143,7 @@ TASK_VERDICT_LABELS: dict[str, str] = {
 class ApprovalDecider(Protocol):
     """What messaging connectors need from the approvals store."""
 
-    async def decide(self, approval_id: int, decision: str) -> Any: ...
+    async def decide(self, approval_id: int, decision: str, decided_by: str = "user") -> Any: ...
     async def get(self, approval_id: int) -> Any: ...
 
 
@@ -191,7 +191,7 @@ class MessagingConnector:
         """The one shared path behind every platform's approve/deny buttons."""
         result = None
         if self._approvals is not None:
-            result = await self._approvals.decide(approval_id, decision)
+            result = await self._approvals.decide(approval_id, decision, decided_by=self.name)
         if result is not None and self._on_decision is not None:
             await self._on_decision(approval_id, decision)
         return result
@@ -225,7 +225,9 @@ class MessagingConnector:
         approval = await self._approvals.get(approval_id)
         if approval is None:
             return None
-        return self._render_full(approval.tool_name, approval.params, approval.note)
+        return getattr(approval, "preview", "") or self._render_full(
+            approval.tool_name, approval.params, approval.note
+        )
 
     async def _decide_task(self, task_id: int, decision: str) -> str | None:
         """The shared path behind a result's one-tap verdicts. The worker

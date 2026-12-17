@@ -237,9 +237,13 @@ export default function ApprovalCard({ a, ui, onDecide }) {
         </div>
         <div className="min-[900px]:border-l min-[900px]:border-[var(--aether-hairline)] min-[900px]:pl-5">
           <div className="flex gap-2">
-            <Button kind="approve" data-testid="approve" disabled={ui.pending} onClick={() => onDecide(a.id, "approve", a.actions?.approve)}>
-              Approve
-            </Button>
+            {a.actions?.approve ? (
+              <Button kind="approve" data-testid="approve" disabled={ui.pending} onClick={() => onDecide(a.id, "approve", a.actions?.approve)}>
+                Approve
+              </Button>
+            ) : (
+              <span className="text-sm text-ink-2">Request this action again for a new review.</span>
+            )}
             <Button kind="deny" data-testid="deny" disabled={ui.pending} onClick={() => onDecide(a.id, "deny", a.actions?.deny)}>
               Deny
             </Button>

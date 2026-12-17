@@ -62,12 +62,33 @@ class Approval:
     rules_matched: str = ""
     note: str = ""
     definition_digest: str = ""
+    review: dict[str, Any] | None = None
+
+    @property
+    def preview(self) -> str:
+        return (self.review or {}).get("preview", "")
+
+    def seal(self, cipher: Cipher) -> bytes:
+        binding = {
+            "version": 1,
+            "tool": self.tool_name,
+            "expires": self.expires_at.isoformat(),
+            "rule": self.rules_matched,
+            "note": self.note,
+            "review": self.review,
+            "decision": self.status,
+            "by": self.decided_by,
+            "at": self.decided_at.isoformat() if self.decided_at else None,
+        }
+        return cipher.encrypt_json(
+            [self.definition_digest, self.params, binding], aad=_aad(self.id)
+        )
 
 
 def _unpack(value: Any) -> tuple[str, dict[str, Any]]:
     if isinstance(value, dict):
         return "", value
-    revision, params = value
+    revision, params = value[:2]
     return revision, params
 
 
@@ -98,6 +119,7 @@ class Approvals:
         rules_matched: str = "",
         note: str = "",
         definition_digest: str = "",
+        review: dict[str, Any] | None = None,
         media_id: int | None = None,
     ) -> Approval:
         """Park a call. The row is written (params encrypted, bound to the
@@ -118,9 +140,21 @@ class Approvals:
                 self._cipher.key_id,
             )
             approval_id = row["id"]
-            # encrypt only after the id exists so the AAD can bind to it
-            payload = [definition_digest, params] if definition_digest else params
-            blob = self._cipher.encrypt_json(payload, aad=_aad(approval_id))
+            approval = Approval(
+                approval_id,
+                tool_name,
+                params,
+                PENDING,
+                row["created_at"],
+                expires_at,
+                None,
+                None,
+                rules_matched,
+                note,
+                definition_digest,
+                review,
+            )
+            blob = approval.seal(self._cipher)
             await conn.execute(
                 "UPDATE pending_approvals SET params_enc = $1, rules_matched_enc = $2,"
                 " note_enc = $3 WHERE id = $4",
@@ -140,19 +174,7 @@ class Approvals:
             params=params,
             outcome="parked for approval",
         )
-        return Approval(
-            id=approval_id,
-            tool_name=tool_name,
-            params=params,
-            status=PENDING,
-            created_at=row["created_at"],
-            expires_at=expires_at,
-            decided_at=None,
-            decided_by=None,
-            rules_matched=rules_matched,
-            note=note,
-            definition_digest=definition_digest,
-        )
+        return approval
 
     async def decide(
         self, approval_id: int, decision: str, decided_by: str = "user"
@@ -163,22 +185,27 @@ class Approvals:
             raise ValueError(f"decision must be '{APPROVED}' or '{DENIED}', got {decision!r}")
         async with self._pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow(
-                # the media reference clears here too — hygiene only: the
-                # eviction query filters by pending status, so protection
-                # disengages with the status change even if this clear
-                # were ever missed
-                "UPDATE pending_approvals"
-                " SET status = $1, decided_at = now(), decided_by = $2, media_id = NULL"
-                " WHERE id = $3 AND status = 'pending' AND expires_at > now()"
-                " RETURNING id, tool_name, status, created_at, expires_at,"
-                " decided_at, decided_by, rules_matched_enc, note_enc, params_enc",
-                decision,
-                decided_by,
+                "SELECT * FROM pending_approvals WHERE id = $1 AND status = 'pending' FOR UPDATE",
                 approval_id,
             )
             if row is None:
                 return None
             approval = self._to_approval(row)
+            approval.status = decision
+            approval.decided_by = decided_by
+            approval.decided_at = datetime.now(UTC)
+            updated = await conn.fetchval(
+                "UPDATE pending_approvals SET status=$1, decided_by=$2, decided_at=$3,"
+                " media_id=NULL, params_enc=COALESCE($4,params_enc)"
+                " WHERE id=$5 AND expires_at > clock_timestamp() RETURNING id",
+                decision,
+                decided_by,
+                approval.decided_at,
+                approval.seal(self._cipher) if approval.review else None,
+                approval_id,
+            )
+            if updated is None:
+                return None
         params = approval.params
         await self._audit.append(
             actor="user",
@@ -189,6 +216,50 @@ class Approvals:
         )
         log.info("approval %s decided %s by %s", approval_id, decision, decided_by)
         return approval
+
+    async def claim(self, approval: Approval, current: dict | None) -> bool | None:
+        """Only the winner may dispatch or report a stale review. A crash never reopens it."""
+        async with self._pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(
+                "SELECT * FROM pending_approvals WHERE id=$1 AND status='approved'"
+                " AND claimed_at IS NULL FOR UPDATE",
+                approval.id,
+            )
+            if row is None:
+                return None
+            stored = self._to_approval(row)
+            valid = (
+                bool(current)
+                and stored == approval
+                and stored.review == current
+                and (stored.decided_by == "user" or stored.decided_by in current["destinations"])
+            )
+            task_id = (stored.review or {}).get("origin", {}).get("reference", {}).get("task_id")
+            if valid and task_id is not None:
+                task = await conn.fetchrow(
+                    "SELECT status, feedback, plan_enc FROM proactive_tasks WHERE id=$1 FOR UPDATE",
+                    task_id,
+                )
+                valid = bool(
+                    task
+                    and task["status"] == "waiting"
+                    and task["feedback"] in (None, "approved")
+                    and task["plan_enc"]
+                )
+                if valid:
+                    try:
+                        plan = self._cipher.decrypt_json(
+                            task["plan_enc"], aad=f"proactive_tasks:plan_enc:{task_id}"
+                        )
+                        valid = plan.get("approval_id") == approval.id
+                    except CryptoError:
+                        valid = False
+            return await conn.fetchval(
+                "UPDATE pending_approvals SET claimed_at=clock_timestamp() WHERE id=$1"
+                " RETURNING $2::boolean AND expires_at > claimed_at",
+                approval.id,
+                valid,
+            )
 
     async def mark_executed(self, approval_id: int) -> None:
         """Flip an approved call to executed after the tool ran."""
@@ -288,7 +359,11 @@ class Approvals:
         return self._to_approval(row)
 
     async def find_pending(
-        self, tool_name: str, params: dict[str, Any], definition_digest: str = ""
+        self,
+        tool_name: str,
+        params: dict[str, Any],
+        definition_digest: str = "",
+        review: dict | None = None,
     ) -> Approval | None:
         """The still-pending approval for this exact call, if one exists —
         the park path asks the user once per request, never twice."""
@@ -297,6 +372,7 @@ class Approvals:
                 approval.tool_name == tool_name
                 and approval.params == params
                 and approval.definition_digest == definition_digest
+                and approval.review == review
             ):
                 return approval
         return None
@@ -312,19 +388,16 @@ class Approvals:
             rows = await self._pool.fetch(query)
         else:
             rows = await self._pool.fetch(query + " LIMIT $1 OFFSET $2", limit, max(0, offset))
-        approvals: list[Approval] = []
-        for row in rows:
-            try:
-                approvals.append(self._to_approval(row))
-            except CryptoError:
-                log.warning("pending approval %s has undecryptable params — skipping", row["id"])
-        return approvals
+        return [self._to_approval(row) for row in rows]
 
     def _to_approval(self, row: asyncpg.Record) -> Approval:
-        revision, params = _unpack(
-            self._cipher.decrypt_json(row["params_enc"], aad=_aad(row["id"]))
-        )
-        return Approval(
+        try:
+            value = self._cipher.decrypt_json(row["params_enc"], aad=_aad(row["id"]))
+            revision, params = _unpack(value)
+        except CryptoError:
+            value, revision, params = {}, "", {}
+        binding = value[2] if isinstance(value, list) and len(value) == 3 else {}
+        approval = Approval(
             id=row["id"],
             tool_name=row["tool_name"],
             params=params,
@@ -339,3 +412,18 @@ class Approvals:
             ),
             note=_sealed_text(self._cipher, row.get("note_enc"), _AAD_NOTE.format(row["id"])),
         )
+        if (
+            binding.get("version") == 1
+            and binding["tool"] == approval.tool_name
+            and binding["expires"] == approval.expires_at.isoformat()
+            and binding["rule"] == approval.rules_matched
+            and binding["note"] == approval.note
+            and binding["by"] == approval.decided_by
+            and binding["at"] == (approval.decided_at.isoformat() if approval.decided_at else None)
+            and (
+                approval.status not in (PENDING, APPROVED, DENIED)
+                or binding["decision"] == approval.status
+            )
+        ):
+            approval.review = binding["review"]
+        return approval

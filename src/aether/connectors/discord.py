@@ -341,6 +341,10 @@ class DiscordConnector(MessagingConnector):
         # getattr so test fakes without an id still send fine
         return str(getattr(sent, "id", "") or "") or None
 
+    @property
+    def approval_destination(self):
+        return [self._owner_id, getattr(self._channel, "id", None)]
+
     async def present_approval(
         self, approval_id: int, text: str, *, attachment: Attachment | None = None
     ) -> None:

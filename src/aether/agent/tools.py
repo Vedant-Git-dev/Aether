@@ -681,7 +681,12 @@ def _full_field(key: str, value: Any, indent: str, *, complete: bool = True) -> 
         if not len(value):
             return [head + "(empty)"]  # an empty collection is a "nothing", like a blank
         return [head.rstrip(), *_full_value(value, indent + "  ", complete=complete)]
-    lines = _full_scalar_lines(value, complete=complete)
+    if key in ("body", "subject") and isinstance(value, str) and value:
+        lines = value.split("\n")
+        if not complete:
+            lines = _preview_lines(lines)
+    else:
+        lines = _full_scalar_lines(value, complete=complete)
     if len(lines) == 1:
         return [head + lines[0]]
     return [head.rstrip(), *lines]

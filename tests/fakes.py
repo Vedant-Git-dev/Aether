@@ -146,6 +146,7 @@ class FakeApprovals:
         # the media id each parked call carried, parallel to created —
         # mirrors the real store's pending_approvals.media_id column
         self.media_ids: list[int | None] = []
+        self.claimed = set()
         self.executed: list[int] = []
         self.failed: list[int] = []
         self.ttl_updates: list[float] = []
@@ -164,6 +165,7 @@ class FakeApprovals:
         rules_matched: str = "",
         note: str = "",
         definition_digest: str = "",
+        review: dict | None = None,
         media_id: int | None = None,
     ) -> Approval:
         approval = Approval(
@@ -178,6 +180,7 @@ class FakeApprovals:
             rules_matched=rules_matched,
             note=note,
             definition_digest=definition_digest,
+            review=review,
         )
         self.created.append(approval)
         self.media_ids.append(media_id)
@@ -211,6 +214,7 @@ class FakeApprovals:
                 rules_matched=approval.rules_matched,
                 note=approval.note,
                 definition_digest=approval.definition_digest,
+                review=approval.review,
             )
             self.created[i] = updated
             return updated
@@ -234,6 +238,14 @@ class FakeApprovals:
                 return approval
         return None
 
+    async def claim(self, approval, current):
+        if approval.id in self.claimed:
+            return None
+        self.claimed.add(approval.id)
+        return bool(
+            current and current == approval.review and approval.expires_at > datetime.now(UTC)
+        )
+
     async def mark_executed(self, approval_id: int) -> None:
         self.executed.append(approval_id)
 
@@ -251,7 +263,7 @@ class FakeApprovals:
         return rows[offset : offset + limit] if limit is not None else rows
 
     async def find_pending(
-        self, tool_name: str, params: dict, definition_digest: str = ""
+        self, tool_name: str, params: dict, definition_digest: str = "", review: dict | None = None
     ) -> Approval | None:
         # mirrors the store: the still-pending row for this exact call
         for approval in await self.list_pending():
@@ -259,6 +271,7 @@ class FakeApprovals:
                 approval.tool_name == tool_name
                 and approval.params == params
                 and approval.definition_digest == definition_digest
+                and approval.review == review
             ):
                 return approval
         return None
