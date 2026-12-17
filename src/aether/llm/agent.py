@@ -190,7 +190,7 @@ async def run_tool_loop(
             # not words the model said, and putting it back in would feed
             # the stand-in to the very next call
             if is_deliverable(turn.text):
-                history.append(Message.assistant(turn.text))
+                history.append(Message.assistant(turn.text, provider_extra=turn.provider_extra))
             turn.usage = total
             return turn, history
 
@@ -272,6 +272,6 @@ async def run_tool_loop(
     if turn.tool_calls:
         raise ProviderError("Unexpected tool calls in text-only response")
     if is_deliverable(turn.text):
-        history.append(Message.assistant(turn.text))
+        history.append(Message.assistant(turn.text, provider_extra=turn.provider_extra))
     turn.usage = total
     return turn, history

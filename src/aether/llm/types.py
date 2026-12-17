@@ -118,6 +118,29 @@ class ToolResult:
 Block = TextBlock | ImageBlock | VideoBlock | AudioBlock | ToolCall | ToolResult
 
 
+@dataclass(repr=False)
+class Replay:
+    scope: tuple
+    payload: Any
+
+
+def replay(message: Message, scope: tuple | None) -> Any:
+    extra = message.provider_extra
+    if isinstance(extra, Replay):
+        return extra.payload if scope == extra.scope else None
+    return extra if scope is None else None
+
+
+def sdk_fields(block: Any) -> dict:
+    if hasattr(block, "model_dump"):
+        return block.model_dump(exclude_none=True)
+    return {
+        k: sdk_fields(v) if hasattr(v, "__dict__") else v
+        for k, v in vars(block).items()
+        if v is not None
+    }
+
+
 @dataclass
 class Message:
     role: Role
@@ -126,7 +149,7 @@ class Message:
     # that must be replayed verbatim on the next request). Produced by a
     # provider's response parser, consumed only by that same provider's
     # request mapper. Everyone else leaves it alone.
-    provider_extra: Any = None
+    provider_extra: Any = field(default=None, repr=False)
 
     @property
     def text(self) -> str:
@@ -255,7 +278,7 @@ class Turn:
 
     text: str = ""
     tool_calls: list[ToolCall] = field(default_factory=list)
-    stop_reason: str = "end_turn"  # end_turn | tool_use | max_output_tokens | error
-    provider_extra: Any = None
+    stop_reason: str = "end_turn"
+    provider_extra: Any = field(default=None, repr=False)
     usage: Usage = field(default_factory=Usage)
     confirm_repeat: bool = False

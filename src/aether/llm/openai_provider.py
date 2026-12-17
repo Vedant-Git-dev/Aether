@@ -12,10 +12,12 @@ from typing import Any
 from openai import AsyncOpenAI
 
 from .base import ProviderError
+from .projection import ToolAdapter
 from .types import (
     AudioBlock,
     ImageBlock,
     Message,
+    Replay,
     TextBlock,
     ToolCall,
     ToolResult,
@@ -23,10 +25,13 @@ from .types import (
     Usage,
     VideoBlock,
     WireSpec,
+    replay,
 )
 
 
-def messages_to_openai(system: str, messages: list[Message]) -> list[dict[str, Any]]:
+def messages_to_openai(
+    system: str, messages: list[Message], *, scope: tuple | None = None
+) -> list[dict[str, Any]]:
     """Internal messages -> OpenAI chat-completions bodies (system included)."""
     out: list[dict[str, Any]] = [{"role": "system", "content": system}]
     for msg in messages:
@@ -58,7 +63,10 @@ def messages_to_openai(system: str, messages: list[Message]) -> list[dict[str, A
                     out.append({"role": "user", "content": parts})
         elif msg.role == "assistant":
             entry: dict[str, Any] = {"role": "assistant", "content": msg.text or None}
-            if msg.tool_calls:
+            extra = replay(msg, scope)
+            if isinstance(extra, dict) and scope:
+                entry.update(extra)
+            if msg.tool_calls and "tool_calls" not in entry:
                 entry["tool_calls"] = [
                     {
                         "id": tc.id,
@@ -66,7 +74,7 @@ def messages_to_openai(system: str, messages: list[Message]) -> list[dict[str, A
                         "function": {
                             "name": tc.name,
                             "arguments": tc._raw_arguments
-                            if tc._raw_arguments is not None
+                            if scope is None and tc._raw_arguments is not None
                             else json.dumps(tc.arguments),
                         },
                     }
@@ -111,13 +119,20 @@ def _invalid_constant(value: str) -> None:
     raise ValueError("Invalid JSON constant")
 
 
-def turn_from_openai(response: Any) -> Turn:
+def turn_from_openai(
+    response: Any, *, scope: tuple | None = None, reasoning_field: str | None = None
+) -> Turn:
     choices = getattr(response, "choices", None) or []
     if not choices:
         raise ProviderError("openai: response contained no choices")
     choice = choices[0]
     message = choice.message
     calls: list[ToolCall] = []
+    extra = {}
+    raw_calls = []
+    reasoning = getattr(message, reasoning_field, None) if reasoning_field else None
+    if isinstance(reasoning, str):
+        extra[reasoning_field] = reasoning
     for position, tc in enumerate(getattr(message, "tool_calls", None) or []):
         function = getattr(tc, "function", None)
         raw = getattr(function, "arguments", None)
@@ -130,9 +145,22 @@ def turn_from_openai(response: Any) -> Turn:
         call = ToolCall.from_wire(
             getattr(tc, "id", None), getattr(function, "name", None), parsed, position
         )
-        if call.parse_error:
+        if scope:
+            raw_calls.append(
+                {
+                    "id": call.id,
+                    "type": "function",
+                    "function": {
+                        "name": call.name,
+                        "arguments": raw if isinstance(raw, str) else "",
+                    },
+                }
+            )
+        elif call.parse_error:
             call._raw_arguments = raw if isinstance(raw, str) else ""
         calls.append(call)
+    if raw_calls:
+        extra["tool_calls"] = raw_calls
     finish = getattr(choice, "finish_reason", None)
     reason = "error"
     if finish == "length":
@@ -145,6 +173,7 @@ def turn_from_openai(response: Any) -> Turn:
         text=getattr(message, "content", None) or "",
         tool_calls=calls,
         stop_reason=reason,
+        provider_extra=Replay(scope, extra) if scope and extra else None,
         usage=_usage_from_openai(getattr(response, "usage", None)),
     )
 
@@ -175,8 +204,9 @@ def _number(usage: Any, name: str, nested: str | None = None) -> int:
         return 0
 
 
-class OpenAIProvider:
+class OpenAIProvider(ToolAdapter):
     name = "openai"
+    reasoning_field: str | None = None
     supports_tools = True
 
     def __init__(
@@ -192,6 +222,7 @@ class OpenAIProvider:
         max_tokens_param: str | None = "max_completion_tokens",
     ) -> None:
         self.client = client
+        self._replay_id = object()
         self.model = model
         self.max_tokens = max_tokens
         self.supports_vision = supports_vision
@@ -212,16 +243,16 @@ class OpenAIProvider:
         messages: list[Message],
         tools: list[WireSpec],
     ) -> Turn:
+        scope = self.scope
         kwargs: dict[str, Any] = {
             "model": self.model,
-            "messages": messages_to_openai(system, messages),
+            "messages": messages_to_openai(system, messages, scope=scope),
         }
         if self.max_tokens_param:
             kwargs[self.max_tokens_param] = self.max_tokens
-        if tools:
-            kwargs["tools"] = tools_to_openai(tools)
-        try:
-            response = await self.client.chat.completions.create(**kwargs)
-        except Exception as exc:
-            raise ProviderError(f"{self.name} call failed: {exc}") from exc
-        return turn_from_openai(response)
+        projection, response = await self.request(
+            self.client.chat.completions.create, kwargs, tools, tools_to_openai
+        )
+        return projection.decode(
+            turn_from_openai(response, scope=scope, reasoning_field=self.reasoning_field)
+        )

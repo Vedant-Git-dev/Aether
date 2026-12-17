@@ -9,11 +9,14 @@ from typing import Any
 from google import genai
 from google.genai import types as gtypes
 
+from ..config import TOOL_ROUTES
 from .base import ProviderError
+from .projection import ToolAdapter
 from .types import (
     AudioBlock,
     ImageBlock,
     Message,
+    Replay,
     TextBlock,
     ToolCall,
     ToolResult,
@@ -21,6 +24,8 @@ from .types import (
     Usage,
     VideoBlock,
     WireSpec,
+    replay,
+    sdk_fields,
 )
 
 # JSON Schema spellings -> the casing the genai SDK's Schema type expects.
@@ -89,7 +94,9 @@ def _schema_to_gemini(schema: Any) -> Any:
     return schema
 
 
-def messages_to_gemini(messages: list[Message]) -> list[dict[str, Any]]:
+def messages_to_gemini(
+    messages: list[Message], *, scope: tuple | None = None
+) -> list[dict[str, Any]]:
     """Internal messages -> Gemini `contents` bodies."""
     out: list[dict[str, Any]] = []
     original_ids: set[str] = set()
@@ -127,7 +134,12 @@ def messages_to_gemini(messages: list[Message]) -> list[dict[str, Any]]:
             # signed that call with; it must ride back on the replayed part
             # or the next request 400s ("missing a thought_signature").
             original_ids.clear()
-            signatures = msg.provider_extra if isinstance(msg.provider_extra, dict) else {}
+            extra = replay(msg, scope)
+            if isinstance(extra, list):
+                original_ids.update(c.original_id for c in msg.tool_calls if c.original_id)
+                out.append({"role": "model", "parts": extra})
+                continue
+            signatures = extra if isinstance(extra, dict) else {}
             for b in msg.blocks:
                 if isinstance(b, TextBlock) and b.text:
                     parts.append({"text": b.text})
@@ -154,14 +166,16 @@ def messages_to_gemini(messages: list[Message]) -> list[dict[str, Any]]:
     return out
 
 
-def tools_to_gemini(tools: list[WireSpec]) -> list[dict[str, Any]]:
+def tools_to_gemini(tools: list[WireSpec], *, keyword: str = "parameters") -> list[dict[str, Any]]:
     return [
         {
             "function_declarations": [
                 {
                     "name": t.name,
                     "description": t.description,
-                    "parameters": _schema_to_gemini(t.input_schema),
+                    keyword: _schema_to_gemini(t.input_schema)
+                    if keyword == "parameters"
+                    else t.input_schema,
                 }
                 for t in tools
             ]
@@ -169,7 +183,7 @@ def tools_to_gemini(tools: list[WireSpec]) -> list[dict[str, Any]]:
     ]
 
 
-def turn_from_gemini(response: Any) -> Turn:
+def turn_from_gemini(response: Any, *, scope: tuple | None = None) -> Turn:
     """Keep signed parts paired by the original ID or a positional fallback."""
     candidates = getattr(response, "candidates", None) or []
     if not candidates:
@@ -196,7 +210,7 @@ def turn_from_gemini(response: Any) -> Turn:
                 signatures[call.id] = signature
             continue
         text = getattr(part, "text", None)
-        if isinstance(text, str):
+        if isinstance(text, str) and not getattr(part, "thought", False):
             text_parts.append(text)
     finish = str(getattr(candidate, "finish_reason", "") or "")
     if finish in ("MAX_TOKENS", "FinishReason.MAX_TOKENS"):
@@ -205,12 +219,19 @@ def turn_from_gemini(response: Any) -> Turn:
         reason = "tool_use" if calls else "end_turn"
     else:
         reason = "error"
+    if reason == "end_turn" and not "".join(text_parts).strip():
+        reason = "empty"
+    names = [c.name for c in calls]
+    if any(not c.original_id and names.count(c.name) > 1 for c in calls):
+        reason = "ambiguous"
     meta = getattr(response, "usage_metadata", None)
     return Turn(
         text="".join(text_parts),
         tool_calls=calls,
         stop_reason=reason,
-        provider_extra=signatures or None,
+        provider_extra=Replay(scope, [sdk_fields(p) for p in parts])
+        if scope
+        else signatures or None,
         usage=Usage(
             input_tokens=_count(meta, "prompt_token_count"),
             output_tokens=_count(meta, "candidates_token_count"),
@@ -236,7 +257,7 @@ def _retry_delay_seconds(exc: Exception) -> float | None:
     return min(float(match.group(1)) + 1.0, 120.0) if match else 5.0
 
 
-class GeminiProvider:
+class GeminiProvider(ToolAdapter):
     name = "gemini"
     supports_tools = True
 
@@ -248,9 +269,19 @@ class GeminiProvider:
         supports_vision: bool = True,
     ) -> None:
         self.client = client
+        self._replay_id = object()
         self.model = model
         self.max_tokens = max_tokens
         self.supports_vision = supports_vision
+
+    @property
+    def scope(self) -> tuple:
+        options = getattr(getattr(self.client, "_api_client", None), "_http_options", None)
+        return (
+            *super().scope,
+            getattr(options, "api_version", None),
+            getattr(options, "base_url", None),
+        )
 
     @classmethod
     def build(cls, api_key: str, model: str, max_tokens: int = 16000) -> GeminiProvider:
@@ -267,12 +298,19 @@ class GeminiProvider:
         messages: list[Message],
         tools: list[WireSpec],
     ) -> Turn:
+        scope = self.scope
+        projection = self.projection(tools)
         config_kwargs: dict[str, Any] = {
             "system_instruction": system,
             "max_output_tokens": self.max_tokens,
         }
         if tools:
-            config_kwargs["tools"] = tools_to_gemini(tools)
+            config_kwargs["tools"] = tools_to_gemini(
+                projection.tools, keyword=TOOL_ROUTES[self.name].keyword
+            )
+            version, endpoint = scope[-2:]
+            if version == "v1beta" and (endpoint, self.model) in TOOL_ROUTES[self.name].validated:
+                config_kwargs["tool_config"] = {"function_calling_config": {"mode": "VALIDATED"}}
         # free-tier 429s carry a "Please retry in Xs" hint — wait it out a
         # couple of times rather than tanking the whole agent tick
         last_exc: Exception | None = None
@@ -280,10 +318,10 @@ class GeminiProvider:
             try:
                 response = await self.client.aio.models.generate_content(
                     model=self.model,
-                    contents=messages_to_gemini(messages),
+                    contents=messages_to_gemini(messages, scope=scope),
                     config=gtypes.GenerateContentConfig(**config_kwargs),
                 )
-                return turn_from_gemini(response)
+                return projection.decode(turn_from_gemini(response, scope=scope))
             except Exception as exc:
                 last_exc = exc
                 delay = _retry_delay_seconds(exc)

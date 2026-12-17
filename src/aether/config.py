@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
@@ -120,6 +121,74 @@ class DatabaseConfig(BaseModel):
     # backfill until the next UTC day
     daily_query_budget: int = 2500
     daily_response_budget_mb: float = 120.0
+
+
+@dataclass(frozen=True)
+class ToolRoute:
+    sdk: str
+    keyword: str
+    single_fields: dict[tuple[str, str], dict[str, tuple[str, str]]] = field(default_factory=dict)
+    fixture: str = "test_projection_round_trip"
+    revision: str = "fixture-v1"
+    template: str = "synthetic"
+    source_date: str = "2026-12-17"
+    validated: frozenset[tuple[str, str]] = frozenset()
+    strict_limits: dict[tuple[str, str], dict[str, int]] = field(default_factory=dict)
+
+
+TOOL_ROUTES = {
+    "anthropic": ToolRoute(
+        "anthropic",
+        "input_schema",
+        strict_limits={
+            ("https://api.anthropic.com", model): {"tools": 20, "optional": 24, "unions": 16}
+            for model in (
+                "claude-opus-5",
+                "claude-sonnet-5",
+                "claude-opus-4-8",
+                "claude-opus-4-7",
+                "claude-opus-4-6",
+                "claude-sonnet-4-6",
+            )
+        },
+    ),
+    "gemini": ToolRoute(
+        "google-genai",
+        "parameters_json_schema",
+        validated=frozenset(
+            ("https://generativelanguage.googleapis.com/", model)
+            for model in ("gemini-2.5-flash", "gemini-3.1-flash-lite")
+        ),
+    ),
+    "openai": ToolRoute(
+        "openai",
+        "parameters",
+        strict_limits={
+            ("https://api.openai.com/v1/", model): {
+                "optional": 0,
+                "properties": 5000,
+                "depth": 10,
+                "characters": 120000,
+                "enums": 1000,
+                "large_enum": 250,
+                "enum_characters": 15000,
+            }
+            for model in (
+                "gpt-4.1",
+                "gpt-4.1-2025-04-14",
+                "gpt-4.1-mini",
+                "gpt-4.1-mini-2025-04-14",
+                "gpt-5",
+                "gpt-5-2025-08-07",
+                "gpt-5-mini",
+                "gpt-5-mini-2025-08-07",
+            )
+        },
+    ),
+    "ollama": ToolRoute("openai", "parameters"),
+    "nvidia": ToolRoute("openai", "parameters"),
+    "groq": ToolRoute("openai", "parameters"),
+}
 
 
 class LLMConfig(BaseModel):

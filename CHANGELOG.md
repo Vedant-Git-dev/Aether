@@ -7,6 +7,10 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+- Aether automatically requests strict tool inputs on supported Anthropic and OpenAI models and validated function calls on supported Gemini models. Incompatible schemas keep ordinary tool calling and local validation.
+
+- Aether keeps provider reasoning out of visible replies and rejects incomplete decisions about whether to send a message.
+
 - Review suggested preferences and profile details with `/profile` before Aether uses them. Web requests, captures and trusted workspace changes require review unless an approved rule covers the exact action. Request files from the owner chat that should receive them and approve each upload. Older rules without a matching approval need a new review.
 
 - Aether now waits for action results before accepting a final response. If the same authorized action is proposed twice, Aether asks before doing it again. Resuming after a provider outage keeps the remaining tool budget.
