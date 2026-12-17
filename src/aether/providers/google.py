@@ -16,6 +16,7 @@ from typing import Any
 from urllib.parse import quote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from ..authz.approvals import record_step
 from ..tools.model import FieldError, digest, validate_arguments
 from ..tools.result import ToolOutcome
 from .types import (
@@ -848,6 +849,7 @@ async def create_document(ctx: Any, params: dict[str, Any]) -> Any:
     text = str(params.get("text") or "")
     if text:
         receipt = {"document_id": document_id}
+        await record_step(receipt)
         try:
             update = await ctx.json(
                 "POST",
@@ -855,7 +857,7 @@ async def create_document(ctx: Any, params: dict[str, Any]) -> Any:
                 json={"requests": [{"insertText": {"text": text, "endOfSegmentLocation": {}}}]},
             )
         except ProviderHTTPError as exc:
-            if exc.status in (400, 403, 404, 409, 422):
+            if exc.status in (400, 401, 403, 404, 409, 422, 429):
                 return ToolOutcome(
                     "partial",
                     "The document was created but the text was rejected.",

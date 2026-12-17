@@ -31,13 +31,13 @@ import logging
 import re
 import secrets
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from ..alerts.engine import AlertEngine
-from ..authz.approvals import APPROVED, DENIED, Approval, Approvals
+from ..authz.approvals import APPROVED, DENIED, Approval, Approvals, record_steps, write_binding
 from ..authz.audit import AuditLog, verification_text
 from ..authz.policy import Decision, Policy, Ruling, params_blob
 from ..config import AppConfig, PollTool, is_legacy_composio_server
@@ -1828,6 +1828,17 @@ class AgentLoop:
                 if pending_rows
                 else "no approvals waiting"
             )
+            for action in await self._approvals.unresolved_writes():
+                tool = self._tools.get(action)
+                name = (
+                    tool.spec.aliases[0]
+                    if tool and tool.spec.aliases
+                    else action.replace(".", "__")
+                )
+                label = describe_call(name) if name else "An interrupted action"
+                lines.append(
+                    f"{label} may be incomplete. Check the destination before trying again."
+                )
         depth = self._queue.qsize()
         lines.append(f"{depth} message(s) queued" if depth else "nothing queued")
         if restart_pending():
@@ -4149,59 +4160,56 @@ class AgentLoop:
                         )
                         self._note_call(trace, call, result, ruling=ruling)
                         return result
+            op = None
+            if tool and tool.spec.risk != "read":
+                context = self._review_context()
+                binding = write_binding(
+                    tool.spec.id,
+                    tool.spec.account,
+                    digest(call.arguments),
+                    turn.payload(),
+                    tool.spec.definition_digest,
+                )
+                op = await self._approvals.claim_allowed(binding)
+                if isinstance(op, ToolOutcome):
+                    result = ToolResult.from_outcome(call.id, requested_name, op)
+                    self._note_call(trace, call, result, ruling=ruling)
+                    return result
+            decision, reason = "allow", ruling.reason
             try:
-                outcome = await self._tools.execute_outcome(policy_name, call.arguments)
+                if op is not None:
+                    if (
+                        self._tools.get(policy_name) is not tool
+                        or context != self._review_context()
+                    ):
+                        raise ProviderError("Permissions changed. Please request a new review.")
+                    with record_steps(self._approvals, operation_id=op):
+                        outcome = await self._tools.execute_outcome(policy_name, call.arguments)
+                else:
+                    outcome = await self._tools.execute_outcome(policy_name, call.arguments)
             except UnknownToolError:
-                result = ToolResult(
-                    tool_call_id=call.id,
-                    name=requested_name,
-                    content=self._plain_unavailable(call.name),
-                    is_error=True,
-                    status="unavailable",
-                )
-                self._note_call(trace, call, result, ruling=ruling)
-                return result
+                outcome = ToolOutcome.unavailable(self._plain_unavailable(call.name))
             except ConnectorUnavailableError:
-                result = ToolResult(
-                    tool_call_id=call.id,
-                    name=requested_name,
-                    content=self._plain_unresponsive(call.name),
-                    is_error=True,
-                    status="unavailable",
-                )
-                self._note_call(trace, call, result, ruling=ruling)
-                return result
+                outcome = ToolOutcome.unavailable(self._plain_unresponsive(call.name))
             except ProviderError as exc:
-                seq = await self._audit.append(
-                    actor="agent",
-                    tool_name=call.name,
-                    decision="error",
-                    rules_matched=ruling.matched_rule,
-                    params=call.arguments,
-                    outcome="provider error — see the turn trace",
-                )
-                result = ToolResult(
-                    tool_call_id=call.id,
-                    name=requested_name,
-                    content=exc.plain,
-                    is_error=True,
-                    status="error",
-                )
-                self._note_call(trace, call, result, ruling=ruling, audit_seq=seq)
-                return result
+                decision, reason = "error", "provider error — see the turn trace"
+                outcome = ToolOutcome.error(exc.plain)
             except Exception:
                 outcome = (
                     ToolOutcome.error("The lookup failed.")
                     if tool and tool.spec.effect == "read"
                     else ToolOutcome.uncertain()
                 )
+            if op is not None:
+                outcome = replace(outcome, operation_id=f"write-{op}")
+                await self._approvals.finish_allowed(op, outcome)
             seq = await self._audit.append(
                 actor="agent",
                 tool_name=requested_name,
-                decision="allow",
+                decision=decision,
                 rules_matched=ruling.matched_rule,
                 params=call.arguments,
-                outcome=ruling.reason,
+                outcome=reason,
             )
             result = ToolResult.from_outcome(call.id, requested_name, outcome)
             self._note_call(trace, call, result, ruling=ruling, audit_seq=seq)
@@ -4277,24 +4285,6 @@ class AgentLoop:
             )
             self._note_call(trace, call, result, ruling=ruling)
             return result
-        existing = await self._approvals.find_pending(
-            call.name, approval_params, tool.spec.definition_digest, review
-        )
-        if existing is not None:
-            result = ToolResult(
-                tool_call_id=call.id,
-                name=requested_name,
-                content=(
-                    f"already waiting for the user (#{existing.id}) — the same "
-                    "request is in front of them with one-tap buttons. Do not "
-                    "propose it again."
-                ),
-                status="pending",
-                pending_ref=existing.id,
-            )
-            self._note_call(trace, call, result, ruling=ruling, approval_id=existing.id)
-            return result
-
         # REQUIRE_APPROVAL: park it, ask, and let the turn go on — but a
         # call that names a stored file never parks. An approval must only
         # ever be asked for an action that can run exactly as offered: a
@@ -4336,6 +4326,10 @@ class AgentLoop:
             rules_matched=ruling.matched_rule,
             note=ruling.reason,
         )
+        if isinstance(approval, ToolOutcome):
+            result = ToolResult.from_outcome(call.id, requested_name, approval)
+            self._note_call(trace, call, result, ruling=ruling, approval_id=approval.pending_ref)
+            return result
         # the card is the ask itself — the action as a question, then the
         # request's own fields in their own order; the gate's reason is
         # wiring the user never reads
@@ -4387,6 +4381,8 @@ class AgentLoop:
         fields.update(provider.get("target", {}).get("details", {}))
         fields.update(params)
         return {
+            "action": tool.spec.id,
+            "account": tool.spec.account,
             "origin": origin,
             "source": source,
             **context,
@@ -4396,7 +4392,9 @@ class AgentLoop:
             "inputs": digest(params),
             "provider": provider,
             "fields": fields,
-            "preview": describe_full(name, fields, ruling.reason),
+            "preview": describe_full(
+                tool.spec.aliases[0] if tool.spec.aliases else name, fields, ruling.reason
+            ),
         }
 
     async def _current_review(
@@ -4440,6 +4438,15 @@ class AgentLoop:
             previous["origin"],
             previous["source"],
         )
+
+    async def recover_writes(self) -> None:
+        ready, interrupted = await self._approvals.recover()
+        if interrupted:
+            await self._surfaces.send_to_user(
+                "I couldn't confirm whether an interrupted action finished. Check the destination before requesting it again."
+            )
+        for approval_id in ready:
+            await self.execute_decision(approval_id, APPROVED)
 
     async def decide(self, approval_id: int, decision: str) -> Approval | None:
         """The web panel's path: decide, then carry out a fresh approval."""
@@ -4500,7 +4507,7 @@ class AgentLoop:
             origin = approved_call(approval.id)
             if current["provider"]:
                 origin.reference["provider"] = current["provider"]
-            with use_origin(origin):
+            with use_origin(origin), record_steps(self._approvals, approval_id=approval.id):
                 outcome = await self._tools.execute_outcome(approval.tool_name, run_params)
                 if outcome.status == "refused" and "field" in outcome.data:
                     raise ProviderError(
@@ -4533,14 +4540,11 @@ class AgentLoop:
         )
         trace["operation_id"] = f"approval-{approval.id}"
         unresolved = outcome.status in ("pending", "uncertain", "partial")
+        await self._approvals.finish_review(approval.id, outcome)
         if unresolved:
-            await self._approvals.mark_unresolved(
-                approval.id, "waiting" if outcome.status == "pending" else outcome.status
-            )
             kind = f"action_{outcome.status}"
             fallback = render_message(f"results.{outcome.status}", locale=self._config.agent.locale)
         elif outcome.status in ("ok", "empty"):
-            await self._approvals.mark_executed(approval.id)
             kind = "action_done"
             instruction = (
                 f"The user approved it and it ran. The action's own report: {outcome.message}"
@@ -4551,7 +4555,6 @@ class AgentLoop:
                 else outcome.message
             )
         else:
-            await self._approvals.mark_failed(approval.id)
             approval.status = "failed"
             kind = "action_failed"
             instruction = f"The approved action was not completed. Explain the reason plainly: {outcome.message}"

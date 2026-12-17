@@ -7,6 +7,8 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+- Repeated proposals for the same request now share one review and one send attempt across workers. After a restart, Aether rechecks approved actions that never started. Check `/status` and the destination before requesting an uncertain action again. When rotating encryption keys, [rebuild the lookup tokens](docs/concepts/sealed-storage.md#key-rotation) before restarting workers.
+
 - Review the connected account and full message before sending. Aether checks Gmail drafts again before sending the original and stops if it detects an edit. Avoid editing during the send because Gmail can still apply a last-moment change. Calendar edits and deletions and Google Docs appends now require the reviewed version.
 - Request a fresh review for approvals from older versions. Stop workers before upgrading and restart them together after migration. Keep the upgraded approval reader on rollback so a claimed action cannot run again.
 

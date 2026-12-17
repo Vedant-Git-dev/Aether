@@ -91,6 +91,7 @@ class ProviderContext:
         self.provider = provider
         self.app = app
         self.connection = connection
+        self.effect = None
         self.write_response_received = False
         self.target = {}
         # cursor values a poll earns but must not commit before the caller
@@ -112,7 +113,9 @@ class ProviderContext:
     async def request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         base = self.app.api_base or self.provider.api_base
         url = path if path.startswith(("http://", "https://")) else f"{base}{path}"
-        response = await self._runtime.request(self.connection, method, url, **kwargs)
+        response = await self._runtime.request(
+            self.connection, method, url, effect=self.effect, **kwargs
+        )
         if method.upper() not in ("GET", "HEAD"):
             self.write_response_received = True
         return response
@@ -264,6 +267,7 @@ class ProviderRuntime:
                     "The connected account or permissions changed. Please request the action again."
                 )
             ctx = ProviderContext(self, provider, app, connection)
+            ctx.effect = tool.effect
             review = current_origin().reference.get("provider")
             if review:
                 if review["connection"] != _binding(connection):
@@ -946,19 +950,22 @@ class ProviderRuntime:
     # -- HTTP ---------------------------------------------------------------
 
     async def request(
-        self, connection: ProviderConnection, method: str, url: str, **kwargs: Any
+        self,
+        connection: ProviderConnection,
+        method: str,
+        url: str,
+        *,
+        effect: str | None = None,
+        **kwargs: Any,
     ) -> httpx.Response:
+        read = effect == "read" or method.upper() in ("GET", "HEAD")
         provider = self._provider(connection.provider)
         await self._ensure_access(connection)
         reviewed = current_origin().reference.get("provider")
         if reviewed and reviewed["connection"] != _binding(connection):
             raise ProviderError("The connection changed. Please request a new review.")
         response = await self._send(connection, method, url, **kwargs)
-        if (
-            reviewed
-            and method.upper() not in ("GET", "HEAD")
-            and response.status_code in (401, 429)
-        ):
+        if not read and response.status_code in (401, 429):
             raise ProviderHTTPError(
                 response.status_code,
                 "The service refused this action. Please request a new review.",
@@ -981,7 +988,7 @@ class ProviderRuntime:
                 response = await self._send(connection, method, url, **kwargs)
             if response.status_code == 429:
                 raise ProviderRateLimited(f"{provider.name} is asking me to slow down")
-        if response.status_code >= 500 and method.upper() in ("GET", "HEAD"):
+        if response.status_code >= 500 and read:
             # a read is safe to retry; a send may have left Aether before
             # the 5xx landed, so its outcome is unknown and it must not run
             # twice. The caller gets the plain failure and the user decides.

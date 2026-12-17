@@ -868,6 +868,7 @@ def create_app(
 
         worker = SchedulerWorker(scheduler, agent.execute_scheduled)
 
+        await agent.recover_writes()
         agent.start()
         worker.start()
         proactive_worker.start()

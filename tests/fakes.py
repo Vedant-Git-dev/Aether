@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
 from aether.agent.traces import Trace
-from aether.authz.approvals import PENDING, Approval
+from aether.authz.approvals import PENDING, Approval, already_waiting
 from aether.llm.types import Message, ToolCall, ToolResult, Turn, WireSpec
 from aether.media.store import MediaRecord, MediaRef, MediaStoreFull, MediaSummary, sniff_media_type
 from aether.memory.context import AgentContext
@@ -19,6 +19,7 @@ from aether.proactive.store import DONE, FAILED, RUNNING, ProactiveTask
 from aether.proactive.store import PENDING as TASK_PENDING
 from aether.scheduler.jobs import PENDING as JOB_PENDING
 from aether.scheduler.jobs import ScheduledAction
+from aether.tools.result import ToolOutcome
 
 
 class FakeProvider:
@@ -167,7 +168,11 @@ class FakeApprovals:
         definition_digest: str = "",
         review: dict | None = None,
         media_id: int | None = None,
-    ) -> Approval:
+    ) -> Approval | ToolOutcome:
+        if review and (
+            old := await self.find_pending(tool_name, params, definition_digest, review)
+        ):
+            return already_waiting(old.id)
         approval = Approval(
             id=len(self.created) + 1,
             tool_name=tool_name,
@@ -237,6 +242,22 @@ class FakeApprovals:
             if approval.id == approval_id:
                 return approval
         return None
+
+    async def unresolved_writes(self):
+        return []
+
+    async def claim_allowed(self, binding):
+        return None
+
+    async def finish_review(self, approval_id, outcome):
+        if outcome.status in ("ok", "empty"):
+            await self.mark_executed(approval_id)
+        elif outcome.status in ("partial", "uncertain", "pending"):
+            await self.mark_unresolved(
+                approval_id, "waiting" if outcome.status == "pending" else outcome.status
+            )
+        else:
+            await self.mark_failed(approval_id)
 
     async def claim(self, approval, current):
         if approval.id in self.claimed:

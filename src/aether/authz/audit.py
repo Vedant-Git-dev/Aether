@@ -12,7 +12,6 @@ digest of the parameters) — never the parameters themselves.
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 from collections.abc import Iterable, Mapping
@@ -153,11 +152,10 @@ def verification_text(verification: ChainVerification, newest_at: datetime | Non
 
 class AuditLog:
     """Database-backed chain writer/verifier. Appends are serialized with a
-    process-local lock so concurrent callers can't fork the chain."""
+    database lock so concurrent callers can't fork the chain."""
 
     def __init__(self, pool: asyncpg.Pool) -> None:
         self._pool = pool
-        self._lock = asyncio.Lock()
 
     async def append(
         self,
@@ -171,7 +169,8 @@ class AuditLog:
     ) -> int:
         created_at = datetime.now(UTC)
         digest = params_digest(params or {})
-        async with self._lock, self._pool.acquire() as conn, conn.transaction():
+        async with self._pool.acquire() as conn, conn.transaction():
+            await conn.execute("LOCK TABLE audit_log IN SHARE ROW EXCLUSIVE MODE")
             seq = await conn.fetchval("SELECT COALESCE(MAX(seq), 0) + 1 FROM audit_log")
             prev_hash = (
                 await conn.fetchval("SELECT entry_hash FROM audit_log ORDER BY seq DESC LIMIT 1")

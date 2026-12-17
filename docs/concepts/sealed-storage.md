@@ -206,6 +206,30 @@ plaintext columns still exist, the canary may appear only in the columns listed
 in `LEGACY_PLAINTEXT`; the cutover removes those. The captured log text must
 never contain it, and the sealed payload must still decrypt to contain it.
 
+## Write recovery
+
+Aether reserves a row in `write_operations` when it parks an action or starts
+an allowed write. The sealed binding identifies the action, account, inputs
+and originating request through their digests. Equivalent tool names and
+changes to the suggested wording share one lookup token. A separate owner
+message can request the same action again.
+
+Aether records that dispatch has started before contacting the service.
+On restart it rechecks unclaimed approvals against current permissions and
+expiry. If dispatch started without a final receipt, check `/status` and the
+destination before requesting the action again. Aether never resends those
+actions automatically. For a partially created document, look for the
+document before adding the missing text.
+
+The operation and sealed receipt expire after `authz.approval_ttl_hours`,
+measured from reservation. Removing a linked approval removes the operation
+immediately. Expired records are excluded from recovery and removed by the
+approval cleanup. Older requests without a binding require fresh review.
+
+Stop writers before an upgrade or rollback. Preserve operations, receipts
+and decisions together. Restart workers together using a version that
+understands dispatch markers.
+
 ## Key rotation
 
 Set the new key as `AETHER_ENCRYPTION_KEY` with a new `AETHER_ENCRYPTION_KEY_ID`,
@@ -214,13 +238,18 @@ sealed values stay readable; new writes use the new version.
 
 Blind-index tokens and dedup tags are derived from the active key, so lookups
 stop matching rows written under the previous key until they are rewritten.
-Run the re-tokenize pass while both keys are configured:
+Stop workers and run the following command with both keys configured.
 
 ```bash
 python -m aether.memory.seal_migrate --retokenize
 ```
 
-It rewrites the derived token columns for workspace files, events (including
+Check that `write_operations` has zero failures before restarting workers.
+Aether pauses write claims when operation tokens use a different key.
+If a row fails to decrypt or conflicts with another intent, keep both keys
+and investigate the records before rerunning the command.
+
+The command also rebuilds lookup tokens for workspace files, events (including
 their dedup tags), handles, chat surfaces, chunk model filters, proactive
 tasks, and media origins and content tags, and exits non-zero if any row could
 not be re-derived. The pass re-tokenizes

@@ -715,3 +715,41 @@ async def test_an_empty_poll_is_a_quiet_no_op_once_warm() -> None:
     assert store.get_calls == reads
     assert store.set_calls == writes
     assert store.list_calls == loads
+
+
+@pytest.mark.parametrize("status", [401, 429])
+async def test_allowed_write_does_not_repeat_on_rejection(status):
+    connection = ProviderConnection("demo", "oauth", access_token="fake")
+    attempts = []
+
+    def endpoint(request):
+        attempts.append(request.method)
+        return httpx.Response(status, headers={"Retry-After": "0"})
+
+    runtime = _runtime(FakeStore(connection), FakeOAuth(), endpoint)
+    with pytest.raises(ProviderHTTPError):
+        await runtime.request(connection, "POST", "https://api.demo/send")
+    assert attempts == ["POST"]
+
+
+async def test_read_only_post_can_retry_a_rate_limit():
+    connection = ProviderConnection("demo", "oauth", scopes="read")
+    attempts = []
+
+    async def lookup(ctx, params):
+        return await ctx.json("POST", "/lookup")
+
+    def endpoint(request):
+        attempts.append(request.method)
+        if len(attempts) == 1:
+            return httpx.Response(429, headers={"Retry-After": "0"})
+        return httpx.Response(200, json={"answer": "ready"})
+
+    app = replace(APP, tools=(replace(APP.tools[0], handler=lookup),))
+    runtime = _runtime(
+        FakeStore(connection), FakeOAuth(), endpoint, definitions=[replace(PROVIDER, apps=(app,))]
+    )
+    await runtime.register_tools()
+    result = await runtime._registry.execute_outcome("demo__ping", {})
+    assert result.status == "ok"
+    assert attempts == ["POST", "POST"]
