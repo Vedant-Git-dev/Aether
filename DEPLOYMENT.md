@@ -86,8 +86,11 @@ service running 24/7. The fix for the first is an external pinger:
 
 1. Create a monitor (UptimeRobot) or cron job (cron-job.org) for
    `https://<your-app>.onrender.com/healthz` every **10 minutes**.
-2. That's the whole trick — `/healthz` is a plain 200 with no database
-   or LLM work, so it costs nothing but keeps the instance resident.
+2. Confirm the external monitor receives HTTP 200 at the configured interval.
+   Both `/healthz` and `/health` accept `HEAD` and `GET`. For a keyword monitor,
+   use `GET` and check for `"ok":true`. These endpoints check only the web server.
+   Render's internal health probes can keep appearing in the logs even when
+   external checks have stopped.
 
 Even when the instance does restart or spin down, nothing is lost:
 **scheduled actions are persisted the moment they're created** and

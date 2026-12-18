@@ -917,8 +917,10 @@ def create_app(
     if panel_built:
         app.mount("/assets", StaticFiles(directory=WEB_DIR), name="web-assets")
 
+    @app.head("/healthz")
+    @app.head("/health")
     @app.get("/healthz")
-    @app.get("/health")  # some pingers default here; same plain 200
+    @app.get("/health")
     async def healthz() -> dict:
         """Plain 200 — this is the endpoint the external uptime pinger hits."""
         return {"ok": True}

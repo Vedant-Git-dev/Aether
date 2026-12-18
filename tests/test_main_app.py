@@ -22,6 +22,10 @@ async def test_health_is_a_plain_unguarded_200(tmp_path) -> None:
             response = await client.get(path)
             assert response.status_code == 200
             assert response.json() == {"ok": True}
+            head = await client.head(path)
+            assert head.status_code == 200
+            assert head.content == b""
+            assert head.headers["content-length"] == response.headers["content-length"]
 
 
 async def test_models_answers_the_openai_compatible_probe(tmp_path) -> None:

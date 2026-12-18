@@ -1835,6 +1835,8 @@ def build_app() -> FastAPI:
     app.state.model_catalog = FakeModelCatalog()
     app.state.provider_runtime = FakeProviderRuntime()
 
+    @app.head("/healthz")
+    @app.head("/health")
     @app.get("/healthz")
     @app.get("/health")
     async def healthz() -> dict:
