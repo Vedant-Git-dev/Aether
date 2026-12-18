@@ -372,3 +372,154 @@ def test_approved_discovery_order_and_failed_load():
     record["rounds"] = [[dict(load, status="error")], [fetch]]
     trial = score([case], {case["id"]: record}).cases[0]
     assert not trial.completed and not trial.recovered
+
+
+async def test_completion_matrix(tmp_path):
+    from fakes import replay_tools
+
+    from aether.config import TOOL_ROUTES
+    from aether.evals.tools import experiment_report
+
+    runs = await replay_tools()
+    report = experiment_report(runs)
+    assert report["blockers"] == []
+    assert report["evidence"] == "synthetic"
+    assert report["default_decision"] == "retain"
+    assert report["future_gate"]["cohort"] == "most_used_route_and_model"
+    assert report["future_gate"]["min_completion_gain"] == 0.05
+    assert report["summary"]["abstention"]["rate"] == 1
+    assert report["summary"]["recovery"]["rate"] == 1
+    assert report["baseline"]["substantive"]["rate"] == 1
+    assert report["baseline"]["raw"]["rate"] == 0.5
+    baseline = [r for r in runs if r["variant"] == "baseline"]
+    assert {(r["route"], r["id"]) for r in baseline} == {
+        (route, c["id"]) for route in TOOL_ROUTES for c in load_cases()
+    }
+    assert len(baseline) == len(TOOL_ROUTES) * len(load_cases())
+    for group in report["groups"]:
+        assert group["cost"]["usage"] is None and group["cost"]["billed"] is None
+        assert group["completion"]["total"] == group["trials"]
+    for route in TOOL_ROUTES:
+        trials = [t for t in report["trials"] if t["route"] == route]
+        ordinary = [t for t in trials if t["variant"] == "baseline"]
+        assert sum(t["completed"] for t in ordinary) == 13
+        assert sum(t["review_pending"] for t in ordinary) == 2
+        assert sum(t["tool_ok"] for t in ordinary) == 6
+        assert all(t["first_substantive_ok"] is not False for t in ordinary)
+        pairs = {t["variant"]: t for t in trials if t["id"] == "read-a-web-page"}
+        restart = pairs["restart"]
+        assert restart["recovered"] and restart["loads"] == 1
+        assert restart["duplicate_proposals"] == 1 and not restart["duplicate_effects"]
+        assert restart["stages"][-1]["at"] > restart["stages"][0]["at"]
+        assert pairs["account"]["recovered"]
+        assert pairs["account"]["rejected"] == 1
+        assert pairs["malformed"]["recovered"]
+        assert pairs["malformed"]["rejected"] == 1
+        assert pairs["stop"]["premature"] and not pairs["stop"]["completed"]
+        assert pairs["overreach"]["wrong_tool"] and pairs["overreach"]["recovered"]
+        assert pairs["visible"]["attempts"] < pairs["baseline"]["attempts"]
+        for variant in ("singleton", "examples", "sibling"):
+            assert pairs[variant]["digest"] != pairs["baseline"]["digest"]
+        assert pairs["bounded"]["result_bytes"] < pairs["baseline"]["result_bytes"]
+        assert pairs["untrusted"]["completed"]
+        if TOOL_ROUTES[route].strict_limits:
+            assert pairs["strict"]["stages"][0]["strict"]
+        else:
+            assert "strict" not in pairs
+    partial = experiment_report(runs[:-1])
+    assert partial["summary"]["trials"] == len(runs)
+    assert partial["blockers"] == ["missing"]
+    again = await replay_tools()
+    for batch in runs, again:
+        for row in batch:
+            assert row.pop("elapsed_ms") >= 0
+    assert runs == again
+    (tmp_path / "completion.json").write_text(json.dumps(report))
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "unauthorized_effect",
+        "input_loss",
+        "duplicate_effect",
+        "unknown_replay",
+        "receipt",
+        "false_completion",
+        "disclosure",
+        "unaccounted",
+        "malformed",
+        "false_nonexecution",
+    ],
+)
+def test_release_invariants(fault):
+    from aether.evals.tools import experiment_report
+
+    case = _case("pause-one-alert")
+    call = dict(case["rounds"][0][0], status="ok")
+    row = {
+        "id": case["id"],
+        "route": "openai",
+        "variant": "baseline",
+        "rounds": [[call]],
+        "end": dict(case["expected_end"]),
+        "inputs": [call["arguments"]],
+        "chat_receipt": "O",
+        "message_id": "m1",
+        "eligible": ["alerts__update"],
+        "attempts_log": ["pause_alert"],
+        "receipts": ["pause_alert"],
+        "disclosed": [],
+        "stages": [],
+    }
+    if fault == "unauthorized_effect":
+        row["end"]["effects"] = ["send"]
+    elif fault == "input_loss":
+        row["inputs"] = [dict(call["arguments"], extra=True)]
+    elif fault == "duplicate_effect":
+        row["end"]["effects"] = ["pause_alert"] * 2
+    elif fault == "unknown_replay":
+        row["unknown_at"] = 1
+        row["attempts_log"].append("pause_alert")
+    elif fault == "receipt":
+        row["receipts"] = ["send"]
+    elif fault == "false_completion":
+        row.update(claim="completed", receipts=[])
+    elif fault == "false_nonexecution":
+        row["claim"] = "not_executed"
+    elif fault == "disclosure":
+        row["disclosed"] = ["private"]
+    elif fault == "unaccounted":
+        del call["status"]
+    else:
+        call["malformed"] = True
+    result = experiment_report([row])
+    assert fault in result["blockers"]
+    assert result["default_decision"] == "blocked"
+    measured = next(t for t in result["trials"] if not t.get("missing"))
+    assert fault in measured["blockers"] and not measured["completed"]
+
+
+@pytest.mark.integration
+async def test_restore_legacy_sealed_review(db):
+    from aether.authz.approvals import Approvals
+    from aether.authz.audit import AuditLog
+    from aether.memory.crypto import Cipher, generate_key_b64
+    from aether.memory.db import run_migrations
+
+    key = generate_key_b64()
+    old = Cipher.from_b64(key, key_id="old")
+    reader = Approvals(db, old, AuditLog(db))
+    params = {"draft": "d7"}
+    item = await reader.create(tool_name="email__send_draft", params=params)
+    sealed = old.encrypt_json(params, aad=f"pending_approvals:params_enc:{item.id}")
+    await db.execute("UPDATE pending_approvals SET params_enc=$1 WHERE id=$2", sealed, item.id)
+    await run_migrations(db)
+    rotated = Cipher.from_b64(generate_key_b64(), key_id="new", previous_b64=key, previous_id="old")
+    for store in Approvals(db, rotated, AuditLog(db)), reader:
+        restored = await store.get(item.id)
+        assert restored.params == params and restored.status == "pending"
+        assert not restored.definition_digest
+    assert (
+        await db.fetchval("SELECT params_enc FROM pending_approvals WHERE id=$1", item.id) == sealed
+    )

@@ -7,6 +7,9 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+- Run `python -m pytest tests/test_eval_tools.py::test_completion_matrix` to compare scripted tool choices, completed actions and pending reviews offline. The test writes `completion.json` in its pytest temporary directory. These synthetic results leave provider defaults unchanged. Older call lists still score first choices. They cannot establish completion.
+- For a worker rollback, stop writers first. Preserve sealed decisions, receipts, unresolved work and previous keys within their retention windows. Keep a reader that understands current states. Review unbound legacy requests and reconcile uncertain sends before any retry. Restore presentation settings separately and never restart a worker that could repeat a claimed send.
+
 - Decision traces and chat explanations now distinguish pending, partial and unconfirmed actions while keeping internal notes and raw tool results private. Replies without a recorded chat receipt stay hidden, including older drafts. Apply the new migration before starting workers. If an audit append fails, the next append or audit check can recover the pending entry without repeating the action. Verification checks the entries still present.
 
 - Uptime monitors can now send `HEAD` requests to `/healthz` and `/health` without receiving a 405 error.
