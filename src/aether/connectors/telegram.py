@@ -1,4 +1,4 @@
-"""Telegram surface: long polling (no public URL needed), DMs in, replies
+"""Telegram surface: Render webhooks or local long polling, DMs in, replies
 and one-tap approval buttons out.
 
 Only private chats are processed — a personal agent, not a group bot.
@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hmac
 import logging
+import os
 from collections.abc import Sequence
 from typing import Any
+from urllib.parse import urlsplit
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyParameters, Update
 from telegram.error import Conflict, NetworkError
@@ -38,6 +41,7 @@ from .base import (
 log = logging.getLogger("aether.connectors.telegram")
 
 _CALLBACK_PREFIX = "aether:"
+WEBHOOK_PATH = "/telegram/updates"
 # A send opens a fresh TLS connection whenever the pooled one has gone stale
 # (httpx keep-alive is ~5s) — on a throttled network that connect fails now
 # and then, so sends get a few bounded tries before giving up on this
@@ -83,6 +87,19 @@ class TelegramConnector(MessagingConnector):
             render_full=render_full,
         )
         self._token = token
+        url = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
+        host = urlsplit(url).hostname or ""
+        self._webhook = (
+            url + WEBHOOK_PATH
+            if url == f"https://{host}" and host.endswith(".onrender.com")
+            else ""
+        )
+        self._secret = hmac.digest(token.encode(), b"aether:telegram:webhook", "sha256").hex()
+        self._bot_id = (
+            token.partition(":")[0]
+            if ":" in token
+            else hmac.digest(token.encode(), b"aether:telegram:card", "sha256").hex()
+        )
         self._owner_id = owner_id
         self._cards: dict[str, set[str]] = {}
         self._app_factory = app_factory or self._default_app_factory
@@ -119,10 +136,27 @@ class TelegramConnector(MessagingConnector):
         app.add_error_handler(self._on_error)
         await app.initialize()
         await app.start()
-        if app.updater is not None:
+        if self._webhook:
+            await app.bot.set_webhook(
+                url=self._webhook,
+                secret_token=self._secret,
+                allowed_updates=["message", "callback_query"],
+            )
+        elif app.updater is not None:
             await app.updater.start_polling()
         self._app = app
         log.info("telegram connector started")
+
+    def accepts_webhook(self, secret: str) -> bool:
+        return bool(
+            self._webhook
+            and self._app
+            and hmac.compare_digest(secret.encode(), self._secret.encode())
+        )
+
+    async def receive_webhook(self, payload: dict) -> None:
+        app = self._app
+        await app.update_queue.put(Update.de_json(payload, app.bot))
 
     async def stop(self) -> None:
         self._cards.clear()
@@ -130,7 +164,7 @@ class TelegramConnector(MessagingConnector):
         app, self._app = self._app, None
         if app is None:
             return
-        if app.updater is not None:
+        if not self._webhook and app.updater is not None:
             await app.updater.stop()
         await app.stop()
         await app.shutdown()
@@ -287,6 +321,38 @@ class TelegramConnector(MessagingConnector):
             return None
         return data
 
+    async def _remember_card(self, card: str, item_id: int, buttons: set[str], *, task=False):
+        save = getattr(self._approvals, "bind_telegram_card", None)
+        if not save:
+            self._cards[card] = buttons
+            return
+        await save(
+            item_id,
+            {
+                "owner": self._owner_id,
+                "card": card,
+                "buttons": sorted(buttons),
+                "bot": self._bot_id,
+            },
+            task=task,
+        )
+
+    async def _bound_card(self, card: str, data: str) -> bool:
+        if card in self._cards:
+            return data in self._cards[card] and self._chat_ref == str(self._owner_id)
+        lookup = getattr(self._approvals, "telegram_card", None)
+        raw = data.rpartition(":")[2]
+        if not lookup or not raw.isascii() or not raw.isdigit() or int(raw) >= 2**63:
+            return False
+        binding = await lookup(int(raw), task=data.startswith(_CALLBACK_PREFIX + "task:"))
+        return bool(
+            binding
+            and binding.get("owner") == self._owner_id
+            and binding.get("card") == card
+            and binding.get("bot") == self._bot_id
+            and data in binding.get("buttons", ())
+        )
+
     async def _on_button(self, update: Update, context: Any) -> None:
         query = update.callback_query
         if query is None:
@@ -301,12 +367,12 @@ class TelegramConnector(MessagingConnector):
         if not (
             self._owner_id
             and actor == self._owner_id == chat
-            and str(chat) == self._chat_ref
-            and data in self._cards.get(card, ())
+            and await self._bound_card(card, data)
         ):
             with contextlib.suppress(Exception):
                 await query.answer(text="that request could not be found.")
             return
+        self._chat_ref = str(chat)
         body = data[len(_CALLBACK_PREFIX) :]
         # a task verdict rides its own namespace — "task:<verb>:<task id>"
         # — so it can never collide with an approval's "<verb>:<approval id>"
@@ -352,16 +418,16 @@ class TelegramConnector(MessagingConnector):
             return
         self._cards.pop(card, None)
         decision = APPROVED if action == "approve" else DENIED
-        note = await self._decide_and_explain(int(id_part), decision)
-        with contextlib.suppress(Exception):  # the callback is still answered either way
-            # a fresh decision needs no toast — the outcome message from
-            # _carry_out is the acknowledgment; a stale or double tap gets
-            # a quick toast instead of landing with no feedback at all
-            await query.answer(text=note) if note else await query.answer()
-        with contextlib.suppress(
-            Exception
-        ):  # message too old to edit — non-fatal, the store has the truth
-            await query.edit_message_reply_markup(reply_markup=None)
+
+        async def acknowledge(note: str | None = None) -> None:
+            with contextlib.suppress(Exception):
+                await query.answer(text=note) if note else await query.answer()
+            with contextlib.suppress(Exception):
+                await query.edit_message_reply_markup(reply_markup=None)
+
+        note = await self._decide_and_explain(int(id_part), decision, on_saved=acknowledge)
+        if note:
+            await acknowledge(note)
 
     async def _on_error(self, update: object, context: Any) -> None:
         """One clean line — without a registered handler PTB dumps the whole
@@ -408,7 +474,10 @@ class TelegramConnector(MessagingConnector):
         latest message must not look like a replay."""
         if not is_deliverable(text):
             return None
-        return await self._send(text, reply_markup=None, attachment=attachment, reply_to=reply_to)
+        ref = await self._send(text, reply_markup=None, attachment=attachment, reply_to=reply_to)
+        if attachment and len(attachment.data) > DOCUMENT_CAP_BYTES:
+            return None
+        return ref
 
     @property
     def approval_destination(self):
@@ -444,7 +513,9 @@ class TelegramConnector(MessagingConnector):
             text, reply_markup=InlineKeyboardMarkup(rows), attachment=attachment
         )
         if card:
-            self._cards[card] = {b.callback_data for row in rows for b in row}
+            await self._remember_card(
+                card, approval_id, {b.callback_data for row in rows for b in row}
+            )
 
     async def present_result(
         self,
@@ -469,7 +540,7 @@ class TelegramConnector(MessagingConnector):
         keyboard = InlineKeyboardMarkup([buttons]) if buttons else None
         card = await self._send(text, reply_markup=keyboard, attachment=attachment)
         if card and buttons:
-            self._cards[card] = {b.callback_data for b in buttons}
+            await self._remember_card(card, task_id, {b.callback_data for b in buttons}, task=True)
 
     async def _send(
         self,
@@ -561,7 +632,9 @@ class TelegramConnector(MessagingConnector):
         if caption is None and text:
             # the words didn't fit the caption — they follow as their own
             # message, carrying the buttons so the one-tap path stays
-            return await app.bot.send_message(
+            note = await app.bot.send_message(
                 chat_id=chat_id, text=text, reply_markup=reply_markup, **kwargs
             )
+            if reply_markup is not None:
+                return note
         return sent

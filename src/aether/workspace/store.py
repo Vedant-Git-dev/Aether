@@ -46,6 +46,7 @@ from ..memory.storage import (
     upsert_workspace_file,
     workspace_row,
     workspace_rows,
+    workspace_transaction,
 )
 
 log = logging.getLogger("aether.workspace")
@@ -381,7 +382,7 @@ def _drop_pending(content: str) -> str:
     out = []
     for line in content.splitlines():
         entry = _parse_entry(line)
-        if entry is not None and entry.status == "pending":
+        if entry is not None and entry.status in ("pending", "superseded"):
             continue
         out.append(line)
     return "\n".join(out)
@@ -570,7 +571,12 @@ class Workspace:
         sections: list[str] = []
         used = 0
         for filename, heading in _CONTEXT_FILES:
-            body = _strip_provenance(_drop_pending(await self._read_name(filename))).strip()
+            content = (
+                await self._user_for_review()
+                if filename == "USER.md"
+                else await self._read_name(filename)
+            )
+            body = _strip_provenance(_drop_pending(content)).strip()
             if not body:
                 continue
             block = f"## {heading} ({filename})\n{body}"
@@ -613,11 +619,18 @@ class Workspace:
             raise ValueError(f"kind must be one of {VALID_KINDS}, got {kind!r}")
         if source not in _VALID_SOURCES:
             raise ValueError(f"source must be one of {_VALID_SOURCES}, got {source!r}")
-        if looks_like_secret(text):
+        if looks_like_secret(text) or looks_like_secret(category or ""):
             raise SecretRejected("that looks like a secret or API key — refusing to store it")
 
         entry_id = _new_id()
-        status = ("confirmed" if source == "user" else "pending") if kind == "profile" else "active"
+        status = "active"
+        if kind in ("profile", "preference"):
+            text = " ".join(text.splitlines())
+            if source != "user":
+                status = "pending"
+                supersedes = None
+            elif kind == "profile":
+                status = "confirmed"
         line = _format_entry(
             text,
             entry_id=entry_id,
@@ -664,11 +677,21 @@ class Workspace:
         content = await self._read_name("USER.md")
         return [e for e in _section_entries(content, "Profile") if e.status == "confirmed"]
 
-    async def pending_profile(self) -> list[WorkspaceEntry]:
-        """Profile entries the agent inferred that are still waiting for
-        one yes — the batch the confirmation message lists."""
+    async def _user_for_review(self) -> str:
+        """Older inferred preferences were stored as active without confirmation."""
         content = await self._read_name("USER.md")
-        return [e for e in _section_entries(content, "Profile") if e.status == "pending"]
+        inferred = {
+            e.id
+            for e in parse_entries(content)
+            if e.source == "agent" and e.status == "active" and e.id
+        }
+        return _set_entry_status(content, inferred, "pending") if inferred else content
+
+    async def pending_profile(self) -> list[WorkspaceEntry]:
+        """Profile entries and preferences the agent inferred that are still waiting for
+        one yes — the batch the confirmation message lists."""
+        content = await self._user_for_review()
+        return [e for e in parse_entries(content) if e.status == "pending"]
 
     async def confirm_profile(self, entry_ids: list[str]) -> int:
         """Flip pending profile entries to confirmed. Entries that were
@@ -677,10 +700,10 @@ class Workspace:
         ids = {i for i in entry_ids if i}
         if not ids:
             return 0
-        content = await self._read_name("USER.md")
+        content = await self._user_for_review()
         if not content:
             return 0
-        targets = {e.id for e in _section_entries(content, "Profile") if e.status == "pending"}
+        targets = {e.id for e in parse_entries(content) if e.status == "pending"}
         targets &= ids
         if not targets:
             return 0
@@ -696,7 +719,11 @@ class Workspace:
         deleted — the daily log stays an immutable record)."""
         self._check_date(date_str)
         daily_name = f"memory/{date_str}.md"
-        content = await self._read_name(daily_name)
+        async with workspace_transaction(self._pool) as conn:
+            return await self._promote(conn, daily_name, date_str, entry_id, category)
+
+    async def _promote(self, conn, daily_name, date_str, entry_id, category) -> bool:
+        content = await self._read_name(daily_name, conn=conn)
         if not content:
             return False
         found: WorkspaceEntry | None = None
@@ -707,9 +734,11 @@ class Workspace:
                 break
         if found is None:
             return False
-        await self._put(daily_name, _set_entry_status(content, {entry_id}, "promoted"))
+        if looks_like_secret(found.text) or looks_like_secret(category or ""):
+            raise SecretRejected("refusing to promote a secret")
+        await self._put(daily_name, _set_entry_status(content, {entry_id}, "promoted"), conn=conn)
 
-        mem_content = await self._read_name("MEMORY.md") or _MEMORY_DEFAULT
+        mem_content = await self._read_name("MEMORY.md", conn=conn) or _MEMORY_DEFAULT
         new_line = _format_entry(
             found.text,
             entry_id=_new_id(),
@@ -719,7 +748,7 @@ class Workspace:
             extra={"promoted_from": f"{date_str}#{entry_id}"},
         )
         mem_content = _append_under_heading(mem_content, (category or "Notes").strip(), new_line)
-        await self._put("MEMORY.md", mem_content)
+        await self._put("MEMORY.md", mem_content, conn=conn)
         return True
 
     async def write_raw(self, file: str, text: str) -> None:
@@ -817,28 +846,31 @@ class Workspace:
                 out[name] = ""
         return out
 
-    async def _read_name(self, name: str) -> str:
+    async def _read_name(self, name: str, *, conn=None) -> str:
         """One file's text, decrypted in memory. A missing row or one that
         no longer decrypts degrades to empty — the agent keeps running, it
         just sees less context."""
-        row = await self._row(name)
+        row = await workspace_row(conn or self._pool, self._token(name))
         if row is None or not row["content_enc"]:
             return ""
         try:
             return self._cipher.decrypt_text(
                 row["content_enc"], aad=f"workspace_files:content_enc:{row['id']}"
             )
-        except CryptoError:
+        except CryptoError as exc:
+            if conn is not None:
+                raise WorkspaceWriteError("Cannot promote into an unreadable workspace.") from exc
             log.warning("workspace file %r would not decrypt — treated as empty", name)
             return ""
 
-    async def _put(self, name: str, content: str) -> None:
+    async def _put(self, name: str, content: str, *, conn=None) -> None:
         """Upsert one file. Raises WorkspaceWriteError when the database
         refuses — never silently drops a write."""
         try:
             await upsert_workspace_file(
                 self._pool,
                 self._cipher,
+                conn=conn,
                 token=self._token(name),
                 name=name,
                 content=content,

@@ -286,6 +286,9 @@ async def test_allowed_receipt_survives_audit_failure(db, monkeypatch):
     await other.loop.recover_writes()
     replay = await other.loop._execute(send())
     assert replay.outcome.receipt["ref"] == "meeting" and len(first + later) == 1
+    assert (await other.loop._audit.verify_chain()).ok
+    assert await db.fetchval("SELECT count(*) FROM audit_log WHERE decision='allow'") == 1
+    assert not await db.fetchval("SELECT count(*) FROM audit_pending")
 
 
 async def test_rotated_intent_collision_keeps_claims_paused(db):

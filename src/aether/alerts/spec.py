@@ -111,6 +111,7 @@ class AlertSpec:
     style: str = IMMEDIATE
     remind_at: str = ""
     action: dict[str, Any] | None = None
+    target_revision: str = ""
     # legacy watch fields, read and matched but no longer offered
     description: str = ""
     urgency_min: int = 0
@@ -128,6 +129,7 @@ class AlertSpec:
             "contains": self.contains,
             "style": self.style,
             "remind_at": self.remind_at,
+            "target_revision": self.target_revision,
             "action": dict(self.action) if self.action else None,
             "description": self.description,
             "urgency_min": self.urgency_min,
@@ -165,6 +167,7 @@ class AlertSpec:
             style=_style(data.get("style")),
             remind_at=remind_at,
             action=_action(data.get("action")),
+            target_revision=_clean(data.get("target_revision")),
             description=_clean(data.get("description"), 300),
             urgency_min=max(0, min(3, urgency)),
             needs_reply=bool(data.get("needs_reply", False)),
@@ -185,6 +188,7 @@ class AlertSpec:
             "sender": self.sender,
             "contains": self.contains.lower(),
             "remind_at": self.remind_at,
+            "target_revision": self.target_revision,
             "action": dict(self.action) if self.action else None,
         }
 
@@ -206,6 +210,7 @@ def normalize_spec(spec: AlertSpec) -> AlertSpec:
         style=_style(spec.style),
         remind_at=_clean(spec.remind_at, 64),
         action=_action(spec.action),
+        target_revision=spec.target_revision,
         description=_clean(spec.description, 300),
         urgency_min=max(0, min(3, int(spec.urgency_min))),
         needs_reply=bool(spec.needs_reply),
@@ -315,6 +320,13 @@ class Alert:
     last_notified_at: Any
     created_at: Any
     converted_from: str = ""
+    grant: str = ""
+    revision: str = ""
+    underway: bool = False
+
+    @property
+    def ref(self) -> str:
+        return f"{self.spec.kind}-{self.revision}"
 
     @property
     def title(self) -> str:

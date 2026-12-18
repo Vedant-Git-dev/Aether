@@ -2,18 +2,18 @@
 // detail. The kind is plain muted text; the caret just flips orientation.
 import Icon from "./Icon.jsx";
 import { fmtTime } from "../lib/format.js";
-import { TRACE_KINDS, describeTool, humanize } from "../lib/describe.js";
+import { TRACE_KINDS, describeTool, humanize, plainText } from "../lib/describe.js";
 import TraceDetail from "./TraceDetail.jsx";
 
 // The backend writes carry_out labels as "approval #N — <raw tool name>";
 // the raw name never renders. Turn/routine/scheduled labels are already the
 // plain text of the message, routine or action.
 function traceLabel(t) {
-  if (t.kind === "carry_out") {
+  if (t.kind === "carry_out" && !t.label?.startsWith("Approval #")) {
     const m = /^approval #(\d+) — (.+)$/.exec(t.label || "");
     return m ? `Approval #${m[1]} — ${describeTool(m[2])}` : describeTool(t.label);
   }
-  return t.label || "(no label)";
+  return plainText(t.label) || "(no label)";
 }
 
 export default function TraceRow({ t, open, detail, onToggle }) {

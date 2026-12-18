@@ -1,7 +1,7 @@
 // The expanded trace: what triggered it, every gated call with its ruling,
-// the reasoning, the reply, and the result. All plain text, colored only by
+// the reply, and the result. All plain text, colored only by
 // the decision classes.
-import { appLabel, personName, describeTool, describeRule, describeObservation, describeRecall, describeTrigger, humanize, plainText, describeResult, quote, paramRows, AUDIT_DECISIONS, TRACE_SECTIONS } from "../lib/describe.js";
+import { appLabel, personName, describeTool, describeRule, describeObservation, describeRecall, describeTrigger, humanize, plainText, describeResult, quote, paramRows, AUDIT_DECISIONS } from "../lib/describe.js";
 import { fmtTime } from "../lib/format.js";
 import { statusColor } from "../lib/status.js";
 
@@ -89,7 +89,7 @@ export default function TraceDetail({ t }) {
       {t.kind === "carry_out" && (
         <>
           <div data-testid="trace-line" className="text-sm text-ink-2">
-            Carrying out approval #{p.approval_id}: {describeTool(p.tool)}
+            Carrying out approval #{p.approval_id}: {p.plain ? plainText(p.plain) : describeTool(p.tool)}
             {p.decided_by ? <span className="text-ink-3"> — decided by {p.decided_by === "user" ? "you" : appLabel(p.decided_by)}</span> : null}
           </div>
           {paramRows(p.params).length > 0 && (
@@ -108,16 +108,6 @@ export default function TraceDetail({ t }) {
       {(p.calls || []).length > 0 && <div className="surface-head mt-5">Tool calls</div>}
       {(p.calls || []).map((c, i) => <CallRow key={i} c={c} />)}
 
-      {Array.isArray(p.reasoning) && p.reasoning.length > 0 && (
-        <>
-          <div className="surface-head mt-5">Reasoning</div>
-          {/* the loop can repeat a line across steps — collapse consecutive dupes */}
-          {p.reasoning.filter((r, i) => i === 0 || r !== p.reasoning[i - 1]).map((r, i) => (
-            <div key={i} className="mt-1 text-xs text-ink-2">{plainText(r)}</div>
-          ))}
-        </>
-      )}
-
       {(p.reply || (p.result !== undefined && t.kind !== "turn")) && (
         <div className="surface-head mt-4">Answer</div>
       )}
@@ -133,18 +123,6 @@ export default function TraceDetail({ t }) {
             : ""}
         </div>
       ) : null}
-
-      {(p.internal || p.internal_notes) && (
-        <>
-          <div className="surface-head mt-5">{TRACE_SECTIONS.internal}</div>
-          {p.internal && (
-            <div className="mt-1 text-xs text-ink-3">{plainText(p.internal)}</div>
-          )}
-          {p.internal_notes && (
-            <div className="mt-1 text-xs text-ink-3">{plainText(p.internal_notes)}</div>
-          )}
-        </>
-      )}
 
       {p.result !== undefined && t.kind !== "turn" && (
         <div className={`mt-3 text-xs ${p.is_error ? "text-danger" : "text-ink-3"}`}>

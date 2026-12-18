@@ -5,4 +5,4 @@ risk: write
 decision: allow
 provenance: none
 core: false
-summary: Write a durable workspace note.
+summary: Save a new preference, fact, profile entry or daily note.

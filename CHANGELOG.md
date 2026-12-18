@@ -7,6 +7,29 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+- Gemini chat now uses the stable v1 API across SDK versions. Aether continues to check tool arguments locally.
+
+- Telegram on Render now receives messages and button taps through an authenticated webhook. Apply the database migration before starting workers. New approval and feedback buttons survive restarts. Review older pending requests in the panel.
+- Aether lists only currently available actions in the chat prompt. Ordinary replies and proposed actions no longer use a separate model review.
+- Aether now sends searches to Tavily and reads public pages without asking by default. Set an approval or deny rule to restrict either action. Private addresses remain blocked.
+
+- Run `python -m pytest tests/test_eval_tools.py::test_completion_matrix` to compare scripted tool choices, completed actions and pending reviews offline. The test writes `completion.json` in its pytest temporary directory. These synthetic results leave provider defaults unchanged. Older call lists still score first choices. They cannot establish completion.
+- For a worker rollback, stop writers first. Preserve sealed decisions, receipts, unresolved work and previous keys within their retention windows. Keep a reader that understands current states. Review unbound legacy requests and reconcile uncertain sends before any retry. Restore presentation settings separately and never restart a worker that could repeat a claimed send.
+
+- Decision traces and chat explanations now distinguish pending, partial and unconfirmed actions while keeping internal notes and raw tool results private. Replies without a recorded chat receipt stay hidden, including older drafts. Apply the new migration before starting workers. If an audit append fails, the next append or audit check can recover the pending entry without repeating the action. Verification checks the entries still present.
+
+- Uptime monitors can now send `HEAD` requests to `/healthz` and `/health` without receiving a 405 error.
+
+- List and cancel alerts, reminders and scheduled actions from chat or the Alerts page. Cancellation keeps the record and cannot undo work already started. Use a date and UTC offset for new reminders and scheduled actions. After a restart, Aether asks whether to run each missed scheduled action once now. Older jobs without verified permission ask when due. Older alert actions need approval for each match. Missed reminders remain available for review. Upgrade workers together and keep a reader that understands the new states on rollback.
+
+- Aether can read long documents and lists in pages during a request. If a page expires or a record is too large, ask again with a narrower selection.
+
+- Aether automatically requests strict tool inputs on supported Anthropic and OpenAI models and validated function calls on supported Gemini models. Incompatible schemas keep ordinary tool calling and local validation.
+
+- Aether keeps provider reasoning out of visible replies and rejects incomplete decisions about whether to send a message.
+
+- Review suggested preferences and profile details with `/profile` before Aether uses them. Web requests, captures and trusted workspace changes require review unless an approved rule covers the exact action. Request files from the owner chat that should receive them and approve each upload. Older rules without a matching approval need a new review.
+
 - Aether now waits for action results before accepting a final response. If the same authorized action is proposed twice, Aether asks before doing it again. Resuming after a provider outage keeps the remaining tool budget.
 
 - Repeated proposals for the same request now share one review and one send attempt across workers. After a restart, Aether rechecks approved actions that never started. Check `/status` and the destination before requesting an uncertain action again. When rotating encryption keys, [rebuild the lookup tokens](docs/concepts/sealed-storage.md#key-rotation) before restarting workers.

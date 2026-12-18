@@ -74,7 +74,30 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
             "key_version",
         }
     ),
-    "scheduled_actions": frozenset({"id", "status", "result_digest", "created_at", "key_version"}),
+    "scheduled_actions": frozenset(
+        {
+            "id",
+            "revision",
+            "operation_id",
+            "approval_id",
+            "status",
+            "result_digest",
+            "created_at",
+            "key_version",
+        }
+    ),
+    "audit_pending": frozenset(
+        {
+            "id",
+            "actor",
+            "tool_name",
+            "decision",
+            "rules_matched",
+            "params_digest",
+            "outcome",
+            "created_at",
+        }
+    ),
     "audit_log": frozenset(
         {
             "seq",
@@ -104,6 +127,10 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
     ),
     "alert_notifications": frozenset(
         {
+            "revision",
+            "child_state",
+            "operation_id",
+            "approval_id",
             "id",
             "alert_id",
             "event_id",
@@ -221,6 +248,9 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
     ),
     "alerts": frozenset(
         {
+            "revision",
+            "evaluated",
+            "underway",
             "id",
             "scope_token",
             "channel",
@@ -272,7 +302,9 @@ SEALED_COLUMNS: dict[str, frozenset[str]] = {
     "entity_notes": frozenset({"payload_enc"}),
     "chat_messages": frozenset({"payload_enc"}),
     "write_operations": frozenset({"binding_enc", "receipt_enc"}),
-    "pending_approvals": frozenset({"params_enc", "rules_matched_enc", "note_enc"}),
+    "pending_approvals": frozenset(
+        {"params_enc", "rules_matched_enc", "note_enc", "telegram_card_enc"}
+    ),
     "scheduled_actions": frozenset({"payload_enc", "meta_enc"}),
     "agent_settings": frozenset({"personality_enc"}),
     "routines": _ROUTINE_SEALED_COLUMNS,
@@ -291,6 +323,7 @@ SEALED_COLUMNS: dict[str, frozenset[str]] = {
             "plan_enc",
             "result_enc",
             "feedback_note_enc",
+            "telegram_card_enc",
         }
     ),
     "media_blobs": frozenset({"bytes_enc", "meta_enc"}),

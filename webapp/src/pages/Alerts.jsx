@@ -10,7 +10,7 @@ import { fmtTime } from "../lib/format.js";
 import { statusColor } from "../lib/status.js";
 import { describeAlertStyle } from "../lib/describe.js";
 
-function Rows({ rows, busy, onToggle, onDelete }) {
+function Rows({ rows, busy, onToggle, onDelete, onCancel }) {
   return (
     <table className="w-full min-w-[760px] text-sm">
       <thead>
@@ -28,27 +28,33 @@ function Rows({ rows, busy, onToggle, onDelete }) {
           <tr key={row.id} data-testid="alert-row" className="border-b border-line last:border-b-0">
             <td className="px-3 py-2 text-ink">{row.title || "Untitled"}</td>
             <td className="max-w-sm px-3 py-2 text-ink-2">
-              {row.kind === "reminder" ? row.when : row.condition}
+              {row.kind === "job" ? fmtTime(row.when) : row.kind === "reminder" ? row.when : row.condition}
             </td>
-            <td className="px-3 py-2 text-ink-2">{describeAlertStyle(row.style)}</td>
+            <td className="px-3 py-2 text-ink-2">{row.kind === "job" ? "—" : describeAlertStyle(row.style)}</td>
             <td className={`whitespace-nowrap px-3 py-2 font-medium capitalize ${statusColor(row.status)}`}>
-              {row.status}
+              {row.status === "review" ? "Needs review" : row.status}
+              {row.action_review && <div className="normal-case">Action needs review</div>}
             </td>
             <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] tabular-nums text-ink-3">
               {row.last_notified_at ? fmtTime(row.last_notified_at) : "—"}
             </td>
             <td className="px-3 py-2">
               <div className="flex flex-wrap items-center gap-1.5">
-                <Button
+                {["pending", "waiting", "review", "active", "paused"].includes(row.status) && (
+                  <Button kind="deny" disabled={Boolean(busy[row.ref])} onClick={() => onCancel(row)}>
+                    Cancel
+                  </Button>
+                )}
+                {["active", "paused"].includes(row.status) && <Button
                   kind="neutral"
-                  disabled={Boolean(busy[row.id])}
+                  disabled={Boolean(busy[row.ref])}
                   onClick={() => onToggle(row)}
                 >
                   {row.status === "active" ? "Pause" : "Resume"}
-                </Button>
-                <Button kind="deny" disabled={Boolean(busy[row.id])} onClick={() => onDelete(row)}>
+                </Button>}
+                {row.kind !== "job" && <Button kind="deny" disabled={Boolean(busy[row.ref])} onClick={() => onDelete(row)}>
                   Remove
-                </Button>
+                </Button>}
               </div>
             </td>
           </tr>
@@ -64,13 +70,38 @@ export default function AlertsPage() {
   const [error, setError] = useState("");
   const [busy, runBusy] = useBusyAction();
 
-  const load = () =>
-    api("/api/alerts")
-      .then((d) => {
-        setRows(d.alerts);
-        setError("");
-      })
-      .catch((e) => setError(e.message));
+  const load = async () => {
+    try {
+      const items = [];
+      let offset = 0;
+      for (;;) {
+        const page = await api(`/api/alerts?offset=${offset}`);
+        items.push(...page.alerts);
+        if (page.next_offset == null) break;
+        offset = page.next_offset;
+      }
+      setRows(items);
+      setError("");
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const cancel = (row) =>
+    runBusy(row.ref, "cancel", async () => {
+      try {
+        const result = await api("/api/alerts/cancel", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ ref: row.ref }),
+        });
+        toast(result.message);
+      } catch (err) {
+        toast(err.message, "err");
+      } finally {
+        load();
+      }
+    });
 
   useEffect(() => {
     if (!hasToken()) return;
@@ -78,12 +109,12 @@ export default function AlertsPage() {
   }, []);
 
   const toggle = (row) =>
-    runBusy(row.id, "toggle", async () => {
+    runBusy(row.ref, "toggle", async () => {
       try {
         const d = await api(`/api/alerts/${row.id}`, {
           method: "PATCH",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ enabled: row.status !== "active" }),
+          body: JSON.stringify({ ref: row.ref, enabled: row.status !== "active" }),
         });
         toast(d.message);
       } catch (err) {
@@ -94,9 +125,10 @@ export default function AlertsPage() {
     });
 
   const remove = (row) =>
-    runBusy(row.id, "delete", async () => {
+    runBusy(row.ref, "delete", async () => {
+      if (!window.confirm(`Permanently remove ${row.title}?`)) return;
       try {
-        const d = await api(`/api/alerts/${row.id}`, { method: "DELETE" });
+        const d = await api(`/api/alerts/${row.id}?ref=${encodeURIComponent(row.ref)}`, { method: "DELETE" });
         toast(d.message);
       } catch (err) {
         toast(err.message, "err");
@@ -105,7 +137,8 @@ export default function AlertsPage() {
       }
     });
 
-  const alerts = (rows || []).filter((row) => row.kind !== "reminder");
+  const alerts = (rows || []).filter((row) => row.kind === "alert");
+  const jobs = (rows || []).filter((row) => row.kind === "job");
   const reminders = (rows || []).filter((row) => row.kind === "reminder");
 
   return (
@@ -135,7 +168,7 @@ export default function AlertsPage() {
             {alerts.length === 0 ? (
               <EmptyState title="No alerts." sub="Aether isn't keeping an eye on anything yet." />
             ) : (
-              <Rows rows={alerts} busy={busy} onToggle={toggle} onDelete={remove} />
+              <Rows rows={alerts} busy={busy} onToggle={toggle} onDelete={remove} onCancel={cancel} />
             )}
           </Card>
 
@@ -144,9 +177,15 @@ export default function AlertsPage() {
             {reminders.length === 0 ? (
               <EmptyState title="No reminders." sub="A time you asked Aether to remind you of will appear here." />
             ) : (
-              <Rows rows={reminders} busy={busy} onToggle={toggle} onDelete={remove} />
+              <Rows rows={reminders} busy={busy} onToggle={toggle} onDelete={remove} onCancel={cancel} />
             )}
           </Card>
+          {jobs.length > 0 && <>
+            <SectionLabel className="mt-8 mb-2">Scheduled actions</SectionLabel>
+            <Card className="overflow-x-auto">
+              <Rows rows={jobs} busy={busy} onCancel={cancel} />
+            </Card>
+          </>}
         </>
       )}
     </div>

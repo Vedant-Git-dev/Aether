@@ -144,6 +144,10 @@ def test_reviewed_approval_reaches_only_its_card(page, live_server, token):
     page.wait_for_selector('[data-testid="proactive-row"]')
     card = page.get_by_test_id("approval-card").filter(has_text="Works for me.")
     card.wait_for(state="visible")
+    assert (
+        "I missed “Thursday reply”, scheduled for 2026-12-17 18:00 IST. It has not run. Run it once now?"
+        in card.inner_text()
+    )
     with page.expect_response("**/api/approvals/1/decide") as result:
         card.get_by_test_id("deny").click()
     assert result.value.json() == {"ok": True, "status": "denied"}
@@ -167,3 +171,16 @@ def test_owner_ids_round_trip_in_settings(page, live_server, token):
         assert result.value.ok
         page.reload()
         assert field.input_value() == value
+
+
+def test_cancel_each_kind(page, live_server, token):
+    from playwright.sync_api import expect
+
+    _set_token(page, token)
+    page.goto(f"{live_server}/#/alerts")
+    for title in ("Landlord", "Send the invoice", "follow up with sam re: thursday"):
+        row = page.get_by_test_id("alert-row").filter(has_text=title)
+        row.get_by_role("button", name="Cancel", exact=True).click()
+        expect(row).to_contain_text("cancelled", ignore_case=True)
+    page.reload()
+    expect(page.get_by_test_id("alert-row").filter(has_text="cancelled")).to_have_count(3)

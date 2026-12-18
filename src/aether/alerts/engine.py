@@ -17,7 +17,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import re
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -52,7 +51,7 @@ from .store import AlertStore, where_due
 log = logging.getLogger("aether.alerts")
 
 Notify = Callable[..., Awaitable[dict[str, str] | None]]
-ActionRunner = Callable[[Alert, Any], Awaitable[bool]]
+ActionRunner = Callable[[Alert, Any], Awaitable[ToolOutcome]]
 
 # urgency (0-3) on the 0-10 scale the interruption budget already reads
 _SALIENCE = {0: 2.0, 1: 4.0, 2: 8.0, 3: 10.0}
@@ -75,6 +74,7 @@ class AlertEngine:
         timezone: str = "UTC",
         clock: Callable[[], datetime] | None = None,
         locale: str = "en",
+        source_available: Callable[[str], bool] | None = None,
     ) -> None:
         self._config = config  # THE live object; every gate is read per call
         self._store = store
@@ -83,6 +83,7 @@ class AlertEngine:
         self._timezone = timezone
         self._clock = clock or (lambda: datetime.now(UTC))
         self._locale = locale
+        self._source_available = source_available
         self._notify: Notify | None = None
         self._run_action: ActionRunner | None = None
         self._wording: Any = None
@@ -106,6 +107,9 @@ class AlertEngine:
         """Join the phrasing seam. Absent or failing, the catalog speaks."""
         self._wording = wording
 
+    async def hold_missed(self) -> None:
+        await self._store.hold_missed(self._clock())
+
     async def refresh(self) -> None:
         self._active = await self._store.list_active()
         self._loaded = True
@@ -125,58 +129,38 @@ class AlertEngine:
         queue's own job, so a later unprompted turn is not the delivery
         mechanism.
         """
-        if not self._config.alerts.enabled or getattr(event, "noise", False):
+        if not self._config.alerts.enabled:
             return []
         await self._ensure_loaded()
-        matched = [
-            alert
-            for alert in self._active
-            if event.id > alert.last_event_id and alert_matches(alert.spec, event)
-        ]
-        await self._advance(event.id)
-        titles: list[str] = []
-        for alert in matched:
-            await self._notifications.enqueue(
-                event_fields(alert.id, event),
-                style=alert.spec.style,
-            )
-            titles.append(alert.title or self.describe(alert.spec))
-            if alert.spec.action:
-                await self._fire_action(alert, event)
+        titles = []
+        for alert in self._active:
+            if alert.spec.is_reminder or event.id <= alert.last_event_id:
+                continue
+            if alert_matches(alert.spec, event) and (
+                not self._source_available or self._source_available(alert.spec.scope)
+            ):
+                queued = await self._notifications.enqueue(
+                    event_fields(alert.id, event), style=alert.spec.style, alert=alert
+                )
+                if queued is not None:
+                    titles.append(alert.title or self.describe(alert.spec))
+                    if alert.spec.action:
+                        await self._fire_action(alert, event, queued)
+            alert.last_event_id = await self._store.record_event(alert, event.id)
         return titles
 
-    async def _advance(self, event_id: int) -> None:
-        """Move every alert's watermark past this event, once, in one
-        statement — matching and non-matching alike."""
-        stale = [
-            alert
-            for alert in self._active
-            if not alert.spec.is_reminder and alert.last_event_id < event_id
-        ]
-        if not stale:
-            return
-        await self._store.mark_run([alert.id for alert in stale], event_id)
-        for alert in stale:
-            alert.last_event_id = event_id
-
-    async def _fire_action(self, alert: Alert, event: Any) -> None:
-        if self._run_action is None:
-            return
-        now = self._clock()
-        cooldown = self._config.alerts.action_cooldown_seconds
-        if (
-            cooldown > 0
-            and alert.last_run_at is not None
-            and now < alert.last_run_at + timedelta(seconds=cooldown)
+    async def _fire_action(self, alert: Alert, event: Any, notification_id: int) -> None:
+        if not self._run_action or not await self._notifications.claim_child(
+            alert, notification_id, self._clock(), self._config.alerts.action_cooldown_seconds
         ):
             return
-        await self._store.mark_action_fired(alert.id)
-        alert.last_run_at = now
         try:
-            ran = await self._run_action(alert, event)
+            result = await self._run_action(alert, event)
         except Exception:
-            log.exception("alert %s action failed — continuing", alert.id)
-            return
+            log.exception("alert %s action failed", alert.id)
+            result = ToolOutcome.uncertain()
+        await self._notifications.finish_child(notification_id, result)
+        ran = result.status in ("ok", "empty")
         # the outcome ping is code-rendered, like every other alert sentence;
         # a parked call already has its approval card, so nothing is said here
         if ran and self._notify is not None:
@@ -238,6 +222,7 @@ class AlertEngine:
             await self._notifications.enqueue(
                 event,
                 style=IMMEDIATE,
+                alert=alert,
                 key=f"reminder:{alert.id}:{alert.spec.remind_at}",
             )
 
@@ -292,13 +277,13 @@ class AlertEngine:
             text = self._render(alert, group, digest=digest)
             if not alert.spec.is_reminder:
                 text = await self._words(self._facts(alert, group, digest=digest)) or text
-            refs = await self._notify(text, urgent=salience, channel=alert.spec.channel)
             ids = [row.id for row in group]
-            if refs:
-                await self._notifications.mark_sent(ids)
-                await self._store.mark_notified([alert.id])
+            if not await self._notifications.claim_delivery(alert, ids):
+                continue
+            refs = await self._notify(text, urgent=salience, channel=alert.spec.channel)
+            if refs and any(refs.get(name) for name in ("telegram", "discord")):
+                await self._store.finish_delivery(alert, ids)
                 if alert.spec.is_reminder:
-                    await self._store.complete(alert.id)
                     self._active = [item for item in self._active if item.id != alert.id]
                 else:
                     used += len(group)
@@ -508,58 +493,71 @@ class AlertEngine:
     async def get(self, alert_id: int) -> Alert | None:
         return await self._store.get(alert_id)
 
-    async def sections(self, limit: int = 30) -> str:
-        """The list surface: three typed sections, ids included for the
-        model, plain words for everything else."""
-        alerts: list[Alert] = []
-        reminders: list[Alert] = []
-        for alert in await self._store.list(limit):
-            if alert.status != "active":
-                continue
-            (reminders if alert.spec.is_reminder else alerts).append(alert)
-        book = catalog(self._locale)
-        blocks: list[str] = []
-        if alerts:
-            lines = [
-                f"#{alert.id} "
-                + book.render(
-                    "alerts.list_line",
-                    title=alert.title or "Alert",
-                    condition=self.describe(alert.spec),
-                )
-                for alert in alerts
-            ]
-            blocks.append(book.render("alerts.list_alerts") + "\n" + "\n".join(lines))
-        if reminders:
-            lines = [
-                f"#{alert.id} "
-                + book.render(
-                    "alerts.list_reminder_line",
-                    title=alert.title or "Reminder",
-                    when=self.when(alert.spec),
-                )
-                for alert in reminders
-            ]
-            blocks.append(book.render("alerts.list_reminders") + "\n" + "\n".join(lines))
-        scheduled = await self._scheduled_lines()
-        if scheduled:
-            blocks.append(book.render("alerts.list_scheduled") + "\n" + "\n".join(scheduled))
-        return "\n\n".join(blocks) or book.render("alerts.list_empty")
+    async def resolve(self, ref: str) -> Alert | None:
+        return await self._store.resolve(ref)
 
-    async def _scheduled_lines(self) -> list[str]:
-        if self._scheduler is None:
-            return []
+    async def cancel(self, ref: str, origin: TurnOrigin) -> ToolOutcome:
+        if ref.startswith("job-"):
+            if self._scheduler is None:
+                return ToolOutcome.unavailable("Scheduled actions are unavailable.")
+            return await self._scheduler.cancel(ref, origin)
+        result = await self._store.cancel(ref, origin)
+        if not result.is_error:
+            await self.refresh()
+        return result
+
+    async def sections(self) -> ToolOutcome:
+        items = []
         try:
-            rows = await self._scheduler.list(limit=30)
+            for row in await self._store.list(limit=None):
+                spec = row.spec
+                items.append(
+                    {
+                        "kind": spec.kind,
+                        "ref": row.ref,
+                        "title": row.title,
+                        "state": row.status,
+                        "condition_or_time": self.when(spec)
+                        if spec.is_reminder
+                        else self.describe(spec),
+                        "permitted_changes": [
+                            "cancel",
+                            "pause" if row.status == "active" else "resume",
+                            "edit",
+                            "delete",
+                        ]
+                        if row.status in ("active", "paused")
+                        else ["cancel", "delete"]
+                        if row.status == "review"
+                        else ["delete"],
+                        "action_review": bool(spec.action and not spec.target_revision),
+                    }
+                )
+            if self._scheduler:
+                for job in await self._scheduler.list(limit=None):
+                    items.append(
+                        {
+                            "kind": "job",
+                            "ref": job.ref,
+                            "title": job.label,
+                            "state": job.status,
+                            "condition_or_time": local_stamp(job.run_at, self._timezone),
+                            "permitted_changes": ["cancel"]
+                            if job.status in ("pending", "waiting", "review")
+                            else [],
+                        }
+                    )
         except Exception:
-            log.warning("could not read scheduled actions", exc_info=True)
-            return []
-        lines = [
-            f"#{row.id} {row.label} — {local_stamp(row.run_at, self._timezone)}"
-            for row in rows
-            if getattr(row, "status", "") == "pending"
-        ]
-        return lines
+            log.exception("Could not load all time-based work")
+            return ToolOutcome(
+                "partial",
+                "Some items could not be loaded.",
+                {"items": items},
+                code="incomplete_read",
+            )
+        if not items:
+            return ToolOutcome.empty(self.refusal("alerts.list_empty"), items=[])
+        return ToolOutcome.ok("Current alerts, reminders and scheduled actions.", items=items)
 
     # -- mutations -----------------------------------------------------------
 
@@ -573,25 +571,48 @@ class AlertEngine:
         """
         spec = normalize_spec(spec)
         if spec.is_reminder:
-            spec = replace(spec, scope="", event="", sender="", contains="", description="")
+            if (
+                spec.scope
+                or spec.event
+                or spec.sender
+                or spec.contains
+                or spec.action
+                or spec.style != IMMEDIATE
+            ):
+                return ToolOutcome.refused("A reminder only needs a title and time.")
             moment = self._reminder_time(spec.remind_at)
             if moment is None or moment <= self._clock():
                 return ToolOutcome.refused(self.refusal("alerts.reminder_needs_time"))
             spec = replace(spec, remind_at=moment.isoformat(), style=IMMEDIATE)
             return spec
+        if spec.remind_at:
+            return ToolOutcome.refused("Use a reminder for a time.")
         if spec.scope:
             scope = manifest().by_key(spec.scope)
+            if (
+                scope
+                and scope.supports_events
+                and self._source_available
+                and not self._source_available(spec.scope)
+            ):
+                return ToolOutcome.unavailable(f"Connect {scope.label} before setting this alert.")
+            if scope and spec.event and spec.event not in scope.event_kinds:
+                return ToolOutcome.refused("Choose an event from the selected source.")
             if scope is None:
                 return ToolOutcome.refused(self.refusal("alerts.scope_unknown", scope=spec.scope))
             if not scope.supports_events:
                 text = self.refusal("alerts.scope_unsupported", label=scope.label)
                 alternative = nearest_alternative(spec.scope)
-                if alternative is not None:
+                if alternative is not None and (
+                    not self._source_available or self._source_available(alternative.key)
+                ):
                     text += self.refusal("alerts.scope_alternative", label=alternative.label)
                 else:
                     text += self.refusal("alerts.scope_no_alternative", label=scope.label)
                 return ToolOutcome.refused(text)
-        if not has_criteria(spec):
+        if not self._config.alerts.enabled:
+            return ToolOutcome.unavailable("Enable alerts before setting a watch.")
+        if not spec.scope or not has_criteria(spec):
             return ToolOutcome.refused(self.refusal("alerts.needs_condition"))
         return spec
 
@@ -604,26 +625,52 @@ class AlertEngine:
             if made is None:
                 return ToolOutcome.refused(self.refusal("alerts.refused"))
             await self.refresh()
-        return ToolOutcome.confirmed(self.confirmation("created", made), alert_id=made.id)
+        return ToolOutcome.confirmed(
+            self.confirmation("created", made),
+            alert_id=made.id,
+            ref=made.ref,
+            kind=made.spec.kind,
+            state=made.status,
+            condition_or_time=self.when(made.spec)
+            if made.spec.is_reminder
+            else self.describe(made.spec),
+        )
 
     async def update(
-        self, alert_id: int, spec: AlertSpec, origin: TurnOrigin, *, enabled: bool | None = None
+        self,
+        alert_id: int,
+        spec: AlertSpec,
+        origin: TurnOrigin,
+        *,
+        enabled: bool | None = None,
+        revision: str | None = None,
+        changed_fields: list[str] | None = None,
     ) -> ToolOutcome:
         if await self._store.get(alert_id) is None:
             return ToolOutcome.refused(self.refusal("alerts.not_found"))
         ready = self.prepare(spec)
         if isinstance(ready, ToolOutcome):
             return ready
-        updated = await self._store.update(alert_id, spec=ready, origin=origin, enabled=enabled)
+        updated = await self._store.update(
+            alert_id, spec=ready, origin=origin, enabled=enabled, revision=revision
+        )
         if updated is None:
             return ToolOutcome.refused(self.refusal("alerts.refused"))
         await self.refresh()
-        return ToolOutcome.confirmed(self.confirmation("updated", updated), alert_id=updated.id)
+        return ToolOutcome.confirmed(
+            self.confirmation("updated", updated),
+            alert_id=updated.id,
+            ref=updated.ref,
+            state=updated.status,
+            changed_fields=changed_fields or [],
+        )
 
-    async def set_enabled(self, alert_id: int, enabled: bool, origin: TurnOrigin) -> ToolOutcome:
+    async def set_enabled(
+        self, alert_id: int, enabled: bool, origin: TurnOrigin, *, revision: str | None = None
+    ) -> ToolOutcome:
         if await self._store.get(alert_id) is None:
             return ToolOutcome.refused(self.refusal("alerts.not_found"))
-        changed = await self._store.set_enabled(alert_id, enabled, origin=origin)
+        changed = await self._store.set_enabled(alert_id, enabled, origin=origin, revision=revision)
         if changed is None:
             return ToolOutcome.refused(self.refusal("alerts.refused"))
         await self.refresh()
@@ -631,15 +678,22 @@ class AlertEngine:
             self.confirmation("resumed" if enabled else "paused", changed), alert_id=changed.id
         )
 
-    async def remove(self, alert_id: int, origin: TurnOrigin) -> ToolOutcome:
+    async def remove(
+        self, alert_id: int, origin: TurnOrigin, *, revision: str | None = None
+    ) -> ToolOutcome:
         existing = await self._store.get(alert_id)
         if existing is None:
             return ToolOutcome.refused(self.refusal("alerts.not_found"))
-        removed = await self._store.delete(alert_id, origin=origin)
+        removed = await self._store.delete(alert_id, origin=origin, revision=revision)
         if not removed:
             return ToolOutcome.refused(self.refusal("alerts.refused"))
         await self.refresh()
-        return ToolOutcome.confirmed(self.confirmation("removed", existing), alert_id=existing.id)
+        return ToolOutcome.confirmed(
+            self.confirmation("removed", existing),
+            alert_id=existing.id,
+            ref=existing.ref,
+            removed_kind=existing.spec.kind,
+        )
 
     # -- clock helpers -------------------------------------------------------
 
@@ -650,27 +704,11 @@ class AlertEngine:
         return start.astimezone(UTC), end.astimezone(UTC)
 
     def _reminder_time(self, value: str) -> datetime | None:
-        """Resolve a bare clock time once, when writing the reminder."""
-        match = re.fullmatch(r"(\d{1,2})(?::?(\d{2}))?\s*(am|pm)?", value, re.I)
-        if match is None:
-            if not re.search(r"[Tt ]\d{2}:?\d{2}", value):
-                return None
-            return self._coerce_moment(value)
-        if not match[2] and not match[3]:
+        try:
+            moment = datetime.fromisoformat(value)
+        except ValueError:
             return None
-        hour, minute = int(match[1]), int(match[2] or 0)
-        if match[3]:
-            if not 1 <= hour <= 12:
-                return None
-            hour = hour % 12 + (12 if match[3].lower() == "pm" else 0)
-        if hour > 23 or minute > 59:
-            return None
-        now = self._clock().astimezone(zone(self._timezone))
-        target = now.replace(hour=hour, minute=minute, second=0, microsecond=0, fold=0)
-        if target <= now:
-            target += timedelta(days=1)
-        instant = target.astimezone(UTC)
-        return instant if instant.astimezone(now.tzinfo) == target else None
+        return moment.astimezone(UTC) if moment.tzinfo else None
 
     def _coerce_moment(self, value: str) -> datetime | None:
         raw = (value or "").strip()

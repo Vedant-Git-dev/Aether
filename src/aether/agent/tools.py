@@ -12,6 +12,7 @@ leaves Aether still goes through the gate.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import re
@@ -22,15 +23,15 @@ from typing import Any, NamedTuple
 
 from ..alerts.engine import AlertEngine
 from ..alerts.sources import manifest
-from ..alerts.spec import ALERT, REMINDER, STYLES, AlertSpec
+from ..alerts.spec import STYLES, AlertSpec
 from ..authz.audit import verification_text
 from ..authz.policy import MCP_WARNING
 from ..config import ToolsConfig
 from ..connectors.base import Attachment
-from ..connectors.registry import ToolRegistry
+from ..connectors.registry import RegisteredTool, ToolRegistry
 from ..llm.types import ImageBlock, Message, WireSpec, with_plain_param
 from ..message_catalog import render as render_message
-from ..origin import current_origin
+from ..origin import OriginKind, current_origin
 from ..tools.manifest import manifest_for, manifests
 from ..tools.model import MAX_SUMMARY, FieldError, PreparedCall, ToolSpec
 from ..tools.result import ToolOutcome
@@ -777,73 +778,12 @@ def with_plain_event(payload: Any, *, kind: str = "") -> Any:
 
 
 def format_trace(t: Any) -> str:
-    """Render one recorded trace for the model to answer from: the
-    trigger, every gated call with its ruling, and what came back."""
-    p = t.payload or {}
-    lines = [f"Trace #{t.id} ({t.kind}) — {t.label or '(no label)'}"]
-    trigger = p.get("trigger") or {}
-    for m in trigger.get("messages") or []:
-        lines.append(
-            f"  asked: {m.get('handle', '?')} via {m.get('surface', '?')}: {m.get('text', '')}"
-        )
-    observations = trigger.get("observations") or []
-    if observations:
-        lines.append(f"  seen: {len(observations)} new event(s)")
-        for o in observations:
-            lines.append(f"    [{o.get('source')}/{o.get('kind')}] {o.get('line', '')}")
-    recalled = trigger.get("recalled") or []
-    if recalled:
-        lines.append(f"  kept in mind: {len(recalled)} related memory(ies)")
-        for r in recalled:
-            lines.append(f"    [{r.get('source')}/{r.get('kind')}] {r.get('line', '')}")
-    alert = p.get("alert") or p.get("routine")
-    if alert:
-        lines.append(f"  alert: #{alert.get('id')} '{alert.get('title') or alert.get('label')}'")
-    event = p.get("event")
-    if event:
-        lines.append(
-            f"  fired on: [{event.get('source')}/{event.get('kind')}] {event.get('line', '')}"
-        )
-    action = p.get("action")
-    if action:
-        lines.append(
-            f"  scheduled: #{action.get('id')} '{action.get('label')}' at {action.get('run_at')}"
-        )
-    if p.get("approval_id") is not None:
-        lines.append(
-            f"  approval #{p.get('approval_id')}, decided by {p.get('decided_by') or 'the user'}"
-        )
-    for c in p.get("calls") or []:
-        gate = f"gate: {c.get('decision', '?')}"
-        if c.get("matched_rule"):
-            gate += f" ({c.get('matched_rule')})"
-        if c.get("audit_seq") is not None:
-            gate += f" [audit #{c.get('audit_seq')}]"
-        if c.get("approval_id") is not None:
-            gate += f" [held as approval #{c.get('approval_id')}]"
-        lines.append(
-            f"  → {c.get('name', '?')} "
-            f"{json.dumps(c.get('params') or {}, ensure_ascii=False, default=str)} "
-            f"— {gate} → {_clip(str(c.get('result', '')), 200)}"
-        )
-    if p.get("audit_seq") is not None and not p.get("calls"):
-        lines.append(f"  audit: #{p.get('audit_seq')}")
-    for r in p.get("reasoning") or []:
-        lines.append(f"  reasoning: {r}")
-    if p.get("reply"):
-        lines.append(f"  reply: {p['reply']}")
-    # a top-level result only exists on acts that are not a call list
-    # (an approved call carried out); a scheduled fire's result already
-    # shows on its call line
-    if p.get("result") is not None and not p.get("calls"):
-        suffix = " (error)" if p.get("is_error") else ""
-        lines.append(f"  result: {_clip(str(p.get('result')), 200)}{suffix}")
-    if p.get("error"):
-        lines.append(f"  error: the turn failed — {p['error']}")
-    return "\n".join(lines)
+    """The explanation tool gets the same scoped account as chat."""
+    label = "" if t.kind == "carry_out" else t.label
+    return f"Trace #{t.id} ({t.kind}) — {label}\n{plain_replay(t)}"
 
 
-def plain_replay(trace: Any) -> str:
+def plain_replay(trace: Any, *, locale: str = "en") -> str:
     """The recorded trace as the user reads it in chat: what happened, in
     plain words, with the trace id for everything exact. Internal call
     names and raw error text stay in the record — this never echoes them."""
@@ -873,19 +813,17 @@ def plain_replay(trace: Any) -> str:
         action = _plain_action(str(c.get("name", "")))
         decision = str(c.get("decision", ""))
         if c.get("status") in ("uncertain", "partial", "pending"):
-            lines.append(render_message("results." + c["status"]))
+            lines.append(render_message("results." + c["status"], locale=locale))
         elif c.get("is_error") and decision != "deny":
             # the exact failure stays in the trace — chat gets the shape
             lines.append(f"I tried {action} — it didn't work out.")
         elif decision == "allow":
-            rule = f" ({c.get('matched_rule')})" if c.get("matched_rule") else ""
-            lines.append(f"I went ahead with {action} — the gate let it through{rule}.")
+            lines.append(f"I went ahead with {action}.")
         elif decision == "require_approval":
             held = f" (#{c.get('approval_id')})" if c.get("approval_id") is not None else ""
             lines.append(f"I proposed {action}; the gate held it for your one-tap approval{held}.")
         elif decision == "deny":
-            reason = f" ({c.get('reason')})" if c.get("reason") else ""
-            lines.append(f"I proposed {action}; the gate blocked it{reason}.")
+            lines.append(f"I proposed {action}, but it was blocked.")
         else:
             lines.append(f"I proposed {action}; it didn't run.")
 
@@ -894,26 +832,44 @@ def plain_replay(trace: Any) -> str:
     # shows on its call line
     if p.get("result") is not None and not p.get("calls"):
         if p.get("status") in ("uncertain", "partial", "pending"):
-            lines.append(render_message("results." + p["status"]))
+            lines.append(render_message("results." + p["status"], locale=locale))
         elif p.get("is_error"):
             lines.append("It couldn't run — I said so at the time.")
         else:
             lines.append("It ran as approved.")
 
-    if p.get("reply"):
+    if p.get("reply") and p.get("chat_refs") and not p.get("reply_blocked"):
         lines.append(f'I replied: "{_clip(str(p["reply"]), 200)}"')
 
-    lines.append(
-        "The full recorded detail — the exact call, the parameters, the "
-        f"gate's ruling — is trace #{trace.id} in the panel."
-    )
+    lines.append(f"See trace #{trace.id} in the panel.")
     return "\n".join(lines)
+
+
+def check_background_target(registry: ToolRegistry, name: str) -> RegisteredTool:
+    target = registry.resolve(name)
+    if (
+        target is None
+        or not registry.available(name)
+        or target.spec.id
+        in {
+            "tools.load",
+            "schedule.create",
+            "alerts.offer",
+            "media.share",
+            "media.view",
+            "media.edit",
+        }
+        or target.spec.provenance == "owner"
+    ):
+        raise FieldError("tool", "Choose an available action.")
+    return target
 
 
 def register_native_tools(
     *,
     registry: ToolRegistry,
     schedule_lead_seconds: float = ToolsConfig().schedule_lead_seconds,
+    search_results: int = ToolsConfig().search_results,
     locale: str = "en",
     events: Any,
     entities: Any,
@@ -1052,10 +1008,7 @@ def register_native_tools(
         return text or FAILURE_REPLY
 
     async def share_media(params: dict[str, Any]) -> ToolOutcome:
-        """The owner's own file, back to the owner's own chats — the same
-        trust line a chat reply rides. A blob that's gone is said
-        plainly, never claimed as sent; anywhere further out (an email,
-        another person) is a different call that parks for approval."""
+        """Send the reviewed file only to the requesting owner chat."""
         media_id = _strict_media_id(params)
         if media_id is None:
             return ToolOutcome.refused(_resolve_id_refusal("share_media"))
@@ -1080,7 +1033,16 @@ def register_native_tools(
             actual = _kind_of(record.media_type)
             if actual != kind:
                 return ToolOutcome.refused(_kind_refusal("share_media", actual, kind))
-        refs = await surfaces.send_to_user(text, attachment=Attachment.from_record(record))
+        origin = current_origin()
+        if (
+            origin.kind != OriginKind.APPROVED_CALL
+            or not origin.reference.get("surface")
+            or origin.reference.get("file_digest") != hashlib.sha256(record.data).hexdigest()
+        ):
+            return ToolOutcome.refused("Request a fresh review for this file.")
+        refs = await surfaces.send_to_user(
+            text, attachment=Attachment.from_record(record), only={origin.reference["surface"]}
+        )
         if not refs:
             return ToolOutcome.uncertain()
         return ToolOutcome.confirmed("Sent to the user's chat surfaces.", chat_refs=refs)
@@ -1133,7 +1095,7 @@ def register_native_tools(
             if p.get("text") and p.get("filename"):
                 # the pre-vector read-back: the payload's text preview
                 return f"{p.get('filename')}:\n" + str(p.get("text", ""))
-            return _clip(json.dumps(event.payload, default=str, ensure_ascii=False), 2000)
+            return json.dumps(event.payload, default=str, ensure_ascii=False)
         if not query:
             return ToolOutcome.refused("memory_search needs a query.")
         # the routed pipeline first: lexical + optional vector, fused and
@@ -1265,11 +1227,18 @@ def register_native_tools(
         pending = await approvals.list_pending()
         if not pending:
             return ToolOutcome.empty("No pending approvals.")
-        return "\n".join(
-            f"#{a.id} {a.tool_name} ({a.created_at:%Y-%m-%d %H:%M}, "
-            f"expires {a.expires_at:%Y-%m-%d %H:%M}): "
-            + _clip(json.dumps(a.params, default=str, ensure_ascii=False), 200)
-            for a in pending
+        return json.dumps(
+            [
+                {
+                    "approval": f"#{a.id} {a.tool_name}",
+                    "created": a.created_at,
+                    "expires": a.expires_at,
+                    "params": a.params,
+                }
+                for a in pending
+            ],
+            default=str,
+            ensure_ascii=False,
         )
 
     async def prepare_media(ready: PreparedCall) -> None:
@@ -1301,9 +1270,7 @@ def register_native_tools(
             raise FieldError("query", "memory_search needs a query.")
 
     async def prepare_child(ready: PreparedCall, name: str, args: Any) -> None:
-        target = registry.resolve(name)
-        if target is None or not registry.available(name) or target.spec.id == "tools.load":
-            raise FieldError("tool", "Choose an available action.")
+        target = check_background_target(registry, name)
         try:
             child = await registry.prepare(target, args)
         except FieldError as exc:
@@ -1326,10 +1293,14 @@ def register_native_tools(
 
     async def prepare_schedule(ready: PreparedCall) -> None:
         args = ready.arguments
+        if not args["label"].strip():
+            raise FieldError("label", "Provide a label.")
         schedule_time(args)
         await prepare_child(ready, args["tool_name"], args.get("params", {}))
 
     async def schedule_action(params: dict[str, Any]) -> ToolOutcome:
+        if not current_origin().may_mutate:
+            return ToolOutcome.refused("Only the owner can schedule an action.")
         label = params["label"].strip()
         tool_name = params["tool_name"]
         run_at = schedule_time(params)
@@ -1338,7 +1309,13 @@ def register_native_tools(
             run_at=run_at,
             payload={
                 "type": "tool",
+                **(
+                    {"grant": current_origin().reference["grant"]}
+                    if current_origin().reference.get("grant")
+                    else {}
+                ),
                 "tool": tool_name,
+                "target_revision": registry.resolve(tool_name).spec.definition_digest,
                 "params": params.get("params", {}),
             },
         )
@@ -1347,6 +1324,9 @@ def register_native_tools(
             "still pass the authorization gate when it fires — a risky tool "
             "will ask the user then.",
             job_id=action.id,
+            job_ref=action.ref,
+            state="queued",
+            run_at=run_at.isoformat(),
         )
 
     async def request_screen_capture(params: dict[str, Any]) -> ToolOutcome:
@@ -1439,12 +1419,11 @@ def register_native_tools(
             return ToolOutcome.refused(
                 "workspace_remember needs text and a kind: preference, fact, daily, or profile."
             )
-        source = str(params.get("source") or "agent").strip().lower()
         try:
             entry_id = await workspace.remember(
                 text,
                 kind,
-                source=source,
+                source="agent",
                 category=str(params.get("category") or "").strip() or None,
                 confidence=params.get("confidence"),
                 supersedes=[str(s) for s in (params.get("supersedes") or [])] or None,
@@ -1510,11 +1489,7 @@ def register_native_tools(
 
     def _new_spec(params: dict[str, Any]) -> AlertSpec:
         scope = str(params.get("scope") or "").strip().lower()
-        # a stated time is a reminder even when `kind` was left out; the
-        # schema offers both fields, and the data decides the shape
-        kind = str(params.get("kind") or "").strip().lower()
-        if not kind:
-            kind = REMINDER if str(params.get("remind_at") or "").strip() else ALERT
+        kind = params["kind"]
         return AlertSpec(
             title=str(params.get("title") or "").strip(),
             kind=kind,
@@ -1524,6 +1499,9 @@ def register_native_tools(
             contains=str(params.get("contains") or "").strip(),
             style=str(params.get("style") or manifest().style_for(scope)).strip().lower(),
             remind_at=str(params.get("remind_at") or "").strip(),
+            target_revision=registry.resolve(params["action"]["tool"]).spec.definition_digest
+            if params.get("action") and registry.resolve(params["action"]["tool"])
+            else "",
             action=params.get("action") if isinstance(params.get("action"), dict) else None,
         )
 
@@ -1531,9 +1509,14 @@ def register_native_tools(
         fields = {
             key: value.strip() if isinstance(value, str) else value
             for key, value in params.items()
-            if key not in ("alert_id", "enabled")
+            if key not in ("ref", "enabled", "state", "clear_field")
         }
-        if fields.get("contains"):
+        if clear := params.get("clear_field"):
+            fields[clear] = None if clear == "action" else ""
+        if "action" in fields:
+            child = registry.resolve(fields["action"]["tool"]) if fields["action"] else None
+            fields["target_revision"] = child.spec.definition_digest if child else ""
+        if "contains" in fields:
             # a legacy loose description must not keep matching words the
             # user just replaced
             fields["description"] = ""
@@ -1560,42 +1543,73 @@ def register_native_tools(
 
     async def prepare_alert(ready: PreparedCall) -> None:
         args = ready.arguments
-        if "alert_id" in args:
-            existing = await alerts.get(args["alert_id"])
-            if existing is None:
-                raise FieldError("alert_id", alerts.refusal("alerts.not_found"))
-            if len(args) == 1:
-                raise FieldError("alert_id", "Provide a change.")
-            ready.references["alert_id"] = str(existing.id)
+        if "title" in args and not args["title"].strip():
+            raise FieldError("title", "Provide a title.")
+        if "ref" in args:
+            if args.get("state") == "cancel":
+                if set(args) != {"state", "ref"}:
+                    raise FieldError("state", "Cancel separately from other changes.")
+                return
+            if "state" in args and "enabled" in args:
+                raise FieldError("enabled", "Use only one state.")
+            if len(args) == 1 or "kind" in args:
+                raise FieldError("ref", "Provide a change without changing the kind.")
+            if any(
+                key in args and not args[key].strip() for key in ("event", "sender", "contains")
+            ):
+                raise FieldError("clear_field", "Use clear_field to remove an optional condition.")
+            if args.get("clear_field") in args:
+                raise FieldError("clear_field", "Do not also replace this field.")
+            existing = await alerts.resolve(args["ref"])
+            if not existing:
+                raise FieldError("ref", "List items and choose a current alert or reminder.")
             spec = _merged_spec(existing.spec, args)
         else:
             spec = _new_spec(args)
+        if spec.is_reminder and set(args) & {
+            "event",
+            "sender",
+            "contains",
+            "scope",
+            "style",
+            "action",
+            "clear_field",
+        }:
+            raise FieldError("kind", "Reminders accept only a title and time.")
         checked = alerts.prepare(spec)
         if isinstance(checked, ToolOutcome):
             raise FieldError("remind_at" if spec.is_reminder else "scope", checked.message)
-        if spec.action:
+        if args.get("action"):
             if not checked.action or checked.action["tool"] != spec.action["tool"]:
                 raise FieldError("action", "Provide an exact action name.")
             await prepare_child(ready, spec.action["tool"], spec.action.get("params", {}))
 
     async def update_alert(params: dict[str, Any]) -> ToolOutcome:
-        alert_id = params["alert_id"]
-        existing = await alerts.get(alert_id)
-        if existing is None:
-            return ToolOutcome.refused(alerts.refusal("alerts.not_found"))
-        if params.keys() == {"alert_id", "enabled"}:
-            return await alerts.set_enabled(alert_id, params["enabled"], current_origin())
+        ref = params["ref"]
+        if params.get("state") == "cancel":
+            return await alerts.cancel(ref, current_origin())
+        existing = await alerts.resolve(ref)
+        if not existing:
+            return ToolOutcome("refused", "List the items again.", code="stale")
+        enabled = params.get("enabled")
+        if "state" in params:
+            enabled = params["state"] == "resume"
         return await alerts.update(
-            alert_id,
+            existing.id,
             _merged_spec(existing.spec, params),
             current_origin(),
-            enabled=params.get("enabled"),
+            enabled=enabled,
+            revision=existing.revision,
+            changed_fields=sorted(params.keys() - {"ref"}),
         )
 
     async def delete_alert(params: dict[str, Any]) -> ToolOutcome:
-        if alerts is None:
-            return ToolOutcome.unavailable("alerts unavailable")
-        return await alerts.remove(params["alert_id"], current_origin())
+        if params["ref"].startswith("job-"):
+            return ToolOutcome("refused", "Cancel scheduled actions instead.", code="unsupported")
+        existing = await alerts.resolve(params["ref"])
+        if not existing:
+            return ToolOutcome("refused", "List the items again.", code="stale")
+        return await alerts.remove(existing.id, current_origin(), revision=existing.revision)
 
     async def explain_decision(params: dict[str, Any]) -> str | ToolOutcome:
         raw_trace = str(params.get("trace_id", "")).strip()
@@ -1659,10 +1673,10 @@ def register_native_tools(
         query = str(params.get("query", "")).strip()
         if not query:
             return "tools__search needs a query — e.g. an app or action like 'calendar' or 'create issue'."
-        found = registry.search(query)
+        found = registry.search(query, limit=search_results)
         if not found:
             return ToolOutcome.empty(render_message("tools.no_matches", locale=locale))
-        lines = [f"{s.wire_name} — {s.summary}" for s in found]
+        lines = [s.index_line() for s in found]
         return "Matching tools (load one with tools__load):\n" + "\n".join(lines)
 
     async def load_tools(params: dict[str, Any]) -> str:
@@ -1848,10 +1862,10 @@ def register_native_tools(
                 (
                     _spec(
                         "share_media",
-                        "Send one stored file back to the user's own chat "
-                        "surfaces, with a short note — the laptop video they "
+                        "Ask to send one stored file to the requesting owner "
+                        "chat, with a short note — the laptop video they "
                         "shared earlier, an edited clip, a chart. Resolve "
-                        "the media_id with find_media first and never guess "
+                        "the media_id with media__find first and never guess "
                         "a number; when the user named a kind (image, "
                         "video, audio, document), pass it in kind — a file "
                         "that isn't that kind is refused, not sent. This "
@@ -2008,7 +2022,7 @@ def register_native_tools(
             },
             "remind_at": {
                 "type": "string",
-                "description": "Local clock time (815, 8:15 AM, 20:15) or ISO 8601 with timezone for a specific date",
+                "description": "Future ISO date and time including UTC offset",
             },
             "action": {
                 "type": "object",
@@ -2024,8 +2038,8 @@ def register_native_tools(
             "Set an alert (tell me when something happens) or a reminder "
             "(tell me at a time). Use it whenever the user asks to be told "
             "about something or asks to be reminded — a sender, some words, "
-            "a source. A reminder needs remind_at; an alert needs a scope, "
-            "sender or words. Unsupported sources are refused with a working "
+            "a source. A reminder needs remind_at; an alert needs a scope. "
+            " Unsupported sources are refused with a working "
             f"alternative. {examples}".strip()
         )
         offer_message = (
@@ -2034,9 +2048,8 @@ def register_native_tools(
             "confirmation card and nothing is armed unless they accept it."
         )
         change_message = (
-            "Change one alert or reminder by its number. Fields given replace "
-            "the stored ones; omitted fields stay. enabled pauses or resumes it. "
-            "This never lists: use list_alerts for that."
+            "Use a listed ref. Cancel a job, reminder or watch using only ref and state=cancel. "
+            "For alerts and reminders, change fields, pause or resume."
         )
         natives.extend(
             [
@@ -2044,18 +2057,18 @@ def register_native_tools(
                     _spec(
                         "list_alerts",
                         "List the user's alerts, reminders and scheduled actions "
-                        "as three sections, with the number each one carries.",
+                        "with current references and permitted changes.",
                         {},
                         [],
                     ),
                     list_alerts,
                 ),
                 (
-                    _spec("create_alert", message, props, ["title"]),
+                    _spec("create_alert", message, props, ["title", "kind"]),
                     create_alert,
                 ),
                 (
-                    _spec("offer_alert", offer_message, props, ["title"]),
+                    _spec("offer_alert", offer_message, props, ["title", "kind"]),
                     offer_alert,
                 ),
                 (
@@ -2063,29 +2076,25 @@ def register_native_tools(
                         "update_alert",
                         change_message,
                         {
-                            "alert_id": {
-                                "type": "integer",
-                                "description": "alert number from list_alerts",
+                            "ref": {"type": "string"},
+                            "state": {"type": "string", "enum": ["cancel", "pause", "resume"]},
+                            "clear_field": {
+                                "type": "string",
+                                "enum": ["event", "sender", "contains", "action"],
                             },
                             "enabled": {"type": "boolean", "description": "false pauses it"},
                             **props,
                         },
-                        ["alert_id"],
+                        ["ref"],
                     ),
                     update_alert,
                 ),
                 (
                     _spec(
                         "delete_alert",
-                        "Remove one alert or reminder by its number. Nothing is "
-                        "removed unless the write succeeds, and this never lists.",
-                        {
-                            "alert_id": {
-                                "type": "integer",
-                                "description": "alert number from list_alerts",
-                            }
-                        },
-                        ["alert_id"],
+                        "Permanently remove one listed alert or reminder after confirmation.",
+                        {"ref": {"type": "string"}},
+                        ["ref"],
                     ),
                     delete_alert,
                 ),
@@ -2149,13 +2158,7 @@ def register_native_tools(
                 (
                     _spec(
                         "get_config",
-                        "Read Aether's current configuration in plain words: "
-                        "the overview (with everything changed from "
-                        "config.yaml marked), one section ('llm', 'agent', "
-                        "'salience', 'messaging', 'contacts', 'authz', "
-                        "'mcp_servers'), or one setting by its dotted path. "
-                        "Use it whenever the user asks what's set, what a "
-                        "setting is, or what they've changed from chat.",
+                        "Inspect current settings by section or dotted path. Only the owner can change settings in the panel.",
                         {
                             "path": {
                                 "type": "string",
@@ -2237,8 +2240,8 @@ def register_native_tools(
                         "Write a durable note to the workspace — sparingly; "
                         "most things belong in ordinary memory_search memory, "
                         "not here. kind=preference (USER.md, something the "
-                        "user consistently wants — pass supersedes with any "
-                        "entry ids it replaces), kind=fact (MEMORY.md, a "
+                        "user consistently wants, pending owner confirmation), "
+                        "kind=fact (MEMORY.md, a "
                         "durable fact or decision; category groups related "
                         "facts, default 'Notes'), kind=profile (USER.md's "
                         "Profile section, a durable fact about who the user "
@@ -2254,12 +2257,6 @@ def register_native_tools(
                                 "type": "string",
                                 "enum": ["preference", "fact", "daily", "profile"],
                                 "description": "preference | fact | daily | profile",
-                            },
-                            "source": {
-                                "type": "string",
-                                "enum": ["user", "agent"],
-                                "description": "user (they stated this directly) or agent "
-                                "(you inferred it) — default agent",
                             },
                             "category": {
                                 "type": "string",
@@ -2432,6 +2429,8 @@ def register_native_tools(
             else None
         )
         registry.add_native(spec, handler, prepare=preparations.get(handler), hints=hints)
+    for name, probe in getattr(web, "connection_checks", {}).items():
+        registry.check_connection(name, probe)
     return len(natives)
 
 

@@ -96,7 +96,7 @@ async def test_mixed_alert_patch(db):
         alert = await store.create(
             spec=AlertSpec(title="first", scope="mail"), origin=owner_message()
         )
-        args = {"alert_id": alert.id, "enabled": False}
+        args = {"ref": alert.ref, "enabled": False}
         for patch in [
             {"scope": "unknown"},
             {"kind": "reminder", "remind_at": "invalid"},
@@ -112,7 +112,7 @@ async def test_mixed_alert_patch(db):
         assert saved.status == "paused" and saved.spec.title == "second"
         result = await kit.registry.execute_outcome(
             "update_alert",
-            {"alert_id": alert.id, "enabled": True, "action": {"tool": "get_pending_approvals"}},
+            {"ref": saved.ref, "enabled": True, "action": {"tool": "get_pending_approvals"}},
         )
         saved = await store.get(alert.id)
         assert not result.is_error and saved.status == "active"

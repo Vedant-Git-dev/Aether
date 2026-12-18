@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
+from contextlib import asynccontextmanager, nullcontext
 from typing import Any
 
 import asyncpg
@@ -248,6 +249,13 @@ async def older_chunk_rows(pool: asyncpg.Pool, before_id: int, limit: int) -> li
 # the storage guard's "SQL lives in the storage API" rule holds.
 
 
+@asynccontextmanager
+async def workspace_transaction(pool):
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.execute("LOCK TABLE workspace_files IN SHARE ROW EXCLUSIVE MODE")
+        yield conn
+
+
 async def workspace_row(pool: asyncpg.Pool, token: bytes) -> asyncpg.Record | None:
     return await pool.fetchrow(
         "SELECT id, name_enc, content_enc FROM workspace_files WHERE name_token = $1",
@@ -260,11 +268,11 @@ async def workspace_rows(pool: asyncpg.Pool) -> list[asyncpg.Record]:
 
 
 async def upsert_workspace_file(
-    pool: asyncpg.Pool, cipher: Cipher, *, token: bytes, name: str, content: str
+    pool: asyncpg.Pool, cipher: Cipher, *, token: bytes, name: str, content: str, conn=None
 ) -> None:
     """Insert the row first so the AAD can bind to its id, then seal both
     the display name and the content."""
-    async with pool.acquire() as conn, conn.transaction():
+    async with pool.acquire() if conn is None else nullcontext(conn) as conn, conn.transaction():
         row = await conn.fetchrow("SELECT id FROM workspace_files WHERE name_token = $1", token)
         if row is None:
             row = await conn.fetchrow(

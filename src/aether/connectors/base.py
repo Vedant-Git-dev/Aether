@@ -187,21 +187,35 @@ class MessagingConnector:
         """The shutdown counterpart — a surface that never started is a
         no-op, so the fanout can stop everything unconditionally."""
 
-    async def _decide(self, approval_id: int, decision: str) -> Any:
+    async def _decide(
+        self,
+        approval_id: int,
+        decision: str,
+        *,
+        on_saved: Callable[[], Awaitable[None]] | None = None,
+    ) -> Any:
         """The one shared path behind every platform's approve/deny buttons."""
         result = None
         if self._approvals is not None:
             result = await self._approvals.decide(approval_id, decision, decided_by=self.name)
+        if result is not None and on_saved is not None:
+            await on_saved()
         if result is not None and self._on_decision is not None:
             await self._on_decision(approval_id, decision)
         return result
 
-    async def _decide_and_explain(self, approval_id: int, decision: str) -> str | None:
+    async def _decide_and_explain(
+        self,
+        approval_id: int,
+        decision: str,
+        *,
+        on_saved: Callable[[], Awaitable[None]] | None = None,
+    ) -> str | None:
         """Runs the shared decide path; returns None on a fresh decision (no
         feedback needed — the model's reply is the acknowledgment), or
         a short, platform-neutral phrase when the tap didn't apply, so a
         stale or double tap is never met with silence."""
-        if await self._decide(approval_id, decision) is not None:
+        if await self._decide(approval_id, decision, on_saved=on_saved) is not None:
             return None
         if self._approvals is None:
             return "that request could not be found."

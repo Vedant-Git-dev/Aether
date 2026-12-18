@@ -20,6 +20,7 @@ from dataclasses import dataclass, field, replace
 from ..config import AgentConfig
 from ..outbound import is_deliverable
 from ..tools.model import FieldError, digest, validate_arguments
+from ..tools.pages import fit_history
 from .base import Provider, ProviderError
 from .types import Message, ToolCall, ToolResult, Turn, Usage, WireSpec
 
@@ -171,6 +172,7 @@ async def run_tool_loop(
     total = Usage()
     active: set[str] = {t.name for t in tools} if isinstance(tools, list) else set()
     limits = limits.model_copy() if limits else AgentConfig()
+    fit_history(history, limits)
     state = _Progress()
     for proposal, reply in zip(history, history[1:], strict=False):
         if reply.role == "tool" and proposal.tool_calls:
@@ -190,7 +192,7 @@ async def run_tool_loop(
             # not words the model said, and putting it back in would feed
             # the stand-in to the very next call
             if is_deliverable(turn.text):
-                history.append(Message.assistant(turn.text))
+                history.append(Message.assistant(turn.text, provider_extra=turn.provider_extra))
             turn.usage = total
             return turn, history
 
@@ -249,6 +251,7 @@ async def run_tool_loop(
         if on_results:
             on_results(batch, results)
         history.append(Message.tool_results(results))
+        fit_history(history, limits)
         # A terminal outcome tool ends the turn. The caller records the
         # typed outcome from its call record; letting the model keep going
         # would invite a second, differently worded delivery.
@@ -272,6 +275,6 @@ async def run_tool_loop(
     if turn.tool_calls:
         raise ProviderError("Unexpected tool calls in text-only response")
     if is_deliverable(turn.text):
-        history.append(Message.assistant(turn.text))
+        history.append(Message.assistant(turn.text, provider_extra=turn.provider_extra))
     turn.usage = total
     return turn, history

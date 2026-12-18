@@ -88,6 +88,10 @@ async def test_a_turn_leaves_a_trace_with_calls_rulings_and_reply() -> None:
     assert call["decision"] == "allow"
     assert call["matched_rule"] == "builtin:read-only"
     assert call["audit_seq"] == 1
+    assert call["validation"] == "passed"
+    assert call["proposal_index"] == 0
+    assert call["name"] in payload["offers"][call["round"]]["names"]
+    assert payload["attempt"] == 1
     assert call["approval_id"] is None
     assert call["result"] == "2 unread: alice, bob"
     assert call["is_error"] is False
@@ -183,6 +187,12 @@ async def test_a_parked_call_records_its_approval_id() -> None:
     assert call["audit_seq"] is None  # parking is not an audit decision row
     assert call["status"] == "pending"
     assert kit.approvals.created[0].id == 1
+    from aether.agent.tools import plain_replay
+    from aether.agent.traces import panel_payload
+
+    assert payload["reply"] and not payload.get("chat_refs")
+    assert payload["reply"] not in plain_replay(kit.traces.traces[0])
+    assert "reply" not in panel_payload(payload, "en")
 
 
 async def test_a_denied_call_is_traced_with_its_reason() -> None:
@@ -236,7 +246,10 @@ async def test_an_alert_action_is_traced() -> None:
     alert = SimpleNamespace(
         id=1,
         title="billing",
-        spec=SimpleNamespace(action={"tool": "note_entity", "params": {"note": "invoice"}}),
+        spec=SimpleNamespace(
+            target_revision=kit.tools.resolve("note_entity").spec.definition_digest,
+            action={"tool": "note_entity", "params": {"note": "invoice"}},
+        ),
     )
 
     await kit.loop._run_alert_action(alert, _event(1))
@@ -272,7 +285,11 @@ async def test_a_scheduled_fire_is_traced() -> None:
     kit = LoopKit(None)
     kit.add_tool("mail__list_messages", result="all caught up")
 
-    content = await kit.loop.execute_scheduled(_sched(7, "mail__list_messages", {"limit": 1}))
+    action = _sched(7, "mail__list_messages", {"limit": 1})
+    action.payload["target_revision"] = kit.tools.resolve(
+        "mail__list_messages"
+    ).spec.definition_digest
+    content = await kit.loop.execute_scheduled(action)
 
     assert content.content == "all caught up" and content.status == "ok"
     created = kit.traces.created[0]
@@ -408,6 +425,7 @@ def _seed_turn(kit: NativeKit, *, approval_id: int | None = None) -> None:
                 }
             ],
             "reply": "2 unread",
+            "chat_refs": {"telegram": "101"},
         },
     )
 
@@ -419,10 +437,10 @@ async def test_explain_by_trace_id_replays_the_record() -> None:
     out = await kit.run("explain_decision", {"trace_id": 1})
 
     assert "Trace #1 (turn) — unread check" in out
-    assert "asked: @vedant via telegram: what's unread?" in out
-    assert "→ mail__list_messages" in out
-    assert "gate: allow (builtin:read-only) [audit #2]" in out
-    assert "reply: 2 unread" in out
+    assert "what's unread?" in out
+    assert "mail__list_messages" not in out
+    assert "I went ahead with checking mail." in out
+    assert "2 unread" in out
 
 
 async def test_explain_reports_unknown_ids_and_an_empty_store() -> None:
@@ -450,7 +468,7 @@ async def test_explain_by_approval_id_finds_the_origin_and_the_carry_out() -> No
     out = await kit.run("explain_decision", {"approval_id": 5})
 
     assert out.index("Trace #1 (turn)") < out.index("Trace #2 (carry_out)")
-    assert "held as approval #5" in out
+    assert "approval (#5)" in out
     assert "decided by user" in out
     assert "No recorded trace involving approval #9." in await kit.run(
         "explain_decision", {"approval_id": 9}
@@ -548,3 +566,29 @@ async def test_an_undecryptable_trace_warns_once_and_reads_empty(db, caplog) -> 
     assert second is not None and second.payload == {}
     warnings = [r for r in caplog.records if "undecryptable" in r.getMessage()]
     assert len(warnings) == 1
+
+
+async def test_blocked_proposal_records_offer_and_safe_counts(caplog):
+    provider = FakeProvider(
+        [
+            Turn(
+                text="",
+                tool_calls=[
+                    ToolCall(
+                        id="invalid", name="unknown_action", arguments={"private": "do not log"}
+                    )
+                ],
+            ),
+            Turn(text="No change."),
+        ]
+    )
+    kit = LoopKit(provider)
+    kit.loop.submit_message(_msg("check"))
+    with caplog.at_level("INFO", logger="aether.agent.traces"):
+        await kit.loop._tick()
+    payload = kit.traces.created[0]["payload"]
+    call = payload["calls"][0]
+    assert call["validation"] == "blocked" and not kit.executed
+    assert call["name"] not in payload["offers"][call["round"]]["names"]
+    assert "proposals=1 blocked=1" in caplog.text
+    assert "do not log" not in caplog.text

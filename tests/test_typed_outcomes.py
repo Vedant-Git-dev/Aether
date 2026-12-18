@@ -256,3 +256,103 @@ async def test_an_urgent_note_breaks_quiet_hours_immediately() -> None:
 
     assert kit.connector.sent == ["prod is down — on it"]
     assert await held_texts(kit.loop) == []
+
+
+async def test_private_reply_only_reaches_requesting_chat():
+    from fakes import FakeSurfaceConnector
+
+    kit = LoopKit(FakeProvider([Turn(text="private-marker")]))
+    kit.connector.name = "telegram"
+    other = FakeSurfaceConnector("discord")
+    kit.loop._surfaces.connectors.append(other)
+    kit.loop.submit_message(_msg("read my mail"))
+    await kit.loop._tick()
+    assert kit.connector.sent == ["private-marker"]
+    assert other.sent == []
+
+
+async def test_only_the_exact_reviewed_capture_can_repeat():
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from test_native_tools import NativeKit
+
+    kit = LoopKit(None)
+    native = NativeKit()
+    kit.loop._tools = native.registry
+    params = {"reason": "morning"}
+    now = datetime.now(UTC)
+    call = ToolCall(
+        "s",
+        "schedule_action",
+        {
+            "run_at": "2099-01-01T00:00:00+00:00",
+            "label": "morning",
+            "tool_name": "request_screen_capture",
+            "params": params,
+        },
+    )
+    from aether.origin import owner_message, use_origin
+
+    with use_origin(owner_message()):
+        assert (await kit.loop.execute_tool(call)).status == "pending"
+    assert not native.scheduler.created
+    approval = kit.approvals.created[0]
+    approval.status = "approved"
+    await kit.loop.execute_decision(approval.id, "approved")
+    action = SimpleNamespace(
+        id=1, label="morning", run_at=now, payload=native.scheduler.created[0]["payload"]
+    )
+    assert (await kit.loop.execute_scheduled(action)).status == "ok"
+    assert native.box.take() == "morning"
+    action.payload["params"] = {"reason": "changed"}
+    assert (await kit.loop.execute_scheduled(action)).status == "pending"
+    assert native.box.take() is None
+
+
+async def test_held_private_note_keeps_its_destination():
+    from fakes import FakeSurfaceConnector
+
+    kit = LoopKit(None, config=AppConfig(agent=AgentConfig(quiet_hours="00:00-23:59")))
+    other = FakeSurfaceConnector("discord")
+    kit.loop._surfaces.connectors.append(other)
+    await kit.loop.note_to_user("private-marker", channel="telegram")
+    kit.loop._quiet = None
+    await kit.loop.flush_held()
+    assert kit.connector.sent == ["While it was quiet:\n\nprivate-marker"]
+    assert not other.sent
+
+
+async def test_proactive_private_note_skips_unenrolled_destination():
+    from fakes import FakeSurfaceConnector
+
+    kit = LoopKit(FakeProvider([_notify("private-marker")]))
+    other = FakeSurfaceConnector("discord")
+    kit.loop._surfaces.connectors.append(other)
+    kit.events.events[1] = _event(1)
+    await kit.loop._tick()
+    assert kit.connector.sent == ["private-marker"]
+    assert not other.sent
+
+
+async def test_explicit_search_rule_and_generation_wait_for_review():
+    from test_media_generate import generator
+    from test_native_tools import NativeKit
+    from test_web_tools import FakeCounters, FakeResolver, tools
+
+    from aether.config import AuthzRule
+
+    requests = []
+    kit = LoopKit(None, rules=[AuthzRule(tool_pattern="web__search", decision="approve")])
+    kit.loop._tools = NativeKit(
+        web=tools(FakeResolver("fake"), FakeCounters(), requests.append),
+        generator=generator(handler=requests.append),
+    ).registry
+    for name, field in [("web__search", "query"), ("media__generate", "prompt")]:
+        result = await kit.loop.execute_tool(ToolCall(name, name, {field: "private-marker"}))
+        assert result.status == "pending"
+    assert requests == []
+    assert [a.review["fields"]["destination"] for a in kit.approvals.created] == [
+        "Tavily",
+        "pollinations",
+    ]

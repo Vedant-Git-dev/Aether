@@ -5,4 +5,4 @@ risk: external
 decision: allow
 provenance: none
 core: false
-summary: Send a stored file to the user's chat.
+summary: Ask to send a stored file by ID and kind to the requesting owner chat.

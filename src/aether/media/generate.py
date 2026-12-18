@@ -123,12 +123,12 @@ class ImageGenerator:
         except (httpx.TimeoutException, TimeoutError):
             return ToolOutcome.error("making the image took too long — nothing else is affected.")
         except (httpx.HTTPError, ValueError) as exc:
-            log.info("image generation failed: %s", exc)
+            log.info("image generation failed: %s", type(exc).__name__)
             return ToolOutcome.error(
                 "the image couldn't be made just now — nothing else is affected."
             )
         except Exception as exc:  # a provider error is a plain note, never a crash
-            log.info("image generation failed: %s", exc)
+            log.info("image generation failed: %s", type(exc).__name__)
             return ToolOutcome.error(
                 "the image couldn't be made just now — nothing else is affected."
             )
@@ -155,8 +155,8 @@ class ImageGenerator:
             )
         return ToolOutcome.confirmed(
             f"made the image and stored it — media_id {kept.media_id}. "
-            "Show it to the user with share_media; sending it anywhere beyond "
-            "their own chats waits for approval.",
+            "Ask for approval before sharing it with share_media in "
+            "the requesting chat.",
             media_id=kept.media_id,
         )
 
@@ -167,7 +167,9 @@ class ImageGenerator:
         client = self._client or httpx.AsyncClient(timeout=90.0)
         try:
             response = await client.get(
-                url, params={"width": "1024", "height": "1024", "nologo": "true"}
+                url,
+                params={"width": "1024", "height": "1024", "nologo": "true"},
+                follow_redirects=False,
             )
             response.raise_for_status()
             data = response.content

@@ -148,6 +148,59 @@ async def record_step(receipt: dict) -> None:
         await writer(receipt)
 
 
+async def _time_review(conn, origin: dict, approval_id: int, *, claim: bool) -> bool:
+    ref = origin.get("reference", {})
+    before, after = ("waiting", "executing") if claim else ("running", "waiting")
+    if origin.get("kind") == "scheduled":
+        return bool(
+            await conn.fetchval(
+                "UPDATE scheduled_actions SET status=$3,approval_id=$2,operation_id=$5"
+                " WHERE id=$1 AND status=$4 AND (approval_id IS NULL OR approval_id=$2) RETURNING id",
+                ref["action_id"],
+                approval_id,
+                after,
+                before,
+                f"approval-{approval_id}",
+            )
+        )
+    if origin.get("kind") == "alert_action":
+        if not await conn.fetchval(
+            "SELECT id FROM alerts WHERE id=$1 AND status='active' AND revision::text=$2 FOR UPDATE",
+            ref["alert_id"],
+            ref.get("revision"),
+        ):
+            return False
+        return bool(
+            await conn.fetchval(
+                "UPDATE alert_notifications SET child_state=$3,approval_id=$2,operation_id=$6"
+                " WHERE alert_id=$1 AND event_id=$5 AND child_state=$4 AND revision::text=$7"
+                " AND (approval_id IS NULL OR approval_id=$2) RETURNING id",
+                ref["alert_id"],
+                approval_id,
+                after,
+                before,
+                ref["event_id"],
+                f"approval-{approval_id}",
+                ref["revision"],
+            )
+        )
+    return True
+
+
+async def _finish_time_review(conn, approval_id: int, status: str) -> None:
+    state = "done" if status == EXECUTED else status
+    await conn.execute(
+        "UPDATE scheduled_actions SET status=$2 WHERE approval_id=$1 AND status IN ('waiting','executing')",
+        approval_id,
+        state,
+    )
+    await conn.execute(
+        "UPDATE alert_notifications SET child_state=$2 WHERE approval_id=$1 AND child_state IN ('waiting','executing')",
+        approval_id,
+        state,
+    )
+
+
 class Approvals:
     def __init__(
         self,
@@ -165,6 +218,32 @@ class Approvals:
         """Live-update the approval window — a chat-made change to
         authz.approval_ttl_hours takes effect on the next parked call."""
         self._ttl = timedelta(hours=hours)
+
+    async def bind_telegram_card(self, item_id: int, binding: dict, *, task: bool) -> None:
+        aad = f"telegram_card:{'task' if task else 'approval'}:{item_id}"
+        await self._pool.execute(
+            "UPDATE proactive_tasks SET telegram_card_enc=$1 WHERE id=$2"
+            if task
+            else "UPDATE pending_approvals SET telegram_card_enc=$1 WHERE id=$2 AND status='pending'",
+            self._cipher.encrypt_json(binding, aad=aad),
+            item_id,
+        )
+
+    async def telegram_card(self, item_id: int, *, task: bool) -> dict | None:
+        blob = await self._pool.fetchval(
+            "SELECT telegram_card_enc FROM proactive_tasks WHERE id=$1 AND feedback IS NULL"
+            if task
+            else "SELECT telegram_card_enc FROM pending_approvals WHERE id=$1 AND status='pending' AND expires_at>now()",
+            item_id,
+        )
+        if not blob:
+            return None
+        try:
+            return self._cipher.decrypt_json(
+                blob, aad=f"telegram_card:{'task' if task else 'approval'}:{item_id}"
+            )
+        except CryptoError:
+            return None
 
     async def _ready(self, conn) -> bool:
         """Serialize the active-key check and reservation with token rebuilds."""
@@ -279,9 +358,11 @@ class Approvals:
             op,
         )
 
-    async def finish_allowed(self, op: int, outcome: ToolOutcome) -> None:
+    async def finish_allowed(self, op: int, outcome: ToolOutcome, audit_fields: dict) -> int | None:
         async with self._pool.acquire() as conn, conn.transaction():
             await self._record(conn, outcome, op, None)
+            pending = await self._audit.enqueue(conn, **audit_fields)
+        return await self._audit.append(pending_id=pending)
 
     async def unresolved_writes(self) -> list[str]:
         rows = await self._pool.fetch(
@@ -314,6 +395,8 @@ class Approvals:
                 " (SELECT FROM write_operations WHERE approval_id=pending_approvals.id)) RETURNING id",
                 [r["approval_id"] for r in interrupted if r["approval_id"]],
             )
+            for row in reviewed:
+                await _finish_time_review(conn, row["id"], "uncertain")
             ready = await conn.fetch(
                 "SELECT a.id FROM pending_approvals a JOIN write_operations w ON w.approval_id=a.id"
                 " WHERE a.status='approved' AND a.claimed_at IS NULL AND w.status='reserved'"
@@ -358,6 +441,9 @@ class Approvals:
             )
             approval_id = row["id"]
             if binding:
+                if not await _time_review(conn, review["origin"], approval_id, claim=False):
+                    await conn.execute("DELETE FROM pending_approvals WHERE id=$1", approval_id)
+                    return ToolOutcome.refused("That item is no longer active.")
                 await self._reserve(conn, binding, expires_at, approval_id)
             approval = Approval(
                 approval_id,
@@ -382,17 +468,19 @@ class Approvals:
                 self._cipher.encrypt_text(note, aad=_AAD_NOTE.format(approval_id)),
                 approval_id,
             )
-        # the audit record keeps ids and digests only: the free-text note
-        # already lives, sealed, on the approval row itself, and the rule is
-        # a policy vocabulary id rather than user content
-        await self._audit.append(
-            actor=actor,
-            tool_name=tool_name,
-            decision="approve",
-            rules_matched=rules_matched,
-            params=params,
-            outcome="parked for approval",
-        )
+            # the audit record keeps ids and digests only: the free-text note
+            # already lives, sealed, on the approval row itself, and the rule is
+            # a policy vocabulary id rather than user content
+            pending = await self._audit.enqueue(
+                conn,
+                actor=actor,
+                tool_name=tool_name,
+                decision="approve",
+                rules_matched=rules_matched,
+                params=params,
+                outcome="parked for approval",
+            )
+        await self._audit.append(pending_id=pending)
         return approval
 
     async def decide(
@@ -415,7 +503,7 @@ class Approvals:
             approval.decided_at = datetime.now(UTC)
             updated = await conn.fetchval(
                 "UPDATE pending_approvals SET status=$1, decided_by=$2, decided_at=$3,"
-                " media_id=NULL, params_enc=COALESCE($4,params_enc)"
+                " media_id=NULL, telegram_card_enc=NULL, params_enc=COALESCE($4,params_enc)"
                 " WHERE id=$5 AND expires_at > clock_timestamp() RETURNING id",
                 decision,
                 decided_by,
@@ -425,14 +513,18 @@ class Approvals:
             )
             if updated is None:
                 return None
-        params = approval.params
-        await self._audit.append(
-            actor="user",
-            tool_name=row["tool_name"],
-            decision="allow" if decision == APPROVED else "deny",
-            params=params,
-            outcome=f"{decision} by {decided_by}",
-        )
+            if decision == DENIED:
+                await _finish_time_review(conn, approval_id, DENIED)
+            params = approval.params
+            pending = await self._audit.enqueue(
+                conn,
+                actor="user",
+                tool_name=row["tool_name"],
+                decision="allow" if decision == APPROVED else "deny",
+                params=params,
+                outcome=f"{decision} by {decided_by}",
+            )
+        await self._audit.append(pending_id=pending)
         log.info("approval %s decided %s by %s", approval_id, decision, decided_by)
         return approval
 
@@ -500,6 +592,8 @@ class Approvals:
                 approval.id,
                 valid,
             )
+            if claimed and not await _time_review(conn, current["origin"], approval.id, claim=True):
+                return False
             if claimed:
                 await conn.execute(
                     "UPDATE write_operations SET status='dispatched', dispatched_at=clock_timestamp()"
@@ -508,7 +602,7 @@ class Approvals:
                 )
             return claimed
 
-    async def finish_review(self, approval_id: int, outcome: ToolOutcome) -> None:
+    async def finish_review(self, approval_id: int, outcome: ToolOutcome) -> int | None:
         status = {
             "ok": EXECUTED,
             "empty": EXECUTED,
@@ -518,21 +612,33 @@ class Approvals:
         }.get(outcome.status, FAILED)
         async with self._pool.acquire() as conn, conn.transaction():
             await self._record(conn, outcome, None, approval_id)
+            await _finish_time_review(conn, approval_id, status)
             tool = await conn.fetchval(
                 "UPDATE pending_approvals SET status=$1 WHERE id=$2"
                 " AND status IN ('approved','uncertain') RETURNING tool_name",
                 status,
                 approval_id,
             )
-        if tool and status in (EXECUTED, FAILED):
-            await self._audit.append(
-                actor="agent",
-                tool_name=tool,
-                decision="info",
-                outcome="executed after approval"
-                if status == EXECUTED
-                else "could not run after approval",
-            )
+            if tool:
+                pending = await self._audit.enqueue(
+                    conn,
+                    actor="agent",
+                    tool_name=tool,
+                    decision="info",
+                    outcome="executed after approval"
+                    if status == EXECUTED
+                    else "could not run after approval"
+                    if status == FAILED
+                    else outcome.status,
+                    params={
+                        "approval_id": approval_id,
+                        "status": outcome.status,
+                        "receipt": outcome.receipt,
+                    },
+                )
+
+        if tool:
+            return await self._audit.append(pending_id=pending)
 
     async def mark_executed(self, approval_id: int) -> None:
         await self.finish_review(approval_id, ToolOutcome.ok("Executed after approval."))
@@ -544,44 +650,54 @@ class Approvals:
         """Fail every still-pending approval for one app. Used when a
         provider connection is revoked or needs reconnecting: an approval
         for a tool that no longer exists must not keep offering a run."""
-        rows = await self._pool.fetch(
-            "UPDATE pending_approvals SET status = 'failed', media_id = NULL"
-            " WHERE status = 'pending' AND left(tool_name, length($1)) = $1"
-            " RETURNING id, tool_name",
-            tool_prefix,
-        )
-        for row in rows:
-            await self._audit.append(
-                actor="system",
-                tool_name=row["tool_name"],
-                decision="info",
-                outcome=reason,
+        async with self._pool.acquire() as conn, conn.transaction():
+            rows = await conn.fetch(
+                "UPDATE pending_approvals SET status = 'failed', media_id = NULL, telegram_card_enc=NULL"
+                " WHERE status = 'pending' AND left(tool_name, length($1)) = $1"
+                " RETURNING id, tool_name",
+                tool_prefix,
             )
+            for row in rows:
+                await _finish_time_review(conn, row["id"], FAILED)
+                pending = await self._audit.enqueue(
+                    conn,
+                    actor="system",
+                    tool_name=row["tool_name"],
+                    decision="info",
+                    outcome=reason,
+                )
+        if rows:
+            await self._audit.append(pending_id=pending)
         return len(rows)
 
     async def expire_overdue(self) -> int:
         """Flip pending rows past their TTL to expired; audit each."""
         await self._pool.execute("DELETE FROM write_operations WHERE expires_at <= now()")
-        rows = await self._pool.fetch(
-            "UPDATE pending_approvals SET status = 'expired'"
-            " WHERE (status='pending' OR (status='approved' AND claimed_at IS NULL)) AND expires_at <= now()"
-            " RETURNING id, tool_name, params_enc"
-        )
-        for row in rows:
-            try:
-                _, params = _unpack(
-                    self._cipher.decrypt_json(row["params_enc"], aad=_aad(row["id"]))
-                )
-            except CryptoError:
-                log.warning("expired approval %s had undecryptable params", row["id"])
-                params = {}
-            await self._audit.append(
-                actor="system",
-                tool_name=row["tool_name"],
-                decision="info",
-                params=params,
-                outcome="approval expired",
+        async with self._pool.acquire() as conn, conn.transaction():
+            rows = await conn.fetch(
+                "UPDATE pending_approvals SET status = 'expired', telegram_card_enc=NULL"
+                " WHERE (status='pending' OR (status='approved' AND claimed_at IS NULL)) AND expires_at <= now()"
+                " RETURNING id, tool_name, params_enc"
             )
+            for row in rows:
+                await _finish_time_review(conn, row["id"], "expired")
+                try:
+                    _, params = _unpack(
+                        self._cipher.decrypt_json(row["params_enc"], aad=_aad(row["id"]))
+                    )
+                except CryptoError:
+                    log.warning("expired approval %s had undecryptable params", row["id"])
+                    params = {}
+                pending = await self._audit.enqueue(
+                    conn,
+                    actor="system",
+                    tool_name=row["tool_name"],
+                    decision="info",
+                    params=params,
+                    outcome="approval expired",
+                )
+        if rows:
+            await self._audit.append(pending_id=pending)
         return len(rows)
 
     async def get(self, approval_id: int) -> Approval | None:

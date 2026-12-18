@@ -208,6 +208,12 @@ class FakeApprovals:
 
         for approval in self._rows.values():
             approval.review = {"fields": approval.params}
+        self._rows[1].review = {
+            "fields": {
+                "schedule_review": "I missed “Thursday reply”, scheduled for 2026-12-17 18:00 IST. It has not run. Run it once now?",
+                **self._rows[1].params,
+            }
+        }
 
     async def get(self, approval_id: int):
         return self._rows.get(approval_id)
@@ -585,13 +591,15 @@ class FakeAlertRow:
         from types import SimpleNamespace
 
         self.id = alert_id
+        self.ref = f"{kind}-{alert_id}"
+        self.revision = self.ref
         self.status = "active"
         self.last_notified_at = None
         self.created_at = datetime.now(UTC)
         self._condition = condition
         self._when = when
         self.spec = SimpleNamespace(
-            title=title, kind=kind, style="immediate", is_reminder=kind == "reminder"
+            title=title, kind=kind, style="immediate", is_reminder=kind == "reminder", action=None
         )
 
 
@@ -613,18 +621,39 @@ class FakeAlertEngine:
             ),
         ]
 
+    async def cancel(self, ref, origin):
+        from aether.tools.result import ToolOutcome
+
+        for row in [*self.rows, *self.scheduler.actions]:
+            if row.ref == ref:
+                changed = row.status != "cancelled"
+                row.status = "cancelled"
+                return ToolOutcome.confirmed(
+                    "Cancelled.", ref=ref, state="cancelled", changed=changed, underway=False
+                )
+        return ToolOutcome.refused("Choose a current item.")
+
     def describe(self, spec) -> str:
         return next((row._condition for row in self.rows if row.spec is spec), "Mail")
 
     def when(self, spec) -> str:
         return next((row._when for row in self.rows if row.spec is spec), "")
 
-    async def set_enabled(self, alert_id: int, enabled: bool, origin) -> str:
-        return "Paused." if not enabled else "Resumed."
+    async def resolve(self, ref):
+        return next((row for row in self.rows if row.ref == ref), None)
 
-    async def remove(self, alert_id: int, origin) -> str:
+    async def set_enabled(self, alert_id, enabled, origin, *, revision):
+        from aether.tools.result import ToolOutcome
+
+        row = await self.resolve(revision)
+        row.status = "active" if enabled else "paused"
+        return ToolOutcome.ok("Resumed." if enabled else "Paused.")
+
+    async def remove(self, alert_id, origin, *, revision):
+        from aether.tools.result import ToolOutcome
+
         self.rows = [row for row in self.rows if row.id != alert_id]
-        return "Removed."
+        return ToolOutcome.ok("Removed.")
 
 
 class FakeAlertStore:
@@ -711,6 +740,7 @@ class FakeScheduler:
             ScheduledAction(
                 id=1,
                 label="follow up with sam re: thursday",
+                revision="selected",
                 run_at=now + timedelta(hours=3),
                 status="pending",
                 payload={"type": "tool", "tool": "mail__send_message", "params": {}},
@@ -747,8 +777,11 @@ class FakeTraces:
                         "thread_id": "19c2e6fe0b2f1a34",
                     },
                     "decided_by": "user",
-                    "result": "sent",
-                    "is_error": False,
+                    "status": "uncertain",
+                    "operation_id": "approval-1",
+                    "receipt": {"remote_id": "private-receipt"},
+                    "result": "private-replay",
+                    "is_error": True,
                 },
                 created_at=now - timedelta(minutes=39),
             ),
@@ -867,9 +900,7 @@ class FakeTraces:
                         'The whole batch came back as [{"id": "msg-8", "subject": "hi"}].',
                     ],
                     "reply": "I've drafted the reply to Sam — approve it and it goes out.",
-                    # the model's internal notes and the decisions behind the
-                    # turn: stored sealed, rendered under "Internal", and
-                    # scrubbed of finding ids and source tags before display
+                    # These stay in the sealed record.
                     "internal_notes": (
                         "Resolved finding-7 by removing the claim; [E99] was not in the pack."
                     ),
@@ -1791,6 +1822,7 @@ def build_app() -> FastAPI:
     app.state.alerts = alert_engine
     app.state.alerts_store = FakeAlertStore(alert_engine)
     app.state.scheduler = FakeScheduler(now)
+    alert_engine.scheduler = app.state.scheduler
     app.state.traces = FakeTraces(now)
     proactive_store = FakeProactiveStore(now)
     app.state.proactive_store = proactive_store
@@ -1804,6 +1836,8 @@ def build_app() -> FastAPI:
     app.state.model_catalog = FakeModelCatalog()
     app.state.provider_runtime = FakeProviderRuntime()
 
+    @app.head("/healthz")
+    @app.head("/health")
     @app.get("/healthz")
     @app.get("/health")
     async def healthz() -> dict:

@@ -338,6 +338,8 @@ class DiscordConnector(MessagingConnector):
             log.info("discord: no DM channel yet")
             return None
         sent = await self._send(text, None, attachment)
+        if attachment and len(attachment.data) > UPLOAD_CAP_BYTES:
+            return None
         # getattr so test fakes without an id still send fine
         return str(getattr(sent, "id", "") or "") or None
 

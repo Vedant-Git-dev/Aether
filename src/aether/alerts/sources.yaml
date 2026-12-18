@@ -72,4 +72,4 @@ event_labels:
 examples:
   - "Tell me when the landlord emails"
   - "Ping me about internship mail"
-  - "Remind me on Friday at 9 to send the invoice"
+  - "Remind me to send the invoice on January 9 at 9 AM UTC"

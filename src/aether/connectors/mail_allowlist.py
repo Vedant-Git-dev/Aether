@@ -55,36 +55,32 @@ class MailAllowlist:
         self._contacts = contacts
         self._audit = audit
 
-    async def filter_result(self, name: str, result: str) -> str:
-        """One choke point for every execution path. Non-gmail calls and
-        results we can't read pass through untouched. The email capability
-        is the same allowlist wherever the mail comes from: the provider
-        backend is gmail today, and the model-facing capability is email."""
+    async def filter_result(self, name: str, result: str | dict) -> str | dict:
+        """Filter both provider envelopes and structured mail data before use."""
         if not name.startswith(("gmail__", "email__")):
             return result
+        if not self._armed():
+            return result
         try:
-            envelope = json.loads(result)
+            envelope = json.loads(result) if isinstance(result, str) else result
         except (json.JSONDecodeError, TypeError):
-            return result
-        messages = envelope.get("data", {}).get("messages") if isinstance(envelope, dict) else None
-        if not isinstance(messages, list) or not messages:
-            return result
-
+            envelope = None
+        data = envelope.get("data", envelope) if isinstance(envelope, dict) else None
+        messages = data.get("messages") if isinstance(data, dict) else None
+        if not isinstance(messages, list):
+            if name not in {
+                "gmail__list_messages",
+                "gmail__get_message",
+                "email__list_messages",
+                "email__get_message",
+            }:
+                return result
+            if not result:
+                return result
+            empty = {"messages": []}
+            return json.dumps({"data": empty}) if isinstance(result, str) else empty
         kept = [m for m in messages if self._keep(m)]
         dropped = len(messages) - len(kept)
-        if not self._armed():
-            # the allowlist is switched off (globally or for gmail) — the
-            # results really are the whole truth, and claiming they're
-            # filtered would be its own kind of lie
-            return result
-        if not dropped and not all(
-            isinstance(m, dict) and (_addresses(m.get("sender")) or _addresses(m.get("to")))
-            for m in messages
-        ):
-            # nothing was dropped and some shape here is one the filter
-            # can't judge — the envelope passes through untouched rather
-            # than claiming a filtering that didn't happen
-            return result
         # the note rides the result itself, so the model can tell the user
         # their mail is always filtered — the same plain words every turn,
         # instead of results that look complete when they aren't
@@ -102,9 +98,13 @@ class MailAllowlist:
                     " not on the Gmail allowlist"
                 ),
             )
-        envelope["data"]["messages"] = kept
-        envelope["data"]["allowlist_note"] = note
-        return json.dumps(envelope, ensure_ascii=False)
+        filtered = {"messages": kept, "allowlist_note": note}
+        for key in ("next_page_token", "incomplete_results"):
+            if key in data:
+                filtered[key] = data[key]
+        if data is not envelope:
+            filtered = {"successful": envelope.get("successful") is True, "data": filtered}
+        return json.dumps(filtered, ensure_ascii=False) if isinstance(result, str) else filtered
 
     def _armed(self) -> bool:
         """Whether the allowlist actually bites for gmail — a probe through
@@ -120,11 +120,11 @@ class MailAllowlist:
         allowlisted sender, and mail the user sent to an allowlisted
         person; everything else goes."""
         if not isinstance(message, dict):
-            return True  # an unknown shape is never silently destroyed
+            return False
         sender_addrs = _addresses(message.get("sender") or message.get("from"))
         to_addrs = _addresses(message.get("to") or message.get("recipient"))
         if not sender_addrs and not to_addrs:
-            return True  # nothing to judge by — a shape we don't model yet
+            return False
         if any(s in to_addrs for s in sender_addrs):
             return True  # from me to me
         # from an allowlisted sender, or mail the user sent an allowlisted person

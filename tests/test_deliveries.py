@@ -96,7 +96,7 @@ class _MemoryDeliveries:
     def __init__(self) -> None:
         self.rows: list[dict] = []
 
-    async def record_queued(self, surface: str, text: str):
+    async def record_queued(self, surface: str, text: str, **kwargs):
         from types import SimpleNamespace
 
         if not text.strip():
@@ -188,3 +188,27 @@ async def test_a_successful_send_is_recorded_as_sent() -> None:
     assert refs == {"telegram": "m1"}
     assert deliveries.rows[0]["status"] == "sent"
     assert deliveries.rows[0]["message_id"] == "m1"
+
+
+@pytest.mark.integration
+async def test_failed_attachment_is_sealed_and_never_retried_as_caption(db):
+    from aether.agent.loop import SurfaceFanout
+    from aether.connectors.base import Attachment
+
+    class FailedUpload:
+        name = "telegram"
+        approval_destination = [1, "owner-chat"]
+
+        async def send_to_user(self, text, **kwargs):
+            raise RuntimeError("private-marker")
+
+    store = _store(db)
+    fanout = SurfaceFanout([FailedUpload()], deliveries=store)
+    file = Attachment("document", "private.txt", "text/plain", b"private-marker")
+    assert not await fanout.send_to_user("private-caption", attachment=file)
+    assert not await store.undelivered()
+    (row,) = await store.recent()
+    assert row.status == "abandoned" and row.attachment
+    assert row.destination == [1, "owner-chat"]
+    raw = await db.fetchrow("SELECT body_enc, error_enc FROM deliveries")
+    assert all(b"private" not in bytes(blob) and b"owner-chat" not in bytes(blob) for blob in raw)

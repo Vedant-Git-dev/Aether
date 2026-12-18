@@ -3,6 +3,6 @@ id: schedule.create
 legacy: schedule_action
 risk: write
 decision: allow
-provenance: none
+provenance: owner
 core: false
 summary: Run a tool call at a future time.

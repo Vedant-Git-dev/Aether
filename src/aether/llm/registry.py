@@ -33,6 +33,7 @@ from ..config import (
     MODEL_BASE,
     MODEL_DEFAULT,
     MODEL_OFF,
+    TOOL_ROUTES,
     LLMConfig,
     Settings,
 )
@@ -95,7 +96,7 @@ def _split(model: str) -> tuple[str, str]:
     return provider, rest
 
 
-_PROVIDER_NAMES = ("anthropic", "openai", "gemini", "ollama", "nvidia", "groq")
+_PROVIDER_NAMES = tuple(TOOL_ROUTES)
 
 
 def _route(model: str, fallback: str) -> tuple[str, str]:

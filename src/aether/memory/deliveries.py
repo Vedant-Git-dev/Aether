@@ -45,6 +45,8 @@ class Delivery:
     message_id: str
     error: str
     created_at: datetime
+    destination: list | None = None
+    attachment: bool = False
 
 
 def _aad(column: str, delivery_id: int) -> str:
@@ -72,7 +74,9 @@ class Deliveries:
             except Exception:
                 log.warning("delivery change listener failed", exc_info=True)
 
-    async def record_queued(self, surface: str, text: str) -> Delivery | None:
+    async def record_queued(
+        self, surface: str, text: str, *, destination=None, attachment=False
+    ) -> Delivery | None:
         """Open one attempt. An empty body is refused, never stored — the
         same rule the fanout enforces before it calls this."""
         body = (text or "").strip()
@@ -91,7 +95,12 @@ class Deliveries:
             await conn.execute(
                 "UPDATE deliveries SET body_enc = $1 WHERE id = $2",
                 self._cipher.encrypt_json(
-                    {"text": body, "surface": surface},
+                    {
+                        "text": body,
+                        "surface": surface,
+                        "destination": destination,
+                        "attachment": attachment,
+                    },
                     aad=_aad("body_enc", delivery_id),
                 ),
                 delivery_id,
@@ -101,6 +110,8 @@ class Deliveries:
             id=delivery_id,
             surface=surface,
             status=QUEUED,
+            destination=destination,
+            attachment=attachment,
             body=body,
             message_id="",
             error="",
@@ -187,6 +198,8 @@ class Deliveries:
             surface=surface,
             status=row["status"],
             body=body,
+            destination=body_data.get("destination"),
+            attachment=bool(body_data.get("attachment")),
             message_id=message_id,
             error=error,
             created_at=row["created_at"],

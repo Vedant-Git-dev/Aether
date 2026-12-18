@@ -48,6 +48,10 @@ export const OUTCOME_LABELS = {
   "entity note added": "Saved a note about someone",
   "identities merged": "Recognised two accounts as one person",
   "new identity created": "Recorded a new person",
+  "error": "The action failed",
+  "refused": "The action was declined",
+  "unavailable": "The action was unavailable",
+  "scheduled action cancelled": "Scheduled action cancelled",
   "action scheduled": "Scheduled for later",
   "source poll": "Routine poll",
   "filtered by contact allowlist": "Sender is not on your contact list",
@@ -82,12 +86,6 @@ export const TRACE_KINDS = {
   carry_out: "Approved action",
 };
 
-// the trace's non-user-facing section: decisions, verification notes and
-// anything the model wrote outside its delivered outcome
-export const TRACE_SECTIONS = {
-  internal: "Internal",
-};
-
 // audit outcomes that close an approval's story — the "recently decided"
 // strip is carved out of the already-polled audit feed, no extra endpoint
 export const DECIDED_OUTCOME = /^(approved|denied) by \w+$/;
@@ -108,6 +106,9 @@ export function describeRule(rule) {
 
 export function describeOutcome(outcome) {
   if (!outcome) return "";
+  if (outcome === "uncertain") return "Unconfirmed. Check the destination before trying again.";
+  if (outcome === "partial") return "Partly complete. Check the remaining work.";
+  if (outcome === "pending") return "Waiting for review.";
   if (OUTCOME_LABELS[outcome]) return OUTCOME_LABELS[outcome];
   // "approved by user" is the only shape in practice — decided_by defaults to
   // "user" — but an older row could name a surface, so keep the fallback plain
@@ -123,7 +124,7 @@ export function describeOutcome(outcome) {
     return `Your rule: ${text[0].toLowerCase()}${text.slice(1)}`;
   }
   if (outcome.startsWith("handle linked")) return "Linked an account to someone you know";
-  return outcome[0].toUpperCase() + outcome.slice(1);
+  return "See the decision record";
 }
 
 const APP_NAMES = {
@@ -356,7 +357,7 @@ export function renderLabels(value) {
 
 // keys that carry nothing a person reads — an "unread" flag is already said
 // through the "Unread" label above it
-const DROP_KEYS = new Set(["unread", "is_unread", "raw", "internal"]);
+const DROP_KEYS = new Set(["unread", "is_unread", "raw", "internal", "result_cursor"]);
 const LABEL_KEYS = new Set(["label_ids", "labels", "labelids"]);
 
 export function quote(text, max = 200) {
@@ -457,7 +458,7 @@ export function describeEvent(e) {
   // raw result text, so this branch never touches paramRows. `plain` is
   // written by the backend on every new row and backfilled at read time
   // for old ones; it is still model-adjacent text, so plainText scrubs it
-  if (e.source === "agent" && p.tool) {
+  if (e.source === "agent" && (p.plain || p.tool)) {
     if (p.plain) return { title: plainText(p.plain), detail: p.detail ? summarizeResult(String(p.detail)) : "" };
     const what = describeTool(p.tool);
     const prefix = e.kind === "action_failed" ? "Failed — " : e.kind === "action_denied" ? "Not run — you denied " : "";
@@ -706,6 +707,7 @@ export const DECISION_LABELS = {
 };
 
 export const BUILTIN_PLAIN = {
+  "builtin:expired-page": ["Page unavailable", "The previous read no longer grants access to this page. Request a fresh read."],
   "builtin:mcp-approval": ["Connected server action", "This server action may change data and needs your approval each time."],
   "builtin:panel-only": ["Settings changes", "Only you can change settings in the panel. Approving a chat request cannot change them."],
   "builtin:config-tune": ["Chat-driven settings change", "A settings change made in chat (agent behavior, memory importance or provider settings) — it applies immediately."],

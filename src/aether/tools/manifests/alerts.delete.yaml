@@ -2,7 +2,7 @@
 id: alerts.delete
 legacy: delete_alert
 risk: write
-decision: allow
+decision: approval
 provenance: owner
 core: true
 summary: Delete an alert.

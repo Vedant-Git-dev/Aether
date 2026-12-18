@@ -22,7 +22,7 @@ from datetime import datetime
 import asyncpg
 
 from ..memory.crypto import Cipher
-from .spec import AlertEvent, dedupe_key
+from .spec import Alert, AlertEvent, dedupe_key
 
 log = logging.getLogger("aether.alerts")
 
@@ -62,41 +62,104 @@ class AlertNotifications:
         self._pool = pool
         self._cipher = cipher
 
-    async def enqueue(self, event: AlertEvent, *, style: str, key: str = "") -> int | None:
+    async def enqueue(
+        self, event: AlertEvent, *, style: str, key: str = "", alert: Alert
+    ) -> int | None:
         """Queue one candidate. A repeated match for the same alert and item
         collides on its keyed token and produces no second row."""
+        if event.alert_id != alert.id:
+            raise ValueError("Notification target changed")
         key = key or dedupe_key(event.alert_id, event.event_id)
-        try:
-            async with self._pool.acquire() as conn, conn.transaction():
-                row = await conn.fetchrow(
-                    "INSERT INTO alert_notifications (alert_id, event_id, status,"
-                    " style, urgent, event_enc, key_token, key_version)"
-                    " VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"
-                    " ON CONFLICT (key_token) DO NOTHING"
-                    " RETURNING id",
-                    event.alert_id,
-                    event.event_id or None,
-                    QUEUED,
-                    style,
-                    event.urgency,
-                    b"",
-                    self._cipher.blind_token("alert_notification", key),
-                    self._cipher.key_id,
-                )
-                if row is None:
-                    return None
-                notification_id = int(row["id"])
-                await conn.execute(
-                    "UPDATE alert_notifications SET event_enc = $1 WHERE id = $2",
-                    self._cipher.encrypt_json(
-                        event.to_payload(), aad=_aad("event_enc", notification_id)
-                    ),
-                    notification_id,
-                )
-        except Exception:
-            log.warning("could not queue an alert notification — continuing", exc_info=True)
-            return None
+        async with self._pool.acquire() as conn, conn.transaction():
+            if not await conn.fetchval(
+                "SELECT id FROM alerts WHERE id=$1 AND revision::text=$2 AND status='active'"
+                " AND ($3::bigint=0 OR ($3>last_event_id AND NOT evaluated @> $3)) FOR UPDATE",
+                alert.id,
+                alert.revision,
+                event.event_id,
+            ):
+                return None
+            row = await conn.fetchrow(
+                "INSERT INTO alert_notifications (alert_id, event_id, status,"
+                " style, urgent, event_enc, key_token, key_version,revision,child_state)"
+                " VALUES ($1, $2, $3, $4, $5, $6, $7, $8,$9,$10)"
+                " ON CONFLICT (key_token) DO NOTHING"
+                " RETURNING id",
+                event.alert_id,
+                event.event_id or None,
+                QUEUED,
+                style,
+                event.urgency,
+                b"",
+                self._cipher.blind_token("alert_notification", key),
+                self._cipher.key_id,
+                alert.revision,
+                "queued" if alert.spec.action else None,
+            )
+            if row is None:
+                return None
+            notification_id = int(row["id"])
+            await conn.execute(
+                "UPDATE alert_notifications SET event_enc = $1 WHERE id = $2",
+                self._cipher.encrypt_json(
+                    event.to_payload(), aad=_aad("event_enc", notification_id)
+                ),
+                notification_id,
+            )
         return notification_id
+
+    async def claim_delivery(self, alert: Alert, ids: list[int]) -> bool:
+        async with self._pool.acquire() as conn, conn.transaction():
+            if not await conn.fetchval(
+                "SELECT id FROM alerts WHERE id=$1 AND revision::text=$2 AND status='active' FOR UPDATE",
+                alert.id,
+                alert.revision,
+            ):
+                return False
+            ready = await conn.fetch(
+                "SELECT id FROM alert_notifications WHERE alert_id=$1 AND id=ANY($2) AND status IN ('queued','held','failed') FOR UPDATE",
+                alert.id,
+                ids,
+            )
+            if len(ready) != len(ids):
+                return False
+            await conn.execute(
+                "UPDATE alert_notifications SET status='sending' WHERE id=ANY($1)", ids
+            )
+            return True
+
+    async def claim_child(
+        self, alert: Alert, notification_id: int, now: datetime, cooldown: float
+    ) -> bool:
+        async with self._pool.acquire() as conn, conn.transaction():
+            parent = await conn.fetchrow(
+                "SELECT last_run_at FROM alerts WHERE id=$1 AND revision::text=$2 AND status='active' FOR UPDATE",
+                alert.id,
+                alert.revision,
+            )
+            if not parent:
+                return False
+            last = parent["last_run_at"]
+            eligible = not last or (now - last).total_seconds() >= cooldown
+            claimed = await conn.fetchval(
+                "UPDATE alert_notifications SET child_state=$2 WHERE id=$1 AND child_state='queued' AND revision::text=$3 RETURNING id",
+                notification_id,
+                "running" if eligible else "cooldown",
+                alert.revision,
+            )
+            if not claimed or not eligible:
+                return False
+            await conn.execute("UPDATE alerts SET last_run_at=$2 WHERE id=$1", alert.id, now)
+            return True
+
+    async def finish_child(self, notification_id: int, outcome) -> None:
+        await self._pool.execute(
+            "UPDATE alert_notifications SET child_state=$2,operation_id=$3,approval_id=$4 WHERE id=$1 AND child_state='running'",
+            notification_id,
+            "waiting" if outcome.status == "pending" else outcome.status,
+            outcome.operation_id,
+            outcome.pending_ref if isinstance(outcome.pending_ref, int) else None,
+        )
 
     async def next_attempt(self) -> datetime | None:
         return await self._pool.fetchval(
@@ -145,21 +208,12 @@ class AlertNotifications:
         )
         return int(value or 0)
 
-    async def mark_sent(self, notification_ids: list[int]) -> None:
-        if not notification_ids:
-            return
-        await self._pool.execute(
-            "UPDATE alert_notifications SET status = $1, updated_at = now() WHERE id = ANY($2)",
-            SENT,
-            notification_ids,
-        )
-
     async def mark_held(self, notification_ids: list[int], until: datetime) -> None:
         if not notification_ids:
             return
         await self._pool.execute(
             "UPDATE alert_notifications SET status = $1, next_try_at = $2,"
-            " updated_at = now() WHERE id = ANY($3)",
+            " updated_at = now() WHERE id = ANY($3) AND status IN ('queued','held','failed')",
             HELD,
             until,
             notification_ids,
@@ -170,7 +224,7 @@ class AlertNotifications:
             return
         await self._pool.execute(
             "UPDATE alert_notifications SET status = $1, reason = $2,"
-            " updated_at = now() WHERE id = ANY($3)",
+            " updated_at = now() WHERE id = ANY($3) AND (status IN ('queued','held','failed') OR (status='sending' AND $2='no_surface'))",
             SUPPRESSED,
             reason,
             notification_ids,
@@ -181,7 +235,7 @@ class AlertNotifications:
             return
         await self._pool.execute(
             "UPDATE alert_notifications SET status = $1, attempts = attempts + 1,"
-            " next_try_at = $2, updated_at = now() WHERE id = ANY($3)",
+            " next_try_at = $2, updated_at = now() WHERE id = ANY($3) AND status='sending'",
             FAILED,
             next_try_at,
             notification_ids,

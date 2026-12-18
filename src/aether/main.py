@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from fastapi import FastAPI, Response
+from fastapi import FastAPI, Request, Response
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -45,6 +45,7 @@ from .connectors.mail_allowlist import MailAllowlist
 from .connectors.mcp_host import MCPHost
 from .connectors.registry import ToolRegistry
 from .connectors.screenvision import ScreenVision
+from .connectors.telegram import WEBHOOK_PATH, TelegramConnector
 from .counters import DailyCounters
 from .db_resilience import CircuitBreaker
 from .llm.base import ProviderError
@@ -683,6 +684,7 @@ def create_app(
         app.state.capture_box = capture_box
 
         surfaces = SurfaceFanout(history=chat_history, deliveries=deliveries)
+        app.state.surfaces = surfaces
         agent = AgentLoop(
             providers=providers,
             tools=tools,
@@ -735,6 +737,20 @@ def create_app(
             store=alerts_store,
             notifications=alert_notifications,
             scheduler=scheduler,
+            source_available=lambda scope: (
+                bool(surfaces.connectors)
+                if scope == "chat"
+                else (
+                    scope == "mail"
+                    and config.providers.enabled
+                    and "gmail" in tools.connected_apps()
+                    and max(
+                        config.providers.gmail.poll_minutes,
+                        config.providers.gmail.reconcile_minutes,
+                    )
+                    > 0
+                )
+            ),
             timezone=config.memory.default_timezone,
             locale=config.agent.locale,
         )
@@ -748,6 +764,7 @@ def create_app(
         events.attach_proactive(alert_engine)
         try:
             await routines_to_alerts(pool, cipher, alerts_store)
+            await alert_engine.hold_missed()
             await alert_engine.refresh()
         except Exception:
             log.warning("could not load alerts at boot — the first event will retry", exc_info=True)
@@ -772,6 +789,7 @@ def create_app(
         native = register_native_tools(
             registry=tools,
             schedule_lead_seconds=config.tools.schedule_lead_seconds,
+            search_results=config.tools.search_results,
             locale=config.agent.locale,
             events=events,
             entities=entities,
@@ -793,6 +811,7 @@ def create_app(
             alerts=alert_engine,
             memory_control=memory_control,
         )
+        await tools.refresh_connections()
         log.info("native tools registered: %d", native)
         violations = audit_native_manifests(tools.native_names())
         if violations:
@@ -884,7 +903,7 @@ def create_app(
         if actions is not None:
             await actions.aclose()
         await agent.stop()
-        for connector in connectors:
+        for connector in surfaces.connectors:
             await connector.stop()
         await host.stop()
         await web_client.aclose()
@@ -901,8 +920,19 @@ def create_app(
     if panel_built:
         app.mount("/assets", StaticFiles(directory=WEB_DIR), name="web-assets")
 
+    @app.post(WEBHOOK_PATH, include_in_schema=False)
+    async def telegram_update(request: Request) -> Response:
+        secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+        for connector in app.state.surfaces.connectors:
+            if isinstance(connector, TelegramConnector) and connector.accepts_webhook(secret):
+                await connector.receive_webhook(await request.json())
+                return Response(status_code=200)
+        return Response(status_code=403)
+
+    @app.head("/healthz")
+    @app.head("/health")
     @app.get("/healthz")
-    @app.get("/health")  # some pingers default here; same plain 200
+    @app.get("/health")
     async def healthz() -> dict:
         """Plain 200 — this is the endpoint the external uptime pinger hits."""
         return {"ok": True}

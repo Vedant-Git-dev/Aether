@@ -276,19 +276,23 @@ async def test_schedule_action_persists_a_future_call() -> None:
         AsyncMock(),
     )
     when = (datetime.now(UTC) + timedelta(hours=2)).isoformat()
-    out = await kit.run(
-        "schedule_action",
-        {
-            "label": "evening summary",
-            "run_at": when,
-            "tool_name": "mail__send_message",
-            "params": {"to": "me@example.com", "body": "summary"},
-        },
-    )
+    from aether.origin import owner_message, use_origin
+
+    with use_origin(owner_message()):
+        out = await kit.run(
+            "schedule_action",
+            {
+                "label": "evening summary",
+                "run_at": when,
+                "tool_name": "mail__send_message",
+                "params": {"to": "me@example.com", "body": "summary"},
+            },
+        )
     assert "authorization gate" in out
     created = kit.scheduler.created[0]
     assert created["label"] == "evening summary"
     assert created["payload"] == {
+        "target_revision": kit.registry.resolve("mail__send_message").spec.definition_digest,
         "type": "tool",
         "tool": "mail__send_message",
         "params": {"to": "me@example.com", "body": "summary"},
@@ -445,9 +449,16 @@ async def test_share_media_sends_the_stored_file_with_the_note() -> None:
     surfaces = RecordingSurfaces()
     kit = NativeKit(media=store, connector=surfaces)
 
-    out = await kit.run(
-        "share_media", {"media_id": kept.media_id, "text": "here is the laptop video"}
-    )
+    import hashlib
+
+    from aether.origin import approved_call, use_origin
+
+    origin = approved_call(1)
+    origin.reference.update(surface=surfaces.name, file_digest=hashlib.sha256(clip).hexdigest())
+    with use_origin(origin):
+        out = await kit.run(
+            "share_media", {"media_id": kept.media_id, "text": "here is the laptop video"}
+        )
 
     assert out == "Sent to the user's chat surfaces."
     sent = surfaces.sends[-1]
@@ -705,8 +716,8 @@ def test_plain_replay_words_allowed_and_denied_calls() -> None:
     )
     out = plain_replay(traces.traces[0])
     assert "I noticed 1 new event." in out
-    assert "I went ahead with keeping a note — the gate let it through (builtin:internal)." in out
-    assert "I proposed sending a message; the gate blocked it (quiet mode)." in out
+    assert "I went ahead with keeping a note." in out
+    assert "I proposed sending a message, but it was blocked." in out
     assert "telegram__send_message" not in out
 
 
@@ -766,10 +777,7 @@ def test_plain_replay_of_an_alert_and_a_scheduled_fire() -> None:
     scheduled_out = plain_replay(traces.traces[1])
     assert "The scheduled action 'evening summary' came due." in scheduled_out
     # a read is said as a read, never as a send
-    assert (
-        "I went ahead with checking mail — the gate let it through (builtin:read-only)."
-        in scheduled_out
-    )
+    assert "I went ahead with checking mail." in scheduled_out
     assert "sending an email" not in scheduled_out
 
 
@@ -929,7 +937,7 @@ async def test_workspace_promote_moves_a_daily_entry_into_memory(db) -> None:
 
 
 @pytest.mark.integration
-async def test_workspace_remember_records_user_vs_agent_origin(db) -> None:
+async def test_workspace_remember_excludes_model_authority(db) -> None:
     workspace = await _workspace(db)
     kit = NativeKit(workspace=workspace)
     await kit.run(
@@ -937,7 +945,7 @@ async def test_workspace_remember_records_user_vs_agent_origin(db) -> None:
     )
     await kit.run("workspace_remember", {"text": "inferred this", "kind": "fact"})
     sources = {e.text: e.source for e in await workspace.entries("memory")}
-    assert sources["told me directly"] == "user"
+    assert sources.get("told me directly") != "user"
     assert sources["inferred this"] == "agent"  # the default when the tool call omits it
 
 

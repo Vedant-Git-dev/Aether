@@ -1611,7 +1611,7 @@ async def test_telegram_a_file_over_the_document_cap_is_refused_honestly(monkeyp
     connector, app = await _started_telegram()
     await app.handlers[0].callback(_tg_update("hi"), None)
 
-    await connector.send_to_user("here it is", attachment=_image_attachment())
+    assert await connector.send_to_user("here it is", attachment=_image_attachment()) is None
 
     # no file send at all — the words land with a plain note in the file's
     # place, never a silent drop and never a lie that it was sent
@@ -1672,7 +1672,7 @@ async def test_discord_an_upload_over_the_cap_is_refused_honestly(monkeypatch) -
     connector, bot = await _started_discord()
     await connector.on_message(_dc_message("hi"))
 
-    await connector.send_to_user("here it is", attachment=_image_attachment())
+    assert await connector.send_to_user("here it is", attachment=_image_attachment()) is None
 
     sent = connector._channel.sent[-1]
     assert sent["file"] is None

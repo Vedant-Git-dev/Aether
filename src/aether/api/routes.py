@@ -23,7 +23,8 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
 from .. import restart
-from ..agent.tools import with_plain_calls, with_plain_event
+from ..agent.tools import describe_call, with_plain_event
+from ..agent.traces import panel_payload
 from ..apps_catalog import CATALOG, recipe_for
 from ..config import is_legacy_composio_server
 from ..memory.crypto import CryptoError
@@ -313,6 +314,12 @@ async def decide_approval(
     return {"ok": True, "status": approval.status}
 
 
+def _event_payload(event):
+    if event.source != "agent" or not event.payload.get("tool"):
+        return event.payload
+    return {"plain": with_plain_event(event.payload, kind=event.kind)["plain"]}
+
+
 @router.get("/api/events")
 async def events_feed(
     request: Request,
@@ -340,11 +347,7 @@ async def events_feed(
                 "at": e.occurred_at.isoformat(),
                 "salience": e.salience_score,
                 "memorable": e.memorable,
-                # agent-outcome rows written before `plain` existed get the
-                # backend's sentence at read time — old rows read like new
-                "payload": (
-                    with_plain_event(e.payload, kind=e.kind) if e.source == "agent" else e.payload
-                ),
+                "payload": _event_payload(e),
             }
             for e in events  # recent() is newest first — the feed's order
         ]
@@ -894,6 +897,7 @@ async def audit_feed(
     page = _page_limit(limit, default=100)
     rows = await audit.recent(limit=page, offset=offset)
     chain = await audit.verify_chain()
+    head = await audit.recent(limit=1) if offset else rows
     head_seq = max((r["seq"] for r in rows), default=0)
     etag = (
         f'W/"audit-{head_seq}-{len(rows)}-{offset}-{int(chain.ok)}-'
@@ -922,10 +926,18 @@ async def audit_feed(
             "entries": chain.entries,
             "first_bad_seq": chain.first_bad_seq,
             "problem": chain.problem,
-            # rows are newest-first, so the first row's hash is the current chain head
-            "head_hash": rows[0]["entry_hash"] if rows else None,
+            "head_hash": head[0]["entry_hash"] if head else None,
         },
     }
+
+
+def _trace_label(trace):
+    if trace.kind != "carry_out":
+        return trace.label
+    prefix, sep, tool = trace.label.partition(" — ")
+    if sep and prefix.startswith("approval #") and prefix[10:].isdigit():
+        return f"Approval #{prefix[10:]} — {describe_call(tool)}"
+    return describe_call(trace.label)
 
 
 @router.get("/api/traces")
@@ -955,7 +967,7 @@ async def traces_feed(
             {
                 "id": t.id,
                 "kind": t.kind,
-                "label": t.label,
+                "label": _trace_label(t),
                 "at": t.created_at.isoformat(),
             }
             for t in rows  # recent() is newest first — the feed's order
@@ -975,14 +987,15 @@ async def trace_detail(trace_id: int, request: Request, token: str | None = None
     trace = await traces.get(trace_id)
     if trace is None:
         raise HTTPException(status_code=404, detail=f"no trace {trace_id}")
+    config = getattr(request.app.state, "config", None)
     return {
         "id": trace.id,
         "kind": trace.kind,
-        "label": trace.label,
+        "label": _trace_label(trace),
         "at": trace.created_at.isoformat(),
         # calls recorded before `plain` existed get the backend's sentence
         # at read time — old traces read exactly like new ones
-        "payload": with_plain_calls(trace.payload),
+        "payload": panel_payload(trace.payload, config.agent.locale if config else "en"),
     }
 
 
@@ -1128,10 +1141,15 @@ async def alerts_feed(
         raise HTTPException(status_code=503, detail="alerts are not wired")
     page = _page_limit(limit)
     rows = await store.list(limit=page, offset=offset)
+    scheduler = getattr(request.app.state, "scheduler", None)
+    jobs = await scheduler.list(limit=page, offset=offset) if scheduler else []
     return {
+        "next_offset": offset + page if len(rows) == page or len(jobs) == page else None,
         "alerts": [
             {
                 "id": row.id,
+                "ref": row.ref,
+                "action_review": bool(row.spec.action and not row.spec.target_revision),
                 "title": row.spec.title,
                 "kind": row.spec.kind,
                 "condition": engine.describe(row.spec),
@@ -1145,11 +1163,40 @@ async def alerts_feed(
             }
             for row in rows
         ]
+        + [
+            {
+                "id": job.id,
+                "ref": job.ref,
+                "kind": "job",
+                "title": job.label,
+                "status": job.status,
+                "when": job.run_at.isoformat(),
+            }
+            for job in jobs
+        ],
     }
 
 
+class CancelBody(BaseModel):
+    ref: str
+
+
+@router.post("/api/alerts/cancel")
+async def cancel_time_work(body: CancelBody, request: Request, token: str | None = None) -> dict:
+    if not _authorized(request, token):
+        raise HTTPException(status_code=401, detail="bad or missing token")
+    engine = getattr(request.app.state, "alerts", None)
+    if engine is None:
+        raise HTTPException(status_code=503, detail="Alerts unavailable.")
+    result = await engine.cancel(body.ref, panel_action())
+    if result.is_error:
+        raise HTTPException(status_code=409, detail=result.message)
+    return {"message": result.message, **result.receipt}
+
+
 class AlertToggleBody(BaseModel):
-    enabled: bool
+    enabled: bool = Field(strict=True)
+    ref: str
 
 
 @router.patch("/api/alerts/{alert_id}")
@@ -1163,19 +1210,29 @@ async def update_alert_feed(
     engine = getattr(request.app.state, "alerts", None)
     if engine is None:
         raise HTTPException(status_code=503, detail="alerts are not wired")
-    outcome = await engine.set_enabled(alert_id, body.enabled, panel_action())
+    selected = await engine.resolve(body.ref)
+    if not selected or selected.id != alert_id:
+        raise HTTPException(status_code=409, detail="This item changed. Select it again.")
+    outcome = await engine.set_enabled(
+        alert_id, body.enabled, panel_action(), revision=selected.revision
+    )
     return {"message": outcome.message}
 
 
 @router.delete("/api/alerts/{alert_id}")
-async def delete_alert_feed(alert_id: int, request: Request, token: str | None = None) -> dict:
+async def delete_alert_feed(
+    alert_id: int, request: Request, ref: str, token: str | None = None
+) -> dict:
     """Remove one alert from the panel."""
     if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
     engine = getattr(request.app.state, "alerts", None)
     if engine is None:
         raise HTTPException(status_code=503, detail="alerts are not wired")
-    outcome = await engine.remove(alert_id, panel_action())
+    selected = await engine.resolve(ref)
+    if not selected or selected.id != alert_id:
+        raise HTTPException(status_code=409, detail="This item changed. Select it again.")
+    outcome = await engine.remove(alert_id, panel_action(), revision=selected.revision)
     return {"message": outcome.message}
 
 

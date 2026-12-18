@@ -107,6 +107,8 @@ workspace:
   encrypted: true
 
 tools:
+  # The offline tool replay needs no provider credentials or configuration changes.
+  # Keep defaults until selection quality and cost are measured for your deployment.
   # Maximum new tool schemas per turn. Ready tools do not count.
   max_loaded: 8
   # optional (default: enforce) off | warn | enforce — every native tool must

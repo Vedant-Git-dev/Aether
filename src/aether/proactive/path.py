@@ -43,8 +43,6 @@ _LEADS_BY_URGENCY: dict[int, tuple[int, ...]] = {
 
 OVERDUE = -1
 
-MAX_REMINDER_ATTEMPTS = 3
-
 
 def leads_for(urgency: int) -> tuple[int, ...]:
     """The reminder leads for one urgency, nearest milestone first."""
@@ -200,7 +198,10 @@ class ProactivePath:
         for commitment in open_items:
             sent = self._reminded.get(commitment.id, set())
             lead = reminder_due(commitment, now, sent)
-            if lead is None:
+            if (
+                lead is None
+                or self._attempts.get((commitment.id, lead), 0) >= self._config.alerts.max_attempts
+            ):
                 continue
             due.append(
                 DueReminder(
@@ -218,14 +219,8 @@ class ProactivePath:
             key = (commitment_id, lead)
             if not delivered:
                 attempts = self._attempts.get(key, 0) + 1
-                if attempts < MAX_REMINDER_ATTEMPTS:
-                    self._attempts[key] = attempts
-                    continue
-                log.warning(
-                    "reminder for commitment %s failed %d times, giving up on this lead",
-                    commitment_id,
-                    attempts,
-                )
+                self._attempts[key] = attempts
+                continue
             self._attempts.pop(key, None)
             await self.mark_lead(commitment_id, lead)
 

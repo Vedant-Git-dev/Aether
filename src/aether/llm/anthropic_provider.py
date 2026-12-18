@@ -7,10 +7,12 @@ from typing import Any
 from anthropic import AsyncAnthropic
 
 from .base import ProviderError
+from .projection import ToolAdapter
 from .types import (
     AudioBlock,
     ImageBlock,
     Message,
+    Replay,
     TextBlock,
     ToolCall,
     ToolResult,
@@ -18,6 +20,8 @@ from .types import (
     Usage,
     VideoBlock,
     WireSpec,
+    replay,
+    sdk_fields,
 )
 
 # Adaptive thinking: the model decides per request whether to think and how
@@ -51,7 +55,9 @@ def _mark_last_breakpoint(messages: list[dict[str, Any]]) -> None:
                 return
 
 
-def messages_to_anthropic(messages: list[Message]) -> list[dict[str, Any]]:
+def messages_to_anthropic(
+    messages: list[Message], *, scope: tuple | None = None
+) -> list[dict[str, Any]]:
     """Internal messages -> Anthropic `messages` request bodies."""
     out: list[dict[str, Any]] = []
     for msg in messages:
@@ -81,9 +87,11 @@ def messages_to_anthropic(messages: list[Message]) -> list[dict[str, Any]]:
             if blocks:
                 out.append({"role": "user", "content": blocks})
         elif msg.role == "assistant":
-            # provider_extra holds this provider's own thinking blocks —
-            # replay them verbatim ahead of the text/tool_use blocks.
-            blocks = list(msg.provider_extra or [])
+            extra = replay(msg, scope)
+            if scope and isinstance(extra, list):
+                out.append({"role": "assistant", "content": list(extra)})
+                continue
+            blocks = list(extra) if isinstance(extra, list) else []
             for b in msg.blocks:
                 if isinstance(b, TextBlock) and b.text:
                     blocks.append({"type": "text", "text": b.text})
@@ -129,7 +137,7 @@ def tools_to_anthropic(tools: list[WireSpec]) -> list[dict[str, Any]]:
     return out
 
 
-def turn_from_anthropic(response: Any) -> Turn:
+def turn_from_anthropic(response: Any, *, scope: tuple | None = None) -> Turn:
     """SDK response -> internal Turn. Skips anything that isn't text or a
     tool call (thinking blocks are captured separately for round-tripping)."""
     content = getattr(response, "content", None) or []
@@ -149,7 +157,7 @@ def turn_from_anthropic(response: Any) -> Turn:
                     position,
                 )
             )
-        elif kind in ("thinking", "redacted_thinking"):
+        elif not scope and kind in ("thinking", "redacted_thinking"):
             extra.append(
                 block.model_dump(exclude_none=True) if hasattr(block, "model_dump") else block
             )
@@ -166,7 +174,7 @@ def turn_from_anthropic(response: Any) -> Turn:
         text="".join(text_parts),
         tool_calls=calls,
         stop_reason=reason,
-        provider_extra=extra or None,
+        provider_extra=Replay(scope, [sdk_fields(b) for b in content]) if scope else extra or None,
         usage=Usage(
             input_tokens=_token_count(usage, "input_tokens"),
             output_tokens=_token_count(usage, "output_tokens"),
@@ -184,7 +192,7 @@ def _token_count(usage: Any, name: str) -> int:
         return 0
 
 
-class AnthropicProvider:
+class AnthropicProvider(ToolAdapter):
     name = "anthropic"
     supports_tools = True
 
@@ -197,6 +205,7 @@ class AnthropicProvider:
         thinking: dict[str, Any] | None = DEFAULT_THINKING,
     ) -> None:
         self.client = client
+        self._replay_id = object()
         self.model = model
         self.max_tokens = max_tokens
         self.supports_vision = supports_vision
@@ -223,20 +232,18 @@ class AnthropicProvider:
         messages: list[Message],
         tools: list[WireSpec],
     ) -> Turn:
+        scope = self.scope
         kwargs: dict[str, Any] = {
             "model": self.model,
             "max_tokens": self.max_tokens,
             # a list of blocks so the system layer can carry its own cache
             # breakpoint; the text is unchanged
             "system": [{"type": "text", "text": system, "cache_control": _CACHE}],
-            "messages": messages_to_anthropic(messages),
+            "messages": messages_to_anthropic(messages, scope=scope),
         }
         if self.thinking:
             kwargs["thinking"] = self.thinking
-        if tools:
-            kwargs["tools"] = tools_to_anthropic(tools)
-        try:
-            response = await self.client.messages.create(**kwargs)
-        except Exception as exc:
-            raise ProviderError(f"anthropic call failed: {exc}") from exc
-        return turn_from_anthropic(response)
+        projection, response = await self.request(
+            self.client.messages.create, kwargs, tools, tools_to_anthropic
+        )
+        return projection.decode(turn_from_anthropic(response, scope=scope))
