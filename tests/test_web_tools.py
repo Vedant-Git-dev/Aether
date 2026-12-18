@@ -244,6 +244,21 @@ async def test_the_fetch_tool_clips_and_notes_a_long_page(public_dns) -> None:
     assert "longer than what was kept" in out
 
 
+async def test_direct_url_uses_no_search_service_or_budget(public_dns):
+    requests = []
+
+    def handler(request):
+        requests.append((request.method, str(request.url)))
+        return httpx.Response(200, text="<p>Page text</p>", headers={"content-type": "text/html"})
+
+    resolver, counters = FakeResolver(None), FakeCounters()
+    kit = tools(resolver, counters, handler)
+    result = await kit.fetch_outcome({"url": "https://example.com/article"})
+    assert result.status == "ok" and "Page text" in result.message
+    assert requests == [("GET", "https://example.com/article")]
+    assert not resolver.asked and not counters.bumps
+
+
 async def test_the_fetch_tool_needs_a_url() -> None:
     kit = tools(FakeResolver(None), FakeCounters())
     assert "needs a url" in await kit.fetch_tool({})
@@ -363,3 +378,59 @@ async def test_redirect_cannot_disclose_to_unreviewed_host(public_dns):
         with pytest.raises(WebRefused):
             await fetch_page("https://example.com/start", client=client)
     assert requests == ["example.com"]
+
+
+@pytest.mark.parametrize(
+    "given,requested,rule,expected",
+    [
+        ("https://example.com/article", "https://example.com/article", None, "ok"),
+        ("example.com/article", "https://example.com/article", None, "ok"),
+        ("https://example.com", "https://example.com/", None, "ok"),
+        ("https://example.com/a?code=one", "https://example.com/a?code=one/", None, "pending"),
+        (
+            "https://example.com/article",
+            "https://example.com/article?extra=private",
+            None,
+            "pending",
+        ),
+        ("https://example.com/article", "https://example.com", None, "pending"),
+        ("https://example.com/article", "https://example.com/article", "approve", "pending"),
+        ("https://example.com/article", "https://example.com/article", "deny", "refused"),
+        ("http://127.0.0.1/private", "http://127.0.0.1/private", None, "refused"),
+    ],
+)
+async def test_chat_fetch_authorization(public_dns, given, requested, rule, expected):
+    from fakes import FakeProvider
+    from test_agent_loop import LoopKit, _msg
+    from test_native_tools import NativeKit
+
+    from aether.config import AuthzRule
+    from aether.llm.types import ToolCall, Turn
+
+    requests = []
+
+    def handler(request):
+        requests.append(str(request.url))
+        return httpx.Response(200, text="article", headers={"content-type": "text/plain"})
+
+    provider = FakeProvider(
+        [
+            Turn(
+                stop_reason="tool_use",
+                tool_calls=[ToolCall("l", "tools__load", {"ids": ["web__fetch"]})],
+            ),
+            Turn(
+                stop_reason="tool_use", tool_calls=[ToolCall("f", "web__fetch", {"url": requested})]
+            ),
+            Turn(text="Done"),
+        ]
+    )
+    kit = LoopKit(
+        provider, rules=[AuthzRule(tool_pattern="web__fetch", decision=rule)] if rule else []
+    )
+    kit.loop._tools = NativeKit(web=tools(FakeResolver(None), FakeCounters(), handler)).registry
+    kit.loop.submit_message(_msg(f"Read {given}"))
+    await kit.loop._tick()
+    assert kit.traces.created[-1]["payload"]["calls"][-1]["status"] == expected
+    assert requests == ([requested] if expected == "ok" else [])
+    assert len(kit.approvals.created) == int(expected == "pending")

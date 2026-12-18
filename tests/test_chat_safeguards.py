@@ -1,7 +1,7 @@
 """Owner requests, approval cards and Telegram delivery against isolated services."""
 
 from dataclasses import replace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -12,8 +12,10 @@ from test_messaging_units import _started_telegram, _tg_button_update, _tg_updat
 from test_web_tools import FakeCounters, FakeResolver
 
 from aether.agent.tools import describe_full, register_native_tools
-from aether.config import AppConfig, Settings
+from aether.config import AppConfig, Settings, ToolRoute
 from aether.llm.types import ToolCall, Turn, Usage
+from aether.tools.grants import BackendHealth, CapabilityGrants
+from aether.tools.model import ToolSpec
 from aether.web import WebTools
 
 
@@ -47,14 +49,37 @@ async def test_search_visibility_tracks_connection():
         await kit.loop._tick()
         system = kit.loop._providers.for_role("reasoning").calls[-1][0]
         assert ("web__search" in system) == bool(key)
+        assert (kit.tools.resolve("web.search").spec.summary in system) == bool(key)
+        assert "Unavailable actions" not in system
+        assert "alerts__offer" not in system and "workspace__rewrite" not in system
         assert kit.tools.available("web.search") == bool(key)
         assert "web__fetch" in system
     result = await kit.loop._execute(ToolCall("a", "web_search", {"query": "today"}))
     assert result.is_error and not kit.approvals.created
 
 
-@pytest.mark.parametrize("topic", [False, True])
-async def test_search_requires_owner_topic(topic):
+@pytest.mark.parametrize("typed", [False, True])
+async def test_capability_answer_uses_one_call(typed):
+    text = "I can read a page you send me. Search is currently disconnected."
+    kit, _ = chat([call("message__send", text=text) if typed else Turn(text=text)])
+    registry = kit.loop._providers
+    registry.for_role = Mock(wraps=registry.for_role)
+    kit.loop.submit_message(_msg("can access web?"))
+    await kit.loop._tick()
+    registry.for_role.assert_called_once_with("reasoning")
+    assert len(registry._provider.calls) == 1
+    assert kit.connector.sent == [text] and not kit.approvals.created
+
+
+async def test_clarification_uses_model_question():
+    question = "Who should receive the invitation?"
+    kit, _ = chat([call("message__ask", question=question)])
+    kit.loop.submit_message(_msg("Send the invitation"))
+    await kit.loop._tick()
+    assert kit.connector.sent == [question] and not kit.approvals.created
+
+
+async def test_requested_search_still_requires_approval():
     kit, _ = chat(
         [
             call("tools__load", ids=["web__search"]),
@@ -63,26 +88,10 @@ async def test_search_requires_owner_topic(topic):
         ],
         "synthetic",
     )
-    kit.loop._providers.verifier = FakeProvider(
-        [call("check_response", decision="grounded" if topic else "ask")]
-    )
-    kit.loop.submit_message(_msg("Search for the latest news" if topic else "search then"))
+    kit.loop.submit_message(_msg("Search for the latest news"))
     await kit.loop._tick()
-    assert len(kit.approvals.created) == int(topic)
-    if not topic:
-        assert kit.connector.sent[0].endswith("?")
-
-
-@pytest.mark.parametrize("typed", [False, True])
-@pytest.mark.parametrize("decision", ["unsupported", "invalid", "confirmed"])
-async def test_claim_without_execution_is_withheld(typed, decision):
-    text = "I have paused both alerts for Sam."
-    kit, _ = chat([call("message__send", text=text) if typed else Turn(text=text)])
-    kit.loop._providers.verifier = FakeProvider([call("check_response", decision=decision)])
-    kit.loop.submit_message(_msg("Pause Sam's alert."))
-    await kit.loop._tick()
-    assert kit.connector.sent and text not in kit.connector.sent
-    assert not kit.approvals.created
+    assert len(kit.approvals.created) == 1
+    assert kit.approvals.created[0].review["fields"]["destination"] == "Tavily"
 
 
 @pytest.mark.integration
@@ -146,16 +155,13 @@ async def test_render_telegram_authenticated_webhook(monkeypatch, tmp_path):
     tg.update_queue.put.assert_awaited_once()
 
 
-async def test_review_usage_is_counted():
+async def test_reply_usage_counts_only_reasoning():
     kit, _ = chat([Turn(text="Hello", usage=Usage(2, 3))])
-    review = call("check_response", decision="answer")
-    review.usage = Usage(5, 7)
-    kit.loop._providers.verifier = FakeProvider([review])
     kit.loop._counters = FakeCounters()
     kit.loop.submit_message(_msg("Hi"))
     await kit.loop._tick()
     assert kit.connector.sent == ["Hello"]
-    assert kit.loop._counters.bumps[-1][1:] == ("tokens", 17)
+    assert kit.loop._counters.bumps[-1][1:] == ("tokens", 5)
 
 
 @pytest.mark.integration
@@ -237,25 +243,9 @@ async def test_reply_with_confirmation_can_be_delivered():
         ]
     )
     kit.add_tool("mail__list_messages", result=ToolOutcome.confirmed("Checked inbox", count=1))
-    kit.loop._providers.verifier = FakeProvider(
-        [call("check_response", decision="grounded"), call("check_response", decision="confirmed")]
-    )
     kit.loop.submit_message(_msg("Check my inbox"))
     await kit.loop._tick()
     assert kit.executed and kit.connector.sent == [text]
-
-
-@pytest.mark.parametrize("tool", ["mail__send_message", "mail__list_messages"])
-async def test_guessed_details_block_any_action(tool):
-    kit, _ = chat([call(tool, to="invented@example.invalid"), Turn(text="Done")])
-    kit.add_tool(tool)
-    verifier = FakeProvider([call("check_response", decision="ask")])
-    kit.loop._providers.verifier = verifier
-    kit.loop.submit_message(_msg("Go ahead"))
-    await kit.loop._tick()
-    assert not kit.executed and not kit.approvals.created
-    assert "invented@example.invalid" in verifier.calls[0][1][0].text
-    assert kit.connector.sent[0].endswith("?") and "search" not in kit.connector.sent[0]
 
 
 async def test_other_tool_rechecks_connection_before_decision():
@@ -272,39 +262,37 @@ async def test_other_tool_rechecks_connection_before_decision():
     assert "Nothing ran" in kit.connector.sent[-1]
 
 
-async def test_capability_claim_uses_visible_actions():
-    kit, _ = chat([Turn(text="I can send emails.")])
-    kit.add_tool("mail__send_message")
-    kit.add_tool("mail__list_messages")
-    kit.tools.check_connection("mail.send_message", AsyncMock(return_value=False))
-    verifier = FakeProvider([call("check_response", decision="unavailable")])
-    kit.loop._providers.verifier = verifier
-    kit.loop.submit_message(_msg("Can you send emails?"))
-    await kit.loop._tick()
-    data = verifier.calls[0][1][0].text
-    assert "mail__list_messages" in data and "mail__send_message" not in data
-    assert "unavailable" in kit.connector.sent[0] and "search" not in kit.connector.sent[0]
-
-
-async def test_batch_with_guessed_action_runs_nothing():
-    batch = Turn(
-        stop_reason="tool_use",
-        tool_calls=[
-            ToolCall("a", "mail__list_messages", {}),
-            ToolCall("b", "calendar__list_events", {"day": "tomorrow"}),
-        ],
-    )
-    kit, _ = chat([batch, Turn(text="Done")])
-    kit.add_tool("mail__list_messages")
-    kit.add_tool("calendar__list_events")
-    verifier = FakeProvider([call("check_response", decision="ask")])
-    kit.loop._providers.verifier = verifier
-    kit.loop.submit_message(_msg("Check my inbox"))
-    await kit.loop._tick()
-    assert not kit.executed and not kit.approvals.created
-    assert len(verifier.calls) == 1
-    for action in batch.tool_calls:
-        assert action.name in verifier.calls[0][1][0].text
+@pytest.mark.parametrize("compact", [False, True])
+async def test_dynamic_availability_respects_grants_and_index_budget(compact):
+    kit, resolver = chat([])
+    for app in ("inventory", "restricted"):
+        kit.tools.add_native(
+            ToolSpec(f"{app}.read", app, "read", f"Read {app} records.", "Read", backends=(app,)),
+            AsyncMock(),
+        )
+    kit.tools.grants = CapabilityGrants(lambda app: app != "restricted")
+    kit.tools.health = BackendHealth(lambda app: app != "inventory")
+    await kit.tools.refresh_connections()
+    route = ToolRoute("openai", "parameters", index_bytes=512 if compact else 8192)
+    index = kit.loop._tool_index([], route)
+    assert len(index.encode()) <= route.index_bytes
+    assert "restricted" not in index and "inventory__read" not in index
+    assert "Read inventory records." not in index
+    assert kit.tools.resolve("web.search").spec.summary not in index
+    assert "Unavailable actions" not in index
+    assert "web__fetch" in index or "tools__search" in index
+    assert "web.fetch" in {spec.id for spec in kit.tools.search("web")}
+    assert "web.search" not in {spec.id for spec in kit.tools.search("web")}
+    assert not kit.tools.load_result(["inventory.read"], set()).accepted
+    kit.tools.health = BackendHealth()
+    resolver.answer = "synthetic"
+    await kit.tools.refresh_connections()
+    updated = kit.loop._tool_index([], route)
+    assert "Unavailable actions" not in updated
+    assert kit.tools.resolve("web.search").spec.summary in updated or "tools__search" in updated
+    assert "web.search" in {spec.id for spec in kit.tools.search("web")}
+    assert "inventory.read" in {spec.id for spec in kit.tools.search("inventory")}
+    assert len(updated.encode()) <= route.index_bytes
 
 
 async def test_failed_connection_check_blocks_direct_alias_only():

@@ -63,7 +63,7 @@ from ..llm.base import ProviderError as LLMProviderError
 from ..llm.failures import ProviderFailure, classify_provider_failure
 from ..llm.projection import offer_size
 from ..llm.registry import ProviderRegistry
-from ..llm.types import PLAIN_PARAM, Message, ToolCall, ToolResult, Usage, WireSpec
+from ..llm.types import PLAIN_PARAM, Message, ToolCall, ToolResult, WireSpec
 from ..logging_setup import log_trace_counts
 from ..memory.conclusions import Conclusions
 from ..memory.context import ContextBuilder
@@ -108,6 +108,7 @@ from ..secret_store import SecretStore
 from ..tools.model import FieldError, PreparedCall, digest, validate_arguments
 from ..tools.pages import ResultPages
 from ..tools.result import ToolOutcome
+from ..web import supplied_url
 from ..workspace import SecretRejected, WorkspaceWriteError
 from .apps_wizard import AppsWizard
 from .composer import compose_answer, deterministic_compose, unresolved
@@ -144,7 +145,7 @@ from .tools import (
     plain_replay,
 )
 from .traces import ALERT, CARRY_OUT, SCHEDULED, TURN, Traces
-from .triage import TriageDecision, check_response, triage_unprompted
+from .triage import TriageDecision, triage_unprompted
 
 log = logging.getLogger("aether.agent")
 
@@ -2508,7 +2509,13 @@ class AgentLoop:
             f"above:\n{personality}"
         )
 
-    def _tool_index(self, outcomes: list[WireSpec], route: ToolRoute | None = None) -> str:
+    def _tool_index(
+        self,
+        outcomes: list[WireSpec],
+        route: ToolRoute | None = None,
+        *,
+        hidden: frozenset[str] = frozenset(),
+    ) -> str:
         """The one-line index of every tool this turn can reach.
 
         The full schemas of the core tools ride the tool list; everything
@@ -2517,7 +2524,7 @@ class AgentLoop:
         so a tool the model can read here is a tool the executor accepts
         after it is loaded.
         """
-        visible = self._tools.visible()
+        visible = [spec for spec in self._tools.visible() if spec.id not in hidden]
         ready = [spec.index_line() for spec in visible if spec.core]
         ready += [
             f"{spec.name} — {OUTCOME_SUMMARIES[spec.name]}"
@@ -2809,30 +2816,17 @@ class AgentLoop:
 
         route = TOOL_ROUTES.get(provider.name, ToolRoute("openai", "parameters"))
         await self._tools.refresh_connections()
-        index = self._tool_index(outcome_tools, route)
-        request = [m.text for m in messages]
-        clarification = ""
-        ask_details = "What exactly would you like me to do, and which details should I use?"
-        checks = Usage()
-
-        async def review(**kwargs):
-            nonlocal checks
-            decision, usage = await check_response(
-                self._providers.for_role("verification"), request, **kwargs
-            )
-            checks += usage
-            return decision
-
+        hidden = frozenset(
+            {"alerts.offer"}
+            if messages
+            else {"alerts.create", "alerts.update", "alerts.delete", "schedule.create"}
+        )
+        index = self._tool_index(outcome_tools, route, hidden=hidden)
         pages = ResultPages(self._config.agent)
         cursors: dict[str, str] = {}
 
         def offer(ids):
             specs = self._tools.offer(ids, route.profile == "compact") + outcome_tools
-            hidden = (
-                {"alerts.offer"}
-                if messages
-                else {"alerts.create", "alerts.update", "alerts.delete", "schedule.create"}
-            )
             specs = [
                 wire
                 for wire in specs
@@ -2893,11 +2887,10 @@ class AgentLoop:
             return ToolResult(call.id, call.name, reason, status="refused")
 
         async def preflight(batch: list[ToolCall]) -> dict[str, ToolResult]:
-            nonlocal searches, clarification
+            nonlocal searches
             prepared.clear()
             cursors.clear()
             blocked = {}
-            actions = []
             invalid = False
             for call in batch:
                 tool = self._tools.resolve(call.name)
@@ -2958,8 +2951,6 @@ class AgentLoop:
                     child = ready.references.get("tool")
                     if child and offered.get(child) is not self._tools.resolve(child):
                         raise FieldError("tool", "Load the selected action before scheduling it.")
-                    if tool.spec.id != "tools.search":
-                        actions.append({"action": tool.spec.wire_name, "inputs": arguments})
                     prepared[call.id] = ready
                     call.effect = tool.spec.risk != "read"
                     call.intent_key = digest(
@@ -2978,22 +2969,12 @@ class AgentLoop:
                     log.exception("could not validate tool proposal")
                     blocked[call.id] = refuse(call, "The action could not be checked.")
                     invalid = True
-            if (
-                messages
-                and actions
-                and not invalid
-                and (clarification or await review(actions=actions) != "grounded")
-            ):
-                clarification = ask_details
-                invalid = True
             for call in batch:
                 if call.id in blocked:
                     continue
                 tool = self._tools.resolve(call.name)
                 if invalid and (not tool or tool.spec.id != "tools.load"):
-                    blocked[call.id] = refuse(
-                        call, clarification or "Correct the invalid call before trying again."
-                    )
+                    blocked[call.id] = refuse(call, "Correct the invalid call before trying again.")
                 elif tool and tool.spec.id == "memory.search":
                     if searches >= self._config.memory.max_search_rounds:
                         blocked[call.id] = refuse(
@@ -3066,6 +3047,7 @@ class AgentLoop:
                 trace=calls,
                 settled=settled,
                 prepared=prepared[call.id],
+                owner_messages=messages,
                 pages=pages,
                 cursor=cursors.get(call.id),
             )
@@ -3129,6 +3111,15 @@ class AgentLoop:
                 ),
                 timeout=self._config.agent.turn_timeout_seconds,
             )
+            # token accounting: the provider's own numbers, on the trace, and
+            # the same daily ledger the background budget reads. A counter
+            # failure is a log line, never a reason to lose the turn.
+            trace["usage"] = final.usage.as_dict()
+            if self._counters is not None and final.usage.total_tokens:
+                try:
+                    await self._counters.bump(counter_day(), "tokens", final.usage.total_tokens)
+                except Exception:
+                    log.warning("token counter failed — continuing", exc_info=True)
             # the typed outcome is the only door to the user. An answer turn
             # uses reply/ask; an unprompted turn uses notify/ask. Free text on
             # an unprompted turn is internal — unless a typed triage call
@@ -3196,9 +3187,6 @@ class AgentLoop:
             if unresolved:
                 reply = render_message(f"results.{unresolved}", locale=self._config.agent.locale)
                 outcome = Reply(reply) if messages else Notify(reply)
-            elif clarification:
-                reply = clarification
-                outcome = Ask(reply)
             reply_was_fallback = bool(unresolved)
             if messages and not reply and not delivered and not parked:
                 # a solicited turn that produced nothing usable is an agent
@@ -3222,7 +3210,6 @@ class AgentLoop:
                 reply
                 and messages
                 and not reply_was_fallback
-                and not clarification
                 and pipeline_result is not None
                 and pipeline_result.packed.gate in ("ok", "no_relevant_memory")
                 and not delivered
@@ -3247,30 +3234,6 @@ class AgentLoop:
                     # the user spoke first — a reply is solicited, it never
                     # waits; record where it landed so a later "why?" can
                     # find this trace
-                    if not clarification and not reply_was_fallback and not final.confirm_repeat:
-                        confirmed = [
-                            {"action": c["name"], "result": c["result"]}
-                            for c in calls
-                            if c.get("status") == "ok" and c.get("receipt")
-                        ]
-                        try:
-                            decision = await asyncio.wait_for(
-                                review(
-                                    reply=reply,
-                                    confirmed=confirmed,
-                                    available=[spec.wire_name for spec in self._tools.visible()],
-                                ),
-                                timeout=self._config.agent.turn_timeout_seconds,
-                            )
-                        except TimeoutError:
-                            decision = "unsupported"
-                        if decision == "ask":
-                            reply = ask_details
-                            outcome = Ask(reply)
-                        elif decision == "unavailable":
-                            reply = "That action is unavailable right now."
-                        elif decision == "unsupported":
-                            reply = "I couldn't verify that response. Please check the result before trying again."
                     outcomes: dict[str, bool] = {}
                     reply_to = self._outbound_reply_target(messages, records, force_quote)
                     refs = await self._surfaces.send_to_user(
@@ -3333,16 +3296,6 @@ class AgentLoop:
                     else:
                         trace["reply_blocked"] = True
                         log.info("proactive ask blocked (turn %s, stale replay)", turn_ref)
-            # token accounting: the provider's own numbers, on the trace, and
-            # the same daily ledger the background budget reads. A counter
-            # failure is a log line, never a reason to lose the turn.
-            usage = final.usage + checks
-            trace["usage"] = usage.as_dict()
-            if self._counters is not None and usage.total_tokens:
-                try:
-                    await self._counters.bump(counter_day(), "tokens", usage.total_tokens)
-                except Exception:
-                    log.warning("token counter failed — continuing", exc_info=True)
             completed = True
         except TimeoutError:
             # the ceiling bit: a handled outcome, not a crash — the trace
@@ -4341,6 +4294,7 @@ class AgentLoop:
         prepared: PreparedCall | None = None,
         pages: ResultPages | None = None,
         cursor: str | None = None,
+        owner_messages: Sequence[InboundMessage] = (),
     ) -> ToolResult:
         """The single choke point between a proposal and the world. `trace`,
         when given, is the call-record list of the decision trace being
@@ -4465,9 +4419,15 @@ class AgentLoop:
                 render_message("tools.owner_only", locale=self._config.agent.locale),
             )
 
-        ruling = self._disclosure_rule(
-            tool, arguments, ruling, turn.reference.get("grant") if saved else None
-        )
+        grant = turn.reference.get("grant") if saved else None
+        if (
+            tool
+            and tool.spec.id == "web.fetch"
+            and turn.kind == OriginKind.OWNER_MESSAGE
+            and any(supplied_url(message.text, arguments["url"]) for message in owner_messages)
+        ):
+            grant = _grant(tool, arguments)
+        ruling = self._disclosure_rule(tool, arguments, ruling, grant)
         if saved:
             ruling = self._time_ruling(ruling, turn.payload())
         if cursor and ruling.decision is Decision.REQUIRE_APPROVAL:

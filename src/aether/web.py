@@ -252,6 +252,28 @@ def _page_text(body: bytes, content_type: str, charset: str | None) -> tuple[str
     raise WebRefused(f"that page isn't text ({ct or 'unknown type'}) — not fetched.")
 
 
+def supplied_url(text: str, url: str) -> bool:
+    """Only the complete address from the current owner message grants a direct read."""
+    target = url.strip()
+    if "://" not in target:
+        target = f"https://{target}"
+    try:
+        parts = urlsplit(target)
+    except ValueError:
+        return False
+    if parts.scheme not in _SCHEMES or not parts.hostname:
+        return False
+    addresses = {target}
+    if target == f"{parts.scheme}://{parts.netloc}/":
+        addresses.add(target[:-1])
+    if parts.scheme == "https" and "." in parts.hostname:
+        addresses |= {value.removeprefix("https://") for value in addresses}
+    for token in text.split():
+        if token in addresses or token.rstrip(".,!?").strip("<>()") in addresses:
+            return True
+    return False
+
+
 async def fetch_page(url: str, *, client: httpx.AsyncClient | None = None) -> FetchedPage:
     """Fetch one page, hardened: address rules re-checked per hop, redirects
     followed by hand up to 2, the body streamed and aborted past 2 MB.

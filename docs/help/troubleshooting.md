@@ -157,17 +157,21 @@ before retrying a tap that appeared to time out.
 
 ## An action is unavailable or Aether asks for more details
 
-Check the connection and permissions for the specific action. For example,
-web search needs a configured Tavily key, while reading a supplied page
-address works without one. A connection can change while approval is pending.
+Check the connection and permissions for the specific action. Searching by
+topic uses Tavily and requires a configured key and approval.
 
-Include the goal, target and any essential details in your message. Aether
-checks proposed actions together before running them. If it needs clarification
-about one action, the other actions in that batch also wait.
+When you include a public URL in your message, Aether can request that page
+directly over HTTP or HTTPS and extract its text. This uses no Tavily key or
+search allowance. Your approval and deny rules still apply. A different URL,
+including a link with added query parameters, needs review. Private addresses
+and redirects to a different destination are blocked.
 
-Aether uses an extra model call for each proposed batch of chat actions and
-for ordinary chat replies. If a reply cannot be verified, check the decision
-record before repeating an action.
+Aether refreshes action availability for each new message. After connecting
+a service, ask again in the same chat. A configured key can still be rejected
+by the service when an approved request runs.
+
+The chat model can ask for missing details directly. If you are unsure whether
+an action ran, check the decision record before repeating it.
 
 ## Discord ignores messages
 

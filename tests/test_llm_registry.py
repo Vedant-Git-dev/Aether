@@ -779,9 +779,7 @@ async def test_projection_uses_existing_gate(adapter):
         [
             _reply(adapter, [("l", "tools__load", {"name": "mail__read"})]),
             _reply(adapter, [("r", "mail__read", {})]),
-            _reply(adapter, [("v", "check_response", {"decision": "grounded"})]),
             _reply(adapter),
-            _reply(adapter, [("a", "check_response", {"decision": "answer"})]),
         ],
     )
     kit = LoopKit(provider)
@@ -791,8 +789,7 @@ async def test_projection_uses_existing_gate(adapter):
     await kit.loop._tick()
     assert "mail__read" not in _schemas(send.await_args_list[0].kwargs)
     assert "mail__read" in _schemas(send.await_args_list[1].kwargs)
-    for step in (2, 4):
-        assert set(_schemas(send.await_args_list[step].kwargs)) == {"check_response"}
+    assert send.await_count == 3
     assert kit.connector.sent == ["done"]
     assert kit.executed == [("mail__read", {})]
     trace = kit.traces.created[-1]["payload"]
