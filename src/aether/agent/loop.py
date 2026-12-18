@@ -108,7 +108,6 @@ from ..secret_store import SecretStore
 from ..tools.model import FieldError, PreparedCall, digest, validate_arguments
 from ..tools.pages import ResultPages
 from ..tools.result import ToolOutcome
-from ..web import supplied_url
 from ..workspace import SecretRejected, WorkspaceWriteError
 from .apps_wizard import AppsWizard
 from .composer import compose_answer, deterministic_compose, unresolved
@@ -407,8 +406,6 @@ class CaptureRequestBox:
 
 
 _REVIEW_ACTIONS = {
-    "web.search",
-    "web.fetch",
     "screen.capture",
     "workspace.promote",
     "workspace.rewrite",
@@ -3047,7 +3044,6 @@ class AgentLoop:
                 trace=calls,
                 settled=settled,
                 prepared=prepared[call.id],
-                owner_messages=messages,
                 pages=pages,
                 cursor=cursors.get(call.id),
             )
@@ -4294,7 +4290,6 @@ class AgentLoop:
         prepared: PreparedCall | None = None,
         pages: ResultPages | None = None,
         cursor: str | None = None,
-        owner_messages: Sequence[InboundMessage] = (),
     ) -> ToolResult:
         """The single choke point between a proposal and the world. `trace`,
         when given, is the call-record list of the decision trace being
@@ -4420,13 +4415,6 @@ class AgentLoop:
             )
 
         grant = turn.reference.get("grant") if saved else None
-        if (
-            tool
-            and tool.spec.id == "web.fetch"
-            and turn.kind == OriginKind.OWNER_MESSAGE
-            and any(supplied_url(message.text, arguments["url"]) for message in owner_messages)
-        ):
-            grant = _grant(tool, arguments)
         ruling = self._disclosure_rule(tool, arguments, ruling, grant)
         if saved:
             ruling = self._time_ruling(ruling, turn.payload())

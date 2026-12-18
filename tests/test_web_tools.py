@@ -381,25 +381,19 @@ async def test_redirect_cannot_disclose_to_unreviewed_host(public_dns):
 
 
 @pytest.mark.parametrize(
-    "given,requested,rule,expected",
+    "requested,rule,expected",
     [
-        ("https://example.com/article", "https://example.com/article", None, "ok"),
-        ("example.com/article", "https://example.com/article", None, "ok"),
-        ("https://example.com", "https://example.com/", None, "ok"),
-        ("https://example.com/a?code=one", "https://example.com/a?code=one/", None, "pending"),
-        (
-            "https://example.com/article",
-            "https://example.com/article?extra=private",
-            None,
-            "pending",
-        ),
-        ("https://example.com/article", "https://example.com", None, "pending"),
-        ("https://example.com/article", "https://example.com/article", "approve", "pending"),
-        ("https://example.com/article", "https://example.com/article", "deny", "refused"),
-        ("http://127.0.0.1/private", "http://127.0.0.1/private", None, "refused"),
+        ("https://example.com/article", None, "ok"),
+        ("https://example.com/other?q=books", None, "ok"),
+        ("https://example.com/article", "approve", "pending"),
+        ("https://example.com/article", "deny", "refused"),
+        ("http://127.0.0.1/private", None, "refused"),
+        ("http://192.168.0.1/", None, "refused"),
+        ("http://[::1]/", None, "refused"),
+        ("http://169.254.169.254/", None, "refused"),
     ],
 )
-async def test_chat_fetch_authorization(public_dns, given, requested, rule, expected):
+async def test_chat_fetch_authorization(public_dns, requested, rule, expected):
     from fakes import FakeProvider
     from test_agent_loop import LoopKit, _msg
     from test_native_tools import NativeKit
@@ -429,7 +423,7 @@ async def test_chat_fetch_authorization(public_dns, given, requested, rule, expe
         provider, rules=[AuthzRule(tool_pattern="web__fetch", decision=rule)] if rule else []
     )
     kit.loop._tools = NativeKit(web=tools(FakeResolver(None), FakeCounters(), handler)).registry
-    kit.loop.submit_message(_msg(f"Read {given}"))
+    kit.loop.submit_message(_msg("Research today’s headlines"))
     await kit.loop._tick()
     assert kit.traces.created[-1]["payload"]["calls"][-1]["status"] == expected
     assert requests == ([requested] if expected == "ok" else [])

@@ -157,18 +157,18 @@ before retrying a tap that appeared to time out.
 
 ## An action is unavailable or Aether asks for more details
 
-Check the connection and permissions for the specific action. Searching by
-topic uses Tavily and requires a configured key and approval.
+Searching by topic requires a Tavily key. By default, Aether sends the search
+query to Tavily without asking first. Set an approval rule if you want to
+review queries before they leave Aether.
 
-When you include a public URL in your message, Aether can request that page
-directly over HTTP or HTTPS and extract its text. This uses no Tavily key or
-search allowance. Your approval and deny rules still apply. A different URL,
-including a link with added query parameters, needs review. Private addresses
-and redirects to a different destination are blocked.
+Aether can read public HTTP and HTTPS pages automatically, including links
+it finds itself. Reading a page uses no Tavily key or search allowance.
+Private addresses and redirects to a different destination are blocked.
+Your approval and deny rules apply to both searches and page reads.
 
 Aether refreshes action availability for each new message. After connecting
 a service, ask again in the same chat. A configured key can still be rejected
-by the service when an approved request runs.
+by the service when a request runs.
 
 The chat model can ask for missing details directly. If you are unsure whether
 an action ran, check the decision record before repeating it.

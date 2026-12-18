@@ -9,22 +9,21 @@ from fakes import FakeProvider
 from test_agent_loop import LoopKit, _msg
 from test_authz_approvals import _make_approvals
 from test_messaging_units import _started_telegram, _tg_button_update, _tg_update
-from test_web_tools import FakeCounters, FakeResolver
+from test_web_tools import FakeCounters, FakeResolver, tools
 
 from aether.agent.tools import describe_full, register_native_tools
-from aether.config import AppConfig, Settings, ToolRoute
+from aether.config import AppConfig, AuthzRule, Settings, ToolRoute
 from aether.llm.types import ToolCall, Turn, Usage
 from aether.tools.grants import BackendHealth, CapabilityGrants
 from aether.tools.model import ToolSpec
-from aether.web import WebTools
 
 
 def call(name, **args):
     return Turn(stop_reason="tool_use", tool_calls=[ToolCall(name, name, args)])
 
 
-def chat(turns, key=None):
-    kit = LoopKit(FakeProvider(turns))
+def chat(turns, key=None, *, handler=None, rules=None):
+    kit = LoopKit(FakeProvider(turns), rules=rules or [])
     resolver = FakeResolver(key)
     register_native_tools(
         registry=kit.tools,
@@ -34,7 +33,11 @@ def chat(turns, key=None):
         scheduler=kit.scheduler,
         surfaces=kit.loop._surfaces,
         capture_box=kit.capture_box,
-        web=WebTools(resolver=resolver, counters=FakeCounters(), config=AppConfig()),
+        web=tools(
+            resolver,
+            FakeCounters(),
+            handler or Mock(side_effect=AssertionError("unexpected request")),
+        ),
     )
     return kit, resolver
 
@@ -79,7 +82,23 @@ async def test_clarification_uses_model_question():
     assert kit.connector.sent == [question] and not kit.approvals.created
 
 
-async def test_requested_search_still_requires_approval():
+@pytest.mark.parametrize(
+    "rule,expected", [(None, "ok"), ("approve", "pending"), ("deny", "refused")]
+)
+async def test_search_authorization(rule, expected):
+    requests = []
+
+    def handler(request):
+        requests.append(request.url.host)
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {"title": "News", "url": "https://example.com/news", "content": "Today"}
+                ]
+            },
+        )
+
     kit, _ = chat(
         [
             call("tools__load", ids=["web__search"]),
@@ -87,11 +106,14 @@ async def test_requested_search_still_requires_approval():
             Turn(text="Done"),
         ],
         "synthetic",
+        handler=handler,
+        rules=[AuthzRule(tool_pattern="web__search", decision=rule)] if rule else [],
     )
     kit.loop.submit_message(_msg("Search for the latest news"))
     await kit.loop._tick()
-    assert len(kit.approvals.created) == 1
-    assert kit.approvals.created[0].review["fields"]["destination"] == "Tavily"
+    assert kit.traces.created[-1]["payload"]["calls"][-1]["status"] == expected
+    assert requests == (["api.tavily.com"] if expected == "ok" else [])
+    assert len(kit.approvals.created) == int(expected == "pending")
 
 
 @pytest.mark.integration
@@ -222,7 +244,9 @@ async def test_telegram_acknowledges_saved_decision_before_action():
 
 
 async def test_search_disconnected_while_waiting_for_approval():
-    kit, resolver = chat([], "synthetic")
+    kit, resolver = chat(
+        [], "synthetic", rules=[AuthzRule(tool_pattern="web__search", decision="approve")]
+    )
     await kit.loop._execute(ToolCall("a", "web__search", {"query": "weather"}))
     (item,) = kit.approvals.created
     resolver.answer = None

@@ -335,13 +335,15 @@ async def test_proactive_private_note_skips_unenrolled_destination():
     assert not other.sent
 
 
-async def test_private_queries_and_generation_wait_for_review():
+async def test_explicit_search_rule_and_generation_wait_for_review():
     from test_media_generate import generator
     from test_native_tools import NativeKit
     from test_web_tools import FakeCounters, FakeResolver, tools
 
+    from aether.config import AuthzRule
+
     requests = []
-    kit = LoopKit(None)
+    kit = LoopKit(None, rules=[AuthzRule(tool_pattern="web__search", decision="approve")])
     kit.loop._tools = NativeKit(
         web=tools(FakeResolver("fake"), FakeCounters(), requests.append),
         generator=generator(handler=requests.append),
