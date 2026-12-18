@@ -290,7 +290,8 @@ class GeminiProvider(ToolAdapter):
                 "llm.provider is gemini but GEMINI_API_KEY is not set — "
                 "add it to .env, or point llm.provider at a different provider in config.yaml"
             )
-        return cls(genai.Client(api_key=api_key), model, max_tokens)
+        client = genai.Client(api_key=api_key, http_options={"api_version": "v1"})
+        return cls(client, model, max_tokens)
 
     async def complete(
         self,

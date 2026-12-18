@@ -1050,15 +1050,25 @@ async def test_strict_sdk_wire_keeps_local_validation(adapter):
 
 
 @pytest.mark.parametrize("model", ["gemini-2.5-flash", "gemini-3.1-flash-lite"])
-async def test_gemini_validated_wire(model):
+@pytest.mark.parametrize("version", ["v1beta", "v1"])
+async def test_gemini_validated_wire(model, version):
     from unittest.mock import patch
 
     from google import genai
 
-    client = genai.Client(
-        api_key="fake", http_options={"base_url": "https://generativelanguage.googleapis.com/"}
-    )
-    provider = GeminiProvider(client, model)
+    if version == "v1":
+        provider = GeminiProvider.build("fake", model)
+        client = provider.client
+    else:
+        client = genai.Client(
+            api_key="fake",
+            http_options={
+                "base_url": "https://generativelanguage.googleapis.com/",
+                "api_version": version,
+            },
+        )
+        provider = GeminiProvider(client, model)
+    assert provider.scope[-2] == version
     with patch.object(client._api_client, "async_request", new_callable=AsyncMock) as send:
         send.return_value = NS(
             body=json.dumps(
@@ -1069,7 +1079,11 @@ async def test_gemini_validated_wire(model):
         turn = await provider.complete("", [Message.user("hi")], [WireSpec("read", "read")])
         assert turn.text == "done"
         body = send.await_args.args[2]
-        assert body["toolConfig"]["functionCallingConfig"]["mode"] == "VALIDATED"
+        assert body["tools"]
+        if version == "v1beta":
+            assert body["toolConfig"]["functionCallingConfig"]["mode"] == "VALIDATED"
+        else:
+            assert "toolConfig" not in body
         await provider.complete("", [Message.user("hi")], [])
         assert "toolConfig" not in send.await_args.args[2]
         provider.model = "unknown"

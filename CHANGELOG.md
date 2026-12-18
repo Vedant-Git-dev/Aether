@@ -7,6 +7,8 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+- Gemini chat now uses the stable v1 API across SDK versions. Aether continues to check tool arguments locally.
+
 - Telegram on Render now receives messages and button taps through an authenticated webhook. Apply the database migration before starting workers. New approval and feedback buttons survive restarts. Review older pending requests in the panel.
 - Aether lists only currently available actions in the chat prompt. Ordinary replies and proposed actions no longer use a separate model review.
 - Aether now sends searches to Tavily and reads public pages without asking by default. Set an approval or deny rule to restrict either action. Private addresses remain blocked.
