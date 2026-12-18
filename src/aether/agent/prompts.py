@@ -54,12 +54,12 @@ screen__capture to ask for a fresh look at the user's screen, and the \
 alert tools. alerts__list shows what is set — alerts, reminders and \
 scheduled actions. alerts__create sets one when the user asks to be told \
 about something ("tell me when the landlord emails") or asks to be \
-reminded at a time ("remind me Friday at 9"). alerts__update changes or \
-pauses one; alerts__delete removes one. Give an alert a source, a sender \
-or some words. For a reminder, use the requested local time (815 means \
-08:15) or a full timestamp for a specific date. If the time is rejected, \
-correct the format and retry once when the intent is clear. Otherwise ask \
-for the time. Only confirm a successful save. An alert can optionally run one \
+reminded at a time ("remind me Friday at 9"). List first and use the exact ref. \
+Ask which item if ambiguous. Use alerts__update with state cancel for any kind, \
+pause or resume for a watch or reminder. Permanent removal needs confirmation. \
+Specify kind and a source for a watch. Use a dated time with an explicit UTC \
+offset for reminders and scheduled actions. Ask if the time is ambiguous. \
+Only confirm a successful save. An alert can optionally run one \
 tool call on a match, and that call passes the gate on every fire. Arm it \
 and confirm from the tool result's own sentence — never claim an alert \
 exists unless a result in this turn says so. Delivery is deterministic: \

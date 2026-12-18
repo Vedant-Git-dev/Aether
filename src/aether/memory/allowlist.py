@@ -74,7 +74,18 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
             "key_version",
         }
     ),
-    "scheduled_actions": frozenset({"id", "status", "result_digest", "created_at", "key_version"}),
+    "scheduled_actions": frozenset(
+        {
+            "id",
+            "revision",
+            "operation_id",
+            "approval_id",
+            "status",
+            "result_digest",
+            "created_at",
+            "key_version",
+        }
+    ),
     "audit_log": frozenset(
         {
             "seq",
@@ -104,6 +115,10 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
     ),
     "alert_notifications": frozenset(
         {
+            "revision",
+            "child_state",
+            "operation_id",
+            "approval_id",
             "id",
             "alert_id",
             "event_id",
@@ -221,6 +236,9 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
     ),
     "alerts": frozenset(
         {
+            "revision",
+            "evaluated",
+            "underway",
             "id",
             "scope_token",
             "channel",

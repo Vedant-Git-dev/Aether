@@ -735,6 +735,20 @@ def create_app(
             store=alerts_store,
             notifications=alert_notifications,
             scheduler=scheduler,
+            source_available=lambda scope: (
+                bool(surfaces.connectors)
+                if scope == "chat"
+                else (
+                    scope == "mail"
+                    and config.providers.enabled
+                    and "gmail" in tools.connected_apps()
+                    and max(
+                        config.providers.gmail.poll_minutes,
+                        config.providers.gmail.reconcile_minutes,
+                    )
+                    > 0
+                )
+            ),
             timezone=config.memory.default_timezone,
             locale=config.agent.locale,
         )
@@ -748,6 +762,7 @@ def create_app(
         events.attach_proactive(alert_engine)
         try:
             await routines_to_alerts(pool, cipher, alerts_store)
+            await alert_engine.hold_missed()
             await alert_engine.refresh()
         except Exception:
             log.warning("could not load alerts at boot — the first event will retry", exc_info=True)

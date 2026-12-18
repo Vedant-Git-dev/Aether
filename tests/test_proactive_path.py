@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 
 from aether.config import AppConfig, ProactiveConfig
 from aether.memory.commitments import OPEN, Commitment
-from aether.proactive.path import MAX_REMINDER_ATTEMPTS, ProactivePath
+from aether.proactive.path import ProactivePath
 
 NOW = datetime(2026, 11, 3, 6, 16, tzinfo=UTC)
 
@@ -96,7 +96,7 @@ async def test_a_lead_whose_turn_failed_comes_back_until_the_attempts_run_out() 
     commitments = FakeCommitments([_commitment(NOW + timedelta(minutes=10))])
     path = await _path(commitments=commitments)
 
-    for _ in range(MAX_REMINDER_ATTEMPTS):
+    for _ in range(_config().alerts.max_attempts):
         due = await path.tick()
         assert len(due) == 1
         await path.settle(due, delivered=False)

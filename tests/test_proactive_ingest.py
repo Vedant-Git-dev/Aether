@@ -45,7 +45,7 @@ def _wire(db, *, clock=None, sent=None):
 
     async def notify(text: str, *, urgent: float = 0.0, channel: str = ""):
         sent.append(text)
-        return {"web": "1"}
+        return {"telegram": "1"}
 
     engine.attach_notify(notify)
     events.attach_proactive(engine)

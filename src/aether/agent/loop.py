@@ -77,8 +77,8 @@ from ..memory.pipeline import QueryPipeline
 from ..memory.salience import Salience
 from ..memory.timewindow import in_quiet_window as _in_quiet_window
 from ..memory.timewindow import local_clock as _local_clock
+from ..memory.timewindow import local_stamp, zone
 from ..memory.timewindow import parse_quiet_hours as _parse_quiet_hours
-from ..memory.timewindow import zone
 from ..memory.vectors import MemoryHit, VectorMemory
 from ..memory.verify import find_findings, unsupported
 from ..memory.views import Views, wants_attention
@@ -133,6 +133,7 @@ from .tools import (
     EMPTY_REPLY,
     FAILURE_REPLY,
     TIMEOUT_REPLY,
+    check_background_target,
     describe_ask,
     describe_call,
     describe_dismissed,
@@ -1167,10 +1168,18 @@ class AgentLoop:
         """Join the alert engine: it delivers through the surfaces and runs a
         folded routine action through this loop's authorization gate."""
         self._alerts = alerts
-        alerts.attach_notify(self._notify)
+
+        async def deliver(text: str, *, urgent: float = 0.0, channel: str = ""):
+            if self._quiet_now() and urgent < self._config.agent.quiet_urgent_salience:
+                return None
+            return await self._surfaces.send_to_user(
+                text, only=set(self._owner_destinations(channel)), record=False
+            )
+
+        alerts.attach_notify(deliver)
         alerts.attach_action_runner(self._run_alert_action)
 
-    async def _run_alert_action(self, alert: Any, event: Event) -> None:
+    async def _run_alert_action(self, alert: Any, event: Event) -> ToolOutcome:
         """Run one alert's optional action through the ordinary gate.
 
         A folded routine is still a tool call: it is classified, parked and
@@ -1184,7 +1193,15 @@ class AgentLoop:
         )
         calls: list[dict[str, Any]] = []
         origin = alert_action(alert.id, event.id)
-        if getattr(alert, "grant", None):
+        origin.reference["revision"] = getattr(alert, "revision", "")
+        revision = getattr(alert.spec, "target_revision", "")
+        if revision and not self._current_target(call.name, revision):
+            return ToolOutcome.refused("This action has changed. Review it again.")
+        if not revision:
+            origin.reference["schedule_review"] = render_message(
+                "alerts.legacy_match", title=alert.title, locale=self._config.agent.locale
+            )
+        elif getattr(alert, "grant", None):
             origin.reference["grant"] = alert.grant
         with use_origin(origin):
             try:
@@ -1204,7 +1221,7 @@ class AgentLoop:
             tool_name=call.name,
             decision="info",
             params={"event_id": event.id, "event": f"{event.source}/{event.kind}"},
-            outcome="alert action fired",
+            outcome=f"alert action {result.status}",
         )
         await self._save_trace(
             kind=ALERT,
@@ -1221,8 +1238,12 @@ class AgentLoop:
                 "audit_seq": seq,
             },
         )
-        return result.status in ("ok", "empty") and not any(
-            call.get("approval_id") for call in calls
+        return result.outcome
+
+    def _current_target(self, name: str, revision: str) -> bool:
+        target = self._tools.resolve(name)
+        return bool(
+            target and self._tools.available(name) and target.spec.definition_digest == revision
         )
 
     async def present_result(
@@ -2791,6 +2812,17 @@ class AgentLoop:
 
         def offer(ids):
             specs = self._tools.offer(ids, route.profile == "compact") + outcome_tools
+            hidden = (
+                {"alerts.offer"}
+                if messages
+                else {"alerts.create", "alerts.update", "alerts.delete", "schedule.create"}
+            )
+            specs = [
+                wire
+                for wire in specs
+                if not (registered := self._tools.resolve(wire.name))
+                or registered.spec.id not in hidden
+            ]
             if offer_size(provider, specs) + len(index.encode()) > route.offer_bytes:
                 raise LLMProviderError(
                     render_message("tools.offer_full", locale=self._config.agent.locale)
@@ -2890,6 +2922,9 @@ class AgentLoop:
                             raise FieldError("result_cursor", "Use the cursor from this read.")
                         cursors[call.id] = cursor
                     ready = await self._tools.prepare(tool, arguments)
+                    child = ready.references.get("tool")
+                    if child and offered.get(child) is not self._tools.resolve(child):
+                        raise FieldError("tool", "Load the selected action before scheduling it.")
                     prepared[call.id] = ready
                     call.effect = tool.spec.risk != "read"
                     call.intent_key = digest(
@@ -3331,7 +3366,11 @@ class AgentLoop:
                     await self._record_state_conclusion(messages, reply)
             except Exception:
                 log.warning("focus/conclusion update failed — continuing", exc_info=True)
-        return completed
+        return completed and (
+            bool(messages)
+            or bool(trace.get("chat_refs"))
+            or _delivered_by_tool(trace.get("calls", []), self._tools)
+        )
 
     async def _retry_empty_reply(
         self, provider: Provider, system: str, history: list[Message]
@@ -4257,6 +4296,8 @@ class AgentLoop:
         tool = self._tools.get(requested_name)
         root = ""
         try:
+            if saved and turn.reference.get("schedule_review"):
+                check_background_target(self._tools, call.name)
             if saved and tool is None:
                 raise FieldError("tool", "Choose an available action.")
             if call.parse_error:
@@ -4345,6 +4386,8 @@ class AgentLoop:
         ruling = self._disclosure_rule(
             tool, arguments, ruling, turn.reference.get("grant") if saved else None
         )
+        if saved:
+            ruling = self._time_ruling(ruling, turn.payload())
         if cursor and ruling.decision is Decision.REQUIRE_APPROVAL:
             preliminary = ruling
             ruling = Ruling(
@@ -4605,6 +4648,20 @@ class AgentLoop:
 
     # -- decisions ------------------------------------------------------------------
 
+    @staticmethod
+    def _time_ruling(ruling: Ruling, origin: dict) -> Ruling:
+        if (
+            origin.get("kind") in ("scheduled", "alert_action")
+            and origin.get("reference", {}).get("schedule_review")
+            and ruling.decision is Decision.ALLOW
+        ):
+            return Ruling(
+                Decision.REQUIRE_APPROVAL,
+                "builtin:review",
+                "Review this one action before it runs.",
+            )
+        return ruling
+
     def _disclosure_rule(
         self, tool: RegisteredTool | None, params: dict, ruling: Ruling, grant: str | None = None
     ) -> Ruling:
@@ -4615,7 +4672,7 @@ class AgentLoop:
         trusted = action in _REVIEW_ACTIONS or (
             action == "workspace.remember" and params.get("kind") == "fact"
         )
-        if private or (trusted and grant != _grant(tool, params)):
+        if action == "alerts.delete" or private or (trusted and grant != _grant(tool, params)):
             return Ruling(
                 Decision.REQUIRE_APPROVAL,
                 "builtin:review",
@@ -4665,10 +4722,20 @@ class AgentLoop:
         connection = provider.get("connection", {})
         account = connection.get("label") or tool.spec.account
         fields = {}
+        if reason := origin.get("reference", {}).get("schedule_review"):
+            if "schedule_review" in params or "schedule_review" in provider.get("target", {}).get(
+                "details", {}
+            ):
+                raise ProviderError("Please request this action again.")
+            fields["schedule_review"] = reason
         if account:
             fields["connected_account"] = account
         fields.update(provider.get("target", {}).get("details", {}))
         fields.update(params)
+        if tool.spec.id in {"schedule.create", "alerts.create", "alerts.offer", "alerts.update"}:
+            target = params.get("tool_name") or (params.get("action") or {}).get("tool")
+            if target:
+                context["child_definition"] = self._tools.resolve(target).spec.definition_digest
         grant = self._child_grant(tool, params)
         if grant:
             context["grant"] = grant
@@ -4742,6 +4809,7 @@ class AgentLoop:
             declared=tool.spec.decision if tool.kind == "native" else None,
         )
         ruling = self._disclosure_rule(tool, ready.arguments, ruling)
+        ruling = self._time_ruling(ruling, previous["origin"])
         if ruling.decision is not Decision.REQUIRE_APPROVAL:
             return None
         return await self._review(
@@ -4988,8 +5056,30 @@ class AgentLoop:
             arguments=payload.get("params", {}),
         )
         calls: list[dict[str, Any]] = []
+        if payload.get("target_revision") and not self._current_target(
+            call.name, payload["target_revision"]
+        ):
+            return ToolResult.from_outcome(
+                call.id, call.name, ToolOutcome.refused("This action changed. Review it again.")
+            )
         origin = scheduled(action.id)
-        if payload.get("grant"):
+        missed = getattr(action, "missed", False)
+        legacy = not payload.get("target_revision")
+        if missed or legacy:
+            reason = (
+                "alerts.missed_legacy"
+                if missed and legacy
+                else "alerts.missed_job"
+                if missed
+                else "alerts.legacy_job"
+            )
+            origin.reference["schedule_review"] = render_message(
+                reason,
+                title=action.label,
+                when=local_stamp(action.run_at, self._config.memory.default_timezone),
+                locale=self._config.agent.locale,
+            )
+        elif payload.get("grant"):
             origin.reference["grant"] = payload["grant"]
         with use_origin(origin):
             result = await self._execute(call, trace=calls)

@@ -875,7 +875,12 @@ async def test_an_alert_offer_parks_and_arms_only_on_approval() -> None:
         ToolCall(
             id="t1",
             name="alerts__offer",
-            arguments={"title": "Offer letter", "scope": "mail", "contains": "offer letter"},
+            arguments={
+                "kind": "alert",
+                "title": "Offer letter",
+                "scope": "mail",
+                "contains": "offer letter",
+            },
         )
     )
 
@@ -917,7 +922,11 @@ async def test_a_direct_alert_create_on_an_unprompted_turn_is_refused() -> None:
 
     trace: list[dict] = []
     result = await kit.loop._execute(
-        ToolCall(id="t1", name="alerts__create", arguments={"title": "x", "scope": "mail"}),
+        ToolCall(
+            id="t1",
+            name="alerts__create",
+            arguments={"kind": "alert", "title": "x", "scope": "mail"},
+        ),
         trace=trace,
     )
 
@@ -934,7 +943,11 @@ async def test_a_direct_alert_create_on_an_unprompted_turn_is_refused() -> None:
     # the same call on the owner's own turn reaches the handler
     with use_origin(owner_message({"message_ids": ["m-1"]})):
         allowed = await kit.loop._execute(
-            ToolCall(id="t2", name="alerts__create", arguments={"title": "x", "scope": "mail"})
+            ToolCall(
+                id="t2",
+                name="alerts__create",
+                arguments={"kind": "alert", "title": "x", "scope": "mail"},
+            )
         )
     assert allowed.content == "should not run"
     assert len(calls) == 1
@@ -949,13 +962,14 @@ async def test_update_alert_merges_only_the_fields_given() -> None:
             self.spec = None
             self.removed: list[int] = []
 
-        async def get(self, alert_id: int):
+        async def resolve(self, ref: str):
             return SimpleNamespace(
-                id=alert_id,
+                id=3,
+                revision=ref,
                 spec=AlertSpec(title="old", scope="mail", description="loose words", contains=""),
             )
 
-        async def update(self, alert_id: int, spec, origin, *, enabled=None) -> str:
+        async def update(self, alert_id: int, spec, origin, *, enabled=None, **kwargs) -> str:
             self.spec = spec
             return "Updated."
 
@@ -989,7 +1003,7 @@ async def test_update_alert_merges_only_the_fields_given() -> None:
             ToolCall(
                 id="t1",
                 name="alerts__update",
-                arguments={"alert_id": 3, "contains": "invoice"},
+                arguments={"ref": "alert-selected", "contains": "invoice"},
             )
         )
         missing = await kit.loop._execute(ToolCall(id="t2", name="alerts__delete", arguments={}))
@@ -1000,7 +1014,7 @@ async def test_update_alert_merges_only_the_fields_given() -> None:
     assert alerts.spec.contains == "invoice"
     # the loose legacy description no longer matches words the user replaced
     assert alerts.spec.description == ""
-    assert missing.is_error and "alert_id" in missing.content
+    assert missing.is_error and "ref" in missing.content
     assert alerts.removed == []
 
 
@@ -2078,12 +2092,15 @@ async def test_an_alert_action_runs_through_the_gate_and_records_a_trace() -> No
     alert = SimpleNamespace(
         id=3,
         title="billing",
-        spec=SimpleNamespace(action={"tool": "note_entity", "params": {"note": "invoice"}}),
+        spec=SimpleNamespace(
+            target_revision=kit.tools.resolve("note_entity").spec.definition_digest,
+            action={"tool": "note_entity", "params": {"note": "invoice"}},
+        ),
     )
 
     ran = await kit.loop._run_alert_action(alert, _event(1))
 
-    assert ran is True
+    assert ran.status == "ok"
     assert kit.executed == [("note_entity", {"note": "invoice"})]
     payload = kit.traces.created[-1]["payload"]
     assert payload["alert"] == {"id": 3, "title": "billing"}
@@ -2272,6 +2289,9 @@ async def test_scheduled_actions_pass_the_gate_at_fire_time() -> None:
         created_at=when,
     )
     kit.add_tool("mail__list_messages", result="all caught up")
+    action.payload["target_revision"] = kit.tools.resolve(
+        "mail__list_messages"
+    ).spec.definition_digest
     content = await kit.loop.execute_scheduled(action)
     assert content.status == "ok" and content.content == "all caught up"
     assert kit.executed[-1] == ("mail__list_messages", {"limit": 1})
@@ -2600,7 +2620,7 @@ async def test_an_alert_action_that_parks_records_the_approval() -> None:
     ran = await kit.loop._run_alert_action(alert, _event(1))
 
     # a folded action is a call like any other: it parked, and the trace says so
-    assert ran is False
+    assert ran.status == "pending"
     assert kit.approvals.created[0].tool_name == "mail__send_message"
     payload = kit.traces.created[-1]["payload"]
     assert payload["calls"][0]["approval_id"] == kit.approvals.created[0].id
@@ -3637,3 +3657,9 @@ def test_the_loop_wakes_for_the_database_probe() -> None:
     breaker.record_failure()
 
     assert kit.loop._next_wait() <= 0.5
+
+
+async def test_silent_reminder_turn_is_not_delivery():
+    kit = LoopKit(FakeProvider([Turn(text="")]))
+    assert not await kit.loop._turn([], [_event(1)])
+    assert not kit.connector.sent

@@ -1128,10 +1128,15 @@ async def alerts_feed(
         raise HTTPException(status_code=503, detail="alerts are not wired")
     page = _page_limit(limit)
     rows = await store.list(limit=page, offset=offset)
+    scheduler = getattr(request.app.state, "scheduler", None)
+    jobs = await scheduler.list(limit=page, offset=offset) if scheduler else []
     return {
+        "next_offset": offset + page if len(rows) == page or len(jobs) == page else None,
         "alerts": [
             {
                 "id": row.id,
+                "ref": row.ref,
+                "action_review": bool(row.spec.action and not row.spec.target_revision),
                 "title": row.spec.title,
                 "kind": row.spec.kind,
                 "condition": engine.describe(row.spec),
@@ -1145,11 +1150,40 @@ async def alerts_feed(
             }
             for row in rows
         ]
+        + [
+            {
+                "id": job.id,
+                "ref": job.ref,
+                "kind": "job",
+                "title": job.label,
+                "status": job.status,
+                "when": job.run_at.isoformat(),
+            }
+            for job in jobs
+        ],
     }
 
 
+class CancelBody(BaseModel):
+    ref: str
+
+
+@router.post("/api/alerts/cancel")
+async def cancel_time_work(body: CancelBody, request: Request, token: str | None = None) -> dict:
+    if not _authorized(request, token):
+        raise HTTPException(status_code=401, detail="bad or missing token")
+    engine = getattr(request.app.state, "alerts", None)
+    if engine is None:
+        raise HTTPException(status_code=503, detail="Alerts unavailable.")
+    result = await engine.cancel(body.ref, panel_action())
+    if result.is_error:
+        raise HTTPException(status_code=409, detail=result.message)
+    return {"message": result.message, **result.receipt}
+
+
 class AlertToggleBody(BaseModel):
-    enabled: bool
+    enabled: bool = Field(strict=True)
+    ref: str
 
 
 @router.patch("/api/alerts/{alert_id}")
@@ -1163,19 +1197,29 @@ async def update_alert_feed(
     engine = getattr(request.app.state, "alerts", None)
     if engine is None:
         raise HTTPException(status_code=503, detail="alerts are not wired")
-    outcome = await engine.set_enabled(alert_id, body.enabled, panel_action())
+    selected = await engine.resolve(body.ref)
+    if not selected or selected.id != alert_id:
+        raise HTTPException(status_code=409, detail="This item changed. Select it again.")
+    outcome = await engine.set_enabled(
+        alert_id, body.enabled, panel_action(), revision=selected.revision
+    )
     return {"message": outcome.message}
 
 
 @router.delete("/api/alerts/{alert_id}")
-async def delete_alert_feed(alert_id: int, request: Request, token: str | None = None) -> dict:
+async def delete_alert_feed(
+    alert_id: int, request: Request, ref: str, token: str | None = None
+) -> dict:
     """Remove one alert from the panel."""
     if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
     engine = getattr(request.app.state, "alerts", None)
     if engine is None:
         raise HTTPException(status_code=503, detail="alerts are not wired")
-    outcome = await engine.remove(alert_id, panel_action())
+    selected = await engine.resolve(ref)
+    if not selected or selected.id != alert_id:
+        raise HTTPException(status_code=409, detail="This item changed. Select it again.")
+    outcome = await engine.remove(alert_id, panel_action(), revision=selected.revision)
     return {"message": outcome.message}
 
 

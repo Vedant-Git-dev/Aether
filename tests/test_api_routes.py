@@ -1187,11 +1187,13 @@ class FakeSchedulerStore:
 class FakeAlertRow:
     def __init__(self, alert_id: int = 1, *, kind: str = "alert") -> None:
         self.id = alert_id
+        self.ref = f"{kind}-{alert_id}"
         self.status = "active"
         self.last_notified_at = None
         self.created_at = datetime(2026, 11, 13, 6, tzinfo=UTC)
         self.spec = SimpleNamespace(
             title="Landlord",
+            action=None,
             kind=kind,
             style="immediate",
             is_reminder=kind == "reminder",
@@ -1217,13 +1219,16 @@ class FakeAlertEngine:
     def when(self, spec) -> str:
         return "2026-11-20 09:00 UTC"
 
-    async def set_enabled(self, alert_id, enabled, origin):
+    async def resolve(self, ref):
+        return SimpleNamespace(id=3, revision="selected")
+
+    async def set_enabled(self, alert_id, enabled, origin, *, revision):
         from aether.tools.result import ToolOutcome
 
         self.toggled.append((alert_id, enabled))
         return ToolOutcome.ok("Paused: Landlord.")
 
-    async def remove(self, alert_id, origin):
+    async def remove(self, alert_id, origin, *, revision):
         from aether.tools.result import ToolOutcome
 
         self.removed.append(alert_id)
@@ -1253,6 +1258,8 @@ async def test_alerts_feed_renders_plain_condition_and_no_internal_ids() -> None
     assert rows[0] == {
         "id": 3,
         "title": "Landlord",
+        "ref": "alert-3",
+        "action_review": False,
         "kind": "alert",
         "condition": "Mail",
         "when": "",
@@ -1270,9 +1277,9 @@ async def test_the_panel_can_pause_and_remove_an_alert() -> None:
         paused = await client.patch(
             "/api/alerts/3",
             params={"token": "secret"},
-            json={"enabled": False},
+            json={"enabled": False, "ref": "alert-3"},
         )
-        removed = await client.delete("/api/alerts/3", params={"token": "secret"})
+        removed = await client.delete("/api/alerts/3", params={"token": "secret", "ref": "alert-3"})
 
     assert paused.json()["message"] == "Paused: Landlord."
     assert removed.json()["message"] == "Removed: Landlord."

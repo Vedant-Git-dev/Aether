@@ -292,7 +292,10 @@ async def test_only_the_exact_reviewed_capture_can_repeat():
             "params": params,
         },
     )
-    assert (await kit.loop.execute_tool(call)).status == "pending"
+    from aether.origin import owner_message, use_origin
+
+    with use_origin(owner_message()):
+        assert (await kit.loop.execute_tool(call)).status == "pending"
     assert not native.scheduler.created
     approval = kit.approvals.created[0]
     approval.status = "approved"

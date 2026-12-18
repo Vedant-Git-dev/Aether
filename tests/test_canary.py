@@ -180,6 +180,7 @@ async def test_no_canary_leaks_into_any_column(db, caplog) -> None:
         assert alert is not None
         notifications = AlertNotifications(db, cipher)
         await notifications.enqueue(
+            alert=alert,
             event=__import__("aether.alerts.spec", fromlist=["AlertEvent"]).AlertEvent(
                 alert_id=alert.id,
                 event_id=1,

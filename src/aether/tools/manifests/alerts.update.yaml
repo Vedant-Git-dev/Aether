@@ -5,4 +5,4 @@ risk: write
 decision: allow
 provenance: owner
 core: true
-summary: Change one alert or reminder.
+summary: Edit an alert or reminder, or cancel a watch, reminder or scheduled action.

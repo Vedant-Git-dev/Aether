@@ -148,6 +148,59 @@ async def record_step(receipt: dict) -> None:
         await writer(receipt)
 
 
+async def _time_review(conn, origin: dict, approval_id: int, *, claim: bool) -> bool:
+    ref = origin.get("reference", {})
+    before, after = ("waiting", "executing") if claim else ("running", "waiting")
+    if origin.get("kind") == "scheduled":
+        return bool(
+            await conn.fetchval(
+                "UPDATE scheduled_actions SET status=$3,approval_id=$2,operation_id=$5"
+                " WHERE id=$1 AND status=$4 AND (approval_id IS NULL OR approval_id=$2) RETURNING id",
+                ref["action_id"],
+                approval_id,
+                after,
+                before,
+                f"approval-{approval_id}",
+            )
+        )
+    if origin.get("kind") == "alert_action":
+        if not await conn.fetchval(
+            "SELECT id FROM alerts WHERE id=$1 AND status='active' AND revision::text=$2 FOR UPDATE",
+            ref["alert_id"],
+            ref.get("revision"),
+        ):
+            return False
+        return bool(
+            await conn.fetchval(
+                "UPDATE alert_notifications SET child_state=$3,approval_id=$2,operation_id=$6"
+                " WHERE alert_id=$1 AND event_id=$5 AND child_state=$4 AND revision::text=$7"
+                " AND (approval_id IS NULL OR approval_id=$2) RETURNING id",
+                ref["alert_id"],
+                approval_id,
+                after,
+                before,
+                ref["event_id"],
+                f"approval-{approval_id}",
+                ref["revision"],
+            )
+        )
+    return True
+
+
+async def _finish_time_review(conn, approval_id: int, status: str) -> None:
+    state = "done" if status == EXECUTED else status
+    await conn.execute(
+        "UPDATE scheduled_actions SET status=$2 WHERE approval_id=$1 AND status IN ('waiting','executing')",
+        approval_id,
+        state,
+    )
+    await conn.execute(
+        "UPDATE alert_notifications SET child_state=$2 WHERE approval_id=$1 AND child_state IN ('waiting','executing')",
+        approval_id,
+        state,
+    )
+
+
 class Approvals:
     def __init__(
         self,
@@ -314,6 +367,8 @@ class Approvals:
                 " (SELECT FROM write_operations WHERE approval_id=pending_approvals.id)) RETURNING id",
                 [r["approval_id"] for r in interrupted if r["approval_id"]],
             )
+            for row in reviewed:
+                await _finish_time_review(conn, row["id"], "uncertain")
             ready = await conn.fetch(
                 "SELECT a.id FROM pending_approvals a JOIN write_operations w ON w.approval_id=a.id"
                 " WHERE a.status='approved' AND a.claimed_at IS NULL AND w.status='reserved'"
@@ -358,6 +413,9 @@ class Approvals:
             )
             approval_id = row["id"]
             if binding:
+                if not await _time_review(conn, review["origin"], approval_id, claim=False):
+                    await conn.execute("DELETE FROM pending_approvals WHERE id=$1", approval_id)
+                    return ToolOutcome.refused("That item is no longer active.")
                 await self._reserve(conn, binding, expires_at, approval_id)
             approval = Approval(
                 approval_id,
@@ -425,6 +483,8 @@ class Approvals:
             )
             if updated is None:
                 return None
+            if decision == DENIED:
+                await _finish_time_review(conn, approval_id, DENIED)
         params = approval.params
         await self._audit.append(
             actor="user",
@@ -500,6 +560,8 @@ class Approvals:
                 approval.id,
                 valid,
             )
+            if claimed and not await _time_review(conn, current["origin"], approval.id, claim=True):
+                return False
             if claimed:
                 await conn.execute(
                     "UPDATE write_operations SET status='dispatched', dispatched_at=clock_timestamp()"
@@ -518,6 +580,7 @@ class Approvals:
         }.get(outcome.status, FAILED)
         async with self._pool.acquire() as conn, conn.transaction():
             await self._record(conn, outcome, None, approval_id)
+            await _finish_time_review(conn, approval_id, status)
             tool = await conn.fetchval(
                 "UPDATE pending_approvals SET status=$1 WHERE id=$2"
                 " AND status IN ('approved','uncertain') RETURNING tool_name",
@@ -551,6 +614,7 @@ class Approvals:
             tool_prefix,
         )
         for row in rows:
+            await _finish_time_review(self._pool, row["id"], FAILED)
             await self._audit.append(
                 actor="system",
                 tool_name=row["tool_name"],
@@ -568,6 +632,7 @@ class Approvals:
             " RETURNING id, tool_name, params_enc"
         )
         for row in rows:
+            await _finish_time_review(self._pool, row["id"], "expired")
             try:
                 _, params = _unpack(
                     self._cipher.decrypt_json(row["params_enc"], aad=_aad(row["id"]))

@@ -7,6 +7,8 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+- List and cancel alerts, reminders and scheduled actions from chat or the Alerts page. Cancellation keeps the record and cannot undo work already started. Use a date and UTC offset for new reminders and scheduled actions. After a restart, Aether asks whether to run each missed scheduled action once now. Older jobs without verified permission ask when due. Older alert actions need approval for each match. Missed reminders remain available for review. Upgrade workers together and keep a reader that understands the new states on rollback.
+
 - Aether can read long documents and lists in pages during a request. If a page expires or a record is too large, ask again with a narrower selection.
 
 - Aether automatically requests strict tool inputs on supported Anthropic and OpenAI models and validated function calls on supported Gemini models. Incompatible schemas keep ordinary tool calling and local validation.

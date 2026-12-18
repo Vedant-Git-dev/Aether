@@ -236,7 +236,10 @@ async def test_an_alert_action_is_traced() -> None:
     alert = SimpleNamespace(
         id=1,
         title="billing",
-        spec=SimpleNamespace(action={"tool": "note_entity", "params": {"note": "invoice"}}),
+        spec=SimpleNamespace(
+            target_revision=kit.tools.resolve("note_entity").spec.definition_digest,
+            action={"tool": "note_entity", "params": {"note": "invoice"}},
+        ),
     )
 
     await kit.loop._run_alert_action(alert, _event(1))
@@ -272,7 +275,11 @@ async def test_a_scheduled_fire_is_traced() -> None:
     kit = LoopKit(None)
     kit.add_tool("mail__list_messages", result="all caught up")
 
-    content = await kit.loop.execute_scheduled(_sched(7, "mail__list_messages", {"limit": 1}))
+    action = _sched(7, "mail__list_messages", {"limit": 1})
+    action.payload["target_revision"] = kit.tools.resolve(
+        "mail__list_messages"
+    ).spec.definition_digest
+    content = await kit.loop.execute_scheduled(action)
 
     assert content.content == "all caught up" and content.status == "ok"
     created = kit.traces.created[0]

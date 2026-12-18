@@ -37,6 +37,7 @@ from aether.config import AlertsConfig, AppConfig, ProactiveConfig
 from aether.memory.crypto import Cipher, generate_key_b64
 from aether.memory.events import Event
 from aether.origin import approved_call, owner_message, unprompted
+from aether.tools.result import ToolOutcome
 
 NOW = datetime(2026, 11, 13, 6, 16, tzinfo=UTC)
 SECRET = "AETHER-ALERT-CANARY-91c2"
@@ -394,21 +395,27 @@ class FakeStore:
     async def get(self, alert_id: int):
         return next((row for row in self.rows if row.id == alert_id), None)
 
+    async def record_event(self, alert, event_id):
+        return max(event_id, alert.last_event_id)
+
     async def mark_run(self, alert_ids: list[int], event_id: int) -> None:
         self.runs.append((alert_ids, event_id))
         for row in self.rows:
             if row.id in alert_ids and row.last_event_id < event_id:
                 row.last_event_id = event_id
 
-    async def mark_notified(self, alert_ids: list[int]) -> None:
-        self.notified.extend(alert_ids)
+    async def finish_delivery(self, alert, ids):
+        await self.queue.mark_sent(ids)
+        self.notified.append(alert.id)
+        if alert.spec.is_reminder:
+            await self.complete(alert.id, alert.revision)
 
     async def mark_action_fired(self, alert_id: int) -> None:
         row = await self.get(alert_id)
         if row is not None:
             row.last_run_at = NOW
 
-    async def complete(self, alert_id: int) -> None:
+    async def complete(self, alert_id: int, revision: str) -> None:
         self.completed.append(alert_id)
         row = await self.get(alert_id)
         if row is not None:
@@ -423,7 +430,16 @@ class FakeNotifications:
     sent_at: dict[int, datetime] = field(default_factory=dict)
     sent_total: int = 0
 
-    async def enqueue(self, event: AlertEvent, *, style: str, key: str = "") -> int | None:
+    async def claim_delivery(self, alert, ids):
+        return True
+
+    async def claim_child(self, alert, notification_id, now, cooldown):
+        return True
+
+    async def finish_child(self, notification_id, result):
+        pass
+
+    async def enqueue(self, event: AlertEvent, *, style: str, key: str = "", alert) -> int | None:
         key = key or f"{event.alert_id}:{event.event_id}"
         if any(row["key"] == key for row in self.rows):
             return None
@@ -506,8 +522,9 @@ def _engine(store: FakeStore, notifications: FakeNotifications, sent: list[str] 
 
     async def notify(text: str, *, urgent: float = 0.0, channel: str = ""):
         sent.append(text)
-        return {"web": "1"}
+        return {"telegram": "1"}
 
+    store.queue = notifications
     engine.attach_notify(notify)
     return engine, sent
 
@@ -569,8 +586,9 @@ async def test_quiet_hours_hold_a_low_urgency_candidate() -> None:
 
     async def notify(text: str, *, urgent: float = 0.0, channel: str = ""):
         sent.append(text)
-        return {"web": "1"}
+        return {"telegram": "1"}
 
+    store.queue = notifications
     engine.attach_notify(notify)
     await engine.refresh()
     await engine.evaluate_event(_mail())
@@ -598,7 +616,7 @@ async def test_a_failed_send_is_retried_and_then_dropped() -> None:
     assert notifications.rows[0]["attempts"] == 1
 
 
-@pytest.mark.parametrize("value", ["815", "0815", "8:15", "8:15 AM", "2026-11-13T08:15:00+05:30"])
+@pytest.mark.parametrize("value", ["2026-11-13T08:15:00+05:30", "2026-11-13T02:45:00Z"])
 def test_reminder_time_is_resolved_in_the_users_timezone(value):
     engine = AlertEngine(
         config=AppConfig(),
@@ -612,7 +630,19 @@ def test_reminder_time_is_resolved_in_the_users_timezone(value):
 
 
 @pytest.mark.parametrize(
-    "value", ["", "25:15", "860", "13:15 pm", "2026-11-14", "2026-11-12T08:15:00Z"]
+    "value",
+    [
+        "",
+        "815",
+        "0815",
+        "8:15",
+        "8:15 AM",
+        "25:15",
+        "860",
+        "13:15 pm",
+        "2026-11-14",
+        "2026-11-12T08:15:00Z",
+    ],
 )
 def test_invalid_or_past_reminder_is_never_confirmed(value):
     engine = AlertEngine(
@@ -621,16 +651,6 @@ def test_invalid_or_past_reminder_is_never_confirmed(value):
     result = engine.prepare(AlertSpec(kind="reminder", remind_at=value))
     assert result.status == "refused"
     assert "future time" in result.message
-
-
-def test_bare_clock_rolls_over_to_the_next_local_day():
-    engine = AlertEngine(
-        config=AppConfig(), store=FakeStore(), notifications=FakeNotifications(), clock=lambda: NOW
-    )
-    assert (
-        engine.prepare(AlertSpec(kind="reminder", remind_at="12:15 am")).remind_at
-        == "2026-11-14T00:15:00+00:00"
-    )
 
 
 async def test_timer_wakes_for_an_edit_and_delivers_at_the_requested_minute(monkeypatch):
@@ -681,7 +701,11 @@ async def test_distinct_reminders_can_share_a_time_and_retries_are_idempotent(db
     results = await asyncio.gather(
         *(
             engine.create(AlertSpec(title=title, kind="reminder", remind_at=value), owner_message())
-            for title, value in [("Call Maya", "815"), ("Call Maya", "8:15"), ("Pay bill", "8:15")]
+            for title, value in [
+                ("Call Maya", "2026-11-13T08:15Z"),
+                ("Call Maya", "2026-11-13T08:15+00:00"),
+                ("Pay bill", "2026-11-13T08:15Z"),
+            ]
         )
     )
     assert all(result.status == "ok" for result in results)
@@ -834,8 +858,9 @@ async def test_the_daily_cap_suppresses_the_next_alert() -> None:
 
     async def notify(text: str, *, urgent: float = 0.0, channel: str = ""):
         sent.append(text)
-        return {"web": "1"}
+        return {"telegram": "1"}
 
+    store.queue = notifications
     engine.attach_notify(notify)
     await engine.refresh()
     await engine.evaluate_event(_mail())
@@ -895,8 +920,9 @@ async def test_nothing_is_phrased_for_a_notification_that_is_only_held() -> None
     engine.attach_wording(wording)
 
     async def notify(text: str, *, urgent: float = 0.0, channel: str = ""):
-        return {"web": "1"}
+        return {"telegram": "1"}
 
+    store.queue = notifications
     engine.attach_notify(notify)
     await engine.refresh()
     await engine.evaluate_event(_mail())
@@ -922,7 +948,7 @@ async def test_a_successful_action_pings_in_catalog_words() -> None:
 
     async def run(alert, event):
         ran.append((alert.id, event.id))
-        return True
+        return ToolOutcome.ok("Done.")
 
     engine.attach_action_runner(run)
     await engine.refresh()
@@ -942,7 +968,7 @@ async def test_a_parked_action_says_nothing() -> None:
     engine, sent = _engine(store, notifications)
 
     async def run(alert, event):
-        return False  # held for approval — the card is the notice
+        return ToolOutcome.pending("Waiting.", 1)  # held for approval — the card is the notice
 
     engine.attach_action_runner(run)
     await engine.refresh()
@@ -1038,3 +1064,332 @@ async def test_a_routine_becomes_one_alert_with_its_action(db) -> None:
     # a second boot is a no-op
     assert await routines_to_alerts(db, cipher, store) == 1
     assert len(await store.list()) == 1
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("panel_first", [True, False])
+async def test_shared_cancellation(db, panel_first):
+    from test_api_routes import _app, _client
+    from test_native_tools import NativeKit
+
+    from aether.origin import chat_origin, use_origin
+    from aether.scheduler import Scheduler
+
+    store = _store(db)
+    jobs = Scheduler(db, store._cipher, AuditLog(db))
+
+    def restart():
+        return AlertEngine(
+            config=AppConfig(),
+            store=store,
+            notifications=AlertNotifications(db, store._cipher),
+            scheduler=jobs,
+            clock=lambda: NOW,
+        )
+
+    watch = await store.create(spec=AlertSpec(title="Watch", scope="mail"), origin=owner_message())
+    await store.set_enabled(watch.id, False, origin=owner_message())
+    await store.create(
+        spec=AlertSpec(title="Call", kind="reminder", remind_at="2099-01-01T00:00:00Z"),
+        origin=owner_message(),
+    )
+    job = await jobs.create(label="Job", run_at=NOW + timedelta(days=1), payload={})
+    assert watch.id == job.id
+    engine = restart()
+    chat = NativeKit(alerts=engine).registry
+
+    async def listing():
+        return (await chat.execute_outcome("alerts__list", {})).data["items"]
+
+    async with _client(_app(None, alerts=engine, alerts_store=store, scheduler=jobs)) as client:
+
+        async def panel():
+            return (await client.get("/api/alerts?token=secret")).json()["alerts"]
+
+        with use_origin(owner_message()):
+            items = await listing()
+        assert {i["kind"] for i in items} == {"alert", "reminder", "job"}
+        assert next(i for i in items if i["kind"] == "alert")["state"] == "paused"
+        assert {i["ref"] for i in items} == {i["ref"] for i in await panel()}
+        for item in items:
+            args = {"ref": item["ref"], "state": "cancel"}
+            with use_origin(chat_origin("telegram", 2, "2", "1", 1) or unprompted()):
+                assert (await chat.execute_outcome("alerts__update", args)).is_error
+            if panel_first:
+                assert (
+                    await client.post("/api/alerts/cancel?token=secret", json={"ref": item["ref"]})
+                ).status_code == 200
+            with use_origin(owner_message()):
+                chat = NativeKit(alerts=restart()).registry
+                if panel_first:
+                    assert (
+                        next(i for i in await listing() if i["ref"] == item["ref"])["state"]
+                        == "cancelled"
+                    )
+                result = await chat.execute_outcome("alerts__update", args)
+                assert result.receipt["changed"] is not panel_first
+            assert (
+                next(i for i in await panel() if i["ref"] == item["ref"])["status"] == "cancelled"
+            )
+        assert not await jobs.claim_due()
+
+
+@pytest.mark.integration
+async def test_out_of_order_and_failed_queue(db, monkeypatch):
+    store = _store(db)
+    queue = AlertNotifications(db, store._cipher)
+    alert = await store.create(spec=AlertSpec(title="Watch", scope="mail"), origin=owner_message())
+    engine, _ = _engine(store, queue)
+    enqueue = queue.enqueue
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(queue, "enqueue", broken)
+    with pytest.raises(RuntimeError):
+        await engine.evaluate_event(_mail())
+    assert (await store.get(alert.id)).last_event_id == 0
+    monkeypatch.setattr(queue, "enqueue", enqueue)
+    await engine.evaluate_event(_mail(event_id=2))
+    assert (await store.get(alert.id)).last_event_id == 0
+    engine, _ = _engine(store, queue)
+    await engine.evaluate_event(_mail())
+    await engine.evaluate_event(_mail(event_id=2))
+    assert (await store.get(alert.id)).last_event_id == 2
+    assert len(await queue.recent()) == 2
+
+
+async def test_ambiguous_reminder_and_wrong_source():
+    engine = AlertEngine(
+        config=AppConfig(),
+        store=FakeStore(),
+        notifications=FakeNotifications(),
+        clock=lambda: NOW,
+        timezone="America/New_York",
+    )
+    for spec in [
+        AlertSpec(title="Call", kind="reminder", remind_at="2027-11-07T01:30:00"),
+        AlertSpec(title="Watch", scope="chat", event="mail"),
+        AlertSpec(title="Watch", scope="unknown"),
+    ]:
+        assert engine.prepare(spec).status == "refused"
+
+
+@pytest.mark.integration
+async def test_worker_claims_recheck_parent_and_cooldown(db):
+    store = _store(db)
+    queue = AlertNotifications(db, store._cipher)
+    engine, _ = _engine(store, queue)
+    spec = AlertSpec(
+        title="Watch", scope="mail", action={"tool": "example"}, target_revision="selected"
+    )
+    watch = await store.create(spec=spec, origin=owner_message())
+    ran = []
+
+    async def run(alert, event):
+        ran.append(event.id)
+        return ToolOutcome.ok("Done.")
+
+    engine.attach_action_runner(run)
+    await engine.evaluate_event(_mail())
+    await engine.evaluate_event(_mail(event_id=2))
+    assert ran == [1]
+    assert len(await queue.recent()) == 2
+    queued = await queue.enqueue(
+        event_fields(watch.id, _mail(event_id=3)), style="immediate", alert=watch
+    )
+    assert await store.delete(watch.id, origin=owner_message())
+    assert not await queue.claim_child(watch, queued, NOW, 0)
+    assert not await queue.claim_delivery(watch, [queued])
+    await engine.evaluate_event(_mail(event_id=4))
+    assert ran == [1]
+
+
+@pytest.mark.integration
+async def test_delivery_race_and_chat_receipt(db):
+    store = _store(db)
+    queue = AlertNotifications(db, store._cipher)
+    engine, _ = _engine(store, queue)
+    watch = await store.create(spec=AlertSpec(title="Watch", scope="mail"), origin=owner_message())
+    await engine.evaluate_event(_mail())
+    entered = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def notify(*args, **kwargs):
+        entered.set()
+        await resume.wait()
+        return {"telegram": "receipt"}
+
+    engine.attach_notify(notify)
+    worker = asyncio.create_task(engine.tick(NOW))
+    await entered.wait()
+    cancelled = await engine.cancel(watch.ref, owner_message())
+    assert cancelled.receipt["underway"]
+    resume.set()
+    assert await worker == 1
+    assert (await store.get(watch.id)).status == "cancelled"
+    assert await engine.tick(NOW) == 0
+
+
+async def test_app_acceptance_does_not_complete_a_reminder():
+    store = FakeStore()
+    store.rows = [_alert(title="Call", kind="reminder", remind_at=NOW.isoformat())]
+    engine, _ = _engine(store, FakeNotifications())
+
+    async def notify(*args, **kwargs):
+        return {"web": "accepted"}
+
+    engine.attach_notify(notify)
+    assert await engine.tick(NOW) == 0
+    assert not store.completed
+
+
+@pytest.mark.integration
+async def test_missed_reminder_and_legacy_child_need_review(db):
+    store = _store(db)
+    queue = AlertNotifications(db, store._cipher)
+    engine = AlertEngine(config=AppConfig(), store=store, notifications=queue, clock=lambda: NOW)
+    reminder = await store.create(
+        spec=AlertSpec(title="Missed", kind="reminder", remind_at=NOW.isoformat()),
+        origin=owner_message(),
+    )
+    watch = await store.create(
+        spec=AlertSpec(title="Old", scope="mail", action={"tool": "legacy"}), origin=owner_message()
+    )
+    from test_agent_loop import LoopKit
+
+    kit = LoopKit(None)
+    kit.loop.attach_alerts(engine)
+    await engine.hold_missed()
+    await engine.tick(NOW)
+    assert (await store.get(reminder.id)).status == "review"
+    await engine.evaluate_event(_mail())
+    assert not kit.executed and not kit.connector.approvals_presented
+    assert next(i for i in (await engine.sections()).data["items"] if i["ref"] == watch.ref)[
+        "action_review"
+    ]
+    assert (await engine.cancel(reminder.ref, owner_message())).receipt["changed"]
+
+
+@pytest.mark.integration
+async def test_scripted_owner_cancels_each_kind(db):
+    from fakes import FakeProvider
+    from test_agent_loop import LoopKit, _msg
+    from test_api_routes import _app, _client
+    from test_native_tools import NativeKit
+
+    from aether.llm.types import ToolCall, Turn
+    from aether.scheduler import Scheduler
+
+    store = _store(db)
+    jobs = Scheduler(db, store._cipher, AuditLog(db))
+    engine = AlertEngine(
+        config=AppConfig(),
+        store=store,
+        notifications=AlertNotifications(db, store._cipher),
+        scheduler=jobs,
+    )
+    await store.create(spec=AlertSpec(title="Watch", scope="mail"), origin=owner_message())
+    await store.create(
+        spec=AlertSpec(title="Call", kind="reminder", remind_at="2099-01-01T00:00:00Z"),
+        origin=owner_message(),
+    )
+    await jobs.create(label="Job", run_at=NOW, payload={})
+    for item in (await engine.sections()).data["items"]:
+        provider = FakeProvider(
+            [
+                Turn(tool_calls=[ToolCall("list", "alerts__list", {})]),
+                Turn(
+                    tool_calls=[
+                        ToolCall(
+                            "cancel", "alerts__update", {"ref": item["ref"], "state": "cancel"}
+                        )
+                    ]
+                ),
+                Turn(text="Cancelled."),
+            ]
+        )
+        kit = LoopKit(provider)
+        kit.loop._tools = NativeKit(alerts=engine).registry
+        kit.loop.submit_message(_msg("Cancel " + item["title"]))
+        await kit.loop._tick()
+        assert "alerts__offer" not in {wire.name for wire in provider.calls[0][2]}
+        async with _client(_app(None, alerts=engine, alerts_store=store, scheduler=jobs)) as client:
+            rows = (await client.get("/api/alerts?token=secret")).json()["alerts"]
+            assert next(row for row in rows if row["ref"] == item["ref"])["status"] == "cancelled"
+
+
+async def test_disconnected_source_refused():
+    engine = AlertEngine(
+        config=AppConfig(),
+        store=FakeStore(),
+        notifications=FakeNotifications(),
+        source_available=lambda scope: False,
+    )
+    assert engine.prepare(AlertSpec(title="Mail", scope="mail")).status == "unavailable"
+
+
+@pytest.mark.integration
+async def test_watch_approval_cannot_outlive_permission(db):
+    from test_authz_approvals import _review_kit
+
+    kit, _, _, writes = await _review_kit(db)
+    store = _store(db)
+    engine, _ = _engine(store, AlertNotifications(db, store._cipher))
+    engine.attach_action_runner(kit.loop._run_alert_action)
+    target = kit.tools.resolve("gmail__send_email")
+    watch = await store.create(
+        spec=AlertSpec(
+            title="Watch",
+            scope="mail",
+            action={
+                "tool": "gmail__send_email",
+                "params": {"to": "to@example.invalid", "subject": "Hello", "body": "Test"},
+            },
+            target_revision=target.spec.definition_digest,
+        ),
+        origin=owner_message(),
+    )
+    await engine.evaluate_event(_mail())
+    row = await db.fetchrow("SELECT child_state,approval_id,operation_id FROM alert_notifications")
+    assert row["child_state"] == "waiting" and row["operation_id"]
+    await kit.loop._approvals.decide(row["approval_id"], "approved")
+    await engine.cancel(watch.ref, owner_message())
+    await kit.loop.execute_decision(row["approval_id"], "approved")
+    assert not writes
+
+
+@pytest.mark.integration
+async def test_legacy_watch_approval_is_for_one_match(db):
+    from test_agent_loop import LoopKit
+    from test_authz_approvals import _make_approvals
+
+    kit = LoopKit(None)
+    kit.loop._approvals = await _make_approvals(db)
+    kit.add_tool("note_entity")
+    store = _store(db)
+    await store.create(
+        spec=AlertSpec(
+            title="Billing",
+            scope="mail",
+            action={"tool": "note_entity", "params": {"note": "invoice"}},
+        ),
+        origin=owner_message(),
+    )
+    now = NOW
+    engine = AlertEngine(
+        config=AppConfig(),
+        store=store,
+        notifications=AlertNotifications(db, store._cipher),
+        clock=lambda: now,
+    )
+    kit.loop.attach_alerts(engine)
+    for event_id in (1, 2):
+        await engine.evaluate_event(_mail(event_id=event_id))
+        assert len(kit.connector.approvals_presented) == event_id
+        approval_id, question = kit.connector.approvals_presented[-1]
+        assert "Billing" in question and "this match only" in question
+        assert len(kit.executed) == event_id - 1
+        await kit.loop.decide(approval_id, "approve")
+        now += timedelta(days=1)
+    assert len(kit.executed) == 2

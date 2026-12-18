@@ -276,19 +276,23 @@ async def test_schedule_action_persists_a_future_call() -> None:
         AsyncMock(),
     )
     when = (datetime.now(UTC) + timedelta(hours=2)).isoformat()
-    out = await kit.run(
-        "schedule_action",
-        {
-            "label": "evening summary",
-            "run_at": when,
-            "tool_name": "mail__send_message",
-            "params": {"to": "me@example.com", "body": "summary"},
-        },
-    )
+    from aether.origin import owner_message, use_origin
+
+    with use_origin(owner_message()):
+        out = await kit.run(
+            "schedule_action",
+            {
+                "label": "evening summary",
+                "run_at": when,
+                "tool_name": "mail__send_message",
+                "params": {"to": "me@example.com", "body": "summary"},
+            },
+        )
     assert "authorization gate" in out
     created = kit.scheduler.created[0]
     assert created["label"] == "evening summary"
     assert created["payload"] == {
+        "target_revision": kit.registry.resolve("mail__send_message").spec.definition_digest,
         "type": "tool",
         "tool": "mail__send_message",
         "params": {"to": "me@example.com", "body": "summary"},
