@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from fastapi import FastAPI, Response
+from fastapi import FastAPI, Request, Response
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -45,6 +45,7 @@ from .connectors.mail_allowlist import MailAllowlist
 from .connectors.mcp_host import MCPHost
 from .connectors.registry import ToolRegistry
 from .connectors.screenvision import ScreenVision
+from .connectors.telegram import WEBHOOK_PATH, TelegramConnector
 from .counters import DailyCounters
 from .db_resilience import CircuitBreaker
 from .llm.base import ProviderError
@@ -683,6 +684,7 @@ def create_app(
         app.state.capture_box = capture_box
 
         surfaces = SurfaceFanout(history=chat_history, deliveries=deliveries)
+        app.state.surfaces = surfaces
         agent = AgentLoop(
             providers=providers,
             tools=tools,
@@ -809,6 +811,7 @@ def create_app(
             alerts=alert_engine,
             memory_control=memory_control,
         )
+        await tools.refresh_connections()
         log.info("native tools registered: %d", native)
         violations = audit_native_manifests(tools.native_names())
         if violations:
@@ -900,7 +903,7 @@ def create_app(
         if actions is not None:
             await actions.aclose()
         await agent.stop()
-        for connector in connectors:
+        for connector in surfaces.connectors:
             await connector.stop()
         await host.stop()
         await web_client.aclose()
@@ -916,6 +919,15 @@ def create_app(
     panel_built = (WEB_DIR / "index.html").is_file()
     if panel_built:
         app.mount("/assets", StaticFiles(directory=WEB_DIR), name="web-assets")
+
+    @app.post(WEBHOOK_PATH, include_in_schema=False)
+    async def telegram_update(request: Request) -> Response:
+        secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+        for connector in app.state.surfaces.connectors:
+            if isinstance(connector, TelegramConnector) and connector.accepts_webhook(secret):
+                await connector.receive_webhook(await request.json())
+                return Response(status_code=200)
+        return Response(status_code=403)
 
     @app.head("/healthz")
     @app.head("/health")

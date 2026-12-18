@@ -219,6 +219,32 @@ class Approvals:
         authz.approval_ttl_hours takes effect on the next parked call."""
         self._ttl = timedelta(hours=hours)
 
+    async def bind_telegram_card(self, item_id: int, binding: dict, *, task: bool) -> None:
+        aad = f"telegram_card:{'task' if task else 'approval'}:{item_id}"
+        await self._pool.execute(
+            "UPDATE proactive_tasks SET telegram_card_enc=$1 WHERE id=$2"
+            if task
+            else "UPDATE pending_approvals SET telegram_card_enc=$1 WHERE id=$2 AND status='pending'",
+            self._cipher.encrypt_json(binding, aad=aad),
+            item_id,
+        )
+
+    async def telegram_card(self, item_id: int, *, task: bool) -> dict | None:
+        blob = await self._pool.fetchval(
+            "SELECT telegram_card_enc FROM proactive_tasks WHERE id=$1 AND feedback IS NULL"
+            if task
+            else "SELECT telegram_card_enc FROM pending_approvals WHERE id=$1 AND status='pending' AND expires_at>now()",
+            item_id,
+        )
+        if not blob:
+            return None
+        try:
+            return self._cipher.decrypt_json(
+                blob, aad=f"telegram_card:{'task' if task else 'approval'}:{item_id}"
+            )
+        except CryptoError:
+            return None
+
     async def _ready(self, conn) -> bool:
         """Serialize the active-key check and reservation with token rebuilds."""
         await conn.execute("LOCK TABLE write_operations IN SHARE ROW EXCLUSIVE MODE")
@@ -477,7 +503,7 @@ class Approvals:
             approval.decided_at = datetime.now(UTC)
             updated = await conn.fetchval(
                 "UPDATE pending_approvals SET status=$1, decided_by=$2, decided_at=$3,"
-                " media_id=NULL, params_enc=COALESCE($4,params_enc)"
+                " media_id=NULL, telegram_card_enc=NULL, params_enc=COALESCE($4,params_enc)"
                 " WHERE id=$5 AND expires_at > clock_timestamp() RETURNING id",
                 decision,
                 decided_by,
@@ -626,7 +652,7 @@ class Approvals:
         for a tool that no longer exists must not keep offering a run."""
         async with self._pool.acquire() as conn, conn.transaction():
             rows = await conn.fetch(
-                "UPDATE pending_approvals SET status = 'failed', media_id = NULL"
+                "UPDATE pending_approvals SET status = 'failed', media_id = NULL, telegram_card_enc=NULL"
                 " WHERE status = 'pending' AND left(tool_name, length($1)) = $1"
                 " RETURNING id, tool_name",
                 tool_prefix,
@@ -649,7 +675,7 @@ class Approvals:
         await self._pool.execute("DELETE FROM write_operations WHERE expires_at <= now()")
         async with self._pool.acquire() as conn, conn.transaction():
             rows = await conn.fetch(
-                "UPDATE pending_approvals SET status = 'expired'"
+                "UPDATE pending_approvals SET status = 'expired', telegram_card_enc=NULL"
                 " WHERE (status='pending' OR (status='approved' AND claimed_at IS NULL)) AND expires_at <= now()"
                 " RETURNING id, tool_name, params_enc"
             )

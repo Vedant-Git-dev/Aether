@@ -7,6 +7,9 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+- Telegram on Render now receives messages and button taps through an authenticated webhook. Apply the database migration before starting workers. New approval and feedback buttons survive restarts. Review older pending requests in the panel.
+- Aether checks tool availability before offering actions and again before running them. In chat, Aether asks for missing details and checks claims about available tools and completed actions. These checks use additional model calls that count toward token usage.
+
 - Run `python -m pytest tests/test_eval_tools.py::test_completion_matrix` to compare scripted tool choices, completed actions and pending reviews offline. The test writes `completion.json` in its pytest temporary directory. These synthetic results leave provider defaults unchanged. Older call lists still score first choices. They cannot establish completion.
 - For a worker rollback, stop writers first. Preserve sealed decisions, receipts, unresolved work and previous keys within their retention windows. Keep a reader that understands current states. Review unbound legacy requests and reconcile uncertain sends before any retry. Restore presentation settings separately and never restart a worker that could repeat a claimed send.
 

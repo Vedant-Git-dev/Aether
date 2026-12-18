@@ -144,6 +144,17 @@ class RegisteredTool:
     prepare: Preparation | None = None
     hints: dict[str, str] | None = None
     review: Review | None = None
+    probe: Callable[[], Awaitable[bool]] | None = None
+    connected: bool = True
+
+    async def refresh_connection(self) -> bool:
+        if self.probe is not None:
+            try:
+                self.connected = await self.probe()
+            except Exception:
+                log.warning("Connection check failed for %s", self.spec.id)
+                self.connected = False
+        return self.connected
 
     @property
     def effect(self):
@@ -391,6 +402,18 @@ class ToolRegistry:
 
     # -- visibility ------------------------------------------------------------
 
+    def check_connection(self, name: str, probe: Callable[[], Awaitable[bool]]) -> None:
+        tool = self.resolve(name)
+        if not tool:
+            raise UnknownToolError(name)
+        tool.probe = probe
+        tool.connected = False
+
+    async def refresh_connections(self) -> None:
+        for tool in tuple(self._tools.values()):
+            if tool.probe:
+                await tool.refresh_connection()
+
     def _healthy(self, spec: ToolSpec) -> bool:
         return all(self.health.healthy(backend) for backend in spec.backends)
 
@@ -399,6 +422,8 @@ class ToolRegistry:
         if tool is None:
             return False
         spec = tool.spec
+        if not tool.connected:
+            return False
         if tool.kind == "mcp" and (
             self._mcp_host is None
             or (spec.revision and self._mcp_host.revision(spec.aliases[0]) != spec.revision)
@@ -684,7 +709,7 @@ class ToolRegistry:
         # hiding is not the security boundary — authz is. But a tool that is
         # ungranted or whose backend is down must fail the same way whether
         # the model reached it through the prompt or a stale approval.
-        if not self.available(tool.spec.id):
+        if not await tool.refresh_connection() or not self.available(tool.spec.id):
             raise UnknownToolError(f"tool not available: {name}")
         try:
             params = (await self.prepare(tool, params)).arguments

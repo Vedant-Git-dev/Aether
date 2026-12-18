@@ -145,10 +145,29 @@ recall is off.
 
 - The bot token is set in `.env` and `messaging.telegram.enabled` is `true`.
 - Set `messaging.telegram.owner_id` to your numeric user ID, restart and send the bot a private message from that account.
-- No other process is polling the same bot token. Telegram allows one `getUpdates`
-  consumer; a second instance logs the conflict.
+- Run one instance per bot. On Render, Aether uses the HTTPS address in
+  `RENDER_EXTERNAL_URL` on `onrender.com` to register `/telegram/updates`.
+  Keep this path reachable by Telegram. A sleeping service may take time to
+  respond to the first message or tap. Other installations use polling.
 
-Approvals are still visible in the web panel while Telegram is unavailable.
+New buttons stay linked to the original bot, owner and message across restarts.
+Reading the full text leaves the buttons in place. For old cards from before
+the upgrade, check pending approvals in the panel. Check the decision there
+before retrying a tap that appeared to time out.
+
+## An action is unavailable or Aether asks for more details
+
+Check the connection and permissions for the specific action. For example,
+web search needs a configured Tavily key, while reading a supplied page
+address works without one. A connection can change while approval is pending.
+
+Include the goal, target and any essential details in your message. Aether
+checks proposed actions together before running them. If it needs clarification
+about one action, the other actions in that batch also wait.
+
+Aether uses an extra model call for each proposed batch of chat actions and
+for ordinary chat replies. If a reply cannot be verified, check the decision
+record before repeating an action.
 
 ## Discord ignores messages
 

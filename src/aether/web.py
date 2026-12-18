@@ -413,6 +413,13 @@ class WebTools:
     async def _search_key(self) -> str | None:
         return await self._resolver.resolve("TAVILY_API_KEY")
 
+    @property
+    def connection_checks(self):
+        return {"web.search": self._search_connected}
+
+    async def _search_connected(self) -> bool:
+        return bool((await self._search_key() or "").strip())
+
     async def fetch_tool(self, params: dict) -> str:
         return (await self.fetch_outcome(params)).message
 

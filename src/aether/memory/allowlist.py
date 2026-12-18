@@ -302,7 +302,9 @@ SEALED_COLUMNS: dict[str, frozenset[str]] = {
     "entity_notes": frozenset({"payload_enc"}),
     "chat_messages": frozenset({"payload_enc"}),
     "write_operations": frozenset({"binding_enc", "receipt_enc"}),
-    "pending_approvals": frozenset({"params_enc", "rules_matched_enc", "note_enc"}),
+    "pending_approvals": frozenset(
+        {"params_enc", "rules_matched_enc", "note_enc", "telegram_card_enc"}
+    ),
     "scheduled_actions": frozenset({"payload_enc", "meta_enc"}),
     "agent_settings": frozenset({"personality_enc"}),
     "routines": _ROUTINE_SEALED_COLUMNS,
@@ -321,6 +323,7 @@ SEALED_COLUMNS: dict[str, frozenset[str]] = {
             "plan_enc",
             "result_enc",
             "feedback_note_enc",
+            "telegram_card_enc",
         }
     ),
     "media_blobs": frozenset({"bytes_enc", "meta_enc"}),

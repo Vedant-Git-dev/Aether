@@ -2429,6 +2429,8 @@ def register_native_tools(
             else None
         )
         registry.add_native(spec, handler, prepare=preparations.get(handler), hints=hints)
+    for name, probe in getattr(web, "connection_checks", {}).items():
+        registry.check_connection(name, probe)
     return len(natives)
 
 

@@ -124,13 +124,29 @@ class FakePersonJudge:
         return self.confidences.pop(0)
 
 
+class FakeVerifier:
+    async def complete(self, system, messages, tools):
+        choices = tools[0].input_schema["properties"]["decision"]["enum"]
+        decision = "grounded" if "grounded" in choices else "answer"
+        return Turn(
+            stop_reason="tool_use",
+            tool_calls=[ToolCall("review", "check_response", {"decision": decision})],
+        )
+
+
 class FakeRegistry:
-    """ProviderRegistry double: always answers for_role() with one provider."""
+    """ProviderRegistry double: keep scripted response checks separate from reasoning turns."""
 
     def __init__(self, provider: object | None) -> None:
         self._provider = provider
+        self.verifier = None
 
     def for_role(self, role: str):
+        if role == "verification":
+            if self.verifier is not None:
+                return self.verifier
+            if isinstance(self._provider, FakeProvider):
+                return FakeVerifier()
         return self._provider
 
 

@@ -278,7 +278,7 @@ class ProactiveStore:
             else None
         )
         updated = await self._pool.fetchval(
-            "UPDATE proactive_tasks SET feedback = $1, feedback_note_enc = $2,"
+            "UPDATE proactive_tasks SET feedback = $1, feedback_note_enc = $2, telegram_card_enc=NULL,"
             " updated_at = now() WHERE id = $3"
             " AND (status <> 'waiting' OR feedback IS NULL OR feedback = 'approved') RETURNING id",
             feedback,
