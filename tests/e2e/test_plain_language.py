@@ -114,23 +114,22 @@ def test_plain_renderings_against_the_fixture(page, live_server, token) -> None:
     # observations render like live events, not the raw log line
     assert "Also seen: Checked your email" in text
     assert "Because: Checked your email" in text
-    # a line the loop repeated across steps renders once
-    assert text.count("Sam asked for a confirmation") == 1
-    # model-authored text: raw tool tokens transcribe, pasted JSON collapses
-    assert "I will run sending email once approved" in text
+    assert "I've drafted the reply" not in text
+    assert "private-receipt" not in text and "private-replay" not in text
+    assert "couldn't confirm" in text
+    assert text.count("Sam asked for a confirmation") == 0
+    # Model reasoning stays sealed.
+    assert "I will run sending email once approved" not in text
     assert "msg-9" not in text
     assert "msg-8" not in text  # a pasted JSON array collapses too
     # decided_by "user" reads as "you"
     assert "decided by you" in text
-    # the trace is sectioned as Inputs / Tool calls / Answer, and the
-    # carry-out's thread id points at the record instead of printing it
+    # The thread identifier stays sealed.
     assert "Inputs" in text and "Tool calls" in text and "Answer" in text
-    assert "Thread id" in text and "(kept in the decision record)" in text
+    assert "Thread id" not in text
     assert "19c2e6fe0b2f1a34" not in text
-    # the turn's internal section renders under its own heading, with the
-    # finding ids and source tags scrubbed out of it
-    assert "Internal" in text
-    assert "Nothing worth sending on this tick." in text
+    assert "Internal" not in text
+    assert "Nothing worth sending on this tick." not in text
     assert "finding-7" not in text
     assert "[E99]" not in text
 
@@ -149,10 +148,9 @@ def test_plain_renderings_against_the_fixture(page, live_server, token) -> None:
     assert "Snippet:" not in text and "Message id:" not in text and "Thread id:" not in text
     assert "Label ids:" not in text and "Unread:" not in text
     assert "CATEGORY_UPDATES" not in text and "INBOX" not in text
-    # an agent-outcome event transcribes the composio tool and unwraps the
-    # envelope — the raw JSON (log_id, successful) never reaches the screen
+    # Only the activity summary reaches the screen.
     assert "Aether · Checking the connected Email account" in text
-    assert "sam@example.com" in text
+    assert "log_abc123" not in text
     assert "log_id" not in text
     assert "successful" not in text
     # a legacy agent event without `plain` is backfilled by the real route

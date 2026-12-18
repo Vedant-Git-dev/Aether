@@ -332,9 +332,11 @@ class Approvals:
             op,
         )
 
-    async def finish_allowed(self, op: int, outcome: ToolOutcome) -> None:
+    async def finish_allowed(self, op: int, outcome: ToolOutcome, audit_fields: dict) -> int | None:
         async with self._pool.acquire() as conn, conn.transaction():
             await self._record(conn, outcome, op, None)
+            pending = await self._audit.enqueue(conn, **audit_fields)
+        return await self._audit.append(pending_id=pending)
 
     async def unresolved_writes(self) -> list[str]:
         rows = await self._pool.fetch(
@@ -440,17 +442,19 @@ class Approvals:
                 self._cipher.encrypt_text(note, aad=_AAD_NOTE.format(approval_id)),
                 approval_id,
             )
-        # the audit record keeps ids and digests only: the free-text note
-        # already lives, sealed, on the approval row itself, and the rule is
-        # a policy vocabulary id rather than user content
-        await self._audit.append(
-            actor=actor,
-            tool_name=tool_name,
-            decision="approve",
-            rules_matched=rules_matched,
-            params=params,
-            outcome="parked for approval",
-        )
+            # the audit record keeps ids and digests only: the free-text note
+            # already lives, sealed, on the approval row itself, and the rule is
+            # a policy vocabulary id rather than user content
+            pending = await self._audit.enqueue(
+                conn,
+                actor=actor,
+                tool_name=tool_name,
+                decision="approve",
+                rules_matched=rules_matched,
+                params=params,
+                outcome="parked for approval",
+            )
+        await self._audit.append(pending_id=pending)
         return approval
 
     async def decide(
@@ -485,14 +489,16 @@ class Approvals:
                 return None
             if decision == DENIED:
                 await _finish_time_review(conn, approval_id, DENIED)
-        params = approval.params
-        await self._audit.append(
-            actor="user",
-            tool_name=row["tool_name"],
-            decision="allow" if decision == APPROVED else "deny",
-            params=params,
-            outcome=f"{decision} by {decided_by}",
-        )
+            params = approval.params
+            pending = await self._audit.enqueue(
+                conn,
+                actor="user",
+                tool_name=row["tool_name"],
+                decision="allow" if decision == APPROVED else "deny",
+                params=params,
+                outcome=f"{decision} by {decided_by}",
+            )
+        await self._audit.append(pending_id=pending)
         log.info("approval %s decided %s by %s", approval_id, decision, decided_by)
         return approval
 
@@ -570,7 +576,7 @@ class Approvals:
                 )
             return claimed
 
-    async def finish_review(self, approval_id: int, outcome: ToolOutcome) -> None:
+    async def finish_review(self, approval_id: int, outcome: ToolOutcome) -> int | None:
         status = {
             "ok": EXECUTED,
             "empty": EXECUTED,
@@ -587,15 +593,26 @@ class Approvals:
                 status,
                 approval_id,
             )
-        if tool and status in (EXECUTED, FAILED):
-            await self._audit.append(
-                actor="agent",
-                tool_name=tool,
-                decision="info",
-                outcome="executed after approval"
-                if status == EXECUTED
-                else "could not run after approval",
-            )
+            if tool:
+                pending = await self._audit.enqueue(
+                    conn,
+                    actor="agent",
+                    tool_name=tool,
+                    decision="info",
+                    outcome="executed after approval"
+                    if status == EXECUTED
+                    else "could not run after approval"
+                    if status == FAILED
+                    else outcome.status,
+                    params={
+                        "approval_id": approval_id,
+                        "status": outcome.status,
+                        "receipt": outcome.receipt,
+                    },
+                )
+
+        if tool:
+            return await self._audit.append(pending_id=pending)
 
     async def mark_executed(self, approval_id: int) -> None:
         await self.finish_review(approval_id, ToolOutcome.ok("Executed after approval."))
@@ -607,46 +624,54 @@ class Approvals:
         """Fail every still-pending approval for one app. Used when a
         provider connection is revoked or needs reconnecting: an approval
         for a tool that no longer exists must not keep offering a run."""
-        rows = await self._pool.fetch(
-            "UPDATE pending_approvals SET status = 'failed', media_id = NULL"
-            " WHERE status = 'pending' AND left(tool_name, length($1)) = $1"
-            " RETURNING id, tool_name",
-            tool_prefix,
-        )
-        for row in rows:
-            await _finish_time_review(self._pool, row["id"], FAILED)
-            await self._audit.append(
-                actor="system",
-                tool_name=row["tool_name"],
-                decision="info",
-                outcome=reason,
+        async with self._pool.acquire() as conn, conn.transaction():
+            rows = await conn.fetch(
+                "UPDATE pending_approvals SET status = 'failed', media_id = NULL"
+                " WHERE status = 'pending' AND left(tool_name, length($1)) = $1"
+                " RETURNING id, tool_name",
+                tool_prefix,
             )
+            for row in rows:
+                await _finish_time_review(conn, row["id"], FAILED)
+                pending = await self._audit.enqueue(
+                    conn,
+                    actor="system",
+                    tool_name=row["tool_name"],
+                    decision="info",
+                    outcome=reason,
+                )
+        if rows:
+            await self._audit.append(pending_id=pending)
         return len(rows)
 
     async def expire_overdue(self) -> int:
         """Flip pending rows past their TTL to expired; audit each."""
         await self._pool.execute("DELETE FROM write_operations WHERE expires_at <= now()")
-        rows = await self._pool.fetch(
-            "UPDATE pending_approvals SET status = 'expired'"
-            " WHERE (status='pending' OR (status='approved' AND claimed_at IS NULL)) AND expires_at <= now()"
-            " RETURNING id, tool_name, params_enc"
-        )
-        for row in rows:
-            await _finish_time_review(self._pool, row["id"], "expired")
-            try:
-                _, params = _unpack(
-                    self._cipher.decrypt_json(row["params_enc"], aad=_aad(row["id"]))
-                )
-            except CryptoError:
-                log.warning("expired approval %s had undecryptable params", row["id"])
-                params = {}
-            await self._audit.append(
-                actor="system",
-                tool_name=row["tool_name"],
-                decision="info",
-                params=params,
-                outcome="approval expired",
+        async with self._pool.acquire() as conn, conn.transaction():
+            rows = await conn.fetch(
+                "UPDATE pending_approvals SET status = 'expired'"
+                " WHERE (status='pending' OR (status='approved' AND claimed_at IS NULL)) AND expires_at <= now()"
+                " RETURNING id, tool_name, params_enc"
             )
+            for row in rows:
+                await _finish_time_review(conn, row["id"], "expired")
+                try:
+                    _, params = _unpack(
+                        self._cipher.decrypt_json(row["params_enc"], aad=_aad(row["id"]))
+                    )
+                except CryptoError:
+                    log.warning("expired approval %s had undecryptable params", row["id"])
+                    params = {}
+                pending = await self._audit.enqueue(
+                    conn,
+                    actor="system",
+                    tool_name=row["tool_name"],
+                    decision="info",
+                    params=params,
+                    outcome="approval expired",
+                )
+        if rows:
+            await self._audit.append(pending_id=pending)
         return len(rows)
 
     async def get(self, approval_id: int) -> Approval | None:

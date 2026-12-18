@@ -38,7 +38,7 @@ from typing import Any
 
 from ..alerts.engine import AlertEngine
 from ..authz.approvals import APPROVED, DENIED, Approval, Approvals, record_steps, write_binding
-from ..authz.audit import AuditLog, verification_text
+from ..authz.audit import AuditLog, params_digest, verification_text
 from ..authz.policy import Decision, Policy, Ruling, params_blob
 from ..config import TOOL_ROUTES, AppConfig, PollTool, ToolRoute, is_legacy_composio_server
 from ..config_store import ConfigManager
@@ -64,6 +64,7 @@ from ..llm.failures import ProviderFailure, classify_provider_failure
 from ..llm.projection import offer_size
 from ..llm.registry import ProviderRegistry
 from ..llm.types import PLAIN_PARAM, Message, ToolCall, ToolResult, WireSpec
+from ..logging_setup import log_trace_counts
 from ..memory.conclusions import Conclusions
 from ..memory.context import ContextBuilder
 from ..memory.deliveries import FAILED, Deliveries
@@ -2206,7 +2207,7 @@ class AgentLoop:
         if trace is None:
             return False  # nothing links that message — the model answers
         # solicited by the reply, so the replay is sent directly
-        await self._surfaces.send_to_user(plain_replay(trace))
+        await self._surfaces.send_to_user(plain_replay(trace, locale=self._config.agent.locale))
         return True
 
     async def _trace_for_ref(self, surface: str, ref: str) -> Any | None:
@@ -2712,6 +2713,7 @@ class AgentLoop:
         turn_ref = secrets.token_hex(3)
         trace: dict[str, Any] = {
             "turn": turn_ref,
+            "offers": [],
             "trigger": {
                 "messages": [
                     {
@@ -2841,10 +2843,20 @@ class AgentLoop:
             reserved.clear()
             invalidate_changed()
             specs = offer(set(loaded))
+            trace["offers"].append(
+                {
+                    "names": [spec.name for spec in specs],
+                    "digest": digest(
+                        [[spec.name, spec.description, spec.input_schema] for spec in specs]
+                    ),
+                }
+            )
             offered = {
                 tool.spec.id: tool for spec in specs if (tool := self._tools.resolve(spec.name))
             }
             return specs
+
+        rejected: set[str] = set()
 
         def record_batch(batch: list[ToolCall], results: list[ToolResult]) -> None:
             entries = {entry["id"]: entry for entry in calls[round_start:]}
@@ -2854,6 +2866,12 @@ class AgentLoop:
                     calls.append(entries[call.id])
                 else:
                     self._note_call(calls, call, result)
+                calls[-1].update(
+                    attempt=attempt,
+                    round=len(trace["offers"]) - 1,
+                    proposal_index=len(calls) - 1,
+                    validation="blocked" if call.id in rejected else "passed",
+                )
                 if call.id in reserved:
                     calls[-1]["search_reserved"] = True
 
@@ -2957,6 +2975,8 @@ class AgentLoop:
                     else:
                         searches += 1
                         reserved.add(call.id)
+            rejected.clear()
+            rejected.update(blocked)
             return blocked
 
         async def _execute_unlocking(call: ToolCall) -> ToolResult:
@@ -3035,6 +3055,7 @@ class AgentLoop:
         # can resume from the exact step that died instead of starting over
         loop_history: list[Message] = []
         attempt = 1 if resume is None else resume.attempts + 1
+        trace["attempt"] = attempt
         # where this turn came from. The harness decides; the model cannot
         # produce an owner origin from content it read. A solicited turn
         # carries the message ids it answers, sealed on any alert it writes;
@@ -3227,8 +3248,7 @@ class AgentLoop:
                     # tool delivered, or an approval card is waiting on a tap;
                     # a final reply beside either reads as the same answer
                     # twice, differently worded, or as filler ("OK.") after
-                    # the card. The reply stays in the trace, so replay still
-                    # shows how the turn ended.
+                    # the card. The unsent reply stays sealed.
                     log.info(
                         "reply not sent — the turn already reached the user "
                         "(turn %s, delivered=%s parked=%s)",
@@ -4496,17 +4516,28 @@ class AgentLoop:
                 )
             if op is not None:
                 outcome = replace(outcome, operation_id=f"write-{op}")
-                await self._approvals.finish_allowed(op, outcome)
-            seq = await self._audit.append(
-                actor="agent",
-                tool_name=requested_name,
-                decision=decision,
-                rules_matched=ruling.matched_rule,
-                params=call.arguments,
-                outcome=reason,
-            )
+            audit_fields = {
+                "actor": "agent",
+                "tool_name": requested_name,
+                "decision": decision,
+                "rules_matched": ruling.matched_rule,
+                "params": call.arguments,
+                "outcome": outcome.status if outcome.is_error else reason,
+            }
+            if op is not None:
+                audit_fields["params"] = {
+                    "params": call.arguments,
+                    "operation_id": outcome.operation_id,
+                    "status": outcome.status,
+                    "receipt": outcome.receipt,
+                }
+                seq = await self._approvals.finish_allowed(op, outcome, audit_fields)
+            else:
+                seq = await self._audit.append(**audit_fields)
             result = ToolResult.from_outcome(call.id, requested_name, outcome)
             self._note_call(trace, call, result, ruling=ruling, audit_seq=seq)
+            if trace:
+                trace[-1]["audit_digest"] = params_digest(audit_fields["params"])
             return result
 
         # a risky call the namespace can't run must never ask for consent —
@@ -4927,7 +4958,10 @@ class AgentLoop:
         )
         trace["operation_id"] = f"approval-{approval.id}"
         unresolved = outcome.status in ("pending", "uncertain", "partial")
-        await self._approvals.finish_review(approval.id, outcome)
+        trace["audit_digest"] = params_digest(
+            {"approval_id": approval.id, "status": outcome.status, "receipt": outcome.receipt}
+        )
+        trace["audit_seq"] = await self._approvals.finish_review(approval.id, outcome)
         if unresolved:
             kind = f"action_{outcome.status}"
             fallback = render_message(f"results.{outcome.status}", locale=self._config.agent.locale)
@@ -5118,6 +5152,7 @@ class AgentLoop:
             return
         try:
             await self._traces.create(kind=kind, label=label, payload=payload)
+            log_trace_counts(payload)
         except Exception:
             log.exception("failed to persist %s trace — the act stands", kind)
 

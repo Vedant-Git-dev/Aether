@@ -87,3 +87,17 @@ def configure_logging() -> None:
         logging.getLogger(name).setLevel(logging.WARNING)
     _redact_tokens_from_access_log()
     _redact_content_from_handlers()
+
+
+def log_trace_counts(payload: dict) -> None:
+    calls = [c for c in payload.get("calls", []) if c.get("attempt") == payload.get("attempt")]
+    results = calls or [payload]
+    logging.getLogger("aether.agent.traces").info(
+        "rounds=%d proposals=%d blocked=%d unresolved=%d confirmed=%d delivered=%d",
+        len(payload.get("offers", [])),
+        len(calls),
+        sum(c.get("validation") == "blocked" for c in calls),
+        sum(c.get("status") in ("uncertain", "partial", "pending") for c in results),
+        sum(c.get("effect") == "confirmed" for c in results),
+        len(payload.get("chat_refs") or {}),
+    )

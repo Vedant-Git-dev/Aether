@@ -777,8 +777,11 @@ class FakeTraces:
                         "thread_id": "19c2e6fe0b2f1a34",
                     },
                     "decided_by": "user",
-                    "result": "sent",
-                    "is_error": False,
+                    "status": "uncertain",
+                    "operation_id": "approval-1",
+                    "receipt": {"remote_id": "private-receipt"},
+                    "result": "private-replay",
+                    "is_error": True,
                 },
                 created_at=now - timedelta(minutes=39),
             ),
@@ -897,9 +900,7 @@ class FakeTraces:
                         'The whole batch came back as [{"id": "msg-8", "subject": "hi"}].',
                     ],
                     "reply": "I've drafted the reply to Sam — approve it and it goes out.",
-                    # the model's internal notes and the decisions behind the
-                    # turn: stored sealed, rendered under "Internal", and
-                    # scrubbed of finding ids and source tags before display
+                    # These stay in the sealed record.
                     "internal_notes": (
                         "Resolved finding-7 by removing the claim; [E99] was not in the pack."
                     ),

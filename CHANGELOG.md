@@ -7,6 +7,8 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+- Decision traces and chat explanations now distinguish pending, partial and unconfirmed actions while keeping internal notes and raw tool results private. Replies without a recorded chat receipt stay hidden, including older drafts. Apply the new migration before starting workers. If an audit append fails, the next append or audit check can recover the pending entry without repeating the action. Verification checks the entries still present.
+
 - Uptime monitors can now send `HEAD` requests to `/healthz` and `/health` without receiving a 405 error.
 
 - List and cancel alerts, reminders and scheduled actions from chat or the Alerts page. Cancellation keeps the record and cannot undo work already started. Use a date and UTC offset for new reminders and scheduled actions. After a restart, Aether asks whether to run each missed scheduled action once now. Older jobs without verified permission ask when due. Older alert actions need approval for each match. Missed reminders remain available for review. Upgrade workers together and keep a reader that understands the new states on rollback.

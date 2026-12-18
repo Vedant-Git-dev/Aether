@@ -86,6 +86,18 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
             "key_version",
         }
     ),
+    "audit_pending": frozenset(
+        {
+            "id",
+            "actor",
+            "tool_name",
+            "decision",
+            "rules_matched",
+            "params_digest",
+            "outcome",
+            "created_at",
+        }
+    ),
     "audit_log": frozenset(
         {
             "seq",

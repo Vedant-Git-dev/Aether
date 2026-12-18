@@ -99,13 +99,15 @@ class Scheduler:
                 meta_blob,
                 action_id,
             )
-        await self._audit.append(
-            actor=actor,
-            tool_name="schedule_action",
-            decision="info",
-            params={"label": label, "run_at": run_at.isoformat()},
-            outcome="action scheduled",
-        )
+            pending = await self._audit.enqueue(
+                conn,
+                actor=actor,
+                tool_name="schedule_action",
+                decision="info",
+                params={"label": label, "run_at": run_at.isoformat()},
+                outcome="action scheduled",
+            )
+        await self._audit.append(pending_id=pending)
         if self._next_due is None or run_at < self._next_due:
             self._next_due = run_at
         return ScheduledAction(
@@ -208,19 +210,21 @@ class Scheduler:
                 await conn.execute(
                     "UPDATE scheduled_actions SET status='cancelled' WHERE id=$1", row["id"]
                 )
+                pending = await self._audit.enqueue(
+                    conn,
+                    actor="owner",
+                    tool_name="schedule_action",
+                    decision="info",
+                    params={"job_id": row["id"]},
+                    outcome="scheduled action cancelled",
+                )
         if state != "cancelled":
             if row["approval_id"]:
                 await self._pool.execute(
                     "UPDATE pending_approvals SET status='failed' WHERE id=$1 AND status='pending'",
                     row["approval_id"],
                 )
-            await self._audit.append(
-                actor="owner",
-                tool_name="schedule_action",
-                decision="info",
-                params={"job_id": row["id"]},
-                outcome="scheduled action cancelled",
-            )
+            await self._audit.append(pending_id=pending)
         return ToolOutcome.confirmed(
             "Cancelled.", ref=ref, state="cancelled", changed=state != "cancelled", underway=False
         )

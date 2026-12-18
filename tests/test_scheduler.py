@@ -262,9 +262,11 @@ async def test_waiting_job_survives_restart_without_replay(db):
 async def test_due_approval_tracks_cancellation(db, cancel):
     from test_authz_approvals import _review_kit
 
+    from aether.agent.traces import Traces
     from aether.origin import owner_message
 
     kit, _, _, writes = await _review_kit(db)
+    kit.loop._traces = Traces(db, kit.loop._approvals._cipher)
     now = datetime(2030, 1, 1, tzinfo=UTC)
     scheduler = Scheduler(db, Cipher.from_b64(generate_key_b64()), AuditLog(db), clock=lambda: now)
     target = kit.tools.resolve("gmail__send_email")
@@ -289,7 +291,33 @@ async def test_due_approval_tracks_cancellation(db, cancel):
     for _ in range(2):
         await kit.loop.execute_decision(row.approval_id, "approved")
     assert len(writes) == int(not cancel)
-    assert (await scheduler.get(job.id)).status == ("cancelled" if cancel else "done")
+    finished = await scheduler.get(job.id)
+    assert finished.status == ("cancelled" if cancel else "done")
+    if not cancel:
+        from test_api_routes import _app, _client
+
+        from aether.agent.tools import plain_replay
+
+        carry = (await kit.loop._traces.recent())[0]
+        assert carry.payload["operation_id"] == finished.operation_id
+        assert carry.payload["receipt"]["ref"] == "meeting"
+        assert (
+            await db.fetchval(
+                "SELECT outcome FROM audit_log WHERE seq=$1", carry.payload["audit_seq"]
+            )
+            == "executed after approval"
+        )
+        assert (
+            await db.fetchval(
+                "SELECT params_digest FROM audit_log WHERE seq=$1", carry.payload["audit_seq"]
+            )
+            == carry.payload["audit_digest"]
+        )
+        assert "ran as approved" in plain_replay(carry)
+        async with _client(_app(None, traces=kit.loop._traces)) as client:
+            response = await client.get(f"/api/traces/{carry.id}", params={"token": "secret"})
+        assert response.json()["payload"]["result"] == "Completed."
+        assert "meeting" not in response.text
 
 
 @pytest.mark.integration

@@ -31,6 +31,8 @@ from typing import Any
 import asyncpg
 
 from ..memory.crypto import Cipher
+from ..message_catalog import render
+from ..tools.result import STATUSES
 
 log = logging.getLogger("aether.agent.traces")
 
@@ -159,3 +161,61 @@ class Traces:
             payload=payload,
             created_at=row["created_at"],
         )
+
+
+def panel_payload(payload: dict, locale: str) -> dict:
+    """Project only display fields. Old and current sealed rows stay untouched."""
+    from .tools import describe_call, with_plain_calls
+
+    def pick(row, *keys):
+        return {k: row[k] for k in keys if k in row}
+
+    def outcome(row):
+        status = row.get("status")
+        if status not in STATUSES:
+            status = (
+                "error"
+                if row.get("is_error")
+                else "ok"
+                if row.get("is_error") is False and row.get("result")
+                else "unknown"
+            )
+        group = "results" if status in ("partial", "uncertain", "pending") else "trace"
+        return {
+            "result": render(f"{group}.{status}", locale=locale),
+            "is_error": row.get("is_error", False),
+        }
+
+    p = with_plain_calls(payload)
+    view = pick(p, "approval_id", "decided_by")
+    if p.get("reply") and p.get("chat_refs") and not p.get("reply_blocked"):
+        view["reply"] = p["reply"]
+    if "trigger" in p:
+        trigger = p["trigger"] or {}
+        view["trigger"] = {
+            "messages": [
+                pick(m, "surface", "handle", "text") for m in trigger.get("messages") or []
+            ],
+            "observations": [pick(o, "source", "kind") for o in trigger.get("observations") or []],
+        }
+    for key, fields in {
+        "event": ("source", "kind"),
+        "alert": ("title",),
+        "routine": ("label",),
+        "action": ("label", "run_at"),
+    }.items():
+        if p.get(key):
+            view[key] = pick(p[key], *fields)
+    view["calls"] = [
+        {**pick(c, "plain", "decision", "approval_id"), **outcome(c)}
+        for c in p.get("calls") or []
+        if isinstance(c, dict)
+    ]
+    if p.get("tool"):
+        view["plain"] = describe_call(p["tool"])
+        view["params"] = pick(p.get("params") or {}, "to", "subject")
+    if not view["calls"] and ("result" in p or "status" in p):
+        view.update(outcome(p))
+    if p.get("error"):
+        view["error"] = render("trace.error", locale=locale)
+    return view

@@ -954,17 +954,22 @@ async def test_traces_feed_lists_summaries_newest_first() -> None:
     rows = response.json()["traces"]
     assert [r["id"] for r in rows] == [2, 1]  # newest first
     assert rows[0]["kind"] == "carry_out"
-    assert rows[0]["label"] == "mail__send_message"
+    assert rows[0]["label"] == "Sending an email"
     assert rows[0]["at"].endswith("+00:00")
     assert "payload" not in rows[0]  # summaries only — the detail endpoint decrypts
 
 
-async def test_trace_detail_serves_the_full_payload() -> None:
+async def test_trace_detail_serves_the_reply() -> None:
     traces = FakeTraces()
     trace = traces.add(
         kind="turn",
         label="telegram · vedant",
-        payload={"trigger": {"messages": []}, "calls": [], "reply": "on it"},
+        payload={
+            "trigger": {"messages": []},
+            "calls": [],
+            "reply": "on it",
+            "chat_refs": {"telegram": "101"},
+        },
     )
     async with _client(_app(None, traces=traces)) as client:
         response = await client.get(f"/api/traces/{trace.id}", params={"token": "secret"})
@@ -1040,7 +1045,7 @@ async def test_events_feed_backfills_plain_for_legacy_agent_rows() -> None:
         response = await client.get("/api/events", params={"token": "secret"})
     by_id = {e["id"]: e for e in response.json()["events"]}
     assert by_id[1]["payload"]["plain"] == "Checked the connected gmail account"
-    assert by_id[2]["payload"]["plain"] == "Emailing Sam"  # the recorded sentence wins
+    assert by_id[2]["payload"] == {"plain": "Emailing Sam"}  # the recorded sentence wins
 
 
 # ---------------------------------------------------------------------------
@@ -2388,3 +2393,37 @@ async def test_panel_can_enable_enrolled_chat_surface():
         )
         assert response.status_code == 200
         assert config.messaging.telegram.enabled
+
+
+async def test_trace_detail_limits_legacy_disclosure():
+    from aether.agent.tools import format_trace, plain_replay
+
+    traces = FakeTraces()
+    call = {
+        "name": "mail__send_message",
+        "params": {"token": "private"},
+        "matched_rule": "builtin:risky",
+        "decision": "allow",
+        "result": "private",
+        "receipt": {"id": "private"},
+        "status": "uncertain",
+    }
+    trace = traces.add(
+        kind="turn",
+        label="mail",
+        payload={
+            "calls": [call],
+            "internal": "private",
+            "internal_notes": "private",
+            "reasoning": ["private"],
+            "chat_refs": {"app": "private"},
+            "offers": ["private"],
+        },
+    )
+    async with _client(_app(None, traces=traces)) as client:
+        response = await client.get("/api/traces/1", params={"token": "secret"})
+    assert response.status_code == 200
+    for view in (response.text, plain_replay(trace), format_trace(trace)):
+        assert "private" not in view and "builtin:risky" not in view and "mail__" not in view
+        assert "couldn't confirm" in view
+    assert trace.payload["calls"][0]["result"] == "private"

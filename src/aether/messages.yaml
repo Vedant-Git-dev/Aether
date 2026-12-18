@@ -6,6 +6,12 @@
 default_locale: en
 locales:
   en:
+    trace.ok: "Completed."
+    trace.empty: "Nothing was found."
+    trace.error: "The action failed."
+    trace.unavailable: "The action was unavailable."
+    trace.refused: "The action was declined."
+    trace.unknown: "No outcome was recorded."
     results.page: "Read the returned records in the data field."
     results.narrow: "This result is too large to return safely. Request a narrower selection."
     results.expired: "This page is no longer available. Repeat the original read."

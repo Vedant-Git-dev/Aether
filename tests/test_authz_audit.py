@@ -223,3 +223,41 @@ async def test_db_appends_chain_after_restart_like_state(db) -> None:
     result = await second.verify_chain()
     assert result.ok is True
     assert result.entries == 2
+
+
+@pytest.mark.integration
+async def test_concurrent_writers_preserve_legacy_head(db):
+    import asyncio
+
+    audit = AuditLog(db)
+    await audit.append(actor="agent", tool_name="old", decision="allow")
+    original = (await audit.recent())[0]
+    await asyncio.gather(
+        *(AuditLog(db).append(actor="agent", tool_name=str(i), decision="allow") for i in range(12))
+    )
+    assert await audit.verify_chain() == ChainVerification(True, 13)
+    assert (await audit.recent())[-1] == original
+
+
+@pytest.mark.integration
+async def test_approval_audit_recovers_once_after_restart(db, monkeypatch):
+    from aether.authz.approvals import Approvals
+    from aether.memory.crypto import Cipher, generate_key_b64
+
+    audit = AuditLog(db)
+    approvals = Approvals(db, Cipher.from_b64(generate_key_b64()), audit, ttl_hours=1)
+    approval = await approvals.create(tool_name="mail__send_message", params={"body": "private"})
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("injected")
+
+    monkeypatch.setattr("aether.authz.audit.compute_entry_hash", fail)
+    await approvals.decide(approval.id, "denied")
+    assert (await approvals.get(approval.id)).status == "denied"
+    assert await db.fetchval("SELECT count(*) FROM audit_log") == 1
+    assert "private" not in str(await db.fetch("SELECT * FROM audit_pending"))
+    monkeypatch.undo()
+    restarted = AuditLog(db)
+    assert await restarted.verify_chain() == ChainVerification(True, 2)
+    assert await restarted.verify_chain() == ChainVerification(True, 2)
+    assert (await restarted.recent())[0]["decision"] == "deny"

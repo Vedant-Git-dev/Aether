@@ -33,7 +33,7 @@ export default function AuditPage() {
       <PageHead
         eyebrow="Verifiability"
         title="Audit Log"
-        sub="Every decision Aether's policy made, in a tamper-evident hash chain."
+        sub="Verification checks the contents and links of the entries still on file."
       />
       {!hasToken() ? (
         <Card><NoToken /></Card>
@@ -54,8 +54,8 @@ export default function AuditPage() {
               </span>
               <span className="text-[12px] text-ink-2">
                 {chain.ok
-                  ? `All ${chain.entries} record${chain.entries === 1 ? "" : "s"} are valid.`
-                  : `Broken at #${chain.first_bad_seq}: ${chain.problem || "mismatch"}`}
+                  ? `${chain.entries} record${chain.entries === 1 ? "" : "s"} checked.`
+                  : `The check failed at entry #${chain.first_bad_seq}.`}
               </span>
               <span className="ml-auto flex items-center gap-1.5 text-[11.5px] text-ink-3">
                 head hash <code className="font-mono text-ink-2">{shortHash(chain.head_hash)}</code>

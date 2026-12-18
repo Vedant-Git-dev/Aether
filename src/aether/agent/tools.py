@@ -778,73 +778,12 @@ def with_plain_event(payload: Any, *, kind: str = "") -> Any:
 
 
 def format_trace(t: Any) -> str:
-    """Render one recorded trace for the model to answer from: the
-    trigger, every gated call with its ruling, and what came back."""
-    p = t.payload or {}
-    lines = [f"Trace #{t.id} ({t.kind}) — {t.label or '(no label)'}"]
-    trigger = p.get("trigger") or {}
-    for m in trigger.get("messages") or []:
-        lines.append(
-            f"  asked: {m.get('handle', '?')} via {m.get('surface', '?')}: {m.get('text', '')}"
-        )
-    observations = trigger.get("observations") or []
-    if observations:
-        lines.append(f"  seen: {len(observations)} new event(s)")
-        for o in observations:
-            lines.append(f"    [{o.get('source')}/{o.get('kind')}] {o.get('line', '')}")
-    recalled = trigger.get("recalled") or []
-    if recalled:
-        lines.append(f"  kept in mind: {len(recalled)} related memory(ies)")
-        for r in recalled:
-            lines.append(f"    [{r.get('source')}/{r.get('kind')}] {r.get('line', '')}")
-    alert = p.get("alert") or p.get("routine")
-    if alert:
-        lines.append(f"  alert: #{alert.get('id')} '{alert.get('title') or alert.get('label')}'")
-    event = p.get("event")
-    if event:
-        lines.append(
-            f"  fired on: [{event.get('source')}/{event.get('kind')}] {event.get('line', '')}"
-        )
-    action = p.get("action")
-    if action:
-        lines.append(
-            f"  scheduled: #{action.get('id')} '{action.get('label')}' at {action.get('run_at')}"
-        )
-    if p.get("approval_id") is not None:
-        lines.append(
-            f"  approval #{p.get('approval_id')}, decided by {p.get('decided_by') or 'the user'}"
-        )
-    for c in p.get("calls") or []:
-        gate = f"gate: {c.get('decision', '?')}"
-        if c.get("matched_rule"):
-            gate += f" ({c.get('matched_rule')})"
-        if c.get("audit_seq") is not None:
-            gate += f" [audit #{c.get('audit_seq')}]"
-        if c.get("approval_id") is not None:
-            gate += f" [held as approval #{c.get('approval_id')}]"
-        lines.append(
-            f"  → {c.get('name', '?')} "
-            f"{json.dumps(c.get('params') or {}, ensure_ascii=False, default=str)} "
-            f"— {gate} → {_clip(str(c.get('result', '')), 200)}"
-        )
-    if p.get("audit_seq") is not None and not p.get("calls"):
-        lines.append(f"  audit: #{p.get('audit_seq')}")
-    for r in p.get("reasoning") or []:
-        lines.append(f"  reasoning: {r}")
-    if p.get("reply"):
-        lines.append(f"  reply: {p['reply']}")
-    # a top-level result only exists on acts that are not a call list
-    # (an approved call carried out); a scheduled fire's result already
-    # shows on its call line
-    if p.get("result") is not None and not p.get("calls"):
-        suffix = " (error)" if p.get("is_error") else ""
-        lines.append(f"  result: {_clip(str(p.get('result')), 200)}{suffix}")
-    if p.get("error"):
-        lines.append(f"  error: the turn failed — {p['error']}")
-    return "\n".join(lines)
+    """The explanation tool gets the same scoped account as chat."""
+    label = "" if t.kind == "carry_out" else t.label
+    return f"Trace #{t.id} ({t.kind}) — {label}\n{plain_replay(t)}"
 
 
-def plain_replay(trace: Any) -> str:
+def plain_replay(trace: Any, *, locale: str = "en") -> str:
     """The recorded trace as the user reads it in chat: what happened, in
     plain words, with the trace id for everything exact. Internal call
     names and raw error text stay in the record — this never echoes them."""
@@ -874,19 +813,17 @@ def plain_replay(trace: Any) -> str:
         action = _plain_action(str(c.get("name", "")))
         decision = str(c.get("decision", ""))
         if c.get("status") in ("uncertain", "partial", "pending"):
-            lines.append(render_message("results." + c["status"]))
+            lines.append(render_message("results." + c["status"], locale=locale))
         elif c.get("is_error") and decision != "deny":
             # the exact failure stays in the trace — chat gets the shape
             lines.append(f"I tried {action} — it didn't work out.")
         elif decision == "allow":
-            rule = f" ({c.get('matched_rule')})" if c.get("matched_rule") else ""
-            lines.append(f"I went ahead with {action} — the gate let it through{rule}.")
+            lines.append(f"I went ahead with {action}.")
         elif decision == "require_approval":
             held = f" (#{c.get('approval_id')})" if c.get("approval_id") is not None else ""
             lines.append(f"I proposed {action}; the gate held it for your one-tap approval{held}.")
         elif decision == "deny":
-            reason = f" ({c.get('reason')})" if c.get("reason") else ""
-            lines.append(f"I proposed {action}; the gate blocked it{reason}.")
+            lines.append(f"I proposed {action}, but it was blocked.")
         else:
             lines.append(f"I proposed {action}; it didn't run.")
 
@@ -895,19 +832,16 @@ def plain_replay(trace: Any) -> str:
     # shows on its call line
     if p.get("result") is not None and not p.get("calls"):
         if p.get("status") in ("uncertain", "partial", "pending"):
-            lines.append(render_message("results." + p["status"]))
+            lines.append(render_message("results." + p["status"], locale=locale))
         elif p.get("is_error"):
             lines.append("It couldn't run — I said so at the time.")
         else:
             lines.append("It ran as approved.")
 
-    if p.get("reply"):
+    if p.get("reply") and p.get("chat_refs") and not p.get("reply_blocked"):
         lines.append(f'I replied: "{_clip(str(p["reply"]), 200)}"')
 
-    lines.append(
-        "The full recorded detail — the exact call, the parameters, the "
-        f"gate's ruling — is trace #{trace.id} in the panel."
-    )
+    lines.append(f"See trace #{trace.id} in the panel.")
     return "\n".join(lines)
 
 

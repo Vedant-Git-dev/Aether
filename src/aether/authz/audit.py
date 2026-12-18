@@ -2,9 +2,8 @@
 
     entry_hash = sha256(prev_hash || canonical(entry))
 
-Each row commits to the entire history before it, so any edit, deletion,
-or reordering is detectable by re-walking the chain with verify_chain() —
-the chain check is the tamper evidence, not the database's own grants.
+Verification checks the links and contents of the rows present. Without an
+independent anchor it cannot detect tail removal or a recomputed chain.
 
 Only non-sensitive metadata is stored (who, what tool, which rule, the
 digest of the parameters) — never the parameters themselves.
@@ -14,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -157,8 +157,9 @@ class AuditLog:
     def __init__(self, pool: asyncpg.Pool) -> None:
         self._pool = pool
 
-    async def append(
+    async def enqueue(
         self,
+        conn: asyncpg.Connection,
         *,
         actor: str,
         tool_name: str,
@@ -167,44 +168,88 @@ class AuditLog:
         params: Mapping[str, Any] | None = None,
         outcome: str = "",
     ) -> int:
-        created_at = datetime.now(UTC)
-        digest = params_digest(params or {})
+        """Commit only audit metadata alongside the transition it describes."""
+        return await conn.fetchval(
+            "INSERT INTO audit_pending(actor,tool_name,decision,rules_matched,"
+            "params_digest,outcome,created_at) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id",
+            actor,
+            tool_name,
+            decision,
+            rules_matched,
+            params_digest(params or {}),
+            outcome,
+            datetime.now(UTC),
+        )
+
+    async def append(self, *, pending_id: int | None = None, **entry: Any) -> int | None:
         async with self._pool.acquire() as conn, conn.transaction():
-            await conn.execute("LOCK TABLE audit_log IN SHARE ROW EXCLUSIVE MODE")
-            seq = await conn.fetchval("SELECT COALESCE(MAX(seq), 0) + 1 FROM audit_log")
-            prev_hash = (
-                await conn.fetchval("SELECT entry_hash FROM audit_log ORDER BY seq DESC LIMIT 1")
-                or GENESIS_HASH
+            if pending_id is None:
+                pending_id = await self.enqueue(conn, **entry)
+            try:
+                async with conn.transaction():
+                    return await self._drain(conn, pending_id)
+            except Exception:
+                logging.getLogger(__name__).warning("audit deferred=1")
+                return None
+
+    async def _drain(self, conn, pending_id=None):
+        await conn.execute("LOCK TABLE audit_log IN SHARE ROW EXCLUSIVE MODE")
+        rows = await conn.fetch(
+            "SELECT id,actor,tool_name,decision,rules_matched,params_digest,outcome,created_at "
+            "FROM audit_pending ORDER BY id FOR UPDATE"
+        )
+        requested = None
+        for row in rows:
+            seq = await self._write(conn, *row[1:])
+            if row["id"] == pending_id:
+                requested = seq
+            await conn.execute("DELETE FROM audit_pending WHERE id=$1", row["id"])
+        recovered = len(rows) - int(requested is not None)
+        if recovered:
+            logging.getLogger(__name__).info("audit recovered=%d", recovered)
+        return requested
+
+    async def _recover(self):
+        if await self._pool.fetchval("SELECT EXISTS(SELECT FROM audit_pending)"):
+            async with self._pool.acquire() as conn, conn.transaction():
+                await self._drain(conn)
+
+    @staticmethod
+    async def _write(conn, actor, tool_name, decision, rules_matched, digest, outcome, created_at):
+        seq = await conn.fetchval("SELECT COALESCE(MAX(seq), 0) + 1 FROM audit_log")
+        prev_hash = (
+            await conn.fetchval("SELECT entry_hash FROM audit_log ORDER BY seq DESC LIMIT 1")
+            or GENESIS_HASH
+        )
+        entry_hash = compute_entry_hash(
+            canonical_entry(
+                seq=seq,
+                actor=actor,
+                tool_name=tool_name,
+                decision=decision,
+                rules_matched=rules_matched,
+                params_digest=digest,
+                outcome=outcome,
+                created_at=created_at.isoformat(),
+                prev_hash=prev_hash,
             )
-            entry_hash = compute_entry_hash(
-                canonical_entry(
-                    seq=seq,
-                    actor=actor,
-                    tool_name=tool_name,
-                    decision=decision,
-                    rules_matched=rules_matched,
-                    params_digest=digest,
-                    outcome=outcome,
-                    created_at=created_at.isoformat(),
-                    prev_hash=prev_hash,
-                )
-            )
-            await conn.execute(
-                "INSERT INTO audit_log (seq, actor, tool_name, decision,"
-                " rules_matched, params_digest, outcome, prev_hash,"
-                " entry_hash, created_at)"
-                " VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
-                seq,
-                actor,
-                tool_name,
-                decision,
-                rules_matched,
-                digest,
-                outcome,
-                prev_hash,
-                entry_hash,
-                created_at,
-            )
+        )
+        await conn.execute(
+            "INSERT INTO audit_log (seq, actor, tool_name, decision,"
+            " rules_matched, params_digest, outcome, prev_hash,"
+            " entry_hash, created_at)"
+            " VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+            seq,
+            actor,
+            tool_name,
+            decision,
+            rules_matched,
+            digest,
+            outcome,
+            prev_hash,
+            entry_hash,
+            created_at,
+        )
         return seq
 
     async def verify_chain(self) -> ChainVerification:
@@ -214,6 +259,7 @@ class AuditLog:
         an edit to an old row while the process is running. It now runs
         only when the panel is opened or refreshed, not on a timer.
         """
+        await self._recover()
         rows = await self._pool.fetch(
             "SELECT seq, actor, tool_name, decision, rules_matched, params_digest,"
             " outcome, prev_hash, entry_hash, created_at FROM audit_log ORDER BY seq"
@@ -221,6 +267,7 @@ class AuditLog:
         return verify_entries(rows)
 
     async def recent(self, limit: int = 100, offset: int = 0) -> list[asyncpg.Record]:
+        await self._recover()
         return await self._pool.fetch(
             "SELECT seq, actor, tool_name, decision, rules_matched, params_digest,"
             " outcome, entry_hash, created_at FROM audit_log ORDER BY seq DESC"

@@ -716,8 +716,8 @@ def test_plain_replay_words_allowed_and_denied_calls() -> None:
     )
     out = plain_replay(traces.traces[0])
     assert "I noticed 1 new event." in out
-    assert "I went ahead with keeping a note — the gate let it through (builtin:internal)." in out
-    assert "I proposed sending a message; the gate blocked it (quiet mode)." in out
+    assert "I went ahead with keeping a note." in out
+    assert "I proposed sending a message, but it was blocked." in out
     assert "telegram__send_message" not in out
 
 
@@ -777,10 +777,7 @@ def test_plain_replay_of_an_alert_and_a_scheduled_fire() -> None:
     scheduled_out = plain_replay(traces.traces[1])
     assert "The scheduled action 'evening summary' came due." in scheduled_out
     # a read is said as a read, never as a send
-    assert (
-        "I went ahead with checking mail — the gate let it through (builtin:read-only)."
-        in scheduled_out
-    )
+    assert "I went ahead with checking mail." in scheduled_out
     assert "sending an email" not in scheduled_out
 
 
