@@ -249,6 +249,11 @@ Aether pauses write claims when operation tokens use a different key.
 If a row fails to decrypt or conflicts with another intent, keep both keys
 and investigate the records before rerunning the command.
 
+WhatsApp device keys use a separate encryption purpose. Keep the connector
+stopped during rotation. Check that both `whatsapp_keys` and `whatsapp_sync`
+report zero failures. Session restore stays blocked while lookup tokens
+use the previous key version.
+
 The command also rebuilds lookup tokens for workspace files, events (including
 their dedup tags), handles, chat surfaces, chunk model filters, proactive
 tasks, and media origins and content tags, and exits non-zero if any row could

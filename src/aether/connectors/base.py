@@ -157,6 +157,7 @@ class MessagingConnector:
     """
 
     name = ""
+    chat_ready = True
 
     def __init__(
         self,

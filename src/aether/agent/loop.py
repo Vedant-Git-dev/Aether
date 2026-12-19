@@ -441,6 +441,10 @@ class SurfaceFanout:
         self.history = history
         self.deliveries = deliveries
 
+    @property
+    def ready_connectors(self) -> list[MessagingConnector]:
+        return [c for c in self.connectors if getattr(c, "chat_ready", True)]
+
     def attach_deliveries(self, deliveries: Deliveries | None) -> None:
         """Join the delivery record to the fanout after boot builds the
         stores — the same late-wire shape the enrichment pieces use."""
@@ -490,7 +494,7 @@ class SurfaceFanout:
         refs: dict[str, str] = {}
         landed: list[str] = []
         media = {"attachment": attachment} if attachment is not None else {}
-        for connector in self.connectors:
+        for connector in self.ready_connectors:
             if only is not None and connector.name not in only:
                 continue
             record_row = (
@@ -568,14 +572,14 @@ class SurfaceFanout:
             return
         media = {"attachment": attachment} if attachment is not None else {}
         only = _reply_surfaces(current_origin().payload())
-        for connector in self.connectors:
+        for connector in self.ready_connectors:
             if only is not None and connector.name not in only:
                 continue
             try:
                 await connector.present_approval(approval_id, text, **media)
             except Exception:
                 log.exception("%s approval presentation failed", connector.name)
-        if not self.connectors:
+        if not self.ready_connectors:
             log.warning("approval #%d has no surface to appear on", approval_id)
 
     async def present_result(
@@ -592,14 +596,14 @@ class SurfaceFanout:
         if not is_deliverable(text):
             return
         media = {"attachment": attachment} if attachment is not None else {}
-        for connector in self.connectors:
+        for connector in self.ready_connectors:
             if only is not None and connector.name not in only:
                 continue
             try:
                 await connector.present_result(task_id, text, options, **media)
             except Exception:
                 log.exception("%s result presentation failed", connector.name)
-        if not self.connectors:
+        if not self.ready_connectors:
             log.warning("task #%d result has no surface to appear on", task_id)
 
     async def show_typing(self) -> None:
@@ -607,7 +611,7 @@ class SurfaceFanout:
         platform's own way of saying work is happening instead of silence.
         Cosmetic: a surface without the method is skipped, a failing one is
         a warning, and nothing here is allowed to cost the turn."""
-        for connector in self.connectors:
+        for connector in self.ready_connectors:
             show = getattr(connector, "show_typing", None)
             if show is None:
                 continue
@@ -1068,7 +1072,7 @@ class AgentLoop:
 
     def _owner_destinations(self, channel: str = "") -> dict:
         destinations = {}
-        for connector in self._surfaces.connectors:
+        for connector in self._surfaces.ready_connectors:
             if channel and connector.name != channel:
                 continue
             platform = getattr(self._config.messaging, connector.name, None)
@@ -4742,9 +4746,10 @@ class AgentLoop:
 
     def _review_context(self) -> dict:
         return {
-            "owners": self._config.messaging.model_dump(),
+            "owners": self._config.messaging.model_dump(exclude={"whatsapp"}),
             "destinations": {
-                c.name: getattr(c, "approval_destination", None) for c in self._surfaces.connectors
+                c.name: getattr(c, "approval_destination", None)
+                for c in self._surfaces.ready_connectors
             },
             "policy": self._policy.revision,
         }

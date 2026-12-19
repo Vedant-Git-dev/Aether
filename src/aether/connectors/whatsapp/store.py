@@ -1,0 +1,175 @@
+"""One durable binding, a new fencing generation on every claim, and sealed per-link records."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from uuid import uuid4
+
+from ...config import WhatsAppMode
+from ...memory import storage
+from ...memory.crypto import PURPOSE_CONTENT, PURPOSE_WHATSAPP_DEVICE, Cipher, CryptoError
+from .protocol import Binding, Change, Key, Load, Model, Records, Reference, Save
+
+
+class StaleSession(Exception):
+    pass
+
+
+class RecoveryRequired(Exception):
+    pass
+
+
+@dataclass(repr=False)
+class Lease:
+    generation: int
+    binding: Binding
+    revision: int
+
+
+class Progress(Model):
+    chat: Reference
+    oldest: str | None
+    newest: str | None
+    continuation: str | None
+    pending_media: list[Reference]
+
+
+DEVICE = Key(namespace="device", ref="current")
+
+
+class SessionStore:
+    def __init__(self, pool, cipher: Cipher):
+        self.pool = pool
+        self.cipher = cipher
+
+    async def bind(self, binding: Binding, device: str) -> None:
+        if not device:
+            raise RecoveryRequired
+        initial = Change(**DEVICE.model_dump(), value=device)
+        async with self.pool.acquire() as conn, conn.transaction():
+            link_id = await storage.insert_whatsapp_link(conn, self.cipher, binding.model_dump())
+            await self._write(conn, link_id, "whatsapp_keys", [initial.model_dump()])
+
+    async def claim(self, mode: WhatsAppMode) -> Lease | None:
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await storage.claim_whatsapp_link(conn)
+            if not row:
+                existing = await storage.whatsapp_link(conn)
+                if existing and existing["revoked"]:
+                    if not existing["leased"]:
+                        await storage.purge_whatsapp_link(conn, existing["generation"])
+                elif existing:
+                    raise StaleSession
+                return None
+            try:
+                binding = Binding.model_validate(
+                    self.cipher.decrypt_json(
+                        row["binding_enc"], f"whatsapp_links:binding_enc:{row['id']}"
+                    )
+                )
+            except (ValueError, CryptoError):
+                raise RecoveryRequired from None
+            if binding.mode != mode or not await storage.whatsapp_tokens_current(
+                conn, self.cipher.key_id
+            ):
+                raise RecoveryRequired
+            return Lease(row["generation"], binding, row["revision"])
+
+    async def renew(self, generation: int) -> None:
+        if not await storage.renew_whatsapp_link(self.pool, generation):
+            raise StaleSession
+
+    async def release(self, generation: int):
+        await storage.release_whatsapp_link(self.pool, generation)
+
+    async def revoke(self, generation: int | None = None) -> int | None:
+        if generation is None:
+            row = await storage.whatsapp_link(self.pool)
+            if not row:
+                return None
+            generation = row["generation"]
+        if not await storage.revoke_whatsapp_link(self.pool, generation):
+            raise StaleSession
+        return generation
+
+    async def purge(self, generation: int):
+        await storage.purge_whatsapp_link(self.pool, generation)
+
+    async def _write(self, conn, link_id: int, table: str, changes: list[dict]):
+        rows, deletes = [], []
+        purpose = PURPOSE_WHATSAPP_DEVICE if table == "whatsapp_keys" else PURPOSE_CONTENT
+        seen = set()
+        for record in changes:
+            token = storage.whatsapp_token(self.cipher, table, link_id, record)
+            if token in seen:
+                raise StaleSession
+            seen.add(token)
+            if record["value"] is None:
+                deletes.append(token)
+                continue
+            row_id = uuid4()
+            blob = self.cipher.encrypt_json(
+                record | {"link_id": link_id}, f"{table}:record_enc:{row_id}", purpose=purpose
+            )
+            rows.append((row_id, link_id, token, blob, self.cipher.key_id))
+        await storage.write_whatsapp_records(conn, table, rows, deletes)
+
+    async def _read(self, conn, link_id: int, table: str, key: dict):
+        token = storage.whatsapp_token(self.cipher, table, link_id, key)
+        row = await storage.whatsapp_record(conn, table, token)
+        if not row:
+            return None
+        try:
+            record = self.cipher.decrypt_json(row["record_enc"], f"{table}:record_enc:{row['id']}")
+            if (
+                record["link_id"] != link_id
+                or record["namespace"] != key["namespace"]
+                or record["ref"] != key["ref"]
+            ):
+                raise RecoveryRequired
+            return record["value"]
+        except (ValueError, TypeError, KeyError, CryptoError):
+            raise RecoveryRequired from None
+
+    async def keys(self, generation: int, request: Load | Save) -> Records:
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await storage.lock_whatsapp_link(conn, generation)
+            if not row or request.revision != row["revision"]:
+                raise StaleSession
+            if isinstance(request, Load):
+                value = await self._read(conn, row["id"], "whatsapp_keys", request.key.model_dump())
+                if request.key == DEVICE and not value:
+                    raise RecoveryRequired
+                return Records(revision=request.revision, value=value)
+            for item in request.changes:
+                if item.namespace == "device" and (item.ref != DEVICE.ref or not item.value):
+                    raise RecoveryRequired
+            await self._write(
+                conn, row["id"], "whatsapp_keys", [item.model_dump() for item in request.changes]
+            )
+            revision = await storage.advance_whatsapp_revision(conn, generation, request.revision)
+            if revision is None:
+                raise StaleSession
+            return Records(revision=revision)
+
+    async def save_progress(self, generation: int, progress: Progress) -> None:
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await storage.lock_whatsapp_link(conn, generation)
+            if not row:
+                raise StaleSession
+            await self._write(
+                conn,
+                row["id"],
+                "whatsapp_sync",
+                [{"namespace": "chat", "ref": progress.chat, "value": progress.model_dump()}],
+            )
+
+    async def progress(self, generation: int, chat: str) -> Progress | None:
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await storage.lock_whatsapp_link(conn, generation)
+            if not row:
+                raise StaleSession
+            data = await self._read(
+                conn, row["id"], "whatsapp_sync", {"namespace": "chat", "ref": chat}
+            )
+            return Progress.model_validate(data) if data is not None else None

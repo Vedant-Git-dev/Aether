@@ -46,6 +46,7 @@ from .connectors.mcp_host import MCPHost
 from .connectors.registry import ToolRegistry
 from .connectors.screenvision import ScreenVision
 from .connectors.telegram import WEBHOOK_PATH, TelegramConnector
+from .connectors.whatsapp import WhatsAppConnector
 from .counters import DailyCounters
 from .db_resilience import CircuitBreaker
 from .llm.base import ProviderError
@@ -738,7 +739,7 @@ def create_app(
             notifications=alert_notifications,
             scheduler=scheduler,
             source_available=lambda scope: (
-                bool(surfaces.connectors)
+                bool(surfaces.ready_connectors)
                 if scope == "chat"
                 else (
                     scope == "mail"
@@ -859,6 +860,7 @@ def create_app(
         # the same one the chat surfaces' buttons take
         app.state.proactive_worker = proactive_worker
 
+        app.state.whatsapp = WhatsAppConnector(config, pool, cipher)
         connectors = build_messaging_connectors(
             settings,
             config,
@@ -866,6 +868,7 @@ def create_app(
             on_decision=agent.execute_decision,
             on_inbound=agent.handle_inbound,
             on_task_decision=proactive_worker.decide_task,
+            whatsapp=app.state.whatsapp,
             render_full=describe_full,
         )
         surfaces.add_connectors(connectors)
@@ -883,6 +886,7 @@ def create_app(
             approvals=approvals,
             resolver=env_resolver,
             on_task_decision=proactive_worker.decide_task,
+            whatsapp=app.state.whatsapp,
         )
 
         worker = SchedulerWorker(scheduler, agent.execute_scheduled)

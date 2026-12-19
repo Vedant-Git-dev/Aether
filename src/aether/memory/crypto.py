@@ -48,6 +48,7 @@ ENVELOPE_MAGIC = b"AE1\x00"
 KEY_ID_BYTES = 64
 PURPOSE_BYTES = 32
 PURPOSE_CONTENT = "content"
+PURPOSE_WHATSAPP_DEVICE = "whatsapp.device"
 
 _KEY_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 _PURPOSE_RE = re.compile(r"^[a-z0-9_.:-]{1,32}$")

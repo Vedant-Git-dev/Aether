@@ -32,6 +32,7 @@ import json
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from functools import partial
 
 import asyncpg
 
@@ -41,7 +42,7 @@ from .crypto import Cipher, CryptoError
 from .db import create_pool
 from .entities import normalize_handle
 from .events import canonical_payload
-from .storage import KEY_VERSION, operation_tokens
+from .storage import KEY_VERSION, operation_tokens, retoken_whatsapp
 
 log = logging.getLogger("aether.memory.seal")
 
@@ -662,6 +663,12 @@ async def _retoken_write(conn: asyncpg.Connection, cipher: Cipher, row: asyncpg.
 
 
 RETOKENIZE_JOBS: tuple[RetokenizeJob, ...] = (
+    RetokenizeJob(
+        "whatsapp_keys", "id, link_id, record_enc", partial(retoken_whatsapp, table="whatsapp_keys")
+    ),
+    RetokenizeJob(
+        "whatsapp_sync", "id, link_id, record_enc", partial(retoken_whatsapp, table="whatsapp_sync")
+    ),
     RetokenizeJob("write_operations", "id, binding_enc", _retoken_write),
     RetokenizeJob("workspace_files", "id, name_enc", _retoken_workspace),
     RetokenizeJob("events", "id, payload_enc, meta_enc", _retoken_event),
