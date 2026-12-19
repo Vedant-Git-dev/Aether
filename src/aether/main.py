@@ -909,6 +909,8 @@ def create_app(
         await agent.stop()
         for connector in surfaces.connectors:
             await connector.stop()
+        if app.state.whatsapp not in surfaces.connectors:
+            await app.state.whatsapp.stop()
         await host.stop()
         await web_client.aclose()
         await provider_http.aclose()

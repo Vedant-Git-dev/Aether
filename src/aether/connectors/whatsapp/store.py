@@ -50,6 +50,37 @@ class SessionStore:
             link_id = await storage.insert_whatsapp_link(conn, self.cipher, binding.model_dump())
             await self._write(conn, link_id, "whatsapp_keys", [initial.model_dump()])
 
+    async def linked(self):
+        row = await storage.whatsapp_link(self.pool)
+        return bool(row and not row["revoked"])
+
+    async def reserve(self):
+        async with self.pool.acquire() as conn, conn.transaction():
+            return await storage.reserve_whatsapp(conn, self.cipher)
+
+    async def activate(self, generation, binding, device):
+        from ...config_store import ConfigOverrides
+
+        initial = Change(**DEVICE.model_dump(), value=device)
+        async with self.pool.acquire() as conn, conn.transaction():
+            link = await storage.save_whatsapp_binding(
+                conn, self.cipher, generation, binding.model_dump(), activate=True
+            )
+            if not link:
+                raise StaleSession
+            await self._write(conn, link, "whatsapp_keys", [initial.model_dump()])
+            overrides = ConfigOverrides(conn, self.cipher)
+            await overrides.upsert("messaging.whatsapp.mode", binding.mode)
+            await overrides.upsert("messaging.whatsapp.enabled", True)
+
+    async def update(self, lease, binding):
+        async with self.pool.acquire() as conn, conn.transaction():
+            if not await storage.save_whatsapp_binding(
+                conn, self.cipher, lease.generation, binding.model_dump()
+            ):
+                raise StaleSession
+        lease.binding = binding
+
     async def claim(self, mode: WhatsAppMode) -> Lease | None:
         async with self.pool.acquire() as conn, conn.transaction():
             row = await storage.claim_whatsapp_link(conn)

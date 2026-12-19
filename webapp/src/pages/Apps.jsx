@@ -2,6 +2,7 @@
 // apps and tool servers Aether acts through, and the chat surfaces the walk
 // can still switch on. Everything here reflects live backend state.
 import { useCallback, useEffect, useState } from "react";
+import WhatsApp from "../components/WhatsApp.jsx";
 import PageHead from "../components/PageHead.jsx";
 import { Button, Card, Field, SectionLabel } from "../components/ui.jsx";
 import EmptyState, { NoToken } from "../components/EmptyState.jsx";
@@ -463,6 +464,7 @@ export default function AppsPage() {
         </Card>
       )}
 
+      <WhatsApp />
       <SectionLabel className="mb-2">
         Apps Aether acts through
         <span className="ml-2 font-normal normal-case text-ink-3">

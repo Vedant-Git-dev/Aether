@@ -355,3 +355,158 @@ async def test_no_link_never_spawns(config, db, cipher):
     await asyncio.wait_for(connector._task, 3)
     assert connector.state == "disconnected" and not fake.started.is_set()
     await connector.stop()
+
+
+def test_exact_conversation_access():
+    from aether.config import ContactRule
+    from aether.connectors.whatsapp.access import Access, group_key, snapshot, verified
+    from aether.connectors.whatsapp.protocol import Conversation, Directory, Group
+    from aether.memory.entities import normalize_handle
+
+    account = "12025550100@s.whatsapp.net"
+    chat = "12025550101@s.whatsapp.net"
+    foreign = "442025550101@s.whatsapp.net"
+    contacts = AppConfig().contacts
+    contacts.mode = "enforce"
+    contacts.allowlist = [ContactRule(handle="+1 (202) 555-0101")]
+    contacts.whatsapp.allowlist = [
+        ContactRule(platform="whatsapp", handle=group_key(account, "1@g.us"))
+    ]
+    binding = Binding(
+        account=account,
+        mode="personal",
+        owner=account,
+        destination=account,
+        permission=3,
+        mapping_revision=0,
+        confirmed=True,
+    )
+    directory = Directory(
+        account=account,
+        groups=[Group(jid=f"{i}@g.us", name="Friends") for i in (1, 2)],
+        aliases={"+12025550101": [chat, "11@lid"]},
+    )
+    assert not verified(directory)[chat].established
+    access = Access(snapshot(binding, contacts, directory), 1, 3)
+
+    def allows(jid, kind="direct", owner=account, revision=3):
+        return access.allows(Conversation(account=owner, chat=jid, chat_type=kind), 1, revision)
+
+    assert allows(chat) and allows("11@lid") and allows("1@g.us", "group")
+    assert not allows(foreign) and not allows("12@lid") and not allows("2@g.us", "group")
+    assert not allows(chat, owner=foreign) and not allows(chat, revision=2)
+    assert not allows("1@g.us") and not allows(chat, "group") and not allows(account, "self")
+    assert normalize_handle("whatsapp", chat) != normalize_handle("whatsapp", foreign)
+    assert normalize_handle("whatsapp", chat) == normalize_handle("whatsapp", "+1 202 555 0101")
+    assert not is_allowlisted(contacts, "whatsapp", None)
+    assert not is_allowlisted(contacts, "whatsapp", Sender("whatsapp", foreign))
+    assert is_allowlisted(contacts, "whatsapp", Sender("whatsapp", chat))
+    contacts.whatsapp.allowlist.append(ContactRule(platform="whatsapp", handle="+12025550100"))
+    directory.aliases["+12025550100"] = [account, "13@lid"]
+    assert "13@lid" not in snapshot(binding, contacts, directory).direct
+    directory.aliases["+442025550101"] = [foreign, "11@lid"]
+    with pytest.raises(ProtocolError):
+        snapshot(binding, contacts, directory)
+    directory.aliases.clear()
+    contacts.whatsapp.mode = "off"
+    access = Access(snapshot(binding, contacts, directory), 1, 3)
+    assert allows(foreign) and allows("2@g.us", "group") and not allows("9@g.us", "group")
+    access.active = False
+    assert not allows(foreign)
+
+
+async def test_pairing_cancellation_expiry_and_attempt_limit(config, cipher):
+    from e2e.dev_server import PairBridge, PanelSession
+
+    from aether.connectors.whatsapp.pairing import PairError
+
+    bridge = PairBridge()
+    connector = wa.WhatsAppConnector(config, None, cipher, transport=lambda: bridge)
+    connector.store = PanelSession()
+    pairing = connector.pairing
+
+    async def begin():
+        result = await pairing.start("personal", "")
+        return result["attempt"], result["secret"]
+
+    first = await begin()
+    await pairing.step(*first, "cancel")
+    second = await begin()
+    with pytest.raises(PairError):
+        await pairing.step(*first, "poll")
+    pairing.attempt.deadline = 0
+    with pytest.raises(PairError):
+        await pairing.step(*second, "poll")
+    last = await begin()
+    await pairing.step(*last, "poll")
+    await pairing.step(*last, "confirm")
+    bridge.invalid = {"code": "incorrect"}
+    for _ in range(4):
+        await pairing.step(*last, "poll")
+    with pytest.raises(PairError):
+        await pairing.step(*last, "poll")
+    with pytest.raises(PairError):
+        await begin()
+    assert not await connector.store.linked()
+    await connector.stop()
+
+
+@pytest.mark.integration
+async def test_revoke_during_scope_update_and_reject_bad_ack(config, db, cipher):
+    from e2e.dev_server import PairBridge
+
+    gate = asyncio.Event()
+    release = asyncio.Event()
+
+    class DelayedBridge(PairBridge):
+        block = False
+
+        async def exchange(self, request):
+            frame = await super().exchange(request)
+            if self.block and request.payload.kind == "scope":
+                gate.set()
+                await release.wait()
+                return frame.model_copy(update={"permission": frame.permission - 1})
+            return frame
+
+    bridge = DelayedBridge()
+    wa_link = wa.WhatsAppConnector(config, db, cipher, transport=lambda: bridge)
+    binding = Binding(
+        account=bridge.account,
+        mode="personal",
+        owner=bridge.account,
+        destination=bridge.account,
+        permission=0,
+        mapping_revision=0,
+        confirmed=True,
+    )
+    await wa_link.store.bind(binding, secrets.token_urlsafe())
+    await wa_link.resume_link()
+    try:
+        prior = wa_link.access
+        assert prior and prior.active
+        bridge.block = True
+        config.contacts.mode = "enforce"
+        pending = asyncio.create_task(wa_link.refresh_scope())
+        await wait(gate)
+        assert not prior.active and not wa_link.access
+        release.set()
+        with pytest.raises(ProtocolError):
+            await pending
+        assert not wa_link.access
+    finally:
+        release.set()
+        await wa_link.stop()
+
+
+@pytest.mark.integration
+async def test_whatsapp_entities_do_not_merge_similar_names(db, cipher):
+    from aether.memory.entities import Entities
+
+    judge = AsyncMock()
+    entities = Entities(db, cipher, AsyncMock(), judge)
+    first = await entities.resolve("whatsapp", "+12025550101", "Sam")
+    second = await entities.resolve("whatsapp", "+442025550101", "Sam")
+    assert first.id != second.id
+    assert (await entities.resolve_exact("whatsapp", "12025550101@s.whatsapp.net")).id == first.id
+    assert not judge.mock_calls

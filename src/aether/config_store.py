@@ -296,6 +296,7 @@ class ConfigManager:
         self._loop: Any = None
         self._surfaces: Any = None
         self._whatsapp = None
+        self._contacts_lock = asyncio.Lock()
         self._messaging_lock = asyncio.Lock()
         self._tools: Any = None
         self._host: Any = None
@@ -341,6 +342,11 @@ class ConfigManager:
         rows = await self._store.load()
         applied = 0
         for path in sorted(rows, key=lambda p: (p.count("."), p)):
+            if path == "messaging.whatsapp.mode":
+                if rows[path] in ("personal", "dedicated"):
+                    self._live.messaging.whatsapp.mode = rows[path]
+                    applied += 1
+                continue
             if path in _OWNER_PATHS:
                 app = _OWNER_PATHS[path]
                 saved = rows[path]
@@ -440,7 +446,11 @@ class ConfigManager:
         try:
             if evidence is None:
                 evidence = {}
-            note = await self._set(op, path.strip(), value, source, evidence)
+            if path.strip().lower().startswith("contacts."):
+                async with self._contacts_lock:
+                    note = await self._set(op, path.strip(), value, source, evidence)
+            else:
+                note = await self._set(op, path.strip(), value, source, evidence)
             return True, note
         except ConfigError as exc:
             return False, str(exc)
@@ -806,6 +816,15 @@ class ConfigManager:
         plain-words apply note ("" when there's nothing to say). Unwired
         refs log and continue — the row is already persisted."""
         root = resolved.root
+        if (
+            root == "contacts"
+            and self._whatsapp
+            and resolved.canonical.startswith(
+                ("contacts.whatsapp.", "contacts.mode", "contacts.allowlist")
+            )
+        ):
+            await self._whatsapp.refresh_scope()
+            return ""
         if root == "llm":
             evidence["activation"] = "restart_required"
             if restart.request():

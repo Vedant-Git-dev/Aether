@@ -130,7 +130,7 @@ export function describeOutcome(outcome) {
 const APP_NAMES = {
   gmail: "Email", mail: "Email", email: "Email", outlook: "Email",
   calendar: "Calendar", gcal: "Calendar",
-  slack: "Slack", telegram: "Telegram", discord: "Discord", teams: "Teams",
+  slack: "Slack", whatsapp: "WhatsApp", telegram: "Telegram", discord: "Discord", teams: "Teams",
   github: "GitHub", drive: "Drive", docs: "Docs", linkedin: "LinkedIn",
   filesystem: "Files", fs: "Files",
   phone: "Phone (SMS)", sms: "Phone (SMS)", call: "Phone call",

@@ -9,8 +9,8 @@ Notable changes to Aether are grouped by release. This project follows
 ### Upgrade notes
 
 - Aether creates encrypted storage for WhatsApp device sessions on startup.
-  WhatsApp stays off by default. Pairing and messaging are unavailable, and
-  existing installations need no new runtime or credentials.
+  Apps & Permissions shows WhatsApp availability. Live pairing and messaging
+  remain disabled. Existing installations need no new runtime or credentials.
 
 ## [0.2.0] - 2026-12-19
 

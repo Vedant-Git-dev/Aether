@@ -2427,3 +2427,111 @@ async def test_trace_detail_limits_legacy_disclosure():
         assert "private" not in view and "builtin:risky" not in view and "mail__" not in view
         assert "couldn't confirm" in view
     assert trace.payload["calls"][0]["result"] == "private"
+
+
+@pytest.mark.parametrize("mode", ["dedicated", "personal"])
+@pytest.mark.integration
+async def test_whatsapp_panel_pairing(db, mode, caplog):
+    import secrets
+
+    from e2e.dev_server import PairBridge
+
+    from aether.config_store import ConfigManager, ConfigOverrides
+    from aether.connectors.whatsapp import WhatsAppConnector
+
+    config = AppConfig()
+    cipher = Cipher(secrets.token_bytes(32))
+    bridge = PairBridge()
+    wa = WhatsAppConnector(config, db, cipher, transport=lambda: bridge)
+    overrides = ConfigOverrides(db, cipher)
+    manager = ConfigManager(overrides, Settings.without_env_file(), config)
+    manager.wire(whatsapp=wa)
+    app = _app(config=config, config_manager=manager)
+    app.state.whatsapp = wa
+    url = "/api/whatsapp"
+    pair = url + "/pair"
+    body = {"mode": mode, "owner": "+1 (202) 555-0101" if mode == "dedicated" else ""}
+    try:
+        async with _client(app) as client:
+            for method, path in [
+                ("GET", url),
+                ("POST", pair),
+                ("GET", pair + "/x"),
+                ("POST", pair + "/x/confirm"),
+                ("DELETE", pair + "/x"),
+                ("DELETE", url),
+                ("GET", url + "/groups"),
+                ("POST", url + "/access"),
+            ]:
+                assert (
+                    await client.request(method, path, params={"token": "secret"})
+                ).status_code == 401
+            client.headers["x-aether-token"] = "secret"
+            assert (await client.post(pair, json={"mode": "dedicated"})).status_code == 409
+            start = await client.post(pair, json=body)
+            assert start.status_code == 200 and start.headers["cache-control"] == "no-store"
+            item = start.json()
+            path = pair + "/" + item["attempt"]
+            assert (await client.post(pair, json=body)).status_code == 409
+            assert (await client.get(path)).status_code == 409
+            client.headers["x-aether-attempt"] = item["secret"]
+            assert (await client.post(path + "/confirm")).status_code == 409
+            observed = await client.get(path)
+            assert observed.json()["account"] == "Ending in 0100"
+            assert "secret" not in observed.json()
+            challenge = await client.post(path + "/confirm")
+            assert challenge.json()["challenge"]
+            assert (await client.post(path + "/confirm")).status_code == 409
+            for invalid in [
+                {"author": "stranger"},
+                {"chat": "111@g.us"},
+                {"forwarded": True},
+                {"fresh": False},
+            ]:
+                bridge.invalid = invalid
+                assert not (await client.get(path)).json().get("linked")
+                assert not await wa.store.linked()
+            bridge.invalid = None
+            assert (await client.get(path)).json()["linked"]
+            assert (await client.get(path)).status_code == 409
+            assert await wa.store.linked()
+            assert (await overrides.load())["messaging.whatsapp.mode"] == mode
+            assert not wa.chat_ready
+            status = (await client.get(url)).json()
+            assert status["linked"] and not status["ready"]
+            if mode == "personal":
+                assert status["confirm_scope"] and not wa.access
+                groups = (await client.get(url + "/groups")).json()
+                assert groups[0]["label"] != groups[1]["label"] and "@g.us" not in str(groups)
+                assert (
+                    await client.post(url + "/access", json={"generation": 0})
+                ).status_code == 409
+                resp = await client.post(url + "/access", json={"generation": status["generation"]})
+                assert resp.status_code == 200
+                assert wa.access and not wa.access.scope.filtering
+                old = wa.access
+                contacts = "/api/contacts/apps/whatsapp"
+                await client.put(contacts + "/mode", json={"mode": "enforce"})
+                assert not old.active and wa.access.permission > old.permission
+                assert not wa.access.scope.groups and not wa.access.scope.direct
+                for handle in ["+12025550101", groups[0]["handle"]]:
+                    assert (
+                        await client.post(contacts + "/allowlist", json={"handle": handle})
+                    ).status_code == 200
+                assert wa.access.scope.direct == [bridge.owner] and wa.access.scope.groups == [
+                    "111@g.us"
+                ]
+                await client.request(
+                    "DELETE",
+                    contacts + "/allowlist",
+                    json={"handle": groups[0]["handle"], "platform": "whatsapp"},
+                )
+                assert not wa.access.scope.groups
+            else:
+                assert wa.access and not wa.access.scope.filtering
+                assert len(wa.access.scope.groups) == 2
+            assert bridge.code not in caplog.text and item["secret"] not in caplog.text
+            assert (await client.delete(url)).status_code == 200
+            assert not await wa.store.linked() and not wa.access
+    finally:
+        await wa.stop()

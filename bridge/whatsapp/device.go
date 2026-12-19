@@ -14,6 +14,7 @@ import (
 )
 
 type deviceRecord struct {
+	Enrollment                                           *enrollmentKeys `json:",omitempty"`
 	ID, LID                                              string
 	Noise, Identity, PreKey, Signature, Secret           []byte
 	Registration, KeyID                                  uint32
@@ -93,6 +94,7 @@ func (b *bridge) restore() error {
 		LIDMigrationTimestamp: r.LIDMigrationTimestamp,
 		CompanionMetaNonce:    r.CompanionMetaNonce,
 	}
+	b.bootstrap = r.Enrollment
 	b.client = whatsmeow.NewClient(d, waLog.Noop)
 	b.client.EnableAutoReconnect = false
 	b.client.AutoTrustIdentity = false
@@ -104,7 +106,15 @@ func (b *bridge) PutDevice(ctx context.Context, d *store.Device) error {
 	if ctx.Err() != nil || b.client == nil || d != b.client.Store || d.GetJID().ToNonAD().String() != b.account {
 		return invalid
 	}
-	record := deviceRecord{
+	record := deviceData(d)
+	if b.bootstrap != nil {
+		record.Enrollment = b.bootstrap
+	}
+	return b.saveDevice(record)
+}
+
+func deviceData(d *store.Device) deviceRecord {
+	return deviceRecord{
 		ID:                    d.GetJID().String(),
 		LID:                   d.LID.String(),
 		Noise:                 d.NoiseKey.Priv[:],
@@ -121,6 +131,8 @@ func (b *bridge) PutDevice(ctx context.Context, d *store.Device) error {
 		LIDMigrationTimestamp: d.LIDMigrationTimestamp,
 		CompanionMetaNonce:    d.CompanionMetaNonce,
 	}
+}
+func (b *bridge) saveDevice(record deviceRecord) error {
 	if !record.valid() {
 		return invalid
 	}

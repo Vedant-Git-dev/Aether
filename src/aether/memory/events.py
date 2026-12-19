@@ -31,6 +31,7 @@ import asyncpg
 
 from ..authz.audit import AuditLog
 from ..config import ContactsConfig
+from ..whatsapp_identity import contact, phone
 from .commitments import Commitments
 from .crypto import Cipher
 from .enrich import Enricher, ExtractedFact, enrichment_text, heuristic_floor, is_reminder_request
@@ -83,6 +84,8 @@ def is_allowlisted(contacts: ContactsConfig, app: str, sender: Sender | None) ->
     """
     section = getattr(contacts, app, None)  # AppContacts for every known app key
     mode = section.mode if section is not None and section.mode is not None else contacts.mode
+    if app == "whatsapp" and (not sender or sender.platform != app or not sender.handle.strip()):
+        return False
     if mode != "enforce" or sender is None:
         return True
     # the panel's own surfaces are token-guarded — whoever reached them is
@@ -99,6 +102,17 @@ def listed_contact(contacts: ContactsConfig, app: str, sender: Sender) -> bool:
     rules = list(contacts.allowlist)
     if section is not None:
         rules += section.allowlist
+    if app == "whatsapp":
+        key = contact(sender.handle)
+        return bool(
+            key
+            and sender.platform == app
+            and any(
+                (rule.platform == app and contact(rule.handle) == key)
+                or (rule.platform == "*" and phone(rule.handle) == key)
+                for rule in rules
+            )
+        )
     sender_norm = normalize_handle(sender.platform, sender.handle)
     sender_bare = _bare(sender.handle)
     for rule in rules:

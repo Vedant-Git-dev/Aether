@@ -193,3 +193,17 @@ async def test_unlink_blocks_late_writes_before_cleanup(db, binding):
     await store.release(gen)
     assert await store.claim("dedicated") is None
     assert not await db.fetchval("SELECT count(*) FROM whatsapp_keys")
+
+
+async def test_pending_enrollment_is_fenced_by_disconnect(db, binding):
+    store = SessionStore(db, Cipher(secrets.token_bytes(32)))
+    generation = await store.reserve()
+    assert not await store.linked()
+    with pytest.raises(asyncpg.UniqueViolationError):
+        await store.reserve()
+    await store.revoke(generation)
+    with pytest.raises(StaleSession):
+        await store.activate(generation, binding, secrets.token_urlsafe())
+    assert not await store.linked()
+    assert not await db.fetchval("SELECT count(*) FROM whatsapp_keys")
+    assert await store.reserve() > generation

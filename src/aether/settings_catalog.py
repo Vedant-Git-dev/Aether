@@ -664,7 +664,7 @@ def _toggle_feed(config: AppConfig, group: GroupSpec, changed: set[str]) -> list
     if isinstance(section, list):
         items = [(s.name, s.name) for s in section]
     else:
-        items = [(key, key.capitalize()) for key in type(section).model_fields]
+        items = [(key, key.capitalize()) for key in type(section).model_fields if key != "whatsapp"]
     return [
         {
             "path": f"{group.toggles}.{key}.enabled",

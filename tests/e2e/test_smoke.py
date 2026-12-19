@@ -184,3 +184,36 @@ def test_cancel_each_kind(page, live_server, token):
         expect(row).to_contain_text("cancelled", ignore_case=True)
     page.reload()
     expect(page.get_by_test_id("alert-row").filter(has_text="cancelled")).to_have_count(3)
+
+
+@pytest.mark.parametrize("personal", [True, False])
+def test_link_whatsapp(page, live_server, token, personal):
+    _set_token(page, token)
+    page.goto(f"{live_server}/#/apps")
+    card = page.get_by_test_id("whatsapp")
+    card.get_by_text("Connect", exact=True).click()
+    copy = page.get_by_text("We recommend a separate number for Aether.", exact=True)
+    assert copy.count() == 1
+    card.get_by_text("Personal account" if personal else "Separate number", exact=True).click()
+    assert copy.count() == 0
+    if not personal:
+        card.locator("input").fill("+12025550101")
+    card.get_by_text("Show QR code").click()
+    card.locator("svg").first.wait_for()
+    card.get_by_text("Confirm account").click()
+    card.locator("strong").wait_for()
+    card.get_by_text("Disconnect").wait_for()
+    page.reload()
+    card.get_by_text("Disconnect").wait_for()
+    page.goto(f"{live_server}/#/contacts")
+    page.get_by_test_id("contact-app").select_option("whatsapp")
+    if personal:
+        page.get_by_label("Add a joined group").select_option(index=1)
+        page.get_by_text("Confirm chat access").click()
+        page.get_by_test_id("contact-row").filter(has_text="Friends").first.wait_for()
+        assert "@g.us" not in page.locator("body").inner_text()
+    else:
+        page.get_by_text("All chats and joined groups", exact=False).wait_for()
+    page.goto(f"{live_server}/#/apps")
+    card.get_by_text("Disconnect").click()
+    card.get_by_text("Connect", exact=True).wait_for()

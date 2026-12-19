@@ -367,7 +367,10 @@ async def release_whatsapp_link(pool, generation: int):
 
 async def revoke_whatsapp_link(pool, generation: int):
     return await pool.fetchval(
-        "UPDATE whatsapp_links SET revoked=true WHERE generation=$1 RETURNING id", generation
+        "UPDATE whatsapp_links SET revoked=true,"
+        " lease_until=CASE WHEN revoked THEN NULL ELSE lease_until END"
+        " WHERE generation=$1 RETURNING id",
+        generation,
     )
 
 
@@ -444,3 +447,33 @@ async def advance_whatsapp_revision(conn, generation: int, revision: int):
         generation,
         revision,
     )
+
+
+async def reserve_whatsapp(conn, cipher):
+    await conn.execute(
+        "DELETE FROM whatsapp_links WHERE revoked AND (lease_until IS NULL OR lease_until <= clock_timestamp())"
+    )
+    link = await insert_whatsapp_link(conn, cipher, {"pending": True})
+    return await conn.fetchval(
+        "UPDATE whatsapp_links SET revoked=true, lease_until=clock_timestamp()+interval '4 minutes' WHERE id=$1 RETURNING generation",
+        link,
+    )
+
+
+async def save_whatsapp_binding(conn, cipher, generation, binding, *, activate=False):
+    row = await conn.fetchrow(
+        "SELECT id FROM whatsapp_links WHERE generation=$1 AND revoked=$2 AND lease_until > clock_timestamp() FOR UPDATE",
+        generation,
+        activate,
+    )
+    if not row:
+        return None
+    link = row["id"]
+    await conn.execute(
+        "UPDATE whatsapp_links SET binding_enc=$1,key_version=$2,revoked=false,"
+        " lease_until=CASE WHEN revoked THEN NULL ELSE lease_until END WHERE id=$3",
+        cipher.encrypt_json(binding, f"whatsapp_links:binding_enc:{link}"),
+        cipher.key_id,
+        link,
+    )
+    return link

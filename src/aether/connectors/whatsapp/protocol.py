@@ -32,6 +32,7 @@ class Binding(Model):
     destination: Reference
     permission: Counter
     mapping_revision: Counter
+    confirmed: bool = False
 
     @model_validator(mode="after")
     def check_owner(self) -> Self:
@@ -63,16 +64,10 @@ class Change(Key):
 
 
 class Control(Model):
-    kind: Literal["start", "restore", "pair", "stop", "unlink", "ping"]
+    kind: Literal["start", "restore", "pause", "stop", "unlink", "ping"]
     mode: WhatsAppMode
-    account: Reference | None
+    account: Reference
     revision: Counter
-
-    @model_validator(mode="after")
-    def require_account(self) -> Self:
-        if self.kind != "pair" and not self.account:
-            raise ValueError("Missing linked account")
-        return self
 
 
 class Status(Model):
@@ -99,6 +94,53 @@ class Records(Model):
     kind: Literal["records"] = "records"
     revision: Counter
     value: str | None = None
+
+
+class Enrollment(Model):
+    kind: Literal["begin", "observe", "challenge", "check"]
+    mode: WhatsAppMode
+    owner: str = ""
+    code: str = ""
+
+
+class Proof(Model):
+    chat: Reference
+    author: Reference
+    code: Reference
+    device: Literal["primary", "external"]
+    fresh: bool
+    forwarded: bool
+    edited: bool
+
+
+class PairUpdate(Model):
+    kind: Literal["pair_update"] = "pair_update"
+    qr: str = Field(default="", max_length=2048)
+    account: str = ""
+    owner: str = ""
+    proof: Proof | None = None
+    device: str = Field(default="", max_length=384 * 1024)
+
+
+class Lookup(Model):
+    kind: Literal["lookup"] = "lookup"
+    account: Reference
+    handles: list[Reference] = Field(default_factory=list, max_length=256)
+    numbers: list[Reference]
+    groups: bool
+
+
+class Group(Model):
+    jid: str = Field(pattern=r"^[0-9-]{1,40}@g\.us$")
+    name: str = Field(max_length=256)
+
+
+class Directory(Model):
+    kind: Literal["directory"] = "directory"
+    account: Reference
+    handles: list[Reference] = Field(default_factory=list, max_length=256)
+    aliases: dict[Reference, list[Reference]]
+    groups: list[Group]
 
 
 class Scope(Model):
@@ -164,7 +206,20 @@ class Frame(Model):
     generation: int = Field(gt=0, le=2**63 - 1)
     permission: Counter
     payload: (
-        Control | Status | Load | Save | Records | Scope | Message | Transfer | Delivery | Receipt
+        Enrollment
+        | PairUpdate
+        | Lookup
+        | Directory
+        | Control
+        | Status
+        | Load
+        | Save
+        | Records
+        | Scope
+        | Message
+        | Transfer
+        | Delivery
+        | Receipt
     ) = Field(discriminator="kind")
 
     def encode(self) -> bytes:

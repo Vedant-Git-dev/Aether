@@ -27,11 +27,13 @@ from ..agent.tools import describe_call, with_plain_event
 from ..agent.traces import panel_payload
 from ..apps_catalog import CATALOG, recipe_for
 from ..config import is_legacy_composio_server
+from ..connectors.whatsapp.pairing import PairError
 from ..memory.crypto import CryptoError
 from ..origin import panel_action
 from ..proactive import DONE
 from ..providers.types import ProviderError
 from ..settings_catalog import ALL_FIELD_PATHS, credential_for, settings_feed
+from ..whatsapp_identity import contact, phone
 from ..workspace import SecretRejected, WorkspaceEntry, WorkspaceWriteError, parse_entries
 from ..workspace.transfer import export_bundle, import_bundle
 
@@ -439,6 +441,107 @@ async def config_feed(request: Request, token: str | None = None) -> dict:
 # what chat's /config would have produced.
 
 
+def _whatsapp(request):
+    if not _authorized(request, None):
+        raise HTTPException(401, "Sign in to the panel first.")
+    connector = getattr(request.app.state, "whatsapp", None)
+    if connector is None:
+        raise HTTPException(503, "WhatsApp is unavailable.")
+    return connector
+
+
+async def _wa_result(operation):
+    try:
+        return await operation
+    except PairError as error:
+        raise HTTPException(409, str(error)) from None
+    except Exception:
+        raise HTTPException(
+            409, "WhatsApp couldn't finish this request. Check the link and try again."
+        ) from None
+
+
+async def _wa_audit(request, action):
+    audit = getattr(request.app.state, "audit", None)
+    if audit:
+        await audit.append(
+            actor="owner",
+            tool_name="set_config",
+            decision="allow",
+            params={"path": "messaging.whatsapp.enabled", "op": "set"},
+            outcome=action,
+        )
+
+
+@router.get("/api/whatsapp")
+async def whatsapp_status(request: Request, response: Response):
+    wa = _whatsapp(request)
+    response.headers["Cache-Control"] = "no-store"
+    return {**wa.summary(), "linked": await _wa_result(wa.store.linked())}
+
+
+@router.post("/api/whatsapp/pair")
+async def whatsapp_pair(request: Request, response: Response):
+    wa = _whatsapp(request)
+    response.headers["Cache-Control"] = "no-store"
+    body = await _wa_result(request.json())
+    if not isinstance(body, dict) or set(body) - {"mode", "owner"}:
+        raise HTTPException(400, "Choose the WhatsApp account type.")
+    return await _wa_result(wa.pairing.start(body.get("mode"), body.get("owner", "")))
+
+
+async def _pair_step(request, response, attempt, action):
+    wa = _whatsapp(request)
+    response.headers["Cache-Control"] = "no-store"
+    result = await _wa_result(
+        wa.pairing.step(attempt, request.headers.get("x-aether-attempt", ""), action)
+    )
+    if result.get("linked"):
+        await wa.resume_link()
+        await _panel_config_write(request, op="set", path="messaging.whatsapp.enabled", value=True)
+    return result
+
+
+@router.get("/api/whatsapp/pair/{attempt}")
+async def whatsapp_progress(attempt: str, request: Request, response: Response):
+    return await _pair_step(request, response, attempt, "poll")
+
+
+@router.post("/api/whatsapp/pair/{attempt}/confirm")
+async def whatsapp_confirm(attempt: str, request: Request, response: Response):
+    return await _pair_step(request, response, attempt, "confirm")
+
+
+@router.delete("/api/whatsapp/pair/{attempt}")
+async def whatsapp_cancel(attempt: str, request: Request, response: Response):
+    return await _pair_step(request, response, attempt, "cancel")
+
+
+@router.delete("/api/whatsapp")
+async def whatsapp_disconnect(request: Request):
+    wa = _whatsapp(request)
+    confirmed = await _wa_result(wa.disconnect())
+    await _panel_config_write(request, op="set", path="messaging.whatsapp.enabled", value=False)
+    return {"logged_out": confirmed}
+
+
+@router.get("/api/whatsapp/groups")
+async def whatsapp_groups(request: Request, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return await _wa_result(_whatsapp(request).groups())
+
+
+@router.post("/api/whatsapp/access")
+async def whatsapp_access(request: Request):
+    wa = _whatsapp(request)
+    body = await _wa_result(request.json())
+    if not isinstance(body, dict) or type(body.get("generation")) is not int:
+        raise HTTPException(400, "Review the linked account first.")
+    await _wa_result(wa.refresh_scope(confirm=body["generation"]))
+    await _wa_audit(request, "Confirmed WhatsApp chat access")
+    return await _contacts_state(request)
+
+
 async def _contacts_state(request: Request) -> dict:
     """The live contacts config, plus the per-app view the page renders:
     one entry per app that is connected (a direct provider or an enabled
@@ -466,7 +569,10 @@ async def _contacts_state(request: Request) -> dict:
     connected |= {p for p in ("telegram", "discord") if getattr(messaging, p).enabled}
 
     apps: list[dict] = []
-    for key in ("gmail", "telegram", "discord"):
+    wa = getattr(request.app.state, "whatsapp", None)
+    if wa and wa.summary()["account"]:
+        connected.add("whatsapp")
+    for key in ("gmail", "telegram", "discord", "whatsapp"):
         section = getattr(contacts, key)
         if key not in connected and section.mode is None and not section.allowlist:
             continue
@@ -477,8 +583,18 @@ async def _contacts_state(request: Request) -> dict:
             for r in contacts.allowlist
             if r.platform == key
         ]
+        extra = {}
+        if key == "whatsapp" and wa:
+            extra = wa.summary()
+            extra["account_mode"] = extra.pop("mode")
+            entries += [
+                {"platform": "*", "handle": r.handle, "list": "any"}
+                for r in contacts.allowlist
+                if r.platform == "*" and phone(r.handle)
+            ]
         apps.append(
             {
+                **extra,
                 "key": key,
                 "connected": key in connected,
                 "mode": section.mode,
@@ -583,7 +699,7 @@ async def set_contacts_mode(
 def _app_contacts_path(key: str, setting: str) -> str:
     """The manager path for one app's own slice — the key must name an app
     the config model knows, so a stranger in the URL can't mint paths."""
-    if key.lower() not in ("gmail", "telegram", "discord"):
+    if key.lower() not in ("gmail", "telegram", "discord", "whatsapp"):
         raise HTTPException(status_code=404, detail="no app with its own allowlist is named that")
     return f"contacts.{key.lower()}.{setting}"
 
@@ -618,6 +734,15 @@ async def add_app_contact(
     handle = body.handle.strip()
     if not handle:
         raise HTTPException(status_code=400, detail="an allowlist entry needs a handle")
+    if key.lower() == "whatsapp":
+        wa = _whatsapp(request)
+        if handle.startswith("group-"):
+            if not any(g["handle"] == handle for g in await _wa_result(wa.groups())):
+                raise HTTPException(400, "Choose a group you belong to.")
+        elif handle := contact(handle):
+            await _wa_result(wa.verify_handle(handle))
+        else:
+            raise HTTPException(400, "Enter a full number starting with + and the country code.")
     _, state = await _panel_config_write(
         request,
         op="add",

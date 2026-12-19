@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,8 @@ import (
 
 	"go.mau.fi/whatsmeow"
 )
+
+const liveAccess = false
 
 const maxFrame = 512 << 10
 
@@ -44,6 +47,9 @@ type bridge struct {
 	mode, account string
 	revision      int64
 	client        *whatsmeow.Client
+	scope         *scope
+	bootstrap     *enrollmentKeys
+	session       *pendingStore
 }
 
 func decode(data []byte, v any) error {
@@ -91,7 +97,7 @@ func (b *bridge) write(payload any) error {
 }
 
 func (b *bridge) status(state, category string) error {
-	msg := map[string]any{"kind": "status", "capabilities": []string{"restore"}, "state": state}
+	msg := map[string]any{"kind": "status", "capabilities": []string{"restore", "scope"}, "state": state}
 	if b.client != nil {
 		msg["account"] = b.account
 	}
@@ -112,6 +118,30 @@ func (b *bridge) run() error {
 		f, err := readFrame(b.in)
 		if err != nil {
 			return err
+		}
+		var tag struct{ Kind string }
+		if json.Unmarshal(f.Payload, &tag) != nil {
+			return invalid
+		}
+		if liveAccess && tag.Kind == "begin" && b.current.ID == 0 {
+			watchdog.Stop()
+			return b.pair(f)
+		}
+		if tag.Kind == "scope" || tag.Kind == "lookup" {
+			watchdog.Reset(90 * time.Second)
+			if tag.Kind == "scope" {
+				err = b.apply(f)
+			} else {
+				if b.current.ID == 0 || f.ID <= b.current.ID || !b.matches(f.header) {
+					return invalid
+				}
+				b.current = f.header
+				err = b.lookup(f.Payload)
+			}
+			if err != nil {
+				return err
+			}
+			continue
 		}
 		var cmd command
 		if decode(f.Payload, &cmd) != nil || cmd.Revision == nil || *cmd.Revision < 0 {
@@ -138,15 +168,46 @@ func (b *bridge) run() error {
 			if err = b.restore(); err != nil {
 				return b.status("needs_pairing", "invalid_session")
 			}
+			if liveAccess && b.bootstrap != nil {
+				if err = b.connect(); err != nil {
+					return b.status("reconnecting", "temporary")
+				}
+				defer b.client.Disconnect()
+			}
+			err = b.status("disconnected", "")
+		case "pause":
+			if b.client == nil {
+				return invalid
+			}
+			b.scope = nil
 			err = b.status("disconnected", "")
 		case "ping":
 			if b.client == nil {
 				return invalid
 			}
+			if err = b.flush(); err != nil {
+				return err
+			}
+			if b.session != nil && !b.client.IsLoggedIn() {
+				return b.status("reconnecting", "temporary")
+			}
 			err = b.status("disconnected", "")
 		case "stop":
+			if b.session != nil {
+				b.client.Disconnect()
+			}
+			if err = b.flush(); err != nil {
+				return err
+			}
 			return b.status("disconnected", "")
 		case "unlink":
+			if b.session != nil && b.client.IsLoggedIn() {
+				ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+				defer cancel()
+				if b.client.Logout(ctx) == nil {
+					return b.status("disconnected", "")
+				}
+			}
 			return b.status("disconnected", "unavailable")
 		default:
 			return invalid
