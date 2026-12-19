@@ -11,6 +11,7 @@ from fakes import FakeAudit
 
 from aether.config import AppConfig
 from aether.connectors.registry import ToolRegistry
+from aether.providers.google import GOOGLE_PROVIDER
 from aether.providers.runtime import ProviderRuntime
 from aether.providers.scopes import describe, describe_many
 from aether.providers.types import (
@@ -132,6 +133,9 @@ class FakeStore:
     async def upsert(self, connection: ProviderConnection):
         self.connection = connection
         return connection
+
+    async def set_disabled_apps(self, provider, apps):
+        self.connection = replace(self.connection, disabled_apps=apps)
 
     async def delete(self, provider: str) -> None:
         self.connection = None
@@ -431,7 +435,10 @@ async def test_a_token_mode_401_marks_reauth_and_drops_tools() -> None:
         await runtime.request(connection, "GET", "https://api.demo/thing")
     assert store.status == "reauth_required"
     assert runtime._registry.get("demo__ping") is None  # noqa: SLF001 - test seam
-    assert approvals.failed == [("demo__", "demo needs reconnecting — the held action did not run")]
+    assert approvals.failed == [
+        (prefix, "demo needs reconnecting — the held action did not run")
+        for prefix in ("demo__", "demo.")
+    ]
 
 
 @pytest.mark.asyncio
@@ -614,6 +621,91 @@ class FakeSecrets:
 
 
 @pytest.mark.asyncio
+async def test_shared_disconnect_preserves_sibling_tools_polls_and_approvals() -> None:
+    sibling = replace(APP, key="other", name="Other")
+    store = FakeStore(
+        ProviderConnection(
+            "demo", "oauth", scopes="read", access_token="access", refresh_token="refresh"
+        )
+    )
+    approvals = FakeApprovals()
+    oauth = FakeOAuth()
+    runtime = _runtime(
+        store,
+        oauth,
+        lambda request: httpx.Response(200),
+        definitions=[replace(PROVIDER, apps=(APP, sibling))],
+        approvals=approvals,
+    )
+    assert await runtime.register_tools() == 2
+    previous = runtime._registry.get("other__ping")
+    await runtime.disconnect("other")
+    with pytest.raises(ProviderError):
+        await previous.handler({})
+    assert oauth.revoked == []
+    assert [prefix for prefix, _ in approvals.failed] == ["other__", "other."]
+    assert runtime._audit.entries[-1]["outcome"] == "Other disconnected"
+    assert runtime._registry.get("demo__ping") is not None
+    assert runtime._registry.get("other__ping") is None
+    assert [result.app for result in await runtime.poll_due()] == ["demo"]
+    active, disabled = (await runtime.feed())["apps"]
+    assert active["connected"] and active["actions"] == 1
+    assert not disabled["connected"] and disabled["status"] == "not_connected"
+    assert disabled["actions"] == 0
+
+    result = await runtime.connect("other")
+    assert result.already_connected and not result.redirect_url and not oauth.last_auth
+    assert runtime._registry.get("other__ping") is not None
+    assert (await runtime.feed())["apps"][1]["connected"]
+
+    await runtime.disconnect("demo")
+    approvals.failed.clear()
+    await runtime.disconnect("other")
+    assert store.connection is None
+    assert oauth.revoked == ["access", "refresh"]
+    assert {prefix for prefix, _ in approvals.failed} == {"demo__", "demo.", "other__", "other."}
+    assert await runtime.poll_due() == []
+
+
+@pytest.mark.asyncio
+async def test_google_disconnect_keeps_docs_despite_sharing_drive_scope() -> None:
+    scopes = " ".join(scope for app in GOOGLE_PROVIDER.apps for scope in app.scopes)
+    store = FakeStore(ProviderConnection("google", "oauth", scopes=scopes))
+    approvals = FakeApprovals()
+    runtime = _runtime(
+        store,
+        FakeOAuth(),
+        lambda request: httpx.Response(200),
+        definitions=[GOOGLE_PROVIDER],
+        approvals=approvals,
+    )
+    await runtime.register_tools()
+    send = runtime._registry.get("email__send_email")
+    assert send is not None and send is runtime._registry.get("gmail__send_email")
+    await runtime.disconnect("drive")
+    assert set(runtime._registry.provider_apps()) == {"gmail", "calendar", "docs"}
+    with pytest.raises(ProviderAuthError):
+        await runtime.record_picker_selection("drive", [{"id": "file"}])
+    approvals.failed.clear()
+    await runtime.disconnect("gmail")
+    assert {prefix for prefix, _ in approvals.failed} == {"gmail__", "email__", "email."}
+    assert set(runtime._registry.provider_apps()) == {"calendar", "docs"}
+    await runtime.connect("drive")
+    assert set(runtime._registry.provider_apps()) == {"calendar", "drive", "docs"}
+
+
+@pytest.mark.asyncio
+async def test_disabled_app_missing_access_waits_for_consent() -> None:
+    store = FakeStore(ProviderConnection("demo", "oauth", scopes="write", disabled_apps=("demo",)))
+    oauth = FakeOAuth()
+    runtime = _runtime(store, oauth, lambda request: httpx.Response(200))
+    result = await runtime.connect("demo")
+    assert result.redirect_url and not result.already_connected
+    assert oauth.last_auth["prompt_consent"]
+    assert not (await runtime.feed())["apps"][0]["connected"]
+
+
+@pytest.mark.asyncio
 async def test_disconnect_drops_tools_and_fails_the_apps_pending_approvals() -> None:
     connection = ProviderConnection(
         provider="demo",
@@ -641,7 +733,10 @@ async def test_disconnect_drops_tools_and_fails_the_apps_pending_approvals() -> 
     assert store.connection is None
     assert runtime._registry.get("demo__ping") is None
     assert oauth.revoked == ["token", "refresh"]
-    assert approvals.failed == [("demo__", "demo was disconnected — the held action did not run")]
+    assert approvals.failed == [
+        (prefix, "demo was disconnected — the held action did not run")
+        for prefix in ("demo__", "demo.")
+    ]
 
 
 @pytest.mark.asyncio

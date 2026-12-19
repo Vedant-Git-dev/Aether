@@ -148,4 +148,17 @@ def test_direct_gmail_setup_callback_and_disconnect(page, live_server, token) ->
 
     card.get_by_role("button", name="Disconnect").click()
     page.wait_for_selector('[data-testid="provider-gmail"]:has-text("Not connected")')
-    assert "Not connected" in page.locator('[data-testid="provider-calendar"]').inner_text()
+    page.reload()
+    card.get_by_role("button", name="Connect", exact=True).wait_for()
+    assert "me@example.com" in calendar.inner_text()
+    card.get_by_role("button", name="Connect", exact=True).click()
+    card.get_by_role("button", name="Disconnect").wait_for()
+    assert "me@example.com" in card.inner_text()
+
+    drive = page.get_by_test_id("provider-drive")
+    drive.get_by_role("button", name="Disconnect").click()
+    drive.get_by_role("button", name="Connect", exact=True).wait_for()
+    page.reload()
+    drive.get_by_role("button", name="Connect", exact=True).wait_for()
+    for sibling in (card, calendar, page.get_by_test_id("provider-docs")):
+        assert "me@example.com" in sibling.inner_text()

@@ -6,6 +6,12 @@ Notable changes to Aether are grouped by release. This project follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Disconnecting one Google app leaves the others connected. You can reconnect
+  it without signing in again while the shared account still has the required
+  permissions. Disconnecting the last app revokes the shared sign-in.
+
 ### Upgrade notes
 
 - Render setup now saves the assigned public URL automatically, including any

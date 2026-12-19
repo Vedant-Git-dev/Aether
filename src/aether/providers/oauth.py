@@ -161,13 +161,15 @@ class OAuthEngine:
             # switching from a static token to OAuth replaces the credential;
             # there is nothing to revoke on the provider side.
             await self._store.delete(provider.key)
-            existing = None
         connection = ProviderConnection(
             provider=provider.key,
             auth_mode="oauth",
             account_label=label,
             account_id=account_id,
             app=state_row.app,
+            disabled_apps=tuple(key for key in existing.disabled_apps if key != state_row.app)
+            if existing
+            else (),
             access_token=access,
             refresh_token=refresh,
             token_type=token_type,

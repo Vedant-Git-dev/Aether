@@ -204,6 +204,7 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
         {
             "provider",
             "auth_mode",
+            "disabled_apps",
             "token_type",
             "scopes",
             "key_id",

@@ -313,6 +313,9 @@ export default function AppsPage() {
       if (r.redirect_url) {
         window.open(r.redirect_url, "_blank", "noopener");
         toast(`Approve ${app.name} in the tab that just opened. Aether will confirm once it's connected.`);
+      } else if (r.already_connected) {
+        toast(`Connected ${app.name}.`);
+        await load();
       } else if (r.setup_required) {
         toast(`Finish the ${app.name} setup below, then connect.`);
       } else if (r.token_required) {
@@ -333,7 +336,9 @@ export default function AppsPage() {
           ? `Disconnected ${app.name}. Remove the saved token at ${app.name} too if you want to revoke it there.`
           : app.key === "linkedin"
             ? `Disconnected ${app.name}. You can also remove Aether in LinkedIn's permitted services.`
-            : `Disconnected ${app.name}`,
+            : providers.apps.some(other => other.provider === app.provider && other.key !== app.key && other.actions > 0)
+              ? `Disconnected ${app.name}. Other apps on this account stay connected.`
+              : `Disconnected ${app.name}`,
       );
       load();
     } catch (err) { toast(err.message, "err"); }

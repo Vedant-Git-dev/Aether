@@ -68,7 +68,7 @@ class ProviderStore:
             "SELECT provider, auth_mode, access_enc, refresh_enc, key_id,"
             " token_type, scopes, expires_at, refresh_expires_at, status,"
             " last_refreshed_at, account_label_enc, account_id_enc,"
-            " last_error_enc, created_at, updated_at"
+            " last_error_enc, created_at, updated_at, disabled_apps"
             " FROM provider_connections WHERE provider = $1",
             provider,
         )
@@ -81,7 +81,7 @@ class ProviderStore:
             "SELECT provider, auth_mode, access_enc, refresh_enc, key_id,"
             " token_type, scopes, expires_at, refresh_expires_at, status,"
             " last_refreshed_at, account_label_enc, account_id_enc,"
-            " last_error_enc, created_at, updated_at"
+            " last_error_enc, created_at, updated_at, disabled_apps"
             " FROM provider_connections ORDER BY provider"
         )
         out: list[ProviderConnection] = []
@@ -93,6 +93,7 @@ class ProviderStore:
                     ProviderConnection(
                         provider=row["provider"],
                         auth_mode=row["auth_mode"],
+                        disabled_apps=tuple(row["disabled_apps"]),
                         account_label=_open_text(
                             self._cipher,
                             row.get("account_label_enc"),
@@ -136,10 +137,11 @@ class ProviderStore:
             " (provider, auth_mode, access_enc, refresh_enc, key_id, token_type,"
             "  scopes, expires_at, refresh_expires_at, status, last_refreshed_at,"
             "  updated_at, account_label_enc, account_id_enc, last_error_enc,"
-            "  key_version)"
+            "  key_version, disabled_apps)"
             " VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now(),"
-            "  $12, $13, $14, $15)"
+            "  $12, $13, $14, $15, $16)"
             " ON CONFLICT (provider) DO UPDATE SET"
+            "  disabled_apps = EXCLUDED.disabled_apps,"
             "  auth_mode = EXCLUDED.auth_mode,"
             "  access_enc = EXCLUDED.access_enc,"
             "  refresh_enc = EXCLUDED.refresh_enc,"
@@ -170,9 +172,18 @@ class ProviderStore:
             self._seal_account(connection.account_id, connection.provider, "account_id_enc"),
             self._seal_account(connection.last_error, connection.provider, "last_error_enc"),
             self._cipher.key_id if self._cipher is not None else "k1",
+            connection.disabled_apps,
         )
         connection.key_id = key_id
         return connection
+
+    async def set_disabled_apps(self, provider: str, apps: tuple[str, ...]) -> None:
+        """Keep the credential timestamp stable for sibling apps' reviewed actions."""
+        await self._pool.execute(
+            "UPDATE provider_connections SET disabled_apps = $2 WHERE provider = $1",
+            provider,
+            apps,
+        )
 
     async def update_tokens(
         self,
@@ -344,6 +355,7 @@ class ProviderStore:
         return ProviderConnection(
             provider=provider,
             auth_mode=row["auth_mode"],
+            disabled_apps=tuple(row["disabled_apps"]),
             account_label=_open_text(
                 self._cipher,
                 row.get("account_label_enc"),
