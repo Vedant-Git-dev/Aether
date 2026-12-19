@@ -152,7 +152,8 @@ git push origin refs/tags/v0.2.0
 ```
 
 Pushing a stable `vX.Y.Z` tag runs CI on that commit. The tag must match the
-newest dated entry, with **Unreleased** empty. After all checks pass, CI
+newest dated entry. Any new **Unreleased** notes stay out of the published
+release. After all checks pass, CI
 publishes the entry and a comparison link as a GitHub Release. The installers
 use GitHub's latest stable release. Branch pushes, pull requests, manual runs,
 and prerelease tags never publish.

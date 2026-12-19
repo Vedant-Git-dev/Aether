@@ -26,8 +26,6 @@ def release_notes(changelog: str, tag: str, prepare: bool) -> tuple[str, str]:
         if not pending.strip():
             raise ValueError("No unreleased changes to publish")
         sections.insert(0, f"## [{version}] - {date.today().isoformat()}\n{pending}")
-    elif pending.strip():
-        raise ValueError("Move Unreleased changes into the dated release before tagging")
 
     heading, _, body = sections[0].partition("\n")
     current = HEADING.fullmatch(heading)

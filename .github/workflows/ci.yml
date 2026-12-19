@@ -29,6 +29,11 @@ jobs:
       - run: pip install ruff
       - run: ruff check --output-format=github . # errors also show inline on the PR
       - run: ruff format --check .
+      - name: Validate the newest dated release on pull requests
+        if: github.event_name == 'pull_request'
+        run: |
+          tag=$(awk -F '[][]' '/^## \[[0-9]/ {print "v" $2; exit}' CHANGELOG.md)
+          python scripts/release_notes.py "$tag" > /dev/null
       - name: Check release notes against the tag
         if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created
         run: python scripts/release_notes.py "$GITHUB_REF_NAME" >> "$GITHUB_STEP_SUMMARY"
