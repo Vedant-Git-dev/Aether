@@ -185,9 +185,8 @@ The multi-select questions start with nothing selected; use Space to add.
    `discord_owner_id`, or `TELEGRAM_OWNER_ID` and `DISCORD_OWNER_ID` in legacy answers.
 8. **Render details** - only for the Render target: plan, the Render API key,
    service name, region, and uptime monitoring (on asks for an
-   alert email). The API key is checked with a workspace read. The service name
-   is refused when `<name>.onrender.com` already answers or when the workspace
-   already has a service with that name.
+   alert email). The API key is checked with a workspace read. Choose a service name
+   free in your workspace. Render assigns the public hostname and may add a suffix.
 9. **Credentials** follow the choices, one masked ask each. A required value is
    re-asked until it is valid; an invalid database, model key, embedding key or
    bot token shows a plain error and the fix.
@@ -344,13 +343,11 @@ the Blueprint.
   with `runtime: python`, `healthCheckPath: /healthz`, `envSpecificDetails`,
   and the environment variables), reads the real URL
   (`GET /v1/services/{id}`), sets `AETHER_PUBLIC_URL`, triggers a deploy
-  (`POST /v1/services/{id}/deploys`), and polls the deploy status. The create
-  call itself starts Render's "First Deploy". If Render appends a suffix to the
-  subdomain because the requested name is taken, a second deploy is needed to
-  apply the real `AETHER_PUBLIC_URL`; the deploy engine skips that second deploy when
-  no OAuth app or GitHub Actions queue needs the URL. The wizard refuses a name
-  whose `onrender.com` subdomain already answers, and also a name the workspace
-  already uses, so the exact name is available to the create call.
+  (`POST /v1/services/{id}/deploys`), and polls the deploy status. Render starts a
+  first deploy on creation. Setup queues a deploy after saving the assigned
+  URL so it applies even if you connect apps later. Setup retries the lookup
+  if Render hasn't assigned the URL yet. If it still fails, rerun setup.
+  You never need to enter the public URL.
 - On failure the deploy engine prints the deploy status and recent Render events and
   links to the build log.
 
@@ -415,7 +412,7 @@ in your connected Telegram or Discord chat to verify the agent loop.
 | First build is slow | Normal: `npm ci`, Vite, and `pip install` on a small instance. |
 | Free instance asleep | The monitor is the fix; confirm it targets `/healthz` every 5 minutes. |
 | Settings reset after restart | Expected on free: `aether-workspace/` is disk-only. Use a paid plan with the disk. |
-| OAuth redirect mismatch | Register the exact URI printed: `https://<service>.onrender.com/api/oauth/<provider>/callback`. |
+| OAuth redirect mismatch | Open Apps and register the exact redirect URI shown when connecting the provider. |
 | 30 days later the database is gone | The Render free Postgres expired; use Neon or upgrade. |
 
 ## References

@@ -771,22 +771,6 @@ CHANNEL_LIST
 
   # 7. Render details
   ask_line SERVICE_NAME "7a. Render service name" "aether"
-  if [ "$NON_INTERACTIVE" -eq 0 ] && [ "$DRY_RUN" -eq 0 ]; then
-    while :; do
-      _code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 "https://$SERVICE_NAME.onrender.com" 2>/dev/null || echo 000)
-      case "$_code" in
-        200|301|302|403|503)
-          warn "https://$SERVICE_NAME.onrender.com already answers (HTTP $_code)."
-          say "  Render would append a suffix and need one extra redeploy."
-          printf '  Service name [%s]: ' "$SERVICE_NAME"
-          IFS= read -r _newname || true
-          [ -n "$_newname" ] || break
-          SERVICE_NAME="$_newname"
-          ;;
-        *) break ;;
-      esac
-    done
-  fi
   menu_single REGION "7b. Render region" 1 oregon ohio virginia frankfurt singapore
   # 8. Uptime monitoring
   hint ""
@@ -1126,7 +1110,6 @@ build_env_vars() {
   add_env AETHER_CONFIG_B64 "$CONFIG_B64"
   add_env PYTHON_VERSION "$PYTHON_VERSION_PIN"
   add_env NODE_VERSION "$NODE_VERSION_PIN"
-  [ -n "$SERVICE_URL" ] && add_env AETHER_PUBLIC_URL "$SERVICE_URL"
   add_env AETHER_TOKEN_ENCRYPTION_KEY "$TOKEN_ENC_KEY"
   add_env AETHER_TOKEN_ENCRYPTION_KEY_ID "$TOKEN_ENC_KEY_ID"
   add_env ANTHROPIC_API_KEY "$ANTHROPIC_KEY"
@@ -1157,8 +1140,10 @@ render_api() {
     say "  [dry-run] Render API $method $path"
     return 0
   fi
+  local flags=-sS
+  if [ "$method" = PUT ]; then flags=-fsS; fi
   if [ -n "$data" ]; then
-    curl -sS --connect-timeout 10 --max-time 60 --retry 2 --retry-delay 2 \
+    curl "$flags" --connect-timeout 10 --max-time 60 --retry 2 --retry-delay 2 \
       -X "$method" "$RENDER_API$path" \
       -H "Authorization: Bearer $RENDER_API_KEY" \
       -H "Accept: application/json" \
@@ -1180,17 +1165,30 @@ find_render_service() {
     | json_id srv
 }
 
-needs_public_url() {
-  # AETHER_PUBLIC_URL matters for OAuth callbacks and the GitHub Actions queue.
-  [ -n "$APPS" ] && return 0
-  [ "$WORKBENCH_PROVIDER" = "github_actions" ] && return 0
-  return 1
-}
-
 render_service_url() {
-  local body
-  body=$(render_api GET "/services/$SERVICE_ID")
-  json_field "url" "$body"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    printf 'https://<assigned-host>'
+    return
+  fi
+  local body url attempt
+  for attempt in 1 2 3 4 5; do
+    url=""
+    body=$(render_api GET "/services/$SERVICE_ID")
+    if command -v "$DEPLOY_PYTHON" >/dev/null 2>&1; then
+      url=$(printf '%s' "$body" | "$DEPLOY_PYTHON" -c '
+import json, sys
+print(json.load(sys.stdin)["serviceDetails"]["url"])
+' 2>/dev/null)
+    elif [[ "$body" == *'"serviceDetails"'* ]]; then
+      url=$(json_field url "${body#*\"serviceDetails\"}")
+    fi
+    if [[ "$url" =~ ^https://[a-z0-9-]+\.onrender\.com/?$ ]]; then
+      printf '%s' "${url%/}"
+      return
+    fi
+    [ "$attempt" -eq 5 ] || sleep 2
+  done
+  return 1
 }
 
 create_render_service() {
@@ -1205,7 +1203,6 @@ create_render_service() {
   [ -n "$owner" ] || die "could not read your Render workspace id; check the API key"
   service_state="workspace $owner"
 
-  [ -n "$SERVICE_URL" ] || SERVICE_URL="https://$SERVICE_NAME.onrender.com"
   build_env_vars
   local details
   details="{\"runtime\":\"python\",\"plan\":\"$PLAN\",\"region\":\"$REGION\",\"healthCheckPath\":\"$HEALTH_PATH\",\"envSpecificDetails\":{\"buildCommand\":\"$(json_escape "$BUILD_COMMAND")\",\"startCommand\":\"$(json_escape "$START_COMMAND")\"}"
@@ -1219,7 +1216,6 @@ create_render_service() {
   if [ "$DRY_RUN" -eq 1 ]; then
     say "  [dry-run] would POST /services to create '$SERVICE_NAME' on plan '$PLAN' in $REGION"
     SERVICE_ID="srv-dryrun"
-    SERVICE_URL="https://$SERVICE_NAME.onrender.com"
     return 0
   fi
   say "  Creating Render service '$SERVICE_NAME'..."
@@ -1237,14 +1233,15 @@ create_render_service() {
 }
 
 update_render_public_url() {
-  [ -n "$SERVICE_URL" ] || return 0
+  SERVICE_URL=$(render_service_url) || die "Render did not return a public URL for $SERVICE_ID. Rerun setup to retry."
   say "  Updating AETHER_PUBLIC_URL to $SERVICE_URL"
   if [ "$DRY_RUN" -eq 1 ]; then
     say "  [dry-run] would PUT /services/$SERVICE_ID/env-vars/AETHER_PUBLIC_URL"
     return 0
   fi
   render_api PUT "/services/$SERVICE_ID/env-vars/AETHER_PUBLIC_URL" \
-    "{\"value\":\"$(json_escape "$SERVICE_URL")\"}" >/dev/null
+    "{\"value\":\"$(json_escape "$SERVICE_URL")\"}" >/dev/null || die "Could not save the Render public URL."
+  save_state SERVICE_URL "$SERVICE_URL"
   say "  Public URL updated."
 }
 
@@ -1678,29 +1675,20 @@ summary() {
 
 print_redirect_uris() {
   # The code's callback route is /api/oauth/<provider>/callback (runtime.py).
-  [ -n "$APPS" ] || return 0
-  local any=0
+  has_app github || has_app linkedin || return 0
   say ""
   hr
   say "OAuth redirect URIs to register"
   hr
-  if has_app gmail || has_app calendar || has_app drive || has_app docs; then
-    any=1
-    say "  Google:   $SERVICE_URL/api/oauth/google/callback"
-    say "  Origin:   $SERVICE_URL  (authorized JavaScript origin for the Drive picker)"
-    open_url "https://console.cloud.google.com/apis/credentials"
-  fi
   if has_app github; then
-    any=1
     say "  GitHub:   $SERVICE_URL/api/oauth/github/callback"
     open_url "https://github.com/settings/developers"
   fi
   if has_app linkedin; then
-    any=1
     say "  LinkedIn: $SERVICE_URL/api/oauth/linkedin/callback"
     open_url "https://www.linkedin.com/developers/apps"
   fi
-  if [ "$any" -eq 1 ] && [ "$NON_INTERACTIVE" -eq 0 ]; then
+  if [ "$NON_INTERACTIVE" -eq 0 ]; then
     say ""
     say "Register these exact values, then return here."
     printf 'Press Enter once the redirect URIs are registered: '
@@ -1759,33 +1747,14 @@ main() {
       service=$(render_api PATCH "/services/$SERVICE_ID" '{"autoDeployTrigger":"off"}')
       [ "$(json_field autoDeployTrigger "$service")" = off ] || die "could not disable Render auto-deploy"
     fi
-    SERVICE_URL=$(render_service_url)
-    save_state SERVICE_URL "$SERVICE_URL"
     keep_deployed_encryption_key
     build_env_vars
     update_existing_env
-    trigger_render_deploy
   else
     create_render_service
-    local real_url
-    real_url=$(render_service_url)
-    if [ -n "$real_url" ] && [ "$real_url" != "$SERVICE_URL" ]; then
-      SERVICE_URL="$real_url"
-      update_render_public_url
-      if needs_public_url; then
-        trigger_render_deploy
-      else
-        say "  No direct apps or GitHub Actions queue: the URL is stored; no second deploy needed."
-      fi
-    elif [ -n "$real_url" ]; then
-      SERVICE_URL="$real_url"
-    fi
-    save_state SERVICE_URL "$SERVICE_URL"
-    if [ "$DRY_RUN" -eq 0 ] && [ -z "$DEPLOY_ID" ]; then
-      DEPLOY_ID=$(render_api GET "/services/$SERVICE_ID/deploys?limit=1" | json_id dep)
-      [ -n "$DEPLOY_ID" ] || trigger_render_deploy
-    fi
   fi
+  update_render_public_url
+  trigger_render_deploy
   poll_render_deploy || return 1
 
   print_redirect_uris

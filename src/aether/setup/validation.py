@@ -25,8 +25,6 @@ _TIMEOUT = 30.0
 _CREDENTIALS = re.compile(r"(postgres(?:ql)?://)[^@\s]+@")
 
 _RENDER_API = "https://api.render.com/v1"
-# A Render web service's name becomes its subdomain, so it must be
-# subdomain-safe: lowercase letters, numbers and hyphens.
 _RENDER_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$")
 
 
@@ -251,26 +249,8 @@ def render_api_key_error(key: str) -> str | None:
     return None
 
 
-def _render_subdomain_taken(name: str) -> bool:
-    """True when ``<name>.onrender.com`` already answers a Render service.
-
-    A live service answers 200; an unused name has no route. A sleeping free
-    service can answer 502/503, which is why the workspace lookup below is
-    kept — it catches a service the subdomain probe cannot.
-    """
-    import httpx
-
-    try:
-        response = httpx.get(
-            f"https://{name}.onrender.com", timeout=_TIMEOUT, follow_redirects=True
-        )
-    except Exception:
-        return False
-    return response.status_code == 200
-
-
 def render_service_name_error(name: str, key: str) -> str | None:
-    """The service name is free on ``onrender.com`` and in the workspace."""
+    """Check for a duplicate service in the workspace. Render assigns the hostname."""
     value = (name or "").strip()
     if is_missing(value):
         return "a service name is required."
@@ -281,8 +261,6 @@ def render_service_name_error(name: str, key: str) -> str | None:
     problem = _missing_module("httpx")
     if problem:
         return problem
-    if _render_subdomain_taken(value):
-        return f"'{value}' is already taken on Render — choose another name."
     if is_missing(key):
         return None
     import httpx

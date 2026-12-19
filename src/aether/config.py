@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -69,12 +70,21 @@ class Settings(BaseSettings):
     telegram_bot_token: str = ""
     discord_bot_token: str = ""
 
-    # this deployment's public address (https://your-app.onrender.com) —
-    # where externally-hosted flows would call back; reserved for a future
-    # webhook ingress, nothing reads it today
     public_url: str = Field(default="", validation_alias="AETHER_PUBLIC_URL")
 
     log_level: str = "INFO"
+
+    @field_validator("public_url")
+    @classmethod
+    def resolve_public_url(cls, value: str) -> str:
+        """Render can append a suffix to the hostname guessed during installation."""
+        assigned = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
+        render_origin = r"https://[a-z0-9-]+\.onrender\.com"
+        if re.fullmatch(render_origin, assigned) and (
+            not value or re.fullmatch(render_origin, value.rstrip("/"))
+        ):
+            return assigned
+        return value
 
     @classmethod
     def without_env_file(cls, **values: Any) -> Settings:

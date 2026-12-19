@@ -417,7 +417,7 @@ def test_windows_render_uses_saved_answers_without_temporary_secrets(tmp_path) -
     state = tmp_path / "test state"
     state.mkdir()
     answers = state / "answers.env"
-    answers.write_text("SERVICE_NAME=example-app\nUPTIME_MODE=skip\n")
+    answers.write_text("SERVICE_NAME=example-app\nAPPS=gmail\nUPTIME_MODE=skip\n")
     (state / "config.generated.yaml").write_text("llm: {}\n")
     (state / "secrets.env").write_text("RENDER_API_KEY=fake-secret-with-=equals\n")
     files = {file.name: file.read_bytes() for file in state.iterdir()}
@@ -440,6 +440,7 @@ def test_windows_render_uses_saved_answers_without_temporary_secrets(tmp_path) -
         timeout=30,
     )
     assert "would POST /services to create 'example-app'" in result.stdout
+    assert "/api/oauth/google/callback" not in result.stdout
     assert "fake-secret" not in result.stdout + result.stderr
     assert files == {file.name: file.read_bytes() for file in state.iterdir()}
 
@@ -466,7 +467,7 @@ def test_a_render_service_name_must_be_subdomain_safe() -> None:
     assert message is not None and "lowercase" in message
 
 
-def test_a_live_onrender_subdomain_is_refused(monkeypatch) -> None:
+def test_public_hostname_does_not_reserve_a_workspace_name(monkeypatch) -> None:
     from aether.setup import validation
 
     class Response:
@@ -480,7 +481,7 @@ def test_a_live_onrender_subdomain_is_refused(monkeypatch) -> None:
     monkeypatch.setattr("httpx.get", lambda url, **kwargs: Response(200))
     validation.use_network(True)
     message = validation.render_service_name_error("aether", "rnd-key")
-    assert message is not None and "already taken" in message
+    assert message is None
 
 
 def test_a_taken_render_service_name_is_refused(monkeypatch) -> None:
@@ -495,9 +496,6 @@ def test_a_taken_render_service_name_is_refused(monkeypatch) -> None:
             return self._payload
 
     def fake_get(url, **kwargs):
-        if "onrender.com" in url:
-            name = url.removeprefix("https://").removesuffix(".onrender.com")
-            return Response([], status_code=200 if name == "taken" else 404)
         if url.endswith("/owners"):
             return Response([{"owner": {"id": "tea-1"}, "cursor": "c"}])
         return Response([{"service": {"name": "taken"}, "cursor": "c"}])
@@ -803,3 +801,54 @@ def test_owner_questions_follow_selected_channels_and_validate(tmp_path):
     assert "DISCORD_OWNER_ID=987654321012345679" in loaded.to_env()
     ctx.plan.discord_owner_id = "-1"
     assert any("DISCORD_OWNER_ID" in e for e in required_errors(ctx))
+
+
+@pytest.mark.skipif(os.name == "nt" or not shutil.which("bash"), reason="Bash installer")
+@pytest.mark.parametrize("assigned", ["orbit-7k3p", "orbit", ""])
+def test_render_installer_saves_only_the_assigned_url(tmp_path, assigned):
+    script = Path(__file__).resolve().parents[1] / "scripts/install.sh"
+    installer = script.read_text().rsplit('main "$@"', 1)[0]
+    probe = r"""
+SERVICE_NAME=orbit
+SERVICE_ID=srv-123
+SERVICE_URL=https://old.onrender.com
+APPS=gmail
+sleep() { :; }
+render_api() {
+  case "$1 $2" in
+    "GET /services/srv-123")
+      if [ ! -f attempt ] || [ -z "$ASSIGNED" ]; then
+        touch attempt
+        echo '{"url":"https://wrong.onrender.com","serviceDetails":{}}'
+      else
+        printf '{"serviceDetails":{"url":"https://%s.onrender.com/"}}' "$ASSIGNED"
+      fi ;;
+    "PUT /services/srv-123/env-vars/AETHER_PUBLIC_URL") echo "$3" > saved ;;
+    *) exit 1 ;;
+  esac
+}
+update_render_public_url
+print_redirect_uris
+"""
+    result = subprocess.run(
+        ["bash", "-c", installer + probe, str(script)],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "AETHER_INSTALL_RENDER": "1",
+            "AETHER_SETUP_DIR": str(tmp_path),
+            "ASSIGNED": assigned,
+        },
+        capture_output=True,
+        text=True,
+    )
+    if not assigned:
+        assert result.returncode != 0 and "did not return a public URL" in result.stderr
+        assert not (tmp_path / "saved").exists()
+        return
+    assert result.returncode == 0, result.stderr
+    url = f"https://{assigned}.onrender.com"
+    assert (tmp_path / "saved").read_text().strip() == f'{{"value":"{url}"}}'
+    assert f"SERVICE_URL={url}" in (tmp_path / "state.env").read_text()
+    assert "/api/oauth/google/callback" not in result.stdout
+    assert "OAuth redirect" not in result.stdout

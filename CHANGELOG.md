@@ -8,6 +8,11 @@ Notable changes to Aether are grouped by release. This project follows
 
 ### Upgrade notes
 
+- Render setup now saves the assigned public URL automatically, including any
+  suffix. Aether also corrects older guessed Render hostnames at startup. If you
+  registered the old callback, replace it with the URL shown in Apps and reconnect.
+  Custom domains stay unchanged.
+
 - Aether creates encrypted storage for WhatsApp device sessions on startup.
   WhatsApp stays off by default. Pairing and messaging are unavailable, and
   existing installations need no new runtime or credentials.

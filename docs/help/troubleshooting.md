@@ -17,6 +17,17 @@ If you are setting up for the first time, run `scripts/install.sh` (or
 writes sealed copies to `~/.aether-setup`; see
 [the setup wizard](../start/setup-wizard.md). The fixes below are for an existing install.
 
+## Connecting an app opens the wrong Render address
+
+Render may add a suffix to your service name. Compare the hostname in the
+redirect URI shown in Apps with the public URL in your Render dashboard.
+Aether uses Render's assigned hostname automatically unless you set a custom domain.
+
+On older deployments, set `AETHER_PUBLIC_URL` in Render to the full public URL
+including `https://` and no callback path. Save and deploy the change.
+Reopen Apps, replace the old redirect URI in the provider's OAuth client with
+the exact URI shown, then start a new connection from Aether.
+
 ## Boot stops immediately
 
 ### `DATABASE_URL is not set`

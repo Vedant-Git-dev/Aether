@@ -2,7 +2,26 @@ from pathlib import Path
 
 import yaml
 
-from aether.config import AppConfig, load_config
+from aether.config import AppConfig, Settings, load_config
+
+
+def test_render_public_url(monkeypatch) -> None:
+    assigned = "https://sample-s0bx.onrender.com"
+    guessed = "https://sample.onrender.com"
+    monkeypatch.setenv("RENDER_EXTERNAL_URL", assigned + "/")
+    monkeypatch.setenv("AETHER_PUBLIC_URL", guessed)
+    assert Settings.without_env_file().public_url == assigned
+    monkeypatch.delenv("AETHER_PUBLIC_URL")
+    assert Settings.without_env_file().public_url == assigned
+    custom = "https://panel.example.org"
+    monkeypatch.setenv("AETHER_PUBLIC_URL", custom)
+    assert Settings.without_env_file().public_url == custom
+
+
+def test_invalid_render_origin_is_ignored(monkeypatch) -> None:
+    monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://sample.onrender.com.example.org")
+    monkeypatch.setenv("AETHER_PUBLIC_URL", "https://sample.onrender.com")
+    assert Settings.without_env_file().public_url == "https://sample.onrender.com"
 
 
 def test_defaults_without_file(tmp_path, monkeypatch) -> None:
@@ -90,8 +109,6 @@ def test_contacts_allowlist_shape() -> None:
 
 
 def test_settings_reads_representative_env_names(monkeypatch) -> None:
-    from aether.config import Settings
-
     for name in (
         "AETHER_ENCRYPTION_KEY",
         "AETHER_TOKEN",
@@ -127,8 +144,6 @@ def test_settings_reads_representative_env_names(monkeypatch) -> None:
 
 
 def test_settings_env_file_loads_the_same_names(tmp_path, monkeypatch) -> None:
-    from aether.config import Settings
-
     env = tmp_path / ".env"
     env.write_text(
         "AETHER_ENCRYPTION_KEY=filekey\nAETHER_TOKEN=filetok\nDATABASE_URL=postgresql://y\n",
