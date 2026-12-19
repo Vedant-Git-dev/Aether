@@ -122,9 +122,43 @@ config and the fixture server.
 - Do not include generated panel assets (`src/aether/web/` is built in CI).
 - Do not add attribution trailers of any kind.
 
-CI runs ruff, the unit suite on Python 3.12 and 3.14, the integration suite against
-Postgres, the panel build, the browser suite, and the documentation checks. A PR is ready
-when CI is green.
+CI runs Ruff, the sealed-storage guard, unit tests on Python 3.12 and 3.14,
+Postgres integration tests, the panel build, and Chromium browser tests.
+
+## Changelog and releases
+
+Summarize user-visible changes under **Unreleased** in [CHANGELOG.md](CHANGELOG.md).
+Group related changes under **Added**, **Changed**, **Deprecated**, **Removed**,
+**Fixed**, or **Security**. Put any required migration or configuration steps
+first under **Upgrade notes**. Omit empty headings and internal refactors.
+
+To prepare a stable release, choose the next version and run the following
+commands from the repository root. Replace `v0.2.0` throughout with your tag.
+
+```bash
+python scripts/release_notes.py --prepare v0.2.0
+git diff -- CHANGELOG.md
+```
+
+The command dates the entry, resets **Unreleased**, updates the comparison
+links, and prints the GitHub Release notes. Run it without `--prepare` to
+preview the saved entry again. Include the changelog in the release PR.
+
+Once the PR is merged, tag the reviewed commit on `main` and push just that tag.
+
+```bash
+git tag -a v0.2.0 -m "Aether v0.2.0"
+git push origin refs/tags/v0.2.0
+```
+
+Pushing a stable `vX.Y.Z` tag runs CI on that commit. The tag must match the
+newest dated entry, with **Unreleased** empty. After all checks pass, CI
+publishes the entry and a comparison link as a GitHub Release. The installers
+use GitHub's latest stable release. Branch pushes, pull requests, manual runs,
+and prerelease tags never publish.
+
+For a transient failure, rerun the failed jobs on the original tag push.
+CI leaves existing releases unchanged.
 
 ## Reporting issues
 

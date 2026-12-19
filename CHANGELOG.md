@@ -1,76 +1,100 @@
 # Changelog
 
-All notable changes to Aether are documented here.
-
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+Notable changes to Aether are grouped by release. This project follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-- Gemini chat now uses the stable v1 API across SDK versions. Aether continues to check tool arguments locally.
+### Upgrade notes
 
-- Telegram on Render now receives messages and button taps through an authenticated webhook. Apply the database migration before starting workers. New approval and feedback buttons survive restarts. Review older pending requests in the panel.
-- Aether lists only currently available actions in the chat prompt. Ordinary replies and proposed actions no longer use a separate model review.
-- Aether now sends searches to Tavily and reads public pages without asking by default. Set an approval or deny rule to restrict either action. Private addresses remain blocked.
+- Aether creates encrypted storage for WhatsApp device sessions on startup.
+  WhatsApp stays off by default. Pairing and messaging are unavailable, and
+  existing installations need no new runtime or credentials.
 
-- Run `python -m pytest tests/test_eval_tools.py::test_completion_matrix` to compare scripted tool choices, completed actions and pending reviews offline. The test writes `completion.json` in its pytest temporary directory. These synthetic results leave provider defaults unchanged. Older call lists still score first choices. They cannot establish completion.
-- For a worker rollback, stop writers first. Preserve sealed decisions, receipts, unresolved work and previous keys within their retention windows. Keep a reader that understands current states. Review unbound legacy requests and reconcile uncertain sends before any retry. Restore presentation settings separately and never restart a worker that could repeat a claimed send.
+## [0.2.0] - 2026-12-19
 
-- Decision traces and chat explanations now distinguish pending, partial and unconfirmed actions while keeping internal notes and raw tool results private. Replies without a recorded chat receipt stay hidden, including older drafts. Apply the new migration before starting workers. If an audit append fails, the next append or audit check can recover the pending entry without repeating the action. Verification checks the entries still present.
+You can now install and update Aether with one command, manage scheduled work
+from chat, and see which actions still need your attention after a restart.
 
-- Uptime monitors can now send `HEAD` requests to `/healthz` and `/health` without receiving a 405 error.
+### Upgrade notes
 
-- List and cancel alerts, reminders and scheduled actions from chat or the Alerts page. Cancellation keeps the record and cannot undo work already started. Use a date and UTC offset for new reminders and scheduled actions. After a restart, Aether asks whether to run each missed scheduled action once now. Older jobs without verified permission ask when due. Older alert actions need approval for each match. Missed reminders remain available for review. Upgrade workers together and keep a reader that understands the new states on rollback.
-
-- Aether can read long documents and lists in pages during a request. If a page expires or a record is too large, ask again with a narrower selection.
-
-- Aether automatically requests strict tool inputs on supported Anthropic and OpenAI models and validated function calls on supported Gemini models. Incompatible schemas keep ordinary tool calling and local validation.
-
-- Aether keeps provider reasoning out of visible replies and rejects incomplete decisions about whether to send a message.
-
-- Review suggested preferences and profile details with `/profile` before Aether uses them. Web requests, captures and trusted workspace changes require review unless an approved rule covers the exact action. Request files from the owner chat that should receive them and approve each upload. Older rules without a matching approval need a new review.
-
-- Aether now waits for action results before accepting a final response. If the same authorized action is proposed twice, Aether asks before doing it again. Resuming after a provider outage keeps the remaining tool budget.
-
-- Repeated proposals for the same request now share one review and one send attempt across workers. After a restart, Aether rechecks approved actions that never started. Check `/status` and the destination before requesting an uncertain action again. When rotating encryption keys, [rebuild the lookup tokens](docs/concepts/sealed-storage.md#key-rotation) before restarting workers.
-
-- Review the connected account and full message before sending. Aether checks Gmail drafts again before sending the original and stops if it detects an edit. Avoid editing during the send because Gmail can still apply a last-moment change. Calendar edits and deletions and Google Docs appends now require the reviewed version.
-- Request a fresh review for approvals from older versions. Stop workers before upgrading and restart them together after migration. Keep the upgraded approval reader on rollback so a claimed action cannot run again.
-
-- Scheduled actions awaiting approval stay open. If a change cannot be confirmed, including a custom MCP action without a verifiable receipt, check the destination before trying again. Upgrade workers together so they recognize waiting, partial and uncertain results.
-
-- Aether checks action details before asking for approval and again before running them. If a saved action has broken or missing details, Aether asks you to correct them. Editing an alert now saves its status and content together.
-
-- Custom MCP actions now ask for approval on each model request, including reads. If an action changes, load it again. Request fresh approval for pending actions from older versions. Upgrade all workers together before processing approvals.
-
-- Set a reminder with a local time like `815` or `8:15 AM`. Aether checks the requested time independently of background scans. Separate reminders can share a time, and reminder requests no longer generate follow-up cards or expose chat IDs.
-
-- Enroll your numeric Telegram or Discord user ID in the setup wizard or under **Settings → Chat surfaces**. Saving an owner ID in the panel restarts Aether. Send a private message from that account after startup. Listed contacts can contribute text without gaining owner access.
-- Chat and attachment submissions now use connected apps only. Refresh Tasks to review pending approvals after a restart. Older buttons and requests without a matching decision reference no longer work.
+- **Update all workers together.** Stop the old workers, start one upgraded
+  instance to run database migrations, then start the remaining workers.
+  If you roll back, keep a version that understands pending approvals and
+  partially completed actions. An older worker could repeat a send.
+- **Confirm your chat identity.** Enroll your numeric Telegram or Discord user ID
+  in setup or under **Settings → Chat surfaces**. Saving an ID restarts Aether.
+  Send a private message from that account to start chatting.
+- **Review pending work.** Open **Tasks** and renew older approvals. If a send
+  is unconfirmed, check `/status` and the destination before trying again.
+- **If you rotate encryption keys**, [rebuild lookup tokens](docs/concepts/sealed-storage.md#key-rotation)
+  before restarting workers.
+- **Check your web access rules.** Aether can now send searches to Tavily and
+  read public pages without asking first. Set an approval or deny rule to
+  restrict either action. Private addresses remain blocked.
 
 ### Added
 
-- Ask Aether for the current time or give a relative date like “tomorrow”. Set `memory.default_timezone` to your local time zone if you live outside India.
-
-- Install or update the latest published release with one command on Linux, macOS, or Windows PowerShell. Start a local installation with `aether` in a new terminal.
-
-- Use `--dev` with either installer to set up a contributor checkout with a Python environment, built panel, and Chromium for browser tests.
+- [Install or update](README.md#installupdate) the latest stable release on
+  Linux, macOS, or Windows. Run `aether` to start a local installation. Both
+  installers also support `--dev` for contributor setup.
+- List and cancel alerts, reminders, and scheduled actions in chat or on the
+  **Alerts** page. Cancellation preserves the record and cannot undo work
+  already in progress.
+- Ask for the local time or use relative dates such as “tomorrow”. Set
+  `memory.default_timezone` to change the default from `Asia/Kolkata`.
+- Review suggested preferences and personal details with `/profile` before
+  Aether uses them.
+- Decision traces distinguish actions awaiting approval, partially completed
+  actions, and outcomes Aether could not confirm.
+- Aether can read long documents and lists a page at a time within a request.
 
 ### Changed
 
-- Set `tools.max_loaded` to control how many additional tools Aether can load per turn. The default remains eight.
-
-- Use the panel for settings changes, including pausing and resuming background work. You can still inspect settings in chat and connect an app through guided setup. Approving an old settings request no longer applies the change.
-
-- Render setup selects Aether’s official source automatically.
-
-- Windows users should switch from the batch installer to `scripts/install.ps1` for setup, development, and Render deployments. Linux and macOS continue to use `scripts/install.sh`. Installer-managed Render services use manual updates.
+- Use the panel to change settings, pause background work, or resume it. Chat
+  still supports settings lookups and guided app connections. Send messages
+  and attachments through a connected chat app.
+- New reminders and scheduled actions require a date, time, and UTC offset.
+  After a restart, you can review missed reminders and decide whether to run
+  each missed action once.
+- Older scheduled actions without verified permission require approval when
+  due. Older alert actions require approval for each match.
+- Aether offers only actions currently available to the conversation.
+  `tools.max_loaded` controls how many additional tools it can load per turn
+  and defaults to eight.
+- Gemini chat uses the stable v1 API. Supported Anthropic and OpenAI models
+  enforce stricter tool inputs. Aether checks arguments locally for every model.
+- Telegram on Render uses an authenticated webhook. New approval and feedback
+  buttons keep working after a restart.
+- Render setup selects the official repository. Rerun the installer to update
+  services it manages. On Windows, use `scripts/install.ps1` in place of the
+  old batch scripts.
 
 ### Fixed
 
-- Aether stops incomplete tool requests and asks the model to correct malformed arguments before any action runs.
+- Reminders can share a time and arrive independently of background scans
+  without creating duplicate follow-ups.
+- Aether waits for action results before replying and rejects incomplete or
+  malformed requests before they run.
+- Repeated proposals for the same action share one approval and one send
+  attempt across workers. Aether can recover a pending audit entry after an
+  interruption without repeating the action.
+- Database upgrades preserve routine labels when converting routines to alerts.
+- Uptime monitors can send `HEAD` requests to `/healthz` and `/health`.
 
-- Deployments can complete the sealed storage upgrade and preserve existing routine labels when converting routines to alerts.
+### Security
+
+- Approvals cover the connected account, destination, and full message.
+  Aether rechecks Gmail drafts before sending and stops if it detects an edit.
+  Calendar changes and Google Docs appends require the reviewed version.
+- Custom MCP actions require approval for each model request, including reads.
+  Screen captures and changes to trusted workspace files require review unless
+  a rule covers the exact action.
+- Request files from the owner chat that should receive them and approve each
+  upload. Allowlisted contacts can contribute text without gaining owner access.
+- Decision traces keep internal notes, provider reasoning, and raw tool results
+  private. Replies without a recorded chat receipt stay hidden.
 
 ## [0.1.0] - 2026-11-21
 
@@ -167,5 +191,6 @@ one tap, and records the decision in a hash-chained audit log.
   after the turn and retries up to three times before giving up.
 - Groq sends no token cap, so its per-minute admission works as intended.
 
-[Unreleased]: https://github.com/Vedant-Git-dev/Aether/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/Vedant-Git-dev/Aether/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Vedant-Git-dev/Aether/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Vedant-Git-dev/Aether/releases/tag/v0.1.0

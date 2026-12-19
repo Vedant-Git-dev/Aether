@@ -1,14 +1,9 @@
-# CI — the same gauntlet CONTRIBUTING.md asks a contributor to run locally,
-# automated on every pull request and on every push to main (so the merge
-# commit itself carries a result and the README badge reflects main):
-#   ruff lint + format, unit tests (Python 3.12 & 3.14), integration tests
-#   against a containerized Postgres, the webapp build, and the browser e2e
-#   suite under Chromium.
 name: CI
 
 on:
   push:
     branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
   pull_request:
     types: [opened, synchronize, reopened]
   workflow_dispatch: # manual runs from the Actions tab
@@ -18,7 +13,7 @@ permissions:
 
 # a new push to the same PR supersedes the run in flight
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -34,6 +29,9 @@ jobs:
       - run: pip install ruff
       - run: ruff check --output-format=github . # errors also show inline on the PR
       - run: ruff format --check .
+      - name: Check release notes against the tag
+        if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created
+        run: python scripts/release_notes.py "$GITHUB_REF_NAME" >> "$GITHUB_STEP_SUMMARY"
       - name: sealed-storage guard
         # no install needed: the script reads src/ and imports only the
         # dependency-free allowlist registry
@@ -133,3 +131,34 @@ jobs:
       - run: pytest -m e2e
         env:
           AETHER_TEST_E2E: "1"
+
+  release:
+    name: Publish GitHub Release
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created
+    needs: [lint, unit-tests, integration-tests, webapp-build, e2e-tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Render the tagged changelog
+        run: python3 scripts/release_notes.py "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release.md"
+      - name: Publish the verified tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags%2F$tag" --jq .sha)
+          if [[ "$sha" != "$GITHUB_SHA" ]]; then
+            echo "::error::The tag moved after CI started."
+            exit 1
+          fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists. Leaving it unchanged."
+            exit 0
+          fi
+          gh release create "$tag" --verify-tag --title "Aether $tag" \
+            --notes-file "$RUNNER_TEMP/release.md"
