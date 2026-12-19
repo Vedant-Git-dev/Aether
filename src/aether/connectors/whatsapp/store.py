@@ -25,6 +25,7 @@ class Lease:
     generation: int
     binding: Binding
     revision: int
+    link_id: int = 0
 
 
 class Progress(Model):
@@ -117,7 +118,7 @@ class SessionStore:
                 conn, self.cipher.key_id
             ):
                 raise RecoveryRequired
-            return Lease(row["generation"], binding, row["revision"])
+            return Lease(row["generation"], binding, row["revision"], row["id"])
 
     async def renew(self, generation: int) -> None:
         if not await storage.renew_whatsapp_link(self.pool, generation):

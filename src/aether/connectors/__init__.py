@@ -106,6 +106,7 @@ def build_messaging_connectors(
             log.warning("messaging.discord is enabled but DISCORD_BOT_TOKEN is not set — skipping")
 
     if config.messaging.whatsapp.enabled and whatsapp is not None:
+        whatsapp.wire(approvals, on_decision, on_inbound, on_task_decision)
         built.append(whatsapp)
 
     return built

@@ -97,6 +97,7 @@ from ..origin import (
     set_origin,
     unprompted,
     use_origin,
+    whatsapp_origin,
 )
 from ..outbound import clean_outbound, is_deliverable
 from ..providers.runtime import ProviderRuntime
@@ -428,6 +429,14 @@ def _reply_surfaces(origin: dict) -> set[str] | None:
     return None
 
 
+def _same_whatsapp_link(reference, target):
+    return all(
+        target and sender.get("link_id") == target[3]
+        for sender in reference.get("senders", [reference])
+        if sender.get("surface") == "whatsapp"
+    )
+
+
 class SurfaceFanout:
     """Deliver to the selected owner chats and collect their individual receipts."""
 
@@ -498,17 +507,33 @@ class SurfaceFanout:
         for connector in self.ready_connectors:
             if only is not None and connector.name not in only:
                 continue
+            target = getattr(connector, "approval_destination", None)
+            if connector.name == "whatsapp" and not _same_whatsapp_link(
+                current_origin().reference, target
+            ):
+                continue
             record_row = (
                 await self._record_delivery(connector, text, attachment is not None)
                 if record and not private_recall
                 else None
             )
             try:
+                if connector.name == "whatsapp" and (
+                    not target or target != connector.approval_destination
+                ):
+                    await self._mark_delivery(
+                        record_row, error="The linked account changed.", abandon=True
+                    )
+                    continue
                 ref = await connector.send_to_user(text, reply_to=reply_to, **media)
             except Exception as exc:
                 log.warning("%s send failed", connector.name)
                 await self._mark_delivery(
-                    record_row, error=str(exc) or "Send failed", abandon=attachment is not None
+                    record_row,
+                    error="Delivery could not be confirmed"
+                    if connector.name == "whatsapp"
+                    else str(exc) or "Send failed",
+                    abandon=attachment is not None or connector.name == "whatsapp",
                 )
                 if outcomes is not None:
                     outcomes[connector.name] = False
@@ -562,7 +587,7 @@ class SurfaceFanout:
             log.warning("could not close delivery record %s", getattr(record, "id", "?"))
 
     async def present_approval(
-        self, approval_id: int, text: str, *, attachment: Attachment | None = None
+        self, approval_id: int, text: str, *, attachment: Attachment | None = None, shared=None
     ) -> None:
         """One plain-language question to every surface — "Send the email
         (to rahul@gmail.com)?" Raw tool names and argument dumps never
@@ -572,14 +597,18 @@ class SurfaceFanout:
         if not is_deliverable(text):
             return
         media = {"attachment": attachment} if attachment is not None else {}
-        only = _reply_surfaces(current_origin().payload())
+        only = _reply_surfaces(current_origin().payload()) if shared is None else set(shared)
         for connector in self.ready_connectors:
             if only is not None and connector.name not in only:
                 continue
             try:
+                if shared is not None and shared[connector.name] != getattr(
+                    connector, "approval_destination", None
+                ):
+                    continue
                 await connector.present_approval(approval_id, text, **media)
             except Exception:
-                log.exception("%s approval presentation failed", connector.name)
+                log.warning("%s approval presentation failed", connector.name)
         if not self.ready_connectors:
             log.warning("approval #%d has no surface to appear on", approval_id)
 
@@ -603,7 +632,7 @@ class SurfaceFanout:
             try:
                 await connector.present_result(task_id, text, options, **media)
             except Exception:
-                log.exception("%s result presentation failed", connector.name)
+                log.warning("%s result presentation failed", connector.name)
         if not self.ready_connectors:
             log.warning("task #%d result has no surface to appear on", task_id)
 
@@ -1023,6 +1052,16 @@ class AgentLoop:
         )
 
     def _message_origin(self, message: InboundMessage) -> TurnOrigin | None:
+        if message.surface == "whatsapp":
+            connector = next(
+                (c for c in self._surfaces.ready_connectors if c.name == "whatsapp"), None
+            )
+            return whatsapp_origin(
+                message.whatsapp,
+                getattr(connector, "identity", None),
+                message.chat_ref,
+                message.message_id,
+            )
         platform = getattr(self._config.messaging, message.surface, None)
         return chat_origin(
             message.surface,
@@ -1031,6 +1070,12 @@ class AgentLoop:
             message.message_id,
             getattr(platform, "owner_id", None),
         )
+
+    async def _current_whatsapp(self, message):
+        for connector in self._surfaces.ready_connectors:
+            if connector.name == "whatsapp" and await connector.sync.authorized():
+                return self._message_origin(message) is not None
+        return False
 
     # -- the interruption budget ------------------------------------------------
 
@@ -1079,7 +1124,11 @@ class AgentLoop:
             platform = getattr(self._config.messaging, connector.name, None)
             owner = getattr(platform, "owner_id", None)
             target = getattr(connector, "approval_destination", None)
-            if owner and (target is None or (target[0] == owner and target[1])):
+            if connector.name == "whatsapp":
+                identity = getattr(connector, "identity", None)
+                if identity and identity.destination == target:
+                    destinations[connector.name] = target
+            elif owner and (target is None or (target[0] == owner and target[1])):
                 destinations[connector.name] = target
         return destinations
 
@@ -1594,16 +1643,18 @@ class AgentLoop:
         records: list[Any] = []
         for message in drained:
             log.info(
-                "drained inbound: surface=%s chat=%s message=%s text_chars=%d attachments=%d",
+                "drained inbound: surface=%s text_chars=%d attachments=%d",
                 message.surface,
-                message.chat_ref,
-                message.message_id or "?",
                 len(message.text),
                 len(message.attachments),
             )
             command_origin = self._message_origin(message)
             sender = Sender(platform=message.surface, handle=message.handle)
-            if not command_origin and not self._listed_sender(message):
+            if (
+                not command_origin
+                and message.surface != "whatsapp"
+                and not self._listed_sender(message)
+            ):
                 continue
             try:
                 record = await self._inbound_states.claim(
@@ -1615,6 +1666,11 @@ class AgentLoop:
                 continue
             if record is None:
                 continue
+            if message.surface == "whatsapp" and (
+                not command_origin or not await self._current_whatsapp(message)
+            ):
+                await self._inbound_states.mark_expired(record.id)
+                continue
             if command_origin:
                 with use_origin(command_origin):
                     if await self._try_chat_command(message) or await self._try_explain_reply(
@@ -1622,6 +1678,10 @@ class AgentLoop:
                     ):
                         await self._inbound_states.mark_answered(record.id)
                         continue
+            if message.surface == "whatsapp":
+                records.append(record)
+                messages.append(message)
+                continue
             result = await self._events.ingest(
                 source=message.surface,
                 kind="chat_message",
@@ -2104,6 +2164,9 @@ class AgentLoop:
         names = await self._env_names()
         lines: list[str] = []
         messaging = self._config.messaging
+        if messaging.whatsapp.enabled:
+            ready = "whatsapp" in self._owner_destinations()
+            lines.append("· WhatsApp — connected" if ready else "· WhatsApp — unavailable")
         for platform in ("telegram", "discord"):
             if not getattr(messaging, platform).enabled:
                 continue
@@ -2582,12 +2645,20 @@ class AgentLoop:
         records: list[Any] | None = None,
         force_quote: bool = False,
     ) -> bool:
+        for message in messages:
+            if message.surface == "whatsapp" and not await self._current_whatsapp(message):
+                for record in (resume.records if resume else records) or []:
+                    await self._inbound_states.mark_expired(record.id)
+                return False
         provider = self._providers.for_role("reasoning") if self._providers else None
         if provider is None:
             if messages:
                 await self._surfaces.send_to_user(
                     "I'm running without an LLM provider — add provider keys to "
-                    ".env to talk to me. Feeds and schedules keep working."
+                    ".env to talk to me. Feeds and schedules keep working.",
+                    only={m.surface for m in messages}
+                    if self._config.messaging.whatsapp.enabled
+                    else None,
                 )
             return False
 
@@ -3120,7 +3191,16 @@ class AgentLoop:
                     "senders": [
                         {
                             "surface": m.surface,
-                            "actor_id": m.actor_id,
+                            "actor_id": m.whatsapp.owner if m.whatsapp else m.actor_id,
+                            **(
+                                {
+                                    "account": m.whatsapp.account,
+                                    "chat": m.whatsapp.chat,
+                                    "link_id": m.whatsapp.link_id,
+                                }
+                                if m.whatsapp
+                                else {}
+                            ),
                             "chat_ref": m.chat_ref,
                             "message_id": m.message_id,
                         }
@@ -4172,7 +4252,7 @@ class AgentLoop:
                         "delivery_id": delivery.id,
                         "surface": delivery.surface,
                         "status": delivery.status,
-                        "text": delivery.body[:400],
+                        "text": "" if delivery.surface == "whatsapp" else delivery.body[:400],
                         "at": delivery.created_at.astimezone(UTC).isoformat(),
                     },
                     occurred_at=delivery.created_at,
@@ -4739,16 +4819,13 @@ class AgentLoop:
         # request's own fields in their own order; the gate's reason is
         # wiring the user never reads
         ask = describe_ask(call.name, review["fields"], approval.note)
-        await self._surfaces.present_approval(approval.id, ask)
+        await self._surfaces.present_approval(approval.id, ask, shared=review.get("approval_chats"))
         result = ToolResult(
             tool_call_id=call.id,
             name=requested_name,
             content=(
-                f"held for approval (#{approval.id}) — the user has been asked on "
-                "their chat surfaces and the web panel; it will run if they "
-                "approve. Do not propose this call again. The request is already "
-                "in front of the user with one-tap buttons — do not announce or "
-                "narrate the wait in your reply."
+                f"held for approval (#{approval.id}) — the request is available in the panel. "
+                "Do not propose this call again or narrate the wait in your reply."
             ),
             status="pending",
             pending_ref=approval.id,
@@ -4829,6 +4906,17 @@ class AgentLoop:
         source: str | None,
     ) -> dict:
         context = self._review_context()
+        reference = origin.get("reference", {})
+        if not _same_whatsapp_link(reference, context["destinations"].get("whatsapp")):
+            raise ProviderError("The linked account changed. Please request this action again.")
+        if self._config.messaging.whatsapp.enabled:
+            chats = self._owner_destinations()
+            if reference.get("panel") or reference.get("panel_only"):
+                chats = {}
+            elif tool.spec.id in _PRIVATE_FILES or tool.spec.id == "media.generate":
+                only = _reply_surfaces(origin) or set()
+                chats = {k: v for k, v in chats.items() if k in only}
+            context["approval_chats"] = {k: v for k, v in chats.items() if v}
         provider = await tool.review(params) if tool.review else {}
         connection = provider.get("connection", {})
         account = connection.get("label") or tool.spec.account
@@ -5006,6 +5094,8 @@ class AgentLoop:
             if current.get("file_digest"):
                 origin.reference["file_digest"] = current["file_digest"]
                 origin.reference["surface"] = current["fields"].get("destination")
+                if origin.reference["surface"] == "whatsapp":
+                    origin.reference["link_id"] = current["destinations"]["whatsapp"][3]
             if current["provider"]:
                 origin.reference["provider"] = current["provider"]
             with use_origin(origin), record_steps(self._approvals, approval_id=approval.id):
@@ -5080,6 +5170,9 @@ class AgentLoop:
         only = _reply_surfaces(review.get("origin", {}))
         if only is None:
             only = set(self._owner_destinations())
+        reference = review.get("origin", {}).get("reference", {})
+        if reference.get("panel") or reference.get("panel_only"):
+            return
         if review and review.get("destinations") != self._review_context()["destinations"]:
             text = "The destination changed. Please review the action in the panel."
             only = None

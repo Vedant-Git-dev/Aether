@@ -11,8 +11,8 @@ from ...config import AppConfig, WhatsAppMode
 from ...config_validation import whatsapp_config_error
 from ...memory.crypto import Cipher
 from ...whatsapp_identity import direct, number, phone
-from ..base import MessagingConnector
 from .access import Access, group_key, group_label, rules, snapshot, verified
+from .owner import OwnerChat
 from .pairing import PairError, Pairing, masked
 from .protocol import (
     Control,
@@ -39,9 +39,8 @@ class Revoked(RecoveryRequired):
     pass
 
 
-class WhatsAppConnector(MessagingConnector):
+class WhatsAppConnector(OwnerChat):
     name = "whatsapp"
-    chat_ready = False
 
     def __init__(
         self,
@@ -78,7 +77,7 @@ class WhatsAppConnector(MessagingConnector):
     def attach_memory(self, events, media, processor=None, owner=None, *, budget=None):
         from .sync import Sync
 
-        self.sync = Sync(self, events, media, processor, owner, budget=budget)
+        self.sync = Sync(self, events, media, processor, owner or self.receive_owner, budget=budget)
 
     async def start(self) -> None:
         async with self._lock:
@@ -249,7 +248,7 @@ class WhatsAppConnector(MessagingConnector):
             "mode": binding.mode if binding else None,
             "state": self.state,
             "pairing_available": self.pairing_available,
-            "ready": False,
+            "ready": self.chat_ready,
             "scope_ready": self.access is not None,
             "confirm_scope": bool(binding and not binding.confirmed),
             "problem": self.problem,

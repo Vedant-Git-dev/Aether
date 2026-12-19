@@ -146,6 +146,7 @@ class Directory(Model):
 
 
 class Scope(Model):
+    owner: Reference
     kind: Literal["scope"] = "scope"
     account: Reference
     mode: WhatsAppMode
@@ -178,6 +179,7 @@ class Message(Conversation):
     timestamp: Counter
     body: str
     reply_id: Reference | None
+    reply_author: Reference | None = None
     flags: list[Reference]
     attachments: list[Attachment] = Field(max_length=1)
     edited_at: Counter = 0
@@ -223,6 +225,23 @@ class Transfer(Conversation):
     end: bool
 
 
+class OwnerFile(Model):
+    kind: Literal["owner_file"] = "owner_file"
+    operation: Reference
+    offset: Counter
+    size: int = Field(gt=0, le=20 * 1024 * 1024)
+    chunk: str = Field(min_length=1, max_length=350000)
+
+
+class OwnerReply(Model):
+    kind: Literal["owner_reply"] = "owner_reply"
+    operation: Reference
+    text: str = Field(min_length=1, max_length=32000)
+    reply_id: Reference | None = None
+    filename: str = Field(default="", max_length=255)
+    media_type: str = Field(default="", max_length=255)
+
+
 class Delivery(Conversation):
     kind: Literal["send", "typing", "reconcile"]
     operation: Reference
@@ -260,6 +279,8 @@ class Frame(Model):
         | Idle
         | Message
         | Transfer
+        | OwnerFile
+        | OwnerReply
         | Delivery
         | Receipt
     ) = Field(discriminator="kind")

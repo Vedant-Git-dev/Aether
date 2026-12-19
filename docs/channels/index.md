@@ -50,6 +50,20 @@ the field and choose **Reset**. If setup had no owner, this disables that chat.
 Changing the local owner ID and restarting takes precedence over an earlier
 panel change made against a different setup ID.
 
+## WhatsApp owner chat
+
+Live pairing and messaging remain disabled. The offline connector accepts new
+private messages from the enrolled owner on a dedicated account. On a personal
+account, use **Message yourself** and start a request with `/aether`. Aether
+ignores ordinary self-notes, forwarded commands and commands in groups.
+
+With WhatsApp enabled, eligible private owner chats on Telegram, Discord and
+WhatsApp share the panel’s pending requests. Ordinary replies and private file
+reviews stay in the requesting chat. On WhatsApp, reply directly to the original
+prompt with **Approve**, **Deny** or **Details**. No prefix is needed. Details
+shows the full review without deciding. Only the first valid decision counts.
+If a prompt cannot show the full review safely, use the panel.
+
 ## Telegram
 
 1. Create a bot with [BotFather](https://t.me/BotFather) and copy the token.

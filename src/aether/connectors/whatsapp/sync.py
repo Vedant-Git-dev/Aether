@@ -97,10 +97,12 @@ class Sync:
         self.check(access)
         if (
             not row
+            or row["id"] != self.link._lease.link_id
             or self.cipher.decrypt_json(
                 row["binding_enc"], f"whatsapp_links:binding_enc:{row['id']}"
-            )["permission"]
-            != access.permission
+            )
+            != self.link._lease.binding.model_dump()
+            or self.link._lease.binding.permission != access.permission
         ):
             raise StaleSession
         await storage.lock_messages(conn)
@@ -241,7 +243,13 @@ class Sync:
             return aliases[jid].jid if jid in aliases else jid
 
         wire_chat = msg.chat
-        msg = msg.model_copy(update={"author": canonical(msg.author), "chat": canonical(msg.chat)})
+        msg = msg.model_copy(
+            update={
+                "author": canonical(msg.author),
+                "chat": canonical(msg.chat),
+                "reply_author": canonical(msg.reply_author),
+            }
+        )
         return await self.events.ingest(
             source="whatsapp", kind="message", payload={}, whatsapp=(access, msg, wire_chat)
         )
@@ -284,6 +292,7 @@ class Sync:
                 "echo",
                 "decision",
                 "challenge",
+                "caption",
             }
             or flags & {"echo", "challenge"}
             or (private and msg.message_id == binding.challenge_id)
@@ -299,7 +308,7 @@ class Sync:
         if personal and not (
             re.match(r"^/aether(?:\s|$)", msg.body)
             or msg.reply_id
-            and msg.body.strip().lower() in ("approve", "deny")
+            and msg.body.strip().lower() in ("approve", "deny", "details", "revise", "discard")
         ):
             return IngestResult(False, "private")
         identity = message_identity(chat.account, chat.chat, msg.author, msg.message_id)
@@ -387,8 +396,7 @@ class Sync:
                 self.owner
                 and live
                 and not edited
-                and not flags & {"forwarded", "decision"}
-                and not (msg.reply_id and msg.body.strip().casefold() in {"approve", "deny"})
+                and not flags & {"forwarded", "decision", "caption"}
                 and msg.body
                 and not msg.attachments
             ):

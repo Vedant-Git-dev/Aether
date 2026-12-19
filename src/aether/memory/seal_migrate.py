@@ -671,6 +671,11 @@ RETOKENIZE_JOBS: tuple[RetokenizeJob, ...] = (
     RetokenizeJob(
         "whatsapp_sync", "id, link_id, record_enc", partial(retoken_whatsapp, table="whatsapp_sync")
     ),
+    RetokenizeJob(
+        "whatsapp_prompts",
+        "id, link_id, record_enc",
+        partial(retoken_whatsapp, table="whatsapp_prompts"),
+    ),
     RetokenizeJob("write_operations", "id, binding_enc", _retoken_write),
     RetokenizeJob("workspace_files", "id, name_enc", _retoken_workspace),
     RetokenizeJob("events", "id, payload_enc, meta_enc", _retoken_event),

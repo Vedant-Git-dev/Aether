@@ -18,7 +18,7 @@ from typing import Any
 import asyncpg
 
 from ..memory.crypto import Cipher, CryptoError
-from ..memory.storage import operation_tokens
+from ..memory.storage import operation_tokens, retire_whatsapp_prompt
 from ..tools.model import digest
 from ..tools.result import ToolOutcome
 from .audit import AuditLog
@@ -484,7 +484,7 @@ class Approvals:
         return approval
 
     async def decide(
-        self, approval_id: int, decision: str, decided_by: str = "user"
+        self, approval_id: int, decision: str, decided_by: str = "user", *, validate=None
     ) -> Approval | None:
         """Approve or deny a still-pending, unexpired approval. Returns the
         updated Approval, or None if it was already decided or expired."""
@@ -498,6 +498,10 @@ class Approvals:
             if row is None:
                 return None
             approval = self._to_approval(row)
+            if decided_by == "whatsapp" and (
+                validate is None or not await validate(conn, approval)
+            ):
+                return None
             approval.status = decision
             approval.decided_by = decided_by
             approval.decided_at = datetime.now(UTC)
@@ -513,6 +517,7 @@ class Approvals:
             )
             if updated is None:
                 return None
+            await retire_whatsapp_prompt(conn, approval_id)
             if decision == DENIED:
                 await _finish_time_review(conn, approval_id, DENIED)
             params = approval.params
@@ -545,7 +550,10 @@ class Approvals:
                 bool(current)
                 and stored == approval
                 and stored.review == current
-                and (stored.decided_by == "user" or stored.decided_by in current["destinations"])
+                and (
+                    stored.decided_by == "user"
+                    or stored.decided_by in current.get("approval_chats", current["destinations"])
+                )
             )
             operation = await conn.fetchrow(
                 "SELECT * FROM write_operations WHERE approval_id=$1 AND status='reserved'"
@@ -680,6 +688,7 @@ class Approvals:
                 " RETURNING id, tool_name, params_enc"
             )
             for row in rows:
+                await retire_whatsapp_prompt(conn, row["id"])
                 await _finish_time_review(conn, row["id"], "expired")
                 try:
                     _, params = _unpack(

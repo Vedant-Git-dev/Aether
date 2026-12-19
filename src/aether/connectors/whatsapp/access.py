@@ -73,6 +73,7 @@ def snapshot(binding: Binding, contacts, directory: Directory) -> Scope:
         if not filtering or group_key(binding.account, g.jid) in entries
     }
     return Scope(
+        owner=binding.owner,
         account=binding.account,
         mode=binding.mode,
         filtering=filtering,

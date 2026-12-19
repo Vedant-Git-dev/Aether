@@ -379,7 +379,7 @@ async def purge_whatsapp_link(pool, generation: int):
 
 
 def check_whatsapp_table(table: str):
-    if table not in {"whatsapp_keys", "whatsapp_sync"}:
+    if table not in {"whatsapp_keys", "whatsapp_sync", "whatsapp_prompts"}:
         raise StorageGuardError("Invalid WhatsApp table")
 
 
@@ -390,6 +390,7 @@ def whatsapp_token(cipher: Cipher, table: str, link_id: int, record: dict) -> by
 async def whatsapp_tokens_current(conn, key_id: str) -> bool:
     return await conn.fetchval(
         "SELECT NOT EXISTS (SELECT 1 FROM whatsapp_keys WHERE token_version<>$1)"
+        " AND NOT EXISTS (SELECT 1 FROM whatsapp_prompts WHERE token_version<>$1)"
         " AND NOT EXISTS (SELECT 1 FROM whatsapp_sync WHERE token_version<>$1)",
         key_id,
     )
@@ -567,4 +568,48 @@ async def whatsapp_cursors(pool, generation, after):
         " AND s.id>$2 ORDER BY s.id LIMIT 64",
         generation,
         after,
+    )
+
+
+async def retire_whatsapp_prompt(conn, approval_id):
+    await conn.execute("DELETE FROM whatsapp_prompts WHERE approval_id=$1", approval_id)
+
+
+async def bind_whatsapp_prompt(conn, cipher, record, approval_id, task_id):
+    from uuid import uuid4
+
+    link = record["link_id"]
+    key = uuid4()
+    await conn.execute(
+        "DELETE FROM whatsapp_prompts WHERE approval_id=$1 OR task_id=$2",
+        approval_id,
+        task_id,
+    )
+    await conn.execute(
+        "INSERT INTO whatsapp_prompts(id,link_id,approval_id,task_id,lookup_token,record_enc,key_version,token_version)"
+        " VALUES ($1,$2,$3,$4,$5,$6,$7,$7)",
+        key,
+        link,
+        approval_id,
+        task_id,
+        whatsapp_token(cipher, "whatsapp_prompts", link, record),
+        cipher.encrypt_json(record, f"whatsapp_prompts:record_enc:{key}"),
+        cipher.key_id,
+    )
+
+
+async def pending_whatsapp_item(conn, item_id, task):
+    return await conn.fetchval(
+        "SELECT updated_at FROM proactive_tasks WHERE id=$1 AND feedback IS NULL AND result_enc IS NOT NULL FOR UPDATE"
+        if task
+        else "SELECT id FROM pending_approvals WHERE id=$1 AND status='pending' AND expires_at>clock_timestamp() FOR UPDATE",
+        item_id,
+    )
+
+
+async def take_whatsapp_task(conn, task_id, token):
+    return await conn.fetchval(
+        "DELETE FROM whatsapp_prompts WHERE task_id=$1 AND lookup_token=$2 RETURNING id",
+        task_id,
+        token,
     )

@@ -36,6 +36,7 @@ type stream struct {
 	history     chan *waE2E.HistorySyncNotification
 	gap         atomic.Bool
 	file        *transfer
+	upload      *ownerUpload
 	filter      *bridge
 }
 
@@ -208,13 +209,20 @@ func (b *bridge) normalize(e *events.Message, origin string) map[string]any {
 		a := m.GetDocumentMessage()
 		file, text, ctx, name = a, a.GetCaption(), a.GetContextInfo(), a.GetFileName()
 	}
+	if ctx.GetQuotedMessage() != nil && ctx.GetStanzaID() == "" {
+		return nil
+	}
 	if ctx.GetIsForwarded() || ctx.GetForwardingScore() > 0 || e.IsBotForwarded {
 		flags = append(flags, "forwarded")
 	}
 	if kind == "self" {
 		fields := strings.Fields(text)
 		command := len(fields) > 0 && fields[0] == "/aether" && strings.HasPrefix(text, "/aether")
-		decision := ctx.GetStanzaID() != "" && (strings.EqualFold(strings.TrimSpace(text), "approve") || strings.EqualFold(strings.TrimSpace(text), "deny"))
+		decision := false
+		switch strings.ToLower(strings.TrimSpace(text)) {
+		case "approve", "deny", "details", "revise", "discard":
+			decision = ctx.GetStanzaID() != ""
+		}
 		if !command && !decision {
 			return nil
 		}
@@ -227,6 +235,7 @@ func (b *bridge) normalize(e *events.Message, origin string) map[string]any {
 		flags = append(flags, "disappearing")
 		text = ""
 	} else if file != nil {
+		flags = append(flags, "caption")
 		if desc := describe(b.account, chat, name, file); desc != nil {
 			files = append(files, desc)
 		} else if text == "" {
@@ -235,15 +244,18 @@ func (b *bridge) normalize(e *events.Message, origin string) map[string]any {
 	} else if text == "" && len(flags) == 0 {
 		return nil
 	}
-	var reply any
+	var reply, replyAuthor any
 	if ctx.GetStanzaID() != "" {
 		reply = ctx.GetStanzaID()
+		if ctx.GetQuotedMessage() != nil && ctx.GetParticipant() == b.account && (ctx.GetRemoteJID() == "" || ctx.GetRemoteJID() == chat) {
+			replyAuthor = b.account
+		}
 	}
 	return map[string]any{
 		"kind": "message", "account": b.account, "chat_type": kind, "chat": chat,
 		"author": author, "device": device, "origin": origin, "direction": direction,
 		"message_id": i.ID, "timestamp": i.Timestamp.Unix(), "body": text, "flags": flags,
-		"attachments": files, "reply_id": reply, "edited_at": edited,
+		"attachments": files, "reply_id": reply, "reply_author": replyAuthor, "edited_at": edited,
 	}
 }
 

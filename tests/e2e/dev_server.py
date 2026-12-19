@@ -934,8 +934,8 @@ class FakeTraces:
                             # the real parked-call result is an instruction to
                             # the model — the panel must not quote it
                             "result": (
-                                "held for approval (#1) — the user has been asked on "
-                                "their chat surfaces and the web panel"
+                                "held for approval (#1) — the request is available in the panel. "
+                                "Do not propose this call again or narrate the wait in your reply."
                             ),
                             "is_error": False,
                             "approval_id": 1,

@@ -31,6 +31,9 @@ KEY_VERSION = "key_version"
 # read without sealing because it is opaque, a keyed token, a status
 # vocabulary, a counter, or storage bookkeeping.
 PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
+    "whatsapp_prompts": frozenset(
+        {"id", "link_id", "approval_id", "task_id", "lookup_token", "token_version", "key_version"}
+    ),
     "whatsapp_messages": frozenset({"event_id", "media_id", "pending"}),
     "whatsapp_links": frozenset(
         {"id", "generation", "lease_until", "revision", "key_version", "revoked"}
@@ -302,6 +305,7 @@ _ROUTINE_SEALED_COLUMNS = frozenset({"label_enc", "trigger_enc", "action_enc"})
 # Columns that must be ciphertext. The boot audit also checks their SQL
 # type is bytea, so a migration cannot silently leave one as text.
 SEALED_COLUMNS: dict[str, frozenset[str]] = {
+    "whatsapp_prompts": frozenset({"record_enc"}),
     "whatsapp_links": frozenset({"binding_enc"}),
     "whatsapp_keys": frozenset({"record_enc"}),
     "whatsapp_sync": frozenset({"record_enc"}),

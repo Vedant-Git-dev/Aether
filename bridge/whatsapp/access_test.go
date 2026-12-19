@@ -19,7 +19,7 @@ func TestScopeFence(t *testing.T) {
 	b.account = "12025550100@s.whatsapp.net"
 	chat := "12025550101@s.whatsapp.net"
 	filter := true
-	s := scope{"scope", b.account, b.mode, &filter, []string{chat, "11@lid"}, []string{"1@g.us"}}
+	s := scope{"scope", b.account, b.mode, b.account, &filter, []string{chat, "11@lid"}, []string{"1@g.us"}}
 	apply := func(rev int64) error {
 		raw, _ := json.Marshal(s)
 		return b.apply(frame{header{1, b.current.ID + 1, b.current.Generation, &rev}, raw})

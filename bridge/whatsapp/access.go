@@ -14,14 +14,14 @@ var lidJID = regexp.MustCompile(`^[1-9][0-9]{0,19}@lid$`)
 var groupJID = regexp.MustCompile(`^[0-9-]{1,40}@g\.us$`)
 
 type scope struct {
-	Kind, Account, Mode string
-	Filtering           *bool
-	Direct, Groups      []string
+	Kind, Account, Mode, Owner string
+	Filtering                  *bool
+	Direct, Groups             []string
 }
 
 func (b *bridge) apply(f frame) error {
 	var s scope
-	if b.client == nil || decode(f.Payload, &s) != nil || s.Account != b.account || s.Mode != b.mode ||
+	if b.client == nil || decode(f.Payload, &s) != nil || s.Account != b.account || s.Mode != b.mode || !phoneJID.MatchString(s.Owner) || (s.Owner == b.account) != (b.mode == "personal") ||
 		s.Filtering == nil || (s.Mode == "dedicated" && *s.Filtering) || s.Direct == nil || s.Groups == nil ||
 		f.Generation != b.current.Generation || *f.Permission <= *b.current.Permission || f.ID <= b.current.ID {
 		return invalid

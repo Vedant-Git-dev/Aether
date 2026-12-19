@@ -135,6 +135,13 @@ func (b *bridge) run() error {
 			watchdog.Stop()
 			return b.pair(f)
 		}
+		if liveAccess && (tag.Kind == "owner_reply" || tag.Kind == "owner_file") {
+			watchdog.Reset(90 * time.Second)
+			if err = b.ownerReply(f); err != nil {
+				return err
+			}
+			continue
+		}
 		if tag.Kind == "poll" || tag.Kind == "fetch" || tag.Kind == "older" {
 			watchdog.Reset(90 * time.Second)
 			if err = b.readChat(f); err != nil {
