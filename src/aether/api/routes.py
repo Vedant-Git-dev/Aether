@@ -480,6 +480,32 @@ async def whatsapp_status(request: Request, response: Response):
     return {**wa.summary(), "linked": await _wa_result(wa.store.linked())}
 
 
+@router.get("/api/whatsapp/history")
+async def whatsapp_history(request: Request, response: Response):
+    wa = _whatsapp(request)
+    response.headers["Cache-Control"] = "no-store"
+    return await _wa_result(wa.sync.history()) if wa.sync else []
+
+
+@router.delete("/api/whatsapp/history/{token}")
+async def whatsapp_delete_history(token: str, request: Request):
+    wa = _whatsapp(request)
+    if not wa.sync or len(token) != 64:
+        raise HTTPException(404, "That history is unavailable.")
+    deleted = await _wa_result(wa.sync.delete(token))
+    if not deleted:
+        raise HTTPException(404, "That history is unavailable.")
+    if audit := getattr(request.app.state, "audit", None):
+        await audit.append(
+            actor="owner",
+            tool_name="memory_forget",
+            decision="allow",
+            params={},
+            outcome="Deleted WhatsApp history",
+        )
+    return {"deleted": deleted}
+
+
 @router.post("/api/whatsapp/pair")
 async def whatsapp_pair(request: Request, response: Response):
     wa = _whatsapp(request)

@@ -24,6 +24,7 @@ type enrollment struct {
 	issued             time.Time
 	failures           int
 	proved             bool
+	messageID          string
 }
 
 func (e *enrollment) receive(event any) {
@@ -63,6 +64,7 @@ func (e *enrollment) receive(event any) {
 		return
 	}
 	e.proved = true
+	e.messageID = info.ID
 }
 
 type pairCommand struct{ Kind, Mode, Owner, Code string }
@@ -80,6 +82,7 @@ func (b *bridge) pair(first frame) error {
 	d.SetAllStores(ps)
 	client := whatsmeow.NewClient(d, waLog.Noop)
 	client.ManualHistorySyncDownload = true
+	client.DisableManualHistorySyncReceipt = true
 	client.AutoTrustIdentity = false
 	client.EnableAutoReconnect = false
 	client.SynchronousAck = true
@@ -163,7 +166,7 @@ func (b *bridge) pair(first frame) error {
 				if e.personal {
 					device = "primary"
 				}
-				update["proof"] = map[string]any{"chat": owner, "author": owner, "device": device, "code": challenge, "fresh": true, "edited": false, "forwarded": false}
+				update["proof"] = map[string]any{"message_id": e.messageID, "chat": owner, "author": owner, "device": device, "code": challenge, "fresh": true, "edited": false, "forwarded": false}
 				client.Disconnect()
 				ps.mu.Lock()
 				defer ps.mu.Unlock()

@@ -33,6 +33,7 @@ class Binding(Model):
     permission: Counter
     mapping_revision: Counter
     confirmed: bool = False
+    challenge_id: Reference | None = None
 
     @model_validator(mode="after")
     def check_owner(self) -> Self:
@@ -104,6 +105,7 @@ class Enrollment(Model):
 
 
 class Proof(Model):
+    message_id: Reference | None = None
     chat: Reference
     author: Reference
     code: Reference
@@ -159,9 +161,11 @@ class Conversation(Model):
 
 
 class Attachment(Model):
-    ref: Reference
+    ref: str = Field(min_length=1, max_length=8192)
     media_type: Reference
     size: Counter | None
+    filename: str = Field(default="", max_length=255)
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 class Message(Conversation):
@@ -175,12 +179,45 @@ class Message(Conversation):
     body: str
     reply_id: Reference | None
     flags: list[Reference]
-    attachments: list[Attachment]
+    attachments: list[Attachment] = Field(max_length=1)
+    edited_at: Counter = 0
+
+
+class Poll(Model):
+    kind: Literal["poll"] = "poll"
+    account: Reference
+    history: bool
+
+
+class Fetch(Conversation):
+    kind: Literal["fetch"] = "fetch"
+    ref: str = Field(min_length=1, max_length=8192)
+    offset: Counter
+
+
+class Older(Conversation):
+    kind: Literal["older"] = "older"
+    cursor: Reference | None
+
+
+class Page(Conversation):
+    request: bool = False
+    kind: Literal["page"] = "page"
+    messages: list[Message] = Field(max_length=64)
+    cursor: Reference | None
+    more: bool
+    gap: bool = False
+
+
+class Idle(Model):
+    busy: bool = False
+    kind: Literal["idle"] = "idle"
+    gap: bool = False
 
 
 class Transfer(Conversation):
     kind: Literal["history", "media"]
-    ref: Reference
+    ref: str = Field(min_length=1, max_length=8192)
     chunk: str = Field(max_length=350000)
     byte_count: Counter
     end: bool
@@ -216,6 +253,11 @@ class Frame(Model):
         | Save
         | Records
         | Scope
+        | Poll
+        | Fetch
+        | Older
+        | Page
+        | Idle
         | Message
         | Transfer
         | Delivery

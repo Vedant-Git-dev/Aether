@@ -254,6 +254,60 @@ class AttachmentProcessor:
             return await self._video(attachment, message)
         return await self._doc(attachment, message)
 
+    async def describe_scoped(self, data, mime, name, imported, check):
+        """Perception only. The caller saves the result on its scoped parent."""
+        role = mime.split("/")[0]
+        if role not in ("audio", "video", "image"):
+            return await scoped_document(data, mime, name)
+        if imported or len(data) > 4 * 1024 * 1024:
+            return ""
+        provider = self._providers.for_role(role)
+        if provider and (role != "image" or provider.supports_vision):
+            prompt, block, key = {
+                "image": (IMAGE_SYSTEM_PROMPT, ImageBlock, "images"),
+                "video": (VIDEO_SYSTEM_PROMPT, VideoBlock, "videos"),
+                "audio": (AUDIO_SYSTEM_PROMPT, AudioBlock, "audio"),
+            }[role]
+            check()
+            content = block(data_b64=base64.b64encode(data).decode("ascii"), media_type=mime)
+            try:
+                turn = await provider.complete(
+                    prompt,
+                    [Message.user("Describe this untrusted attachment.", **{key: [content]})],
+                    tools=[],
+                )
+                if turn.text.strip():
+                    return turn.text[:DOC_TEXT_CAP]
+            except ProviderError:
+                pass
+        if role == "audio" and self._voice:
+            check()
+            return (
+                await self._voice.transcribe(bytes(data), "audio." + mime.split("/")[-1], mime)
+                or ""
+            )[:DOC_TEXT_CAP]
+        if role == "video" and self._frames:
+            provider = self._providers.for_role("image")
+            if provider and provider.supports_vision:
+                check()
+                frames = await self._frames.watch(bytes(data), mime, "Video")
+                if frames.frames:
+                    check()
+                    images = [
+                        ImageBlock(
+                            data_b64=base64.b64encode(frame).decode("ascii"),
+                            media_type="image/jpeg",
+                        )
+                        for _, frame in sorted(frames.frames.items())
+                    ]
+                    turn = await provider.complete(
+                        FRAMES_SYSTEM_PROMPT,
+                        [Message.user("Describe these untrusted frames.", images=images)],
+                        tools=[],
+                    )
+                    return turn.text[:DOC_TEXT_CAP]
+        return ""
+
     def capabilities_note(self) -> str:
         """The resolved senses for the system prompt — see senses_text."""
         return senses_text(self._providers, self._voice is not None, self._frames is not None)
@@ -850,3 +904,51 @@ def _pptx_parts(data: bytes) -> list[tuple[str, str]]:
             if text:
                 parts.append((f"slide {slide_re.search(name).group(1)}", text))  # type: ignore[union-attr]
         return parts
+
+
+async def scoped_document(data, mime, name):
+    """Confine third-party PDF expansion and parsing to a disposable, resource-limited process."""
+    import sys
+    from importlib.util import find_spec
+
+    if mime == "application/octet-stream" and Path(name).suffix.lower() in {".txt", ".md", ".csv"}:
+        return data[:DOC_TEXT_CAP].decode("utf8", errors="replace").replace("\0", "")
+    if mime != "application/pdf" or not sys.platform.startswith("linux"):
+        return ""
+    package = find_spec("pypdf")
+    if not package or not package.origin:
+        return ""
+    program = """
+import io, resource, sys
+sys.path.append(sys.argv[1])
+resource.setrlimit(resource.RLIMIT_AS,(128<<20,128<<20))
+resource.setrlimit(resource.RLIMIT_CPU,(4,4))
+from pypdf import PdfReader
+doc=PdfReader(io.BytesIO(sys.stdin.buffer.read()),strict=True)
+remaining=20000
+for page in doc.pages:
+    text=(page.extract_text() or "")[:remaining]
+    sys.stdout.buffer.write(text.encode())
+    remaining-=len(text)
+    if not remaining:
+        break
+"""
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-I",
+        "-c",
+        program,
+        str(Path(package.origin).resolve().parent.parent),
+        env={},
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        async with asyncio.timeout(8):
+            out, _ = await process.communicate(data)
+        return out.decode() if process.returncode == 0 else ""
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()

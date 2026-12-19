@@ -25,6 +25,7 @@ turn that into a plain note, never a crash.
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -135,6 +136,8 @@ class MediaStore:
         self._cipher = cipher
         self._config = config
 
+    whatsapp = None
+
     @property
     def quota_bytes(self) -> int:
         return self._config.storage_quota_mb * 1024 * 1024
@@ -148,15 +151,20 @@ class MediaStore:
         width: int | None = None,
         height: int | None = None,
         duration_s: float | None = None,
+        transaction=None,
+        evict: bool = True,
     ) -> MediaRef:
         """Store bytes (or return the existing row for the same bytes).
         Raises MediaStoreFull when the quota is spent with nothing
         evictable left."""
         if not data:
             raise ValueError("the media store refuses empty bytes")
-        mac = self._cipher.dedup_mac(data)
+        mac = self._cipher.media_tag(data, origin)
         media_type = sniff_media_type(data)
-        async with self._pool.acquire() as conn, conn.transaction():
+        async with (
+            nullcontext(transaction) if transaction else self._pool.acquire() as conn,
+            conn.transaction(),
+        ):
             # one statement settles the race: the first same-bytes put
             # inserts, every later one lands on the conflict path and
             # walks away with the existing id (and a fresh last_used_at)
@@ -186,6 +194,11 @@ class MediaStore:
             # the new row is already in the table — make_room counts it in
             # the total, must never count it as eviction fodder, and on
             # refusal the surrounding transaction rolls the insert back
+            if (
+                not evict
+                and await conn.fetchval("SELECT SUM(size) FROM media_blobs") > self.quota_bytes
+            ):
+                raise MediaStoreFull
             await self._make_room(conn, media_id)
             blob = self._cipher.encrypt_bytes(data, aad=f"media:{AAD_COLUMN}:{media_id}")
             meta_blob = self._cipher.encrypt_json(
@@ -207,7 +220,7 @@ class MediaStore:
             )
         return MediaRef(media_id=media_id, media_type=media_type, filename=filename, size=len(data))
 
-    async def get(self, media_id: int) -> MediaRecord | None:
+    async def get(self, media_id: int, *, event_id: int | None = None) -> MediaRecord | None:
         """One blob opened, its last use refreshed. None means the caller
         should say the plain words — gone, evicted, or unreadable all
         read the same from the outside and never raise."""
@@ -216,6 +229,16 @@ class MediaStore:
             media_id,
         )
         if row is None:
+            return None
+        meta = self._meta(row, media_id)
+        if not meta or (
+            meta.get("origin") == "whatsapp"
+            and (
+                not event_id
+                or not self.whatsapp
+                or not await self.whatsapp.file_allowed(event_id, media_id)
+            )
+        ):
             return None
         try:
             data = self._cipher.decrypt_bytes(
@@ -228,7 +251,10 @@ class MediaStore:
             "UPDATE media_blobs SET last_used_at = now() WHERE id = $1",
             media_id,
         )
-        meta = self._meta(row, media_id)
+        if meta.get("origin") == "whatsapp" and not await self.whatsapp.file_allowed(
+            event_id, media_id
+        ):
+            return None
         return MediaRecord(
             media_id=media_id,
             filename=str(meta.get("filename", "")),
@@ -245,13 +271,16 @@ class MediaStore:
         never by a guessed id."""
         rows = await self._pool.fetch(
             "SELECT id, size, created_at, meta_enc"
-            " FROM media_blobs ORDER BY created_at DESC, id DESC LIMIT $1",
+            " FROM media_blobs WHERE NOT EXISTS (SELECT 1 FROM whatsapp_messages WHERE media_id=media_blobs.id)"
+            " ORDER BY created_at DESC, id DESC LIMIT $1",
             limit,
         )
         summaries: list[MediaSummary] = []
         for row in rows:
             media_id = int(row["id"])
             meta = self._meta(row, media_id)
+            if not meta or meta.get("origin") == "whatsapp":
+                continue
             summaries.append(
                 MediaSummary(
                     media_id=media_id,

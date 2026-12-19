@@ -2461,6 +2461,8 @@ async def test_whatsapp_panel_pairing(db, mode, caplog):
                 ("DELETE", pair + "/x"),
                 ("DELETE", url),
                 ("GET", url + "/groups"),
+                ("GET", url + "/history"),
+                ("DELETE", url + "/history/x"),
                 ("POST", url + "/access"),
             ]:
                 assert (

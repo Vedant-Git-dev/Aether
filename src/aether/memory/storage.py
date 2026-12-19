@@ -477,3 +477,94 @@ async def save_whatsapp_binding(conn, cipher, generation, binding, *, activate=F
         link,
     )
     return link
+
+
+async def whatsapp_rows(pool, before, *, pending=False):
+    return await pool.fetch(
+        "SELECT event_id AS id, media_id, pending, meta_enc, payload_enc, dedup_mac FROM whatsapp_messages"
+        " JOIN events ON event_id=events.id WHERE event_id<$1 AND (NOT $2 OR pending)"
+        " ORDER BY event_id DESC LIMIT 32",
+        before,
+        pending,
+    )
+
+
+async def whatsapp_message(conn, *, event_id=None, tag=None, source=None):
+    return await conn.fetchrow(
+        "SELECT event_id AS id, media_id, pending, meta_enc, payload_enc, dedup_mac FROM whatsapp_messages"
+        " JOIN events ON event_id=events.id WHERE event_id=$1 OR (dedup_mac=$2 AND source_token=$3)",
+        event_id,
+        tag,
+        source,
+    )
+
+
+async def save_message(conn, cipher, event_id, payload, meta, pending, media_id=None):
+    await conn.execute(
+        "UPDATE events SET meta_enc=$2, payload_enc=$3, indexed_at=now(), key_version=$4 WHERE id=$1",
+        event_id,
+        cipher.encrypt_json(meta, f"events:meta_enc:{event_id}"),
+        cipher.encrypt_json(payload, f"events:payload_enc:{event_id}"),
+        cipher.key_id,
+    )
+    await conn.execute(
+        "INSERT INTO whatsapp_messages (event_id, pending, media_id) VALUES ($1,$2,$3)"
+        " ON CONFLICT (event_id) DO UPDATE SET pending=$2,media_id=$3",
+        event_id,
+        pending,
+        media_id,
+    )
+
+
+async def forget_message(conn, cipher, tag):
+    await conn.execute(
+        "INSERT INTO forgotten_events (dedup_mac, source_token) VALUES ($1,$2) ON CONFLICT DO NOTHING",
+        tag,
+        cipher.blind_token("source", "whatsapp"),
+    )
+    row = await whatsapp_message(conn, tag=tag, source=cipher.blind_token("source", "whatsapp"))
+    if row:
+        await conn.execute("DELETE FROM events WHERE id=$1", row["id"])
+        await release_file(conn, row["media_id"])
+
+
+async def release_file(conn, media_id):
+    if media_id:
+        await conn.execute(
+            "DELETE FROM media_blobs WHERE id=$1 AND NOT EXISTS"
+            " (SELECT 1 FROM whatsapp_messages WHERE media_id=$1)"
+            " AND NOT EXISTS (SELECT 1 FROM pending_approvals WHERE media_id=$1 AND status='pending' AND expires_at>now())"
+            " AND NOT EXISTS (SELECT 1 FROM proactive_tasks WHERE media_id=$1 AND feedback IS NULL AND result_enc IS NOT NULL)",
+            media_id,
+        )
+
+
+async def reserve_message(conn, cipher, tag):
+    return await conn.fetchval(
+        "INSERT INTO events(payload_enc,meta_enc,key_version,source_token,dedup_mac)"
+        " VALUES ($1,$1,$2,$3,$4) RETURNING id",
+        b"",
+        cipher.key_id,
+        cipher.blind_token("source", "whatsapp"),
+        tag,
+    )
+
+
+async def lock_messages(conn):
+    await conn.execute("SELECT pg_advisory_xact_lock(834671001)")
+
+
+async def history_deleted(conn, tags):
+    return await conn.fetchval(
+        "SELECT 1 FROM forgotten_events WHERE dedup_mac=ANY($1::bytea[]) LIMIT 1", tags
+    )
+
+
+async def whatsapp_cursors(pool, generation, after):
+    return await pool.fetch(
+        "SELECT s.id,s.record_enc FROM whatsapp_sync s JOIN whatsapp_links l ON s.link_id=l.id"
+        " WHERE l.generation=$1 AND NOT revoked AND lease_until>clock_timestamp()"
+        " AND s.id>$2 ORDER BY s.id LIMIT 64",
+        generation,
+        after,
+    )

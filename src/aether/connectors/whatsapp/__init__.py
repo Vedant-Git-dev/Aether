@@ -71,6 +71,14 @@ class WhatsAppConnector(MessagingConnector):
         self.access = None
         self.directory = None
         self._epoch = 0
+        self.sync = None
+        self.failed = asyncio.Event()
+        self._can_sync = False
+
+    def attach_memory(self, events, media, processor=None, owner=None, *, budget=None):
+        from .sync import Sync
+
+        self.sync = Sync(self, events, media, processor, owner, budget=budget)
 
     async def start(self) -> None:
         async with self._lock:
@@ -97,7 +105,9 @@ class WhatsAppConnector(MessagingConnector):
         async with self._lock:
             await self._shutdown()
 
-    def invalidate(self):
+    def invalidate(self, *, outage=False):
+        if self.sync:
+            self.sync.stop(outage=outage)
         self._epoch += 1
         if self.access:
             self.access.active = False
@@ -139,12 +149,14 @@ class WhatsAppConnector(MessagingConnector):
                 async with asyncio.timeout(REQUEST_TIMEOUT):
                     self._lease = await self.store.claim(mode)
                 if self._lease is None:
+                    self.invalidate()
                     self.state = "disconnected"
                     return
                 if not self._stop.is_set():
                     await self._serve(self._lease)
                 return
             except RecoveryRequired as error:
+                self.invalidate()
                 if isinstance(error, Revoked) and self._lease:
                     try:
                         async with asyncio.timeout(REQUEST_TIMEOUT):
@@ -156,6 +168,7 @@ class WhatsAppConnector(MessagingConnector):
                 self.problem = "Check the saved WhatsApp session or link the account again."
                 return
             except (FileNotFoundError, PermissionError, ProtocolError):
+                self.invalidate()
                 self.state = "disconnected"
                 self.problem = "Install a compatible WhatsApp bridge."
                 return
@@ -174,6 +187,7 @@ class WhatsAppConnector(MessagingConnector):
             delay = min(900, delay * 2)
 
     async def _serve(self, lease: Lease):
+        self.failed.clear()
         bridge = self._transport()
         clock = asyncio.get_running_loop().time
         renew = clock() + RENEW_INTERVAL
@@ -185,15 +199,24 @@ class WhatsAppConnector(MessagingConnector):
                 raise ProtocolError
             self.state = "verifying"
             await self._request(bridge, lease, "restore")
+            self._can_sync = "chat" in status.capabilities
             if "scope" in status.capabilities:
                 self._bridge = bridge
                 if lease.binding.confirmed:
                     await self.refresh_scope()
-            self.state = "disconnected"
+            self.state = "syncing" if self.access and self._can_sync else "disconnected"
             self.problem = None
             self._initialized.set()
             while not self._stop.is_set():
-                await self._wait(PING_INTERVAL)
+                async with asyncio.TaskGroup() as group:
+                    tasks = [group.create_task(event.wait()) for event in (self.failed, self._stop)]
+                    await asyncio.wait(
+                        tasks, timeout=PING_INTERVAL, return_when=asyncio.FIRST_COMPLETED
+                    )
+                    for task in tasks:
+                        task.cancel()
+                if self.failed.is_set():
+                    raise ConnectionError
                 if self._stop.is_set():
                     break
                 if clock() >= renew:
@@ -209,7 +232,12 @@ class WhatsAppConnector(MessagingConnector):
             except Exception:
                 log.warning("WhatsApp did not confirm shutdown")
         finally:
-            self.invalidate()
+            self.invalidate(outage=not self._stop.is_set())
+            if self.sync:
+                await asyncio.gather(
+                    *(t for t in (self.sync.worker, self.sync.media_worker) if t),
+                    return_exceptions=True,
+                )
             self._bridge = self.directory = None
             await bridge.close()
 
@@ -225,7 +253,7 @@ class WhatsAppConnector(MessagingConnector):
             "scope_ready": self.access is not None,
             "confirm_scope": bool(binding and not binding.confirmed),
             "problem": self.problem,
-            "progress": None,
+            "progress": self.sync.status if self.sync else None,
         }
 
     async def _exchange(self, payload, lease, permission):
@@ -348,6 +376,9 @@ class WhatsAppConnector(MessagingConnector):
             if epoch == self._epoch:
                 self.directory = directory
                 self.access = Access(scope, lease.generation, updated.permission)
+                if self.sync and self._can_sync:
+                    self.state = "syncing"
+                    self.sync.start(self.access)
 
     async def _request(self, bridge, lease, kind):
         async with self._io:

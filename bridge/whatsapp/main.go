@@ -10,9 +10,11 @@ import (
 	"errors"
 	"io"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/types/events"
 )
 
 const liveAccess = false
@@ -48,6 +50,9 @@ type bridge struct {
 	revision      int64
 	client        *whatsmeow.Client
 	scope         *scope
+	stream        *stream
+	fresh         atomic.Bool
+	early         *stream
 	bootstrap     *enrollmentKeys
 	session       *pendingStore
 }
@@ -98,6 +103,9 @@ func (b *bridge) write(payload any) error {
 
 func (b *bridge) status(state, category string) error {
 	msg := map[string]any{"kind": "status", "capabilities": []string{"restore", "scope"}, "state": state}
+	if liveAccess {
+		msg["capabilities"] = []string{"restore", "scope", "chat"}
+	}
 	if b.client != nil {
 		msg["account"] = b.account
 	}
@@ -126,6 +134,13 @@ func (b *bridge) run() error {
 		if liveAccess && tag.Kind == "begin" && b.current.ID == 0 {
 			watchdog.Stop()
 			return b.pair(f)
+		}
+		if tag.Kind == "poll" || tag.Kind == "fetch" || tag.Kind == "older" {
+			watchdog.Reset(90 * time.Second)
+			if err = b.readChat(f); err != nil {
+				return err
+			}
+			continue
 		}
 		if tag.Kind == "scope" || tag.Kind == "lookup" {
 			watchdog.Reset(90 * time.Second)
@@ -169,16 +184,27 @@ func (b *bridge) run() error {
 				return b.status("needs_pairing", "invalid_session")
 			}
 			if liveAccess && b.bootstrap != nil {
+				b.client.AddEventHandler(func(evt any) {
+					switch evt.(type) {
+					case *events.OfflineSyncCompleted:
+						b.fresh.Store(true)
+					case *events.Disconnected:
+						b.fresh.Store(false)
+					}
+				})
+				b.holdHistory()
 				if err = b.connect(); err != nil {
 					return b.status("reconnecting", "temporary")
 				}
 				defer b.client.Disconnect()
+				defer b.closeStream()
 			}
 			err = b.status("disconnected", "")
 		case "pause":
 			if b.client == nil {
 				return invalid
 			}
+			b.closeStream()
 			b.scope = nil
 			err = b.status("disconnected", "")
 		case "ping":

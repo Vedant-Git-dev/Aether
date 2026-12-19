@@ -469,6 +469,7 @@ class SurfaceFanout:
         *,
         attachment: Attachment | None = None,
         record: bool = True,
+        private_recall: bool = False,
         outcomes: dict[str, bool] | None = None,
         only: set[str] | None = None,
         reply_to: str | None = None,
@@ -499,7 +500,7 @@ class SurfaceFanout:
                 continue
             record_row = (
                 await self._record_delivery(connector, text, attachment is not None)
-                if record
+                if record and not private_recall
                 else None
             )
             try:
@@ -523,7 +524,7 @@ class SurfaceFanout:
                 outcomes[connector.name] = True
             if ref:
                 refs[connector.name] = ref
-        if self.history is not None:
+        if self.history is not None and not private_recall:
             for name in landed:
                 try:
                     await self.history.append(name, "out", text)
@@ -1694,19 +1695,28 @@ class AgentLoop:
             observations = await self._events.list_since(anchor, limit=_MAX_OBSERVATIONS)
             for event in observations:
                 self._last_event_id = max(self._last_event_id, event.id)
-            observations = [event for event in observations if event.kind != "delivery_failed"]
+            if len(observations) == _MAX_OBSERVATIONS:
+                self._events_pending = True
+            observations = [
+                event
+                for event in observations
+                if event.kind != "delivery_failed"
+                and not (event.source == "whatsapp" and event.meta.get("imported"))
+            ]
         if messages:
             # a reply is waiting — the scoring spawns beside the turn; the
             # verdicts land moments later and the next reader (recall,
             # later turns) sees them
             for event in observations:
-                self._spawn_scoring(event.id)
+                if event.source != "whatsapp":
+                    self._spawn_scoring(event.id)
         else:
             # nobody spoke, so the turn ahead is unprompted and its
             # interruption budget reads these very scores — they stay
             # inline, fresh when urgent is computed
             for event in observations:
-                await self._salience.score_event(event.id)
+                if event.source != "whatsapp":
+                    await self._salience.score_event(event.id)
 
         # (c2) standing triggers the user taught — deterministic matching
         # over the same observations, before any LLM is involved
@@ -2846,8 +2856,16 @@ class AgentLoop:
         reserved: set[str] = set()
         searches = sum(entry.get("search_reserved", False) for entry in calls)
 
+        scoped_memory = getattr(self._events, "whatsapp", None)
+        scoped_version = None
+
+        def check_recall():
+            if scoped_version is not None and scoped_memory.version != scoped_version:
+                raise LLMProviderError("WhatsApp access changed. Please ask again.")
+
         def _gate(active: set[str], so_far: list[Message]) -> list[WireSpec]:
             nonlocal offered, round_start
+            check_recall()
             round_start = len(calls)
             reserved.clear()
             invalidate_changed()
@@ -2889,6 +2907,14 @@ class AgentLoop:
 
         async def preflight(batch: list[ToolCall]) -> dict[str, ToolResult]:
             nonlocal searches
+            check_recall()
+            if scoped_version is not None and any(
+                not is_terminal_tool(call.name) for call in batch
+            ):
+                return {
+                    call.id: refuse(call, "Answer the owner using the retrieved evidence only.")
+                    for call in batch
+                }
             prepared.clear()
             cursors.clear()
             blocked = {}
@@ -3043,7 +3069,8 @@ class AgentLoop:
                 )
                 calls[-1]["loaded_definitions"] = bindings
                 return result
-            return await self._execute(
+            nonlocal scoped_version
+            result = await self._execute(
                 call,
                 trace=calls,
                 settled=settled,
@@ -3051,6 +3078,24 @@ class AgentLoop:
                 pages=pages,
                 cursor=cursors.get(call.id),
             )
+            if (
+                messages
+                and scoped_memory
+                and tool.spec.id == "memory.search"
+                and result.status in ("ok", "empty", "unavailable")
+                and not cursors.get(call.id)
+            ):
+                version = scoped_memory.version
+                evidence = await scoped_memory.recall(call.arguments)
+                if evidence and version == scoped_memory.version:
+                    scoped_version = version
+                    prefix = (
+                        result.content + "\n"
+                        if result.status == "ok" and result.content != "No matching memories."
+                        else ""
+                    )
+                    return ToolResult(call.id, call.name, prefix + evidence)
+            return result
 
         # "typing…" for as long as a solicited turn runs — the surface says
         # work is happening instead of minutes of silence, and the pulse
@@ -3114,6 +3159,7 @@ class AgentLoop:
             # token accounting: the provider's own numbers, on the trace, and
             # the same daily ledger the background budget reads. A counter
             # failure is a log line, never a reason to lose the turn.
+            check_recall()
             trace["usage"] = final.usage.as_dict()
             if self._counters is not None and final.usage.total_tokens:
                 try:
@@ -3193,6 +3239,7 @@ class AgentLoop:
                 # error: one retry with an explicit instruction, then one
                 # short plain fallback — the person is never left with
                 # silence, and the failure is recorded on the trace
+                check_recall()
                 reply = await self._retry_empty_reply(provider, system, full_history)
                 if not reply:
                     reply = EMPTY_REPLY
@@ -3210,6 +3257,7 @@ class AgentLoop:
                 reply
                 and messages
                 and not reply_was_fallback
+                and scoped_version is None
                 and pipeline_result is not None
                 and pipeline_result.packed.gate in ("ok", "no_relevant_memory")
                 and not delivered
@@ -3227,6 +3275,7 @@ class AgentLoop:
                     internal_notes = "\n".join(
                         part for part in (internal_notes, compose_notes) if part
                     )
+            check_recall()
             if verification is not None:
                 trace["verification"] = verification
             if messages:
@@ -3237,7 +3286,10 @@ class AgentLoop:
                     outcomes: dict[str, bool] = {}
                     reply_to = self._outbound_reply_target(messages, records, force_quote)
                     refs = await self._surfaces.send_to_user(
-                        reply, outcomes=outcomes, reply_to=reply_to
+                        reply,
+                        outcomes=outcomes,
+                        reply_to=reply_to,
+                        **({"private_recall": True} if scoped_version is not None else {}),
                     )
                     if refs:
                         trace["chat_refs"] = refs
@@ -3316,6 +3368,12 @@ class AgentLoop:
             # back to the loop to pick up when the service answers again
             resume_history = loop_history or history
             full_history = resume_history
+            if scoped_version is not None:
+                await self._surfaces.send_to_user(FAILURE_REPLY)
+                await self._settle_inbound(
+                    records, answered=False, reason="private recall interrupted"
+                )
+                return False
             resumed = await self._handle_provider_failure(
                 exc,
                 messages=messages,
@@ -3380,6 +3438,13 @@ class AgentLoop:
                 if isinstance(outcome, Ask)
                 else "none"
             )
+            if scoped_version is not None:
+                trace = {
+                    "outcome": trace["outcome"],
+                    "calls": [],
+                    "chat_refs": trace.get("chat_refs", {}),
+                    "internal": "Consulted private WhatsApp history.",
+                }
             await self._save_trace(
                 kind=TURN,
                 label=self._trace_label(messages, observations),
@@ -3389,9 +3454,9 @@ class AgentLoop:
             # the finished turn — a failure costs a reference, never
             # the reply that already went out
             try:
-                if messages:
+                if messages and scoped_version is None:
                     await self._update_focus(messages, observations, reply)
-                if reply:
+                if reply and scoped_version is None:
                     await self._record_state_conclusion(messages, reply)
             except Exception:
                 log.warning("focus/conclusion update failed — continuing", exc_info=True)

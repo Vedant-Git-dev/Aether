@@ -38,6 +38,9 @@ func (b *bridge) apply(f frame) error {
 	}
 	b.current = f.header
 	b.scope = &s
+	if liveAccess {
+		b.openStream()
+	}
 	return b.status("disconnected", "")
 }
 

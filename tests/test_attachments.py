@@ -825,3 +825,20 @@ class TestStructuredParts:
         garbage = b"\x00\x01garbage\xff\xfe"
         assert extract_doc_parts("a.pdf", "", garbage) == []
         assert extract_doc_parts("a.docx", "", garbage) == []
+
+
+async def test_scoped_pdf_parser_uses_installed_reader():
+    import sys
+
+    if not sys.platform.startswith("linux"):
+        return
+    from pypdf import PdfReader, PdfWriter
+
+    from aether.connectors.attachments import scoped_document
+
+    data = io.BytesIO()
+    writer = PdfWriter()
+    writer.add_page(PdfReader(io.BytesIO(MINIMAL_PDF)).pages[0])
+    writer.write(data)
+    text = await scoped_document(data.getvalue(), "application/pdf", "sample.pdf")
+    assert "hello world" in text

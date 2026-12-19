@@ -1089,7 +1089,7 @@ def register_native_tools(
                 if text:
                     return text
             event = await events.get(event_id)
-            if event is None:
+            if event is None or event.source == "whatsapp":
                 return ToolOutcome.empty(f"No stored memory with id {event_id}.")
             p = event.payload or {}
             if p.get("text") and p.get("filename"):

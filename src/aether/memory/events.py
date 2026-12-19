@@ -156,6 +156,8 @@ def event_text(event: Event) -> str:
 
 
 class EventStore:
+    whatsapp = None
+
     def __init__(
         self,
         pool: asyncpg.Pool,
@@ -280,7 +282,12 @@ class EventStore:
         meta: dict[str, Any] | None = None,
         dedup_key: str | None = None,
         owner_chat: bool = False,
+        whatsapp=None,
     ) -> IngestResult:
+        if source == "whatsapp" or (sender and sender.platform == "whatsapp"):
+            if source != "whatsapp" or not self.whatsapp or whatsapp is None or owner_chat:
+                return IngestResult(False, "filtered:contacts")
+            return await self.whatsapp.persist(*whatsapp)
         if (
             not owner_chat
             and sender is not None
@@ -613,7 +620,7 @@ class EventStore:
         """
         async with self._meta_lock:
             current = await self.get(event_id)
-            if current is None:
+            if current is None or current.source == "whatsapp":
                 return
             merged = {**current.meta, **extra}
             score = current.salience_score if salience is None else float(salience)
@@ -648,7 +655,10 @@ class EventStore:
         )
         if row is None:
             return None
-        return self._to_event(row)
+        event = self._to_event(row)
+        if event.source == "whatsapp":
+            return await self.whatsapp.read(event_id) if self.whatsapp else None
+        return event
 
     async def recent_memorable(self, limit: int = 50, hours: float | None = None) -> list[Event]:
         if self._index is not None:
@@ -662,7 +672,7 @@ class EventStore:
                 events = [event for event in events if event.occurred_at >= since]
             return [self._from_index(event) for event in events[:limit]]
         rows = await self._pool.fetch(
-            "SELECT id, payload_enc, meta_enc, created_at FROM events ORDER BY id DESC LIMIT $1",
+            "SELECT id, payload_enc, meta_enc, created_at FROM events WHERE NOT EXISTS (SELECT 1 FROM whatsapp_messages WHERE event_id=events.id) ORDER BY id DESC LIMIT $1",
             limit * 8,
         )
         since = datetime.now(UTC) - timedelta(hours=hours) if hours is not None else None
@@ -679,7 +689,7 @@ class EventStore:
             await self._index.ensure_since(self._pool, self._cipher, since, batch=self._cold_batch)
             return self._index.count_since(source, since)
         rows = await self._pool.fetch(
-            "SELECT id, payload_enc, meta_enc, created_at FROM events ORDER BY id DESC LIMIT 5000"
+            "SELECT id, payload_enc, meta_enc, created_at FROM events WHERE NOT EXISTS (SELECT 1 FROM whatsapp_messages WHERE event_id=events.id) ORDER BY id DESC LIMIT 5000"
         )
         since = datetime.now(UTC) - timedelta(hours=hours)
         count = 0
@@ -699,17 +709,37 @@ class EventStore:
             after_id,
             limit,
         )
-        return [self._to_event(r) for r in rows]
+        result = []
+        for row in rows:
+            event = self._to_event(row)
+            if event.source == "whatsapp":
+                live = (
+                    not event.meta.get("imported", True)
+                    and self.whatsapp
+                    and self.whatsapp.visible(event.meta)
+                )
+                event = Event(
+                    event.id,
+                    "whatsapp",
+                    "message",
+                    event.occurred_at,
+                    {"text": "New WhatsApp activity."} if live else {},
+                    0,
+                    False,
+                    {"imported": not live},
+                )
+            result.append(event)
+        return result
 
     async def max_id(self) -> int:
-        if self._index is not None and self._index.max_id:
+        if self.whatsapp is None and self._index is not None and self._index.max_id:
             return self._index.max_id
         return await self._pool.fetchval("SELECT COALESCE(MAX(id), 0) FROM events")
 
     async def recent(self, limit: int = 50, offset: int = 0) -> list[Event]:
         """Newest events, memorable or not — the web feed's source."""
         rows = await self._pool.fetch(
-            "SELECT id, payload_enc, meta_enc, created_at FROM events ORDER BY id DESC"
+            "SELECT id, payload_enc, meta_enc, created_at FROM events WHERE NOT EXISTS (SELECT 1 FROM whatsapp_messages WHERE event_id=events.id) ORDER BY id DESC"
             " LIMIT $1 OFFSET $2",
             limit,
             max(0, offset),
@@ -721,7 +751,7 @@ class EventStore:
             await self._index.ensure_since(self._pool, self._cipher, since, batch=self._cold_batch)
             return self._index.count_memorable_since(since)
         rows = await self._pool.fetch(
-            "SELECT id, payload_enc, meta_enc, created_at FROM events ORDER BY id DESC LIMIT 5000"
+            "SELECT id, payload_enc, meta_enc, created_at FROM events WHERE NOT EXISTS (SELECT 1 FROM whatsapp_messages WHERE event_id=events.id) ORDER BY id DESC LIMIT 5000"
         )
         count = 0
         for row in rows:

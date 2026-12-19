@@ -1,0 +1,125 @@
+package main
+
+import (
+	"bytes"
+	"compress/zlib"
+	"context"
+	"encoding/json"
+	"io"
+	"testing"
+	"time"
+
+	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/proto/waCommon"
+	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/proto/waHistorySync"
+	"go.mau.fi/whatsmeow/proto/waWeb"
+	"go.mau.fi/whatsmeow/types"
+	"go.mau.fi/whatsmeow/types/events"
+	"google.golang.org/protobuf/proto"
+)
+
+func sampleStream() *stream {
+	b, _, _ := harness()
+	b.account = "12025550100@s.whatsapp.net"
+	b.mode = "personal"
+	b.scope = &scope{Account: b.account, Mode: b.mode, Filtering: new(true), Direct: []string{"12025550101@s.whatsapp.net"}, Groups: []string{"1@g.us"}}
+	return &stream{client: &whatsmeow.Client{}, filter: b, live: make(chan json.RawMessage, 1), pages: make(chan json.RawMessage, 1), ctx: context.Background()}
+}
+func TestStreamScopeAndOrigin(t *testing.T) {
+	s := sampleStream()
+	jid := types.NewJID("12025550101", types.DefaultUserServer)
+	msg := &events.Message{Info: types.MessageInfo{ID: "a", Timestamp: time.Now(), MessageSource: types.MessageSource{Chat: jid, Sender: jid}},
+		Message: &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: new("sample"), ContextInfo: &waE2E.ContextInfo{StanzaID: new("reply"), QuotedMessage: &waE2E.Message{Conversation: new("never copy")}}}}}
+	s.receive(msg)
+	raw := <-s.live
+	if bytes.Contains(raw, []byte("never copy")) || !bytes.Contains(raw, []byte(`"origin":"unknown"`)) {
+		t.Fatal("unsafe pre-sync event")
+	}
+	s.receive(&events.OfflineSyncCompleted{})
+	msg.Info.Chat = types.NewJID("442025550101", types.DefaultUserServer)
+	s.receive(msg)
+	if len(s.live) > 0 {
+		t.Fatal("unlisted chat")
+	}
+	msg.Info.Chat = types.NewJID("1", types.GroupServer)
+	msg.Info.IsGroup = true
+	s.receive(msg)
+	if !bytes.Contains(<-s.live, []byte(`"origin":"live"`)) {
+		t.Fatal("missing live group observation")
+	}
+	msg.IsViewOnce = true
+	s.receive(msg)
+	if bytes.Contains(<-s.live, []byte("sample")) {
+		t.Fatal("view-once leak")
+	}
+	msg.IsViewOnce = false
+	msg.Message = &waE2E.Message{ImageMessage: &waE2E.ImageMessage{DirectPath: new("/media"), FileLength: new(uint64(10)), FileSHA256: bytes.Repeat([]byte{1}, 32), FileEncSHA256: make([]byte, 32), MediaKey: make([]byte, 32)}}
+	s.receive(msg)
+	if !bytes.Contains(<-s.live, []byte("digest")) {
+		t.Fatal("descriptor absent")
+	}
+}
+func compressed(data []byte) []byte {
+	var out bytes.Buffer
+	w := zlib.NewWriter(&out)
+	_, _ = w.Write(data)
+	_ = w.Close()
+	return out.Bytes()
+}
+func TestHistoryBounds(t *testing.T) {
+	s := sampleStream()
+	if s.decodeHistory(compressed(make([]byte, (2<<20)+1))) == nil {
+		t.Fatal("accepted oversized expansion")
+	}
+	history := &waHistorySync.HistorySync{SyncType: waHistorySync.HistorySync_FULL.Enum()}
+	for _, id := range []string{"442025550101@s.whatsapp.net", "12025550101@s.whatsapp.net"} {
+		w := &waWeb.WebMessageInfo{Key: &waCommon.MessageKey{ID: new("historical"), RemoteJID: &id}, MessageTimestamp: new(uint64(100)), Message: &waE2E.Message{Conversation: new("sample")}}
+		history.Conversations = append(history.Conversations, &waHistorySync.Conversation{ID: &id, Messages: []*waHistorySync.HistorySyncMsg{{Message: w}}})
+	}
+	data, err := proto.Marshal(history)
+	if err != nil || s.decodeHistory(compressed(data)) != nil || len(s.pages) != 1 {
+		t.Fatal("history parse")
+	}
+	raw := <-s.pages
+	if !bytes.Contains(raw, []byte(`"origin":"history"`)) || bytes.Contains(raw, []byte("442025550101")) {
+		t.Fatal("history scope")
+	}
+}
+func TestBoundedSink(t *testing.T) {
+	var file whatsmeow.File = &sink{limit: maxMedia + 26}
+	if _, err := io.CopyN(file, bytes.NewReader(make([]byte, maxMedia+26)), maxMedia+26); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Write([]byte{1}); err == nil {
+		t.Fatal("excess byte")
+	}
+	if file.Truncate(8) != nil {
+		t.Fatal("truncate")
+	}
+	if _, err := file.WriteAt([]byte("test"), 0); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = file.Seek(0, io.SeekStart)
+	data, err := io.ReadAll(file)
+	if err != nil || len(data) != 8 || string(data[:4]) != "test" {
+		t.Fatal("seek")
+	}
+}
+
+func TestEarlyHistoryIsBounded(t *testing.T) {
+	s := &stream{history: make(chan *waE2E.HistorySyncNotification, 1)}
+	m := &events.Message{Message: &waE2E.Message{ProtocolMessage: &waE2E.ProtocolMessage{HistorySyncNotification: &waE2E.HistorySyncNotification{}}}}
+	if !s.queueHistory(m) || len(s.history) != 0 {
+		t.Fatal("untrusted notification")
+	}
+	m.Info.IsFromMe = true
+	s.gap.Store(false)
+	if !s.queueHistory(m) || len(s.history) != 1 || s.gap.Load() {
+		t.Fatal("missing bootstrap")
+	}
+	s.queueHistory(m)
+	if !s.gap.Load() {
+		t.Fatal("unreported gap")
+	}
+}

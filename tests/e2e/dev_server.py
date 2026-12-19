@@ -98,6 +98,7 @@ class PairBridge:
             data = PairUpdate(account=self.account, owner=owner)
             if msg.kind == "check":
                 proof = Proof(
+                    message_id="proof",
                     chat=owner,
                     author=owner,
                     device="primary" if personal else "external",
@@ -122,6 +123,26 @@ class PairBridge:
                 groups=[Group(jid=f"{n}@g.us", name="Friends") for n in [111, 222]],
             )
         return Frame.decode(frame.model_copy(update={"payload": data}).encode())
+
+
+class PanelHistory:
+    status = worker = media_worker = None
+
+    def __init__(self):
+        self.saved = [
+            {"id": "a" * 64, "account": "Ending in 0100", "chat": "Friends · 123abc", "count": 2}
+        ]
+
+    def stop(self, *, outage=False):
+        pass
+
+    async def history(self):
+        return self.saved
+
+    async def delete(self, key):
+        if self.saved and self.saved[0]["id"] == key:
+            return self.saved.pop()["count"]
+        return 0
 
 
 class PanelSession:
@@ -1928,6 +1949,7 @@ def build_app() -> FastAPI:
     app.state.config_manager = FakeConfigManager(config)
     app.state.whatsapp = WhatsAppConnector(config, None, None, transport=PairBridge)
     app.state.whatsapp.store = PanelSession()
+    app.state.whatsapp.sync = PanelHistory()
     app.state.tools = FakeTools()
     secret_store = FakeSecretStore()
     app.state.secrets = secret_store

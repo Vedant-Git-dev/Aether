@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from uuid import uuid4
 
@@ -32,6 +33,10 @@ class Progress(Model):
     newest: str | None
     continuation: str | None
     pending_media: list[Reference]
+
+
+def message_identity(account, chat, author, message_id):
+    return json.dumps(["whatsapp", account, chat, author, message_id], separators=(",", ":"))
 
 
 DEVICE = Key(namespace="device", ref="current")
@@ -69,6 +74,14 @@ class SessionStore:
             if not link:
                 raise StaleSession
             await self._write(conn, link, "whatsapp_keys", [initial.model_dump()])
+            if binding.challenge_id:
+                identity = message_identity(
+                    binding.account, binding.owner, binding.owner, binding.challenge_id
+                )
+                await storage.lock_messages(conn)
+                await storage.forget_message(
+                    conn, self.cipher, self.cipher.dedup_mac(b"dedup:" + identity.encode())
+                )
             overrides = ConfigOverrides(conn, self.cipher)
             await overrides.upsert("messaging.whatsapp.mode", binding.mode)
             await overrides.upsert("messaging.whatsapp.enabled", True)
@@ -183,10 +196,20 @@ class SessionStore:
                 raise StaleSession
             return Records(revision=revision)
 
-    async def save_progress(self, generation: int, progress: Progress) -> None:
+    async def save_progress(self, generation: int, progress: Progress, *, access=None) -> None:
         async with self.pool.acquire() as conn, conn.transaction():
             row = await storage.lock_whatsapp_link(conn, generation)
-            if not row:
+            if not row or (
+                access
+                and (
+                    not access.active
+                    or access.generation != generation
+                    or self.cipher.decrypt_json(
+                        row["binding_enc"], f"whatsapp_links:binding_enc:{row['id']}"
+                    )["permission"]
+                    != access.permission
+                )
+            ):
                 raise StaleSession
             await self._write(
                 conn,
@@ -204,3 +227,15 @@ class SessionStore:
                 conn, row["id"], "whatsapp_sync", {"namespace": "chat", "ref": chat}
             )
             return Progress.model_validate(data) if data is not None else None
+
+    async def cursors(self, generation):
+        from uuid import UUID
+
+        after = UUID(int=0)
+        while batch := await storage.whatsapp_cursors(self.pool, generation, after):
+            for row in batch:
+                record = self.cipher.decrypt_json(
+                    row["record_enc"], f"whatsapp_sync:record_enc:{row['id']}"
+                )
+                yield Progress.model_validate(record["value"])
+            after = batch[-1]["id"]

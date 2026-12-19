@@ -861,6 +861,7 @@ def create_app(
         app.state.proactive_worker = proactive_worker
 
         app.state.whatsapp = WhatsAppConnector(config, pool, cipher)
+        app.state.whatsapp.attach_memory(events, media_store, app.state.attachments, budget=budget)
         connectors = build_messaging_connectors(
             settings,
             config,

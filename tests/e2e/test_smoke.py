@@ -217,3 +217,9 @@ def test_link_whatsapp(page, live_server, token, personal):
     page.goto(f"{live_server}/#/apps")
     card.get_by_text("Disconnect").click()
     card.get_by_text("Connect", exact=True).wait_for()
+
+    if personal:
+        card.get_by_text("Manage saved history").click()
+        card.get_by_text("Delete history", exact=True).click()
+        card.get_by_text("Delete permanently", exact=True).click()
+        card.get_by_text("No saved WhatsApp history.").wait_for()

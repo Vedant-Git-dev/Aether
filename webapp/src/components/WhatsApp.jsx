@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { whatsapp } from "../lib/api.js";
+import { plainText } from "../lib/describe.js";
 import { Button, Card, Field } from "./ui.jsx";
 
 function cancel(attempt) {
@@ -8,6 +9,8 @@ function cancel(attempt) {
 }
 
 export default function WhatsApp() {
+  const [history, setHistory] = useState(null);
+  const [selected, setSelected] = useState(null);
   const [status, setStatus] = useState(null);
   const [mode, setMode] = useState("");
   const [owner, setOwner] = useState("");
@@ -48,6 +51,22 @@ export default function WhatsApp() {
     const timer = setTimeout(() => update("poll"), 1500);
     return () => clearTimeout(timer);
   }, [step, busy]);
+
+  async function manageHistory(remove) {
+    setBusy(true);
+    try {
+      if (remove) {
+        await whatsapp("/history/" + selected.id, "DELETE");
+        setNotice("Saved messages and attachments deleted.");
+        setSelected(null);
+      }
+      setHistory(await whatsapp("/history"));
+    } catch (error) {
+      setNotice(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function update(action) {
     const current = attempt.current;
@@ -90,7 +109,7 @@ export default function WhatsApp() {
       {notice && <p>{notice}</p>}
       {status?.pairing_available === false && !status.linked ? <p>Live pairing is disabled in this build.</p> : status?.linked ? <>
         <p>{status.account ? (status.mode === "personal" ? "Personal account" : "Separate number") + " · " + status.account : "Saved account"}</p>
-        <p>{status.problem || "Messaging and history sync are unavailable."}</p>
+        <p>{status.problem || status.progress || "Messaging and history sync are unavailable."}</p>
         {status.confirm_scope && <a href="#/contacts">Review chat access in Contacts</a>}
         <Button disabled={busy} onClick={() => update("disconnect")}>Disconnect</Button>
       </> : !mode ? status && <Button onClick={() => { setMode("choose"); setNotice(""); }}>Connect</Button> : <>
@@ -117,6 +136,20 @@ export default function WhatsApp() {
           <Button kind="primary" disabled={busy} onClick={() => update("confirm")}>Confirm account</Button>
         </>}
         <Button disabled={busy} onClick={reset}>Cancel</Button>
+      </>}
+      {!mode && status && <>
+        <Button disabled={busy} onClick={() => history ? setHistory(null) : manageHistory(false)}>
+          {history ? "Close saved history" : "Manage saved history"}
+        </Button>
+        {history?.length === 0 && <p>No saved WhatsApp history.</p>}
+        {history?.map(item => <div key={item.id}>
+          <p>Account {item.account} · {plainText(item.chat)} · {item.count} messages</p>
+          {selected?.id === item.id ? <>
+            <p>Erase saved messages, descriptions and attachments for this chat? This cannot be undone.</p>
+            <Button disabled={busy} onClick={() => manageHistory(true)}>Delete permanently</Button>
+            <Button disabled={busy} onClick={() => setSelected(null)}>Cancel</Button>
+          </> : <Button disabled={busy} onClick={() => setSelected(item)}>Delete history</Button>}
+        </div>)}
       </>}
     </div>
   </Card>;

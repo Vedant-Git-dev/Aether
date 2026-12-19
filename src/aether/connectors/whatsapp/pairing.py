@@ -103,6 +103,7 @@ class Pairing:
                 if a.device:
                     binding = Binding(
                         mode=a.mode,
+                        challenge_id=a.challenge_id,
                         account=a.account,
                         owner=a.owner,
                         destination=a.owner,
@@ -130,6 +131,7 @@ class Attempt:
         self.mode, self.tel, self.generation = mode, owner, generation
         self.bridge = connector._transport()
         self.serial = self.failures = 0
+        self.challenge_id = None
         self.account = self.owner = self.code = self.device = self.qr = ""
 
     def view(self):
@@ -192,5 +194,6 @@ class Attempt:
                 and result.device
             ):
                 self.device = result.device
+                self.challenge_id = proof.message_id
             else:
                 self.failures += 1

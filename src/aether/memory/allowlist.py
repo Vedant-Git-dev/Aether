@@ -31,6 +31,7 @@ KEY_VERSION = "key_version"
 # read without sealing because it is opaque, a keyed token, a status
 # vocabulary, a counter, or storage bookkeeping.
 PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
+    "whatsapp_messages": frozenset({"event_id", "media_id", "pending"}),
     "whatsapp_links": frozenset(
         {"id", "generation", "lease_until", "revision", "key_version", "revoked"}
     ),

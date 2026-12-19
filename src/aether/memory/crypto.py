@@ -218,6 +218,20 @@ class Cipher:
         AES key, so tags never leak key material either."""
         return hmac.new(self._dedup_key, data, hashlib.sha256).digest()
 
+    def dedup_tags(self, data: bytes) -> list[bytes]:
+        tags = [self.dedup_mac(data)]
+        for name, secret in self._keys.items():
+            if name != self._active_id:
+                key = HKDF(
+                    algorithm=hashes.SHA256(), length=KEY_BYTES, salt=None, info=DEDUP_INFO
+                ).derive(secret)
+                tags.append(hmac.new(key, data, hashlib.sha256).digest())
+        return tags
+
+    def media_tag(self, data: bytes, origin: str) -> bytes:
+        tag = self.dedup_mac(data)
+        return self.blind_token("whatsapp.media", tag) if origin == "whatsapp" else tag
+
     def blind_token(self, purpose: str, value: str | bytes) -> bytes:
         """An equality-only lookup token for one value under one purpose.
 

@@ -520,7 +520,9 @@ async def _retoken_event(conn: asyncpg.Connection, cipher: Cipher, row: asyncpg.
     await conn.execute(
         "UPDATE events SET source_token = $1, dedup_mac = $2 WHERE id = $3",
         cipher.blind_token("source", source),
-        cipher.dedup_mac(canonical_payload(kind, payload)),
+        cipher.dedup_mac(b"dedup:" + meta["extra"]["identity"].encode())
+        if source == "whatsapp" and meta.get("extra", {}).get("identity")
+        else cipher.dedup_mac(canonical_payload(kind, payload)),
         row["id"],
     )
     return True
@@ -605,7 +607,7 @@ async def _retoken_media(conn: asyncpg.Connection, cipher: Cipher, row: asyncpg.
         "UPDATE media_blobs SET dedup_mac = $1, origin_token = $2 WHERE id = $3",
         # the content tag is keyed too: without rewriting it, the same bytes
         # re-uploaded after rotation would insert a second row
-        cipher.dedup_mac(data),
+        cipher.media_tag(data, meta.get("origin", "")),
         cipher.blind_token("source", str(meta.get("origin", ""))),
         row["id"],
     )

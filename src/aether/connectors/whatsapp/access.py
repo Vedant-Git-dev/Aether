@@ -61,6 +61,7 @@ def snapshot(binding: Binding, contacts, directory: Directory) -> Scope:
         for alias, peer in peers.items()
         if peer.jid != binding.account and (number(peer.jid) in numbers or alias in entries)
     }
+    allowed.update(peer.jid for alias, peer in peers.items() if alias in allowed)
     for handle in directory.handles:
         if not direct(handle) or not handle.endswith("@lid"):
             raise ProtocolError
