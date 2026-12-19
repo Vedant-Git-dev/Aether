@@ -156,7 +156,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="$GITHUB_REF_NAME"
-          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags%2F$tag" --jq .sha)
+          api="repos/$GITHUB_REPOSITORY/git"
+          ref=$(gh api "$api/ref/tags/$tag" --jq '.object | [.type, .sha] | @tsv')
+          read -r type sha <<< "$ref"
+          if [[ "$type" == tag ]]; then
+            sha=$(gh api "$api/tags/$sha" --jq .object.sha)
+          fi
           if [[ "$sha" != "$GITHUB_SHA" ]]; then
             echo "::error::The tag moved after CI started."
             exit 1
