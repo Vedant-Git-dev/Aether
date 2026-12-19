@@ -6,22 +6,22 @@ Notable changes to Aether are grouped by release. This project follows
 
 ## [Unreleased]
 
-### Fixed
-
-- Disconnecting one Google app leaves the others connected. You can reconnect
-  it without signing in again while the shared account still has the required
-  permissions. Disconnecting the last app revokes the shared sign-in.
+## [0.2.1] - 2026-12-20
 
 ### Upgrade notes
 
-- Render setup now saves the assigned public URL automatically, including any
-  suffix. Aether also corrects older guessed Render hostnames at startup. If you
-  registered the old callback, replace it with the URL shown in Apps and reconnect.
-  Custom domains stay unchanged.
+- If you registered a callback URL using a guessed Render hostname, replace
+  it with the URL shown in Apps and reconnect the affected apps. Custom
+  domains need no changes.
 
-- Aether creates encrypted storage for WhatsApp device sessions on startup.
-  WhatsApp stays off by default. Pairing and messaging are unavailable, and
-  existing installations need no new runtime or credentials.
+### Fixed
+
+- Apps now shows the sign-in callback URL for the hostname Render assigned,
+  including any suffix. Aether corrects older guessed hostnames at startup.
+- Disconnecting one Google app keeps the others connected. Their actions,
+  polling, and pending approvals stay available. You can reconnect without
+  signing in again if the account still has the required permissions.
+  Disconnecting the last app revokes the shared sign-in.
 
 ## [0.2.0] - 2026-12-19
 
@@ -202,6 +202,7 @@ one tap, and records the decision in a hash-chained audit log.
   after the turn and retries up to three times before giving up.
 - Groq sends no token cap, so its per-minute admission works as intended.
 
-[Unreleased]: https://github.com/Vedant-Git-dev/Aether/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Vedant-Git-dev/Aether/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/Vedant-Git-dev/Aether/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Vedant-Git-dev/Aether/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Vedant-Git-dev/Aether/releases/tag/v0.1.0
