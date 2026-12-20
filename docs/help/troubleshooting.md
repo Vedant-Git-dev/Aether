@@ -271,8 +271,8 @@ Gemini as a model named `none` and returns 404.
 
 ## WhatsApp is unavailable
 
-Live pairing is disabled even with the bridge installed. No bot token or
-configuration change unlocks it. A missing or incompatible bridge affects
+Check the latest build if the panel reports a missing bridge. No token or
+environment variable is needed. A missing or incompatible bridge affects
 WhatsApp only. Rebuild using the [deployment instructions](../../DEPLOYMENT.md#whatsapp-bridge)
 on the target system and restart Aether. Check **Apps & Permissions**
 separately from the service health check.

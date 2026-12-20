@@ -11,14 +11,15 @@ Notable changes to Aether are grouped by release. This project follows
 - Aether creates encrypted storage for WhatsApp sessions and private approval
   prompts on startup. The automatic database upgrade also preserves queued
   WhatsApp messages across restarts. Saved attachments stay linked to their conversations.
-  Apps & Permissions shows WhatsApp availability. Live pairing and messaging
-  remain disabled, including sends to contacts and groups. Existing
-  installations need no new runtime or credentials. Local release installers
-  and Render builds may download Go and dependencies to package the optional
-  bridge. If the build is unavailable, the other channels remain usable.
+  Standard builds include the WhatsApp bridge and may download Go and
+  dependencies during installation. Rebuild older installations to get it.
+  No new environment variables are required.
 
 ### Added
 
+- Connect WhatsApp beside Telegram in Apps & Permissions. Scan the QR code
+  and verify ownership to use a personal account or a separate number.
+  Personal accounts require a chat access review in Contacts.
 - In Apps & Permissions, you can delete saved WhatsApp history for one chat
   after disconnecting. Disconnecting alone keeps saved history encrypted.
   The panel distinguishes queued, canceled, expired, refused and unconfirmed

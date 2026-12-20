@@ -34,8 +34,6 @@ services:
         value: '3.12.11'
       - key: NODE_VERSION
         value: '22.12.0'
-      - key: AETHER_BUILD_WHATSAPP
-        value: 'auto'
       # --- public URL (set from Render's own default variable) ---
       - key: AETHER_PUBLIC_URL
         fromService:

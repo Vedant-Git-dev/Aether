@@ -190,6 +190,16 @@ def test_missing_bridge_does_not_start_on_status(tmp_path, monkeypatch, cipher):
     assert connector._task is None
 
 
+def test_installed_bridge_offers_pairing_without_starting(tmp_path, monkeypatch, cipher):
+    binary = tmp_path / "whatsapp-bridge"
+    binary.touch(mode=0o755)
+    monkeypatch.setattr(transport, "EXECUTABLE", binary)
+    connector = wa.WhatsAppConnector(AppConfig(), None, cipher)
+    status = connector.summary()
+    assert status["pairing_available"] and not status["ready"] and not status["problem"]
+    assert connector._task is None
+
+
 def test_strict_and_bounded_frames():
     frame = Frame(
         version=1,
@@ -429,6 +439,8 @@ def test_exact_conversation_access():
         groups=[Group(jid=f"{i}@g.us", name="Friends") for i in (1, 2)],
         aliases={"+12025550101": [chat, "11@lid"]},
     )
+    dedicated = binding.model_copy(update={"mode": "dedicated", "owner": chat, "destination": chat})
+    assert "11@lid" in snapshot(dedicated, AppConfig().contacts, directory).direct
     assert not verified(directory)[chat].established
     access = Access(snapshot(binding, contacts, directory), 1, 3)
 

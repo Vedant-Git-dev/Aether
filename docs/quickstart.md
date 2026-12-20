@@ -11,10 +11,10 @@ For a local release installation, run the [command for your platform](../README.
 complete the wizard, then open a new terminal and run `aether`.
 See [release setup and updates](start/setup-wizard.md#install-or-update-a-release) for details.
 
-Local release installers and Render builds try to package the optional
-[WhatsApp bridge](../DEPLOYMENT.md#whatsapp-bridge). This can download a Go
-compiler and locked dependencies at build time. Editable installs skip the
-bridge. Live access remains disabled. No new credentials are needed.
+Standard builds include the [WhatsApp bridge](../DEPLOYMENT.md#whatsapp-bridge)
+and may download Go and its dependencies. To link an account, select
+**Connect** on the [WhatsApp card](channels/index.md#whatsapp-owner-chat)
+in Apps & Permissions.
 
 ## Guided install
 

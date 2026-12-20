@@ -67,6 +67,8 @@ def snapshot(binding: Binding, contacts, directory: Directory) -> Scope:
             raise ProtocolError
         if handle in entries and (handle not in peers or peers[handle].jid != binding.account):
             allowed.add(handle)
+    if not personal:
+        allowed.update(alias for alias, peer in peers.items() if peer.jid == binding.owner)
     groups = {
         g.jid
         for g in directory.groups

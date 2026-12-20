@@ -368,12 +368,12 @@ def test_whatsapp_build_matches_all_render_paths():
     build = service["buildCommand"]
     assert build == checked["buildCommand"]
     key = "AETHER_BUILD_WHATSAPP"
-    assert artifacts.build_env(SetupPlan(), {})[key] == "auto"
+    assert key not in artifacts.build_env(SetupPlan(), {})
     for item in (service, checked):
-        assert {"key": key, "value": "auto"} in item["envVars"]
+        assert key not in {row["key"] for row in item["envVars"]}
     for script in ["install.sh", "install.ps1"]:
         installer = (root / "scripts" / script).read_text()
-        assert build in installer and key in installer
+        assert build in installer and key not in installer
 
 
 def test_render_yaml_prompts_for_secrets_and_adds_a_disk_on_paid() -> None:

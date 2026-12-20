@@ -30,8 +30,9 @@ function Switch({ on, title, onClick }) {
   );
 }
 
-export default function IntegrationCard({ logo, name, subtitle, enabled, permission, statusText, statusTone, ...rest }) {
+export default function IntegrationCard({ logo, name, subtitle, enabled, permission, statusText, statusTone, onConfigure, action = "Configure", children, ...rest }) {
   const toast = useToast();
+  const configure = onConfigure || (() => toast(CONFIG_TOAST));
 
   return (
     <Card className="flex flex-col gap-3 p-5" {...rest}>
@@ -42,7 +43,7 @@ export default function IntegrationCard({ logo, name, subtitle, enabled, permiss
           <p className="text-[11.5px] text-ink-3">{subtitle}</p>
         </div>
         <div className="ml-auto">
-          <Switch on={enabled} title={`${name} — ${CONFIG_TOAST}`} onClick={() => toast(CONFIG_TOAST)} />
+          <Switch on={enabled} title={onConfigure ? `${action} ${name}` : `${name} — ${CONFIG_TOAST}`} onClick={configure} />
         </div>
       </div>
       <div className="flex items-center gap-1.5 text-[11.5px] text-ink-3">
@@ -53,12 +54,13 @@ export default function IntegrationCard({ logo, name, subtitle, enabled, permiss
         <span className={`text-[11.5px] font-medium ${statusColor(statusTone)}`}>{statusText}</span>
         <button
           type="button"
-          onClick={() => toast(CONFIG_TOAST)}
+          onClick={configure}
           className="inline-flex items-center gap-1 text-xs text-accent hover:underline"
         >
-          Configure <Icon name="arrow" className="h-3 w-3" />
+          {action} <Icon name="arrow" className="h-3 w-3" />
         </button>
       </div>
+      {children}
     </Card>
   );
 }

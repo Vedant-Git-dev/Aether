@@ -56,7 +56,7 @@ class WhatsAppConnector(OwnerChat):
         self.state: State = "disconnected"
         self.problem: str | None = None
         self._transport = transport
-        self.pairing_available = transport is not PipeTransport
+        self.pairing_available = transport is not PipeTransport or installed()
         self._lock = asyncio.Lock()
         self._stop = asyncio.Event()
         self._initialized = asyncio.Event()
@@ -267,8 +267,8 @@ class WhatsAppConnector(OwnerChat):
             "confirm_scope": bool(binding and not binding.confirmed),
             "problem": self.problem
             or (
-                "The WhatsApp bridge is missing. Reinstall Aether with bridge support."
-                if not self.pairing_available and not installed()
+                "The WhatsApp bridge is missing. Reinstall Aether to connect."
+                if not self.pairing_available
                 else None
             ),
             "progress": self.sync.status if self.sync else None,
@@ -298,6 +298,8 @@ class WhatsAppConnector(OwnerChat):
         )
         numbers = {phone(h) or number(h) for h in entries} - {""}
         binding = lease.binding
+        if binding.mode == "dedicated" and number(binding.owner):
+            numbers.add(number(binding.owner))
         data = await self._exchange(
             Lookup(
                 account=binding.account,

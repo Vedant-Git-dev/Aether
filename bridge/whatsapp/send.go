@@ -7,8 +7,6 @@ import (
 	"go.mau.fi/whatsmeow/types"
 )
 
-const externalSends = false
-
 type sendRequest struct {
 	ownerRequest
 	Account, Chat, Participant, Digest string

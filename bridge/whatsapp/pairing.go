@@ -33,7 +33,7 @@ func (e *enrollment) receive(event any) {
 		return
 	}
 	info := msg.Info
-	if info.IsGroup || info.Multicast || info.Edit != "" || info.ID == "" || info.Chat.ToNonAD() != info.Sender.ToNonAD() {
+	if info.IsGroup || info.Multicast || info.Edit != "" || info.ID == "" {
 		return
 	}
 	body := msg.Message.GetConversation()
@@ -49,14 +49,14 @@ func (e *enrollment) receive(event any) {
 	if e.code == "" || e.proved || e.failures >= 5 || info.Timestamp.Unix() < e.issued.Unix() || info.Timestamp.After(time.Now().Add(5*time.Second)) {
 		return
 	}
-	sender := info.Sender.ToNonAD().String()
-	if sender != e.owner && (e.alias == "" || sender != e.alias) {
+	matches := func(id string) bool { return id == e.owner || e.alias != "" && id == e.alias }
+	if !matches(info.Sender.ToNonAD().String()) || !matches(info.Chat.ToNonAD().String()) {
 		return
 	}
 	if info.IsFromMe != e.personal {
 		return
 	}
-	if e.personal && (info.Sender.Device != 0 || info.DeviceSentMeta == nil || info.DeviceSentMeta.DestinationJID != sender) {
+	if e.personal && (info.Sender.Device != 0 || info.DeviceSentMeta == nil || !matches(info.DeviceSentMeta.DestinationJID)) {
 		return
 	}
 	if subtle.ConstantTimeCompare([]byte(body), []byte(e.code)) != 1 {
@@ -88,12 +88,24 @@ func (b *bridge) pair(first frame) error {
 	client.SynchronousAck = true
 	defer client.Disconnect()
 	var cmd pairCommand
-	if decode(first.Payload, &cmd) != nil || (cmd.Mode != "personal" && cmd.Mode != "dedicated") || cmd.Code != "" || *first.Permission != 0 {
+	if decode(first.Payload, &cmd) != nil || cmd.Kind != "begin" || (cmd.Mode != "personal" && cmd.Mode != "dedicated") || cmd.Code != "" || *first.Permission != 0 {
 		return invalid
 	}
 	mode, tel := cmd.Mode, cmd.Owner
+	if (mode == "personal" && tel != "") || (mode == "dedicated" && (len(tel) < 2 || tel[0] != '+' || !phoneJID.MatchString(tel[1:]+"@s.whatsapp.net"))) {
+		return invalid
+	}
 	e := &enrollment{personal: mode == "personal"}
-	client.AddEventHandler(e.receive)
+	connected := make(chan struct{}, 1)
+	client.AddEventHandler(func(event any) {
+		if _, ok := event.(*events.Connected); ok {
+			select {
+			case connected <- struct{}{}:
+			default:
+			}
+		}
+		e.receive(event)
+	})
 	qr, err := client.GetQRChannel(ctx)
 	if err != nil || client.ConnectContext(ctx) != nil {
 		return invalid
@@ -123,7 +135,14 @@ func (b *bridge) pair(first frame) error {
 				code = next.Code
 				update["qr"] = code
 			case whatsmeow.QRChannelSuccess.Event:
-				if !client.WaitForConnection(6 * time.Second) {
+				select {
+				case <-connected:
+					if !client.IsLoggedIn() {
+						return invalid
+					}
+				case <-time.After(6 * time.Second):
+					return invalid
+				case <-ctx.Done():
 					return invalid
 				}
 				account = d.GetJID().ToNonAD().String()
@@ -175,7 +194,7 @@ func (b *bridge) pair(first frame) error {
 				}
 				ps.device.Enrollment = &ps.keys
 				raw, err := json.Marshal(ps.device)
-				if err != nil {
+				if err != nil || len(raw) > 384<<10 {
 					return invalid
 				}
 				update["device"] = string(raw)

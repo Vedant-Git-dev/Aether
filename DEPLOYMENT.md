@@ -170,23 +170,19 @@ The manual paths, for the record:
 
 ## WhatsApp bridge
 
-Live access is disabled. Both Render blueprints and the release installers
-set `AETHER_BUILD_WHATSAPP=auto` during wheel installation. They try to build
-one native Whatsmeow child for Linux, macOS or Windows on x64 or arm64.
+Standard installs include WhatsApp on Linux, macOS and Windows on x64 or arm64.
 The build uses Go 1.27.5 or downloads the matching compiler and verifies its
-SHA-256. It checks the module locks and compiles without cgo. If unavailable,
-Aether installs without the child. Plain pip installs omit it by default.
-
-For a reproducible build that fails if the bridge is missing, run from the
-checkout on the target host in a virtual environment.
+SHA-256. It checks the module locks and compiles without cgo. A failed bridge
+build stops installation. Check compiler download access and the Go module
+proxy if this happens. Existing Render services using `pip install .` need
+a fresh build. No extra environment variable or service is required.
 
 ```bash
 (cd webapp && npm ci && npm run build)
-AETHER_BUILD_WHATSAPP=required python -m pip install --upgrade .
+python -m pip install --upgrade .
 ```
 
-On PowerShell set `$env:AETHER_BUILD_WHATSAPP = 'required'` before the pip
-command. Keep the executable, notice and corresponding source archive
+Keep the executable, notice and corresponding source archive
 together. See the [rebuild and license instructions](bridge/whatsapp/NOTICE.md).
 The executable includes GPL and MPL dependencies. Distribution review
 must cover the complete package and its Python interface before publication.

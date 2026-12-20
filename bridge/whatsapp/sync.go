@@ -146,12 +146,19 @@ func (b *bridge) normalize(e *events.Message, origin string) map[string]any {
 	if i.IsGroup {
 		kind = "group"
 	}
+	ownLID := ""
+	if b.client != nil && b.client.Store != nil {
+		ownLID = b.client.Store.GetLID().ToNonAD().String()
+	}
 	if i.IsFromMe {
 		direction, device = "outgoing", "unknown"
-		if i.Sender.Device == 0 && i.DeviceSentMeta != nil && i.DeviceSentMeta.DestinationJID == chat {
+		if ownLID != "" && chat == ownLID {
+			chat = b.account
+		}
+		if i.Sender.Device == 0 && i.DeviceSentMeta != nil && (i.DeviceSentMeta.DestinationJID == chat || chat == b.account && ownLID != "" && i.DeviceSentMeta.DestinationJID == ownLID) {
 			device = "primary"
 		}
-		if b.client != nil && b.client.Store != nil && i.Sender.ToNonAD() == b.client.Store.GetLID().ToNonAD() {
+		if ownLID != "" && author == ownLID {
 			author = b.account
 		}
 	}
@@ -252,7 +259,7 @@ func (b *bridge) normalize(e *events.Message, origin string) map[string]any {
 	var reply, replyAuthor any
 	if ctx.GetStanzaID() != "" {
 		reply = ctx.GetStanzaID()
-		if ctx.GetQuotedMessage() != nil && ctx.GetParticipant() == b.account && (ctx.GetRemoteJID() == "" || ctx.GetRemoteJID() == chat) {
+		if ctx.GetQuotedMessage() != nil && (ctx.GetParticipant() == b.account || ownLID != "" && ctx.GetParticipant() == ownLID) && (ctx.GetRemoteJID() == "" || ctx.GetRemoteJID() == chat) {
 			replyAuthor = b.account
 		}
 	}

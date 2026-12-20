@@ -143,3 +143,36 @@ func TestLifecycle(t *testing.T) {
 		t.Fatal("unexpected traffic")
 	}
 }
+
+func TestLargeDeviceSnapshot(t *testing.T) {
+	b, parent, out := harness()
+	record := synthetic()
+	record.PushName = string(bytes.Repeat([]byte("界"), 110000))
+	for i := 1; i <= 3; i++ {
+		parent.write(map[string]any{"kind": "records", "revision": i})
+	}
+	if b.saveDevice(record) != nil || b.bank != 1 {
+		t.Fatal("save snapshot")
+	}
+	var values []string
+	for range 3 {
+		f, err := readFrame(out)
+		var msg struct {
+			Changes []struct{ Namespace, Ref, Value string }
+		}
+		if err != nil || json.Unmarshal(f.Payload, &msg) != nil || len(msg.Changes) != 1 {
+			t.Fatal("save frame")
+		}
+		values = append(values, msg.Changes[0].Value)
+	}
+	parent.write(map[string]any{"kind": "records", "revision": 4})
+	if b.saveDevice(record) == nil || b.bank != 1 {
+		t.Fatal("published incomplete snapshot")
+	}
+	for _, i := range []int{2, 0, 1} {
+		parent.write(map[string]any{"kind": "records", "revision": 4, "value": values[i]})
+	}
+	if b.restore() != nil || b.client.Store.PushName != record.PushName {
+		t.Fatal("restore snapshot")
+	}
+}

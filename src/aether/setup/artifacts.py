@@ -108,7 +108,6 @@ def build_env(plan: SetupPlan, secrets: dict[str, str]) -> dict[str, str]:
     env["AETHER_CONFIG_B64"] = config_b64(plan)
     env["PYTHON_VERSION"] = "3.12.11"
     env["NODE_VERSION"] = "22.12.0"
-    env["AETHER_BUILD_WHATSAPP"] = "auto"
     return env
 
 
@@ -178,7 +177,6 @@ def render_yaml(plan: SetupPlan) -> str:
     lines.append("    envVars:")
     lines.append("      - key: PYTHON_VERSION\n        value: '3.12.11'")
     lines.append("      - key: NODE_VERSION\n        value: '22.12.0'")
-    lines.append("      - key: AETHER_BUILD_WHATSAPP\n        value: 'auto'")
     seen: set[str] = set()
     for key in keys:
         if key in seen or key in {"PYTHON_VERSION", "NODE_VERSION"}:

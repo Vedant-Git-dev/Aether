@@ -1,4 +1,4 @@
-"""Optional native wheel payload. Compile only from the locked, vendored sources."""
+"""Native WhatsApp wheel payload. Compile only from the locked, vendored sources."""
 
 import hashlib
 import os
@@ -26,11 +26,16 @@ CHECKSUMS = {
 }
 
 
-def compiler(tmp, env):
+def target_platform():
     system = platform.system().lower()
     machine = platform.machine().lower()
     arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(machine, machine)
-    target = f"{system}-{arch}"
+    return f"{system}-{arch}"
+
+
+def compiler(tmp, env):
+    target = target_platform()
+    system = platform.system().lower()
     checksum = CHECKSUMS[target]
     go = shutil.which("go")
     if go and subprocess.check_output([go, "version"], env=env, text=True).split()[2] == VERSION:
@@ -58,6 +63,7 @@ def build(root, tmp):
     env = dict(
         os.environ,
         CGO_ENABLED="0",
+        GOMAXPROCS="2",
         GOTOOLCHAIN="local",
         GOWORK="off",
         GOENV="off",
@@ -103,22 +109,20 @@ def build(root, tmp):
 
 class BridgeHook(BuildHookInterface):
     def initialize(self, version, build_data):
-        mode = os.getenv("AETHER_BUILD_WHATSAPP")
-        if version == "editable" or mode not in ("auto", "required"):
+        if target_platform() not in CHECKSUMS:
+            self.app.display_warning("WhatsApp is unavailable on this platform.")
             return
         self.temp = tempfile.TemporaryDirectory()
         try:
             files = build(Path(self.root), Path(self.temp.name))
         except Exception:
             self.temp.cleanup()
-            if mode == "required":
-                raise
-            self.app.display_warning("WhatsApp bridge unavailable. Installing Aether without it.")
-            return
+            raise
         build_data["pure_python"] = False
         build_data["tag"] = f"py3-none-{next(platform_tags())}"
+        include = "force_include_editable" if version == "editable" else "force_include"
         for path in files:
-            build_data["force_include"][str(path)] = "aether/connectors/whatsapp/" + path.name
+            build_data[include][str(path)] = "aether/connectors/whatsapp/" + path.name
 
     def finalize(self, version, build_data, artifact_path):
         if hasattr(self, "temp"):

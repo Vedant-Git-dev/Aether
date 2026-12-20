@@ -111,7 +111,7 @@ jobs:
           python-version: "3.12"
       - name: Verify the installed bridge and rebuild from its bundled source
         run: |
-          AETHER_BUILD_WHATSAPP=required python -m pip install --no-deps --target "$RUNNER_TEMP/install" ../..
+          python -m pip install --no-deps --target "$RUNNER_TEMP/install" ../..
           bash check-package.sh "$RUNNER_TEMP/install/aether/connectors/whatsapp"
 
   webapp-build:

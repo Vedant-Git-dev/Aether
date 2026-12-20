@@ -1,8 +1,8 @@
 ---
 title: "Channels"
-summary: "The web panel, Telegram, and Discord surfaces, plus contact filtering and screen capture."
+summary: "The web panel, Telegram, WhatsApp and Discord surfaces, plus contact filtering and screen capture."
 read_when:
-  - You are connecting Telegram or Discord
+  - You are connecting Telegram, WhatsApp or Discord
   - You are setting up contact allowlists
   - You want the screen-capture companion
 ---
@@ -10,7 +10,7 @@ read_when:
 # Channels
 
 Use the web panel to inspect activity, settings, and the audit log. Connect
-Telegram or Discord to chat with Aether and approve or deny proposed actions.
+Telegram, WhatsApp or Discord to chat with Aether and approve or deny proposed actions.
 
 ## Web panel
 
@@ -52,9 +52,12 @@ panel change made against a different setup ID.
 
 ## WhatsApp owner chat
 
-**Live pairing and messaging are disabled in this build.** Apps & Permissions
-shows availability and lets you manage saved history. The following describes
-the offline behavior tested with synthetic conversations.
+In **Apps & Permissions**, select **Connect** on the WhatsApp card beside
+Telegram. Choose an account type and select **Show QR code**. On your phone,
+open **Linked devices** in WhatsApp and scan the code. Check the account
+before confirming, then send the verification code as directed. Disconnect
+from **Configure** to end access. Saved history stays encrypted until you
+delete it under **Manage saved history** in the connection options.
 
 Whatsmeow is an unofficial linked-device client. WhatsApp may restrict or ban
 either account. Delays and typing indicators offer no protection. The linked
@@ -69,8 +72,7 @@ Contacts. The app setting overrides the global default. Filtering off includes
 all chats. Enforced filtering admits exact matches only. A group includes all
 participants inside that group without granting access to their private chats.
 
-The offline connector accepts new
-private messages from the enrolled owner on a dedicated account. On a personal
+Aether accepts new private messages from the enrolled owner on a dedicated account. On a personal
 account, use **Message yourself** and start a request with `/aether`. Aether
 ignores ordinary self-notes, forwarded commands and commands in groups.
 

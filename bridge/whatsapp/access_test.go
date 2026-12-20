@@ -15,6 +15,7 @@ import (
 func TestScopeFence(t *testing.T) {
 	b, _, _ := harness()
 	b.client = &whatsmeow.Client{}
+	defer b.closeStream()
 	b.mode = "personal"
 	b.account = "12025550100@s.whatsapp.net"
 	chat := "12025550101@s.whatsapp.net"
@@ -24,7 +25,7 @@ func TestScopeFence(t *testing.T) {
 		raw, _ := json.Marshal(s)
 		return b.apply(frame{header{1, b.current.ID + 1, b.current.Generation, &rev}, raw})
 	}
-	if apply(1) != nil || apply(1) == nil {
+	if apply(1) != nil || b.stream == nil || apply(1) == nil {
 		t.Fatal("scope revision")
 	}
 	transfer := b.current
@@ -100,5 +101,44 @@ func TestPendingKeys(t *testing.T) {
 	}
 	if _, err = s.GetOrGenPreKeys(ctx, 10000); err == nil {
 		t.Fatal("unbounded prekeys")
+	}
+}
+
+func TestDeviceStores(t *testing.T) {
+	ctx := context.Background()
+	s := pending()
+	batch, err := s.GetOrGenPreKeys(ctx, 812)
+	if err != nil || len(batch) != 812 {
+		t.Fatal("initial prekey upload")
+	}
+	retry, err := s.GetOrGenPreKeys(ctx, 812)
+	if err != nil || retry[0].KeyID != batch[0].KeyID || s.MarkPreKeysAsUploaded(ctx, batch[811].KeyID) != nil {
+		t.Fatal("prekey retry")
+	}
+	pn := types.NewJID("12025550100", types.DefaultUserServer)
+	lid := types.NewJID("123", types.HiddenUserServer)
+	if s.PutLIDMapping(ctx, lid, pn) != nil {
+		t.Fatal("address lookup")
+	}
+	pn.Device = 3
+	lid.Device = 3
+	aliases, err := s.GetManyLIDsForPNs(ctx, []types.JID{pn})
+	if err != nil || aliases[pn] != lid {
+		t.Fatal("device mapping")
+	}
+	a, b := pn.SignalAddress().String(), lid.SignalAddress().String()
+	if s.PutManySessions(ctx, map[string][]byte{a: {1}}) != nil || s.PutSenderKey(ctx, "group", a, []byte{2}) != nil || s.MigratePNToLID(ctx, pn, lid) != nil {
+		t.Fatal("session migration")
+	}
+	sessions, err := s.GetManySessions(ctx, []string{a, b})
+	sender, err2 := s.GetSenderKey(ctx, "group", b)
+	if err != nil || err2 != nil || len(sessions) != 2 || sessions[a] != nil || len(sessions[b]) != 1 || len(sender) != 1 {
+		t.Fatal("session lookup")
+	}
+	record := synthetic()
+	record.Enrollment = &s.keys
+	raw, err := json.Marshal(record)
+	if err != nil || len(raw) > 384<<10 {
+		t.Fatal("device snapshot")
 	}
 }

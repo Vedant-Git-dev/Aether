@@ -132,7 +132,7 @@ PY
     "$runtime/python" -P -m aether.setup "$@" --state-dir "$state"
   fi
   if grep -qx 'SETUP_TARGET=local' "$state/answers.env"; then
-    AETHER_BUILD_WHATSAPP=auto "$runtime/python" -m pip install "$root"
+    "$runtime/python" -m pip install "$root"
     printf '%s\n' "$tag" > "$state/installed-release"
     echo "Installed Aether $tag."
     install_launcher "$state"
@@ -1110,7 +1110,6 @@ build_env_vars() {
   add_env AETHER_CONFIG_B64 "$CONFIG_B64"
   add_env PYTHON_VERSION "$PYTHON_VERSION_PIN"
   add_env NODE_VERSION "$NODE_VERSION_PIN"
-  add_env AETHER_BUILD_WHATSAPP auto
   add_env AETHER_TOKEN_ENCRYPTION_KEY "$TOKEN_ENC_KEY"
   add_env AETHER_TOKEN_ENCRYPTION_KEY_ID "$TOKEN_ENC_KEY_ID"
   add_env ANTHROPIC_API_KEY "$ANTHROPIC_KEY"

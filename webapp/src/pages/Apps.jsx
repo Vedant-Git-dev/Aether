@@ -289,7 +289,12 @@ function AvailableCard({ iconFace, name, blurb, testid }) {
   );
 }
 
+function renderChannel(card) {
+  return <IntegrationCard key={card.key} data-testid={`integration-${card.key}`} {...card} />;
+}
+
 export default function AppsPage() {
+  const [whatsappReady, setWhatsappReady] = useState(false);
   const toast = useToast();
   const [data, setData] = useState(null);
   const [providers, setProviders] = useState(undefined); // undefined = not tried, null = not wired
@@ -405,9 +410,6 @@ export default function AppsPage() {
     );
   }
 
-  // Connected chat surfaces are the messaging connectors that are actually
-  // on. An off connector belongs in Available chat surfaces below, never in
-  // both places at once.
   const cards = [];
   data.connectors.filter((c) => c.enabled).forEach((c) => {
     const meta = CONNECTOR_META[c.name] || { icon: "apps", subtitle: "Messaging connector", permission: "Read, reply" };
@@ -447,29 +449,17 @@ export default function AppsPage() {
         sub="What Aether can actually see and act through right now." />
 
       <SectionLabel className="mb-2">
-        Connected chat surfaces
-        {cards.length ? (
-          <span className="ml-2 font-normal normal-case text-ink-3">
-            {cards.length} connected
-          </span>
-        ) : null}
+        Chat channels
+        <span className="ml-2 font-normal normal-case text-ink-3">
+          {cards.length + Number(whatsappReady)} connected
+        </span>
       </SectionLabel>
-      {cards.length ? (
-        <div className="mb-7 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {cards.map((c) => (
-            <IntegrationCard key={c.key} data-testid={`integration-${c.key}`} {...c} />
-          ))}
-        </div>
-      ) : (
-        <Card className="mb-7">
-          <EmptyState
-            title="No chat surface is connected yet."
-            sub="Aether still works here in the web panel. Turn one on below, or run /apps in any chat."
-          />
-        </Card>
-      )}
+      <div className="mb-7 grid items-start gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        {cards.filter(c => c.key === "c-telegram").map(renderChannel)}
+        <WhatsApp onReady={setWhatsappReady} />
+        {cards.filter(c => c.key !== "c-telegram").map(renderChannel)}
+      </div>
 
-      <WhatsApp />
       <SectionLabel className="mb-2">
         Apps Aether acts through
         <span className="ml-2 font-normal normal-case text-ink-3">

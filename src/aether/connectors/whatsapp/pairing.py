@@ -40,7 +40,7 @@ class Pairing:
                     "Choose an account type and enter the other number with its country code for a separate account."
                 )
             if not self.connector.pairing_available:
-                raise PairError("Live WhatsApp pairing is disabled in this build.")
+                raise PairError("Reinstall Aether to connect WhatsApp.")
             generation = await self.connector.store.reserve()
             attempt = Attempt(
                 self.connector, generation, mode, phone(owner) if mode == "dedicated" else ""

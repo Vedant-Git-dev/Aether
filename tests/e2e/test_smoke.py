@@ -58,13 +58,15 @@ def test_apps_page_hides_settings_and_the_legacy_hub(page, live_server, token) -
     # the old app hub is gone even if its config entry is still present
     assert page.locator('[data-testid="integration-s-composio"]').count() == 0
 
-    # the connected chat surfaces box lists only what is on: Telegram once,
-    # never the disabled Discord, which belongs to the available list
     assert page.locator('[data-testid="integration-c-telegram"]').count() == 1
     assert page.locator('[data-testid="integration-c-discord"]').count() == 0
     assert page.locator('[data-testid="available-discord"]').count() == 1
     text = page.locator("body").inner_text().upper()
-    assert "CONNECTED CHAT SURFACES" in text
+    assert "CHAT CHANNELS" in text
+    assert (
+        page.locator('[data-testid="integration-c-telegram"] + [data-testid="whatsapp"]').count()
+        == 1
+    )
     assert "APPS AETHER ACTS THROUGH" in text
     assert "AVAILABLE CHAT SURFACES" in text
 
@@ -191,7 +193,10 @@ def test_link_whatsapp(page, live_server, token, personal):
     _set_token(page, token)
     page.goto(f"{live_server}/#/apps")
     card = page.get_by_test_id("whatsapp")
-    card.get_by_text("Connect", exact=True).click()
+    if personal:
+        card.get_by_role("switch", name="Connect WhatsApp").click()
+    else:
+        card.get_by_text("Connect", exact=True).click()
     copy = page.get_by_text("We recommend a separate number for Aether.", exact=True)
     assert copy.count() == 1
     card.get_by_text("Personal account" if personal else "Separate number", exact=True).click()
@@ -199,11 +204,12 @@ def test_link_whatsapp(page, live_server, token, personal):
     if not personal:
         card.locator("input").fill("+12025550101")
     card.get_by_text("Show QR code").click()
-    card.locator("svg").first.wait_for()
+    card.locator("svg[role=img]").wait_for()
     card.get_by_text("Confirm account").click()
     card.locator("strong").wait_for()
     card.get_by_text("Disconnect").wait_for()
     page.reload()
+    card.get_by_text("Configure").click()
     card.get_by_text("Disconnect").wait_for()
     page.goto(f"{live_server}/#/contacts")
     page.get_by_test_id("contact-app").select_option("whatsapp")
@@ -215,10 +221,12 @@ def test_link_whatsapp(page, live_server, token, personal):
     else:
         page.get_by_text("All chats and joined groups", exact=False).wait_for()
     page.goto(f"{live_server}/#/apps")
+    card.get_by_text("Configure").click()
     card.get_by_text("Disconnect").click()
     card.get_by_text("Connect", exact=True).wait_for()
 
     if personal:
+        card.get_by_text("Connect", exact=True).click()
         card.get_by_text("Manage saved history").click()
         card.get_by_text("Delete history", exact=True).click()
         card.get_by_text("Delete permanently", exact=True).click()

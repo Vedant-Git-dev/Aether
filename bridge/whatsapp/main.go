@@ -1,4 +1,4 @@
-// The bridge restores an existing linked device offline. Only the parent
+// The bridge links and restores one device. Only the parent
 // holds database credentials, the encryption key and the ownership lease.
 package main
 
@@ -16,8 +16,6 @@ import (
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types/events"
 )
-
-const liveAccess = false
 
 const maxFrame = 512 << 10
 
@@ -48,6 +46,7 @@ type bridge struct {
 	current       header
 	mode, account string
 	revision      int64
+	bank          int
 	client        *whatsmeow.Client
 	scope         *scope
 	stream        *stream
@@ -102,10 +101,7 @@ func (b *bridge) write(payload any) error {
 }
 
 func (b *bridge) status(state, category string) error {
-	msg := map[string]any{"kind": "status", "capabilities": []string{"restore", "scope"}, "state": state}
-	if liveAccess {
-		msg["capabilities"] = []string{"restore", "scope", "chat"}
-	}
+	msg := map[string]any{"kind": "status", "capabilities": []string{"restore", "scope", "chat"}, "state": state}
 	if b.client != nil {
 		msg["account"] = b.account
 	}
@@ -131,25 +127,25 @@ func (b *bridge) run() error {
 		if json.Unmarshal(f.Payload, &tag) != nil {
 			return invalid
 		}
-		if liveAccess && tag.Kind == "begin" && b.current.ID == 0 {
+		if tag.Kind == "begin" && b.current.ID == 0 {
 			watchdog.Stop()
 			return b.pair(f)
 		}
-		if liveAccess && externalSends && (tag.Kind == "typing" || tag.Kind == "reconcile") {
+		if tag.Kind == "typing" || tag.Kind == "reconcile" {
 			watchdog.Reset(90 * time.Second)
 			if err = b.delivery(f, b.client); err != nil {
 				return err
 			}
 			continue
 		}
-		if liveAccess && externalSends && (tag.Kind == "send" || tag.Kind == "send_file" || tag.Kind == "discard_file") {
+		if tag.Kind == "send" || tag.Kind == "send_file" || tag.Kind == "discard_file" {
 			watchdog.Reset(90 * time.Second)
 			if err = b.external(f, b.client); err != nil {
 				return err
 			}
 			continue
 		}
-		if liveAccess && (tag.Kind == "owner_reply" || tag.Kind == "owner_file") {
+		if tag.Kind == "owner_reply" || tag.Kind == "owner_file" {
 			watchdog.Reset(90 * time.Second)
 			if err = b.ownerReply(f); err != nil {
 				return err
@@ -204,7 +200,7 @@ func (b *bridge) run() error {
 			if err = b.restore(); err != nil {
 				return b.status("needs_pairing", "invalid_session")
 			}
-			if liveAccess && b.bootstrap != nil {
+			if b.bootstrap != nil {
 				b.client.AddEventHandler(func(evt any) {
 					switch evt.(type) {
 					case *events.OfflineSyncCompleted:
@@ -215,6 +211,9 @@ func (b *bridge) run() error {
 				})
 				b.holdHistory()
 				if err = b.connect(); err != nil {
+					if b.session.revoked() {
+						return b.status("needs_pairing", "revoked")
+					}
 					return b.status("reconnecting", "temporary")
 				}
 				defer b.client.Disconnect()

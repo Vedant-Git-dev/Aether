@@ -98,7 +98,6 @@
       if ($b64) { $envp["AETHER_CONFIG_B64"] = $b64 }
       $envp["PYTHON_VERSION"] = "3.12.11"
       $envp["NODE_VERSION"] = "22.12.0"
-      $envp["AETHER_BUILD_WHATSAPP"] = "auto"
       switch (G "LLM_PROVIDER") {
         "anthropic" { if (G "ANTHROPIC_KEY") { $envp["ANTHROPIC_API_KEY"] = G "ANTHROPIC_KEY" } }
         "openai" { if (G "OPENAI_KEY") { $envp["OPENAI_API_KEY"] = G "OPENAI_KEY" } }
@@ -546,13 +545,7 @@ sys.exit(cli.main())
             }
             if ((Get-Content -LiteralPath $answers) -notcontains 'SETUP_TARGET=local') { return }
         }
-        $previousBuild = $env:AETHER_BUILD_WHATSAPP
-        try {
-            $env:AETHER_BUILD_WHATSAPP = 'auto'
-            Invoke-AetherTool $python -m pip install $root
-        } finally {
-            $env:AETHER_BUILD_WHATSAPP = $previousBuild
-        }
+        Invoke-AetherTool $python -m pip install $root
         Set-Content -LiteralPath $marker -Value $tag -Encoding Ascii
     }
 

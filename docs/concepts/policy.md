@@ -19,7 +19,7 @@ declares.
 
 ## WhatsApp messages
 
-Live sending is disabled. In offline tests, `whatsapp.send` requires an owner
+`whatsapp.send` requires an owner
 request or a valid grant and defaults to review. Contacts and group membership
 still apply under an allow rule. Only a dedicated number can start a new
 conversation. The owner must supply the full international number and approve
