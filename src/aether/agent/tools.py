@@ -532,12 +532,43 @@ def describe_dismissed(name: str, params: Any = None) -> str:
     return f"Okay — not {doing} ({ctx})." if ctx else f"Okay — not {doing}."
 
 
+def whatsapp_action(name):
+    return isinstance(name, str) and _NATIVE_ALIASES.get(name, name) == "send_whatsapp"
+
+
+def whatsapp_result(row):
+    """Use only trusted state and receipt flags, never the submitted text or address."""
+    status = row.get("status")
+    if status == "ok":
+        receipt = row.get("receipt")
+        for key, label in (
+            ("read", "WhatsApp marked the message as read."),
+            ("delivered", "WhatsApp confirmed delivery of the message."),
+            ("accepted", "WhatsApp accepted the message."),
+        ):
+            if isinstance(receipt, dict) and receipt.get(key) is True:
+                return label
+    if status == "refused":
+        error = row.get("error")
+        code = error.get("code") if isinstance(error, dict) else None
+        return {
+            "expired": "The WhatsApp message expired before sending.",
+            "stale": "The WhatsApp message was canceled before sending.",
+        }.get(code, "The WhatsApp message was refused.")
+    return {
+        "uncertain": "WhatsApp didn't confirm the message. Check the conversation before trying again.",
+        "partial": "The upload finished but the WhatsApp message is unconfirmed. Check the conversation.",
+        "unavailable": "WhatsApp is unavailable. Check the connection.",
+        "error": "The WhatsApp message failed.",
+    }.get(status)
+
+
 def describe_call(name: str, params: Any = None) -> str:
     """One call as a plain sentence — "Checking mail (from sam@example.com)".
     Recorded on every traced call as `plain`, and computed at read time for
     rows that predate the field. Never the raw tool name, never a dump."""
     doing = _action_words(name).doing
-    ctx = _salient_context(params)
+    ctx = "" if whatsapp_action(name) else _salient_context(params)
     text = f"{doing} ({ctx})" if ctx else doing
     return text[0].upper() + text[1:]
 
@@ -738,11 +769,26 @@ def describe_full(name: str, params: Any = None, note: str = "") -> str:
     return _compose_ask(name, params, note, complete=True)
 
 
-def plain_outcome(name: str, params: Any, kind: str) -> str:
+def plain_outcome(name: str, params: Any, kind: str, trace=None) -> str:
     """The `plain` line for a stored agent-outcome event, by kind — the
     past-tense sentence for a completed run, framed for a failure or a
     denial. A finished act must never read as one still in flight, or a
     later turn re-drafts it as something left to do."""
+    if whatsapp_action(name):
+        params = None
+        if kind == "action_denied":
+            return "The WhatsApp message was denied."
+        if kind == "action_uncertain":
+            return whatsapp_result({"status": "uncertain"})
+        if is_queued(trace or {}):
+            return render_message("results.queued")
+        if label := whatsapp_result(trace or {}):
+            return label
+        if kind == "action_done" and trace and trace.get("receipt"):
+            return (
+                whatsapp_result({"status": "ok", "receipt": trace["receipt"]})
+                or "Sent a WhatsApp message"
+            )
     if kind in ("action_pending", "action_partial", "action_uncertain"):
         return render_message("results." + kind.removeprefix("action_"))
     if kind == "action_failed":
@@ -778,7 +824,10 @@ def with_plain_event(payload: Any, *, kind: str = "") -> Any:
     the same read-time backfill as with_plain_calls, for the activity feed."""
     if not isinstance(payload, dict) or payload.get("plain") or not payload.get("tool"):
         return payload
-    return {**payload, "plain": plain_outcome(payload["tool"], payload.get("params"), kind)}
+    return {
+        **payload,
+        "plain": plain_outcome(payload["tool"], payload.get("params"), kind, payload),
+    }
 
 
 def format_trace(t: Any) -> str:

@@ -19,6 +19,7 @@ import {
   isIdKey,
   isPath,
   isUrl,
+  plainText,
   readableDate,
   splitFences,
   structuredValue,
@@ -197,7 +198,12 @@ function Value({ value }) {
 }
 
 export default function ApprovalCard({ a, ui, onDecide }) {
-  const entries = Object.entries(a.params || {}).filter(([k]) => !k.startsWith("_"));
+  const direct = ["whatsapp.send", "whatsapp__send", "send_whatsapp"].includes(a.tool_name);
+  const message = direct ? a.params : a.params?.["WhatsApp message"];
+  const unsafe = message && Object.values(message).some(value =>
+    typeof value !== "string" || plainText(value, true) !== value);
+  const entries = unsafe ? [["Message", "This message cannot be displayed exactly. Request a new review."]]
+    : Object.entries(a.params || {}).filter(([k]) => !k.startsWith("_"));
 
   return (
     <div data-testid="approval-card" className="border-b border-l-2 border-b-[var(--aether-hairline)] border-l-accent/70 p-4 last:border-b-0 sm:p-5">
@@ -220,7 +226,13 @@ export default function ApprovalCard({ a, ui, onDecide }) {
                 <div key={k} className="contents">
                   <dt className="whitespace-nowrap text-ink-3">{fieldLabel(k)}</dt>
                   <dd className="min-w-0">
-                    {isIdKey(k) && hasContent(v) ? (
+                    {direct || (message && k === "WhatsApp message") ? (
+                      <div className="whitespace-pre-wrap break-words text-ink-2">
+                        {direct ? v : Object.entries(v).map(([key, text]) => (
+                          <div key={key}><strong>{fieldLabel(key)}</strong> {text}</div>
+                        ))}
+                      </div>
+                    ) : isIdKey(k) && hasContent(v) ? (
                       <span data-testid="approval-reference" className="text-ink-3">
                         {ID_REFERRAL}
                       </span>
@@ -237,7 +249,7 @@ export default function ApprovalCard({ a, ui, onDecide }) {
         </div>
         <div className="min-[900px]:border-l min-[900px]:border-[var(--aether-hairline)] min-[900px]:pl-5">
           <div className="flex gap-2">
-            {a.actions?.approve ? (
+            {a.actions?.approve && !unsafe ? (
               <Button kind="approve" data-testid="approve" disabled={ui.pending} onClick={() => onDecide(a.id, "approve", a.actions?.approve)}>
                 Approve
               </Button>

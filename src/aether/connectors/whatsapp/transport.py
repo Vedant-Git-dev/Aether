@@ -12,6 +12,10 @@ EXECUTABLE = (
 )
 
 
+def installed():
+    return EXECUTABLE.is_file() and os.access(EXECUTABLE, os.X_OK)
+
+
 class PipeTransport:
     process: asyncio.subprocess.Process | None = None
 

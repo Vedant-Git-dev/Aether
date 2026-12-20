@@ -52,7 +52,24 @@ panel change made against a different setup ID.
 
 ## WhatsApp owner chat
 
-Live pairing and messaging remain disabled. The offline connector accepts new
+**Live pairing and messaging are disabled in this build.** Apps & Permissions
+shows availability and lets you manage saved history. The following describes
+the offline behavior tested with synthetic conversations.
+
+Whatsmeow is an unofficial linked-device client. WhatsApp may restrict or ban
+either account. Delays and typing indicators offer no protection. The linked
+device can decrypt incoming traffic before filtering. Contacts limits what
+Aether imports and uses. See [WhatsApp's terms](https://www.whatsapp.com/legal/terms-of-service).
+
+Pairing requires the authenticated panel, a short-lived QR code, confirmation
+of the masked account and proof from the owner's phone. A dedicated number
+covers every chat and joined group on that number only. Its owner verifies
+a different number in private. On a personal account, confirm access in
+Contacts. The app setting overrides the global default. Filtering off includes
+all chats. Enforced filtering admits exact matches only. A group includes all
+participants inside that group without granting access to their private chats.
+
+The offline connector accepts new
 private messages from the enrolled owner on a dedicated account. On a personal
 account, use **Message yourself** and start a request with `/aether`. Aether
 ignores ordinary self-notes, forwarded commands and commands in groups.
@@ -63,6 +80,23 @@ reviews stay in the requesting chat. On WhatsApp, reply directly to the original
 prompt with **Approve**, **Deny** or **Details**. No prefix is needed. Details
 shows the full review without deciding. Only the first valid decision counts.
 If a prompt cannot show the full review safely, use the panel.
+
+### History and files
+
+Only available history can be imported. Old commands never run. Missing
+pages, the 2 MiB initial history limit and resource pressure can leave gaps.
+Eligible attachments download automatically, one at a time, up to 20 MiB
+each within the shared encrypted file quota. View-once and disappearing
+messages are skipped. Your existing model and provider choices apply to
+eligible messages and files, including transcription and image analysis.
+External providers may receive that content without a separate prompt.
+
+With filtering enforced, removing access stops imports, retrieval and sends
+for the affected chat. Disconnect ends access for the account. Encrypted
+history becomes usable again only for the same account with renewed access.
+Use **Apps & Permissions → WhatsApp → Manage saved history** to delete a
+specific chat permanently, even while disconnected. Check the account and
+chat before confirming. Other chats keep their own copies of shared files.
 
 ## Telegram
 

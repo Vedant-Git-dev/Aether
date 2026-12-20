@@ -13,12 +13,16 @@ Notable changes to Aether are grouped by release. This project follows
   WhatsApp messages across restarts. Saved attachments stay linked to their conversations.
   Apps & Permissions shows WhatsApp availability. Live pairing and messaging
   remain disabled, including sends to contacts and groups. Existing
-  installations need no new runtime or credentials.
+  installations need no new runtime or credentials. Local release installers
+  and Render builds may download Go and dependencies to package the optional
+  bridge. If the build is unavailable, the other channels remain usable.
 
 ### Added
 
 - In Apps & Permissions, you can delete saved WhatsApp history for one chat
   after disconnecting. Disconnecting alone keeps saved history encrypted.
+  The panel distinguishes queued, canceled, expired, refused and unconfirmed
+  WhatsApp messages from confirmed delivery.
 
 
 ## [0.2.1] - 2026-12-20

@@ -231,6 +231,8 @@ async def test_unconfirmed_first_never_establishes(sender, outcome):
     b.status = outcome
     await loop.decide(ref, "deny" if outcome == "deny" else "approve")
     assert not await wa.store.established(wa.identity.link_id, CHAT)
+    if outcome == "refused":
+        assert "WhatsApp message refused" in [r["outcome"] for r in await loop._audit.recent()]
     assert len(b.submitted) == int(outcome not in ("expired", "deny"))
     await loop.execute_decision(ref, APPROVED)
     assert len(b.submitted) == int(outcome not in ("expired", "deny"))

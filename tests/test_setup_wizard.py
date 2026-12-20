@@ -357,6 +357,25 @@ def test_core_secrets_are_generated_once() -> None:
     }
 
 
+def test_whatsapp_build_matches_all_render_paths():
+    import yaml
+
+    root = Path(__file__).resolve().parents[1]
+    definition = yaml.safe_load(artifacts.render_yaml(SetupPlan(plan="free")))
+    (service,) = definition["services"]
+    (checked,) = yaml.safe_load((root / "render.yaml").read_text())["services"]
+    assert service["startCommand"] == checked["startCommand"] == "aether"
+    build = service["buildCommand"]
+    assert build == checked["buildCommand"]
+    key = "AETHER_BUILD_WHATSAPP"
+    assert artifacts.build_env(SetupPlan(), {})[key] == "auto"
+    for item in (service, checked):
+        assert {"key": key, "value": "auto"} in item["envVars"]
+    for script in ["install.sh", "install.ps1"]:
+        installer = (root / "scripts" / script).read_text()
+        assert build in installer and key in installer
+
+
 def test_render_yaml_prompts_for_secrets_and_adds_a_disk_on_paid() -> None:
     free = artifacts.render_yaml(SetupPlan(plan="free"))
     paid = artifacts.render_yaml(SetupPlan(plan="starter", service_name="my-aether"))

@@ -106,7 +106,13 @@ jobs:
       - run: go mod verify
       - run: go vet ./...
       - run: go test -count=1 ./...
-      - run: go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/whatsapp-bridge" .
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Verify the installed bridge and rebuild from its bundled source
+        run: |
+          AETHER_BUILD_WHATSAPP=required python -m pip install --no-deps --target "$RUNNER_TEMP/install" ../..
+          bash check-package.sh "$RUNNER_TEMP/install/aether/connectors/whatsapp"
 
   webapp-build:
     name: webapp build (Vite)

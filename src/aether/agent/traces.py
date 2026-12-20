@@ -165,7 +165,7 @@ class Traces:
 
 def panel_payload(payload: dict, locale: str) -> dict:
     """Project only display fields. Old and current sealed rows stay untouched."""
-    from .tools import describe_call, with_plain_calls
+    from .tools import describe_call, whatsapp_action, whatsapp_result, with_plain_calls
 
     def pick(row, *keys):
         return {k: row[k] for k in keys if k in row}
@@ -182,6 +182,8 @@ def panel_payload(payload: dict, locale: str) -> dict:
             )
         if is_queued(row):
             return {"result": render("results.queued", locale=locale), "is_error": False}
+        if whatsapp_action(row.get("tool") or row.get("name")) and (label := whatsapp_result(row)):
+            return {"result": label, "is_error": status != "ok", "plain_result": True}
         group = "results" if status in ("partial", "uncertain", "pending") else "trace"
         return {
             "result": render(f"{group}.{status}", locale=locale),
@@ -218,6 +220,6 @@ def panel_payload(payload: dict, locale: str) -> dict:
         view["params"] = pick(p.get("params") or {}, "to", "subject")
     if not view["calls"] and ("result" in p or "status" in p):
         view.update(outcome(p))
-    if p.get("error"):
+    if p.get("error") and not view.get("plain_result"):
         view["error"] = render("trace.error", locale=locale)
     return view

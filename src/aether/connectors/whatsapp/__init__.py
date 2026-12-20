@@ -27,7 +27,7 @@ from .protocol import (
     Transport,
 )
 from .store import DEVICE, Lease, RecoveryRequired, SessionStore
-from .transport import PipeTransport
+from .transport import PipeTransport, installed
 
 log = logging.getLogger("aether.connectors.whatsapp")
 REQUEST_TIMEOUT = 8
@@ -200,9 +200,14 @@ class WhatsAppConnector(OwnerChat):
         clock = asyncio.get_running_loop().time
         renew = clock() + RENEW_INTERVAL
         try:
-            async with asyncio.timeout(REQUEST_TIMEOUT):
-                await bridge.start()
-            status = await self._request(bridge, lease, "start")
+            try:
+                async with asyncio.timeout(REQUEST_TIMEOUT):
+                    await bridge.start()
+                status = await self._request(bridge, lease, "start")
+            except (asyncio.IncompleteReadError, OSError) as exc:
+                if isinstance(bridge, PipeTransport):
+                    raise ProtocolError from exc
+                raise
             if "restore" not in status.capabilities:
                 raise ProtocolError
             self.state = "verifying"
@@ -260,7 +265,12 @@ class WhatsAppConnector(OwnerChat):
             "ready": self.chat_ready,
             "scope_ready": self.access is not None,
             "confirm_scope": bool(binding and not binding.confirmed),
-            "problem": self.problem,
+            "problem": self.problem
+            or (
+                "The WhatsApp bridge is missing. Reinstall Aether with bridge support."
+                if not self.pairing_available and not installed()
+                else None
+            ),
             "progress": self.sync.status if self.sync else None,
         }
 

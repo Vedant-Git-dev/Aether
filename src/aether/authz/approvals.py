@@ -505,7 +505,10 @@ class Approvals:
                 outcome=(
                     "WhatsApp message " + next(iter(outcome.receipt))
                     if outcome.status == "ok"
-                    else "WhatsApp message canceled"
+                    else {
+                        "expired": "WhatsApp message expired",
+                        "stale": "WhatsApp message canceled",
+                    }.get(outcome.code, "WhatsApp message refused")
                     if outcome.status == "refused"
                     else outcome.status
                 ),

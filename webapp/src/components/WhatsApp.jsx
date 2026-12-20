@@ -106,10 +106,10 @@ export default function WhatsApp() {
   return <Card className="mb-7 p-5" data-testid="whatsapp">
     <h3 className="mb-2 text-sm font-semibold">WhatsApp</h3>
     <div className="flex flex-col items-start gap-3 text-[13px] text-ink-2" aria-live="polite">
-      {notice && <p>{notice}</p>}
-      {status?.pairing_available === false && !status.linked ? <p>Live pairing is disabled in this build.</p> : status?.linked ? <>
+      {notice && <p>{plainText(notice)}</p>}
+      {status?.pairing_available === false && !status.linked ? <p>{status.problem && plainText(status.problem) + " "}Live pairing is disabled in this build.</p> : status?.linked ? <>
         <p>{status.account ? (status.mode === "personal" ? "Personal account" : "Separate number") + " · " + status.account : "Saved account"}</p>
-        <p>{status.problem || status.progress || "Messaging and history sync are unavailable."}</p>
+        <p>{plainText(status.problem || status.progress || "Messaging and history sync are unavailable.")}</p>
         {status.confirm_scope && <a href="#/contacts">Review chat access in Contacts</a>}
         <Button disabled={busy} onClick={() => update("disconnect")}>Disconnect</Button>
       </> : !mode ? status && <Button onClick={() => { setMode("choose"); setNotice(""); }}>Connect</Button> : <>

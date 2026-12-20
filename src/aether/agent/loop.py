@@ -5392,7 +5392,7 @@ class AgentLoop:
                 payload={
                     "tool": approval.tool_name,
                     "params": approval.params,
-                    "plain": plain_outcome(approval.tool_name, approval.params, kind),
+                    "plain": plain_outcome(approval.tool_name, approval.params, kind, trace),
                     "detail": detail[:1000],
                     **{
                         k: v

@@ -152,6 +152,44 @@ async def test_config_and_shared_contacts(config, cipher):
     )[0]
 
 
+@pytest.mark.parametrize(
+    "status,code,label",
+    [
+        ("refused", "expired", "expired before sending"),
+        ("refused", "stale", "canceled before sending"),
+        ("refused", "denied", "was refused"),
+        ("uncertain", "unconfirmed", "didn't confirm"),
+        ("partial", "partial_write", "unconfirmed"),
+    ],
+)
+def test_panel_delivery_outcomes(status, code, label):
+    from aether.agent.tools import plain_outcome
+    from aether.agent.traces import panel_payload
+
+    for name in ("whatsapp__send", "whatsapp.send", "send_whatsapp"):
+        row = {
+            "tool": name,
+            "status": status,
+            "error": {"code": code},
+            "params": {"recipient": "123@g.us"},
+            "result": "private",
+        }
+        view = panel_payload(row, "en")
+        assert view["is_error"] and view["plain_result"] and label in view["result"]
+        assert label in plain_outcome(name, row["params"], "action_" + status, row)
+        assert "private" not in str(view) and "@g.us" not in str(view)
+        assert "error" not in view
+
+
+def test_missing_bridge_does_not_start_on_status(tmp_path, monkeypatch, cipher):
+    monkeypatch.setattr(transport, "EXECUTABLE", tmp_path / "missing")
+    connector = wa.WhatsAppConnector(AppConfig(), None, cipher)
+    status = connector.summary()
+    assert "Reinstall" in status["problem"]
+    assert not status["ready"] and not status["pairing_available"]
+    assert connector._task is None
+
+
 def test_strict_and_bounded_frames():
     frame = Frame(
         version=1,
@@ -285,10 +323,15 @@ async def test_failure_isolation(linked, db, fault, monkeypatch, caplog):
 
 
 @pytest.mark.integration
-async def test_missing_runtime_and_offline_disconnect(linked, tmp_path, monkeypatch):
+@pytest.mark.parametrize("invalid", [False, True])
+async def test_missing_runtime_and_offline_disconnect(linked, tmp_path, monkeypatch, invalid):
     connector, _ = linked
     connector._transport = transport.PipeTransport
-    monkeypatch.setattr(transport, "EXECUTABLE", tmp_path / "missing")
+    binary = tmp_path / "bridge"
+    if invalid:
+        binary.write_bytes(b"invalid executable")
+        binary.chmod(0o700)
+    monkeypatch.setattr(transport, "EXECUTABLE", binary)
     await connector.start()
     await asyncio.wait_for(connector._task, 3)
     assert connector.problem and not connector.chat_ready

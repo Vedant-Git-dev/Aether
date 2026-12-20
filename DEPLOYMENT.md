@@ -2,8 +2,8 @@
 
 The reference deployment runs on two free tiers — **Neon** (Postgres) and
 **Render** (web service) — and stays awake with a lightweight external
-uptime ping. Everything is one always-on process: the API, the web chat,
-the agent loop, the scheduler, and the connectors.
+uptime ping. One web service hosts the API, web chat, agent loop, scheduler
+and connectors. Free instances can sleep or restart.
 
 Run the installer for your platform and choose **Deploy to Render**.
 
@@ -168,11 +168,43 @@ The manual paths, for the record:
 - Schedule something for two minutes out, restart the service from the
   dashboard, watch it fire after boot — the re-arm line is in the logs.
 
+## WhatsApp bridge
+
+Live access is disabled. Both Render blueprints and the release installers
+set `AETHER_BUILD_WHATSAPP=auto` during wheel installation. They try to build
+one native Whatsmeow child for Linux, macOS or Windows on x64 or arm64.
+The build uses Go 1.27.5 or downloads the matching compiler and verifies its
+SHA-256. It checks the module locks and compiles without cgo. If unavailable,
+Aether installs without the child. Plain pip installs omit it by default.
+
+For a reproducible build that fails if the bridge is missing, run from the
+checkout on the target host in a virtual environment.
+
+```bash
+(cd webapp && npm ci && npm run build)
+AETHER_BUILD_WHATSAPP=required python -m pip install --upgrade .
+```
+
+On PowerShell set `$env:AETHER_BUILD_WHATSAPP = 'required'` before the pip
+command. Keep the executable, notice and corresponding source archive
+together. See the [rebuild and license instructions](bridge/whatsapp/NOTICE.md).
+The executable includes GPL and MPL dependencies. Distribution review
+must cover the complete package and its Python interface before publication.
+
+The Python supervisor communicates over private pipes without a second
+service, public port or persistent local disk. Disabled installations launch
+no child. The child uses one Go execution thread at a time and a 32 MiB soft
+memory target. Allow for Python indexes, file copies and parser processes too.
+Combined capacity on a 512 MB, 0.1 CPU host remains unverified. Check storage,
+compute and bandwidth before enabling imports. A sleeping service cannot
+receive commands over an outbound connection. A successful health check
+does not establish channel readiness or complete history.
+
 ## Costs, honestly
 
 | Thing | Free tier | Watch out for |
 |---|---|---|
-| Neon Postgres | 0.5 GB storage | plenty for text memories |
+| Neon Postgres | [Check current allowances](https://neon.com/docs/introduction/plans) | Encrypted files share storage with messages and indexes. Frequent queries can keep compute active. |
 | Render web service | 750 instance-hrs/month | 15-min spin-down without the ping |
 | UptimeRobot / cron-job.org | 5-min intervals free | 10-minute ping is fine |
 | LLM provider | pay-per-token | a quiet day with nothing new costs zero tokens — quiet ticks make no LLM call |

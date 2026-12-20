@@ -31,6 +31,13 @@ PAGES = [
 ]
 
 RAW_PATTERNS = [
+    (
+        re.compile(
+            r"whatsapp\.send|send_whatsapp|@(?:s\.whatsapp\.net|g\.us|lid)\b|group-[0-9a-f]{32}|write-\d+"
+        ),
+        "WhatsApp internal reference",
+    ),
+    (re.compile(r"[\U0001F300-\U0001FAFF]"), "pictograph"),
     # composio names are UPPER_SNAKE after the __, so the suffix can't be lowercase-only
     (re.compile(r"\b[a-z][a-z0-9]*__[A-Za-z0-9_]+\b"), "raw tool name"),
     (re.compile(r"\b(builtin|default|user|routine|config):[a-z0-9_-]+", re.I), "raw rule id"),
@@ -104,6 +111,7 @@ def test_plain_renderings_against_the_fixture(page, live_server, token) -> None:
     # the model's own `plain` sentence wins where the loop recorded one
     assert "Emailing Sam the Thursday confirmation" in text
     assert "The WhatsApp message is queued. It hasn't been sent yet." in text
+    assert "WhatsApp didn't confirm the message" in text
     assert "write-99" not in text and "Synthetic message" not in text
     # a call without `plain` (legacy row) is backfilled by the real route
     # from the backend vocabulary — "telegram__send_message" never shows
@@ -157,6 +165,8 @@ def test_plain_renderings_against_the_fixture(page, live_server, token) -> None:
     assert "successful" not in text
     # a legacy agent event without `plain` is backfilled by the real route
     assert "Aether · Sent the message (to @sam)" in text
+    assert "Aether · WhatsApp accepted the message" in text
+    assert "Synthetic message" not in text
     # shared media reads plainly and renders by its sniffed type — an
     # image, a video player, and a gone blob as the plain note
     assert "Sam shared an image — the-plan.png" in text
@@ -207,6 +217,16 @@ def test_plain_renderings_against_the_fixture(page, live_server, token) -> None:
     assert "Read-only; nothing was changed" in text
     assert "Completed after your approval" in text
     assert "Approved by you" in text
+    for expected in (
+        "queued for sending",
+        "expired before sending",
+        "canceled before sending",
+        "message refused",
+        "WhatsApp accepted the message",
+        "WhatsApp confirmed delivery",
+        "WhatsApp marked the message as read",
+    ):
+        assert expected in text
     # the background worker's lifecycle row reads plainly — actor, action
     # and outcome all through the vocabulary, never the raw tokens
     assert "Noted your verdict on background work" in text
@@ -379,6 +399,43 @@ def test_plain_renderings_against_the_fixture(page, live_server, token) -> None:
     any_row.locator('[data-testid="contact-remove"]').click()
     page.wait_for_timeout(500)
     assert page.locator('[data-testid="contact-row"]').count() == 1
+
+
+def test_whatsapp_review(page, live_server, token):
+    page.add_init_script(f"localStorage.setItem('aether_token', '{token}')")
+    page.goto(f"{live_server}/#/tasks")
+    card = page.get_by_test_id("approval-card").filter(has_text="First message")
+    text = card.inner_text()
+    for label in (
+        "Sending a WhatsApp message",
+        "+12025550100",
+        "+12025550102",
+        "Here is the itinerary.",
+        "itinerary.pdf",
+        "PDF document",
+        "450 bytes",
+    ):
+        assert label in text
+    _scan(text, "WhatsApp review")
+    assert card.get_by_test_id("approve").is_visible()
+
+
+def test_whatsapp_review_requires_exact_display(page, live_server, token):
+    page.add_init_script(f"localStorage.setItem('aether_token', '{token}')")
+
+    def replace_body(route):
+        response = route.fetch()
+        data = response.json()
+        review = next(a for a in data["pending"] if a["tool_name"] == "whatsapp__send")
+        review["params"]["body"] = 'whatsapp.send {"operation_id":"write-101"}'
+        route.fulfill(response=response, json=data)
+
+    page.route("**/api/approvals*", replace_body)
+    page.goto(f"{live_server}/#/tasks")
+    card = page.get_by_test_id("approval-card").filter(has_text="cannot be displayed exactly")
+    _scan(card.inner_text(), "unreadable WhatsApp review")
+    assert card.get_by_test_id("approve").count() == 0
+    assert card.get_by_test_id("deny").is_visible()
 
 
 def test_empty_surface_sections_stay_clean(page, live_server, token) -> None:

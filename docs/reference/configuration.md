@@ -320,6 +320,13 @@ disabled. Pairing and live messaging are unavailable. A missing mode or
 binding leaves the connector disconnected. Never put WhatsApp device keys,
 owner identities or tokens in settings.
 
+The same section accepts `pacing` (default `true`), `delay_min_seconds`
+(default `30`) and `delay_max_seconds` (default `300`). Both bounds are whole
+seconds from 0 through 3600. The minimum cannot exceed the maximum. In
+offline tests a random wait in that range precedes short reading and typing
+pauses for ordinary replies. Owner replies, approvals and scheduled sends
+skip the delay. These settings cannot enable live access.
+
 ### `contacts`
 
 | Key | Default | Notes |

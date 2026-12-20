@@ -65,6 +65,9 @@ packages = ["src/aether"]
 # `pip install .` ships a wheel without the panel and `/` returns 503.
 artifacts = ["src/aether/web/**"]
 
+[tool.hatch.build.targets.wheel.hooks.custom]
+path = "bridge/whatsapp/build.py"
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]

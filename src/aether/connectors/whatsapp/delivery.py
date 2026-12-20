@@ -214,10 +214,12 @@ class DeliveryWorker:
             ready = await self.agent._tools.prepare(tool, params, reviewing=True)
             return ready.destination == target
 
-        outcome = ToolOutcome.refused(CANCELED)
+        outcome = ToolOutcome("refused", CANCELED, code="stale")
         try:
             if self.clock() >= expires:
-                outcome = ToolOutcome.refused("The WhatsApp message expired before sending.")
+                outcome = ToolOutcome(
+                    "refused", "The WhatsApp message expired before sending.", code="expired"
+                )
             elif await check() and valid():
                 if self.clock() < due:
                     if (

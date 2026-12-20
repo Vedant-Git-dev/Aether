@@ -133,6 +133,8 @@ async def test_cancel_during_typing(queue, change, db):
     await worker.step()
     assert not b.submitted
     assert await db.fetchval("SELECT status FROM write_operations") == "refused"
+    expected = "WhatsApp message expired" if change == "expiry" else "WhatsApp message canceled"
+    assert expected in [entry["outcome"] for entry in await loop._audit.recent()]
     if change in {"manual", "incoming", "policy", "expiry"}:
         assert b.presence[-1] == (CHAT, False)
 

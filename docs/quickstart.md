@@ -11,6 +11,11 @@ For a local release installation, run the [command for your platform](../README.
 complete the wizard, then open a new terminal and run `aether`.
 See [release setup and updates](start/setup-wizard.md#install-or-update-a-release) for details.
 
+Local release installers and Render builds try to package the optional
+[WhatsApp bridge](../DEPLOYMENT.md#whatsapp-bridge). This can download a Go
+compiler and locked dependencies at build time. Editable installs skip the
+bridge. Live access remains disabled. No new credentials are needed.
+
 ## Guided install
 
 Have a Postgres connection string ready. You can use an empty [local or Neon database](#2-create-the-database).
