@@ -96,12 +96,16 @@ class PairBridge:
             if msg.kind == "challenge":
                 self.code = msg.code
             data = PairUpdate(account=self.account, owner=owner)
+            if msg.kind == "confirm":
+                assert personal and not msg.code and not self.code
+                data = PairUpdate(account=self.account, owner=owner, device="synthetic")
             if msg.kind == "check":
+                assert not personal and self.code
                 proof = Proof(
                     message_id="proof",
                     chat=owner,
                     author=owner,
-                    device="primary" if personal else "external",
+                    device="external",
                     fresh=True,
                     edited=False,
                     forwarded=False,

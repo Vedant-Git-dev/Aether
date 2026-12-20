@@ -46,42 +46,48 @@ func TestScopeFence(t *testing.T) {
 }
 
 func TestPrivateChallenge(t *testing.T) {
-	for _, personal := range []bool{true, false} {
-		jid := types.NewJID("12025550100", types.DefaultUserServer)
-		owner := jid.String()
-		code := "synthetic"
-		e := enrollment{owner: owner, personal: personal, issued: time.Now(), code: code}
-		msg := &events.Message{Message: &waE2E.Message{Conversation: &code}}
-		msg.Info = types.MessageInfo{ID: "one", Timestamp: e.issued, MessageSource: types.MessageSource{IsFromMe: personal, Sender: jid, Chat: jid}}
-		if personal {
-			e.receive(msg)
-			if e.proved {
-				t.Fatal("ambiguous self echo")
-			}
-			msg.Info.DeviceSentMeta = &types.DeviceSentMeta{DestinationJID: owner}
-			msg.Info.Sender.Device = 2
-			e.receive(msg)
-			if e.proved {
-				t.Fatal("linked device echo")
-			}
-			msg.Info.Sender.Device = 0
-		}
-		msg.Info.IsGroup = true
-		e.receive(msg)
-		msg.Info.IsGroup = false
-		msg.IsEdit = true
-		e.receive(msg)
-		msg.IsEdit = false
-		msg.Info.Timestamp = e.issued.Add(-time.Minute)
-		e.receive(msg)
-		if e.proved {
-			t.Fatal("untrusted proof")
-		}
-		msg.Info.Timestamp = e.issued
-		e.receive(msg)
-		if !e.proved {
-			t.Fatal("private proof")
-		}
+
+	jid := types.NewJID("12025550100", types.DefaultUserServer)
+	owner := jid.String()
+	code := "synthetic"
+	e := enrollment{owner: owner, issued: time.Now(), code: code}
+	msg := &events.Message{Message: &waE2E.Message{Conversation: &code}}
+	msg.Info = types.MessageInfo{ID: "one", Timestamp: e.issued, MessageSource: types.MessageSource{IsFromMe: true, Sender: jid, Chat: jid}}
+	e.receive(msg)
+	if e.proved {
+		t.Fatal("self echo")
+	}
+	msg.Info.IsFromMe = false
+	msg.Info.IsGroup = true
+	e.receive(msg)
+	msg.Info.IsGroup = false
+	msg.IsEdit = true
+	e.receive(msg)
+	msg.IsEdit = false
+	msg.Info.Timestamp = e.issued.Add(-time.Minute)
+	e.receive(msg)
+	if e.proved {
+		t.Fatal("untrusted proof")
+	}
+	msg.Info.Timestamp = e.issued
+	e.receive(msg)
+	if !e.proved {
+		t.Fatal("private proof")
+	}
+}
+
+func TestPersonalConfirmation(t *testing.T) {
+	confirm := pairCommand{Kind: "confirm", Mode: "personal"}
+	if confirm.validStep(false) || !confirm.validStep(true) {
+		t.Fatal("account scan required")
+	}
+	confirm.Mode = "dedicated"
+	if confirm.validStep(true) {
+		t.Fatal("dedicated owner proof required")
+	}
+	challenge := pairCommand{Kind: "challenge", Mode: "personal", Code: "0123456789abcdef"}
+	if challenge.validStep(true) {
+		t.Fatal("personal challenge")
 	}
 }
 

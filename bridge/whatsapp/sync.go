@@ -229,7 +229,7 @@ func (b *bridge) normalize(e *events.Message, origin string) map[string]any {
 	}
 	if kind == "self" {
 		fields := strings.Fields(text)
-		command := len(fields) > 0 && fields[0] == "/aether" && strings.HasPrefix(text, "/aether")
+		command := len(fields) > 0 && fields[0] == "/a" && strings.HasPrefix(text, "/a")
 		decision := false
 		switch strings.ToLower(strings.TrimSpace(text)) {
 		case "approve", "deny", "details", "revise", "discard":

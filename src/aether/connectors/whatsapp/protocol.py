@@ -98,7 +98,7 @@ class Records(Model):
 
 
 class Enrollment(Model):
-    kind: Literal["begin", "observe", "challenge", "check"]
+    kind: Literal["begin", "observe", "confirm", "challenge", "check"]
     mode: WhatsAppMode
     owner: str = ""
     code: str = ""

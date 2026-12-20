@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types/events"
 )
 
@@ -265,6 +266,7 @@ func (b *bridge) run() error {
 }
 
 func main() {
+	store.DeviceProps.Os = new("Aether")
 	b := bridge{in: os.Stdin, out: os.Stdout}
 	if err := b.run(); err != nil && err != io.EOF {
 		os.Exit(1)

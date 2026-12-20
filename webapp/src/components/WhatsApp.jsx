@@ -157,6 +157,7 @@ export default function WhatsApp({ onReady }) {
       {open && linked ? <>
         <p>{status.account ? (status.mode === "personal" ? "Personal account" : "Separate number") + " · " + status.account : "Saved account"}</p>
         <p>{plainText(status.problem || status.progress || (status.ready ? "Connected" : "Waiting for chat access."))}</p>
+        {status.mode === "personal" && <p>On your phone, open Message yourself and start requests with /a followed by a space.</p>}
         {status.confirm_scope && <a href="#/contacts">Review chat access in Contacts</a>}
         <Button disabled={busy} onClick={() => update("disconnect")}>Disconnect</Button>
       </> : mode && <>
@@ -176,7 +177,7 @@ export default function WhatsApp({ onReady }) {
           <p>Open Linked devices in WhatsApp and scan this code.</p>
           <QRCodeSVG className="max-w-full h-auto" value={step.qr} size={256} marginSize={4} title="Link WhatsApp" />
         </> : step.challenge ? <>
-          <p>{mode === "personal" ? "Send this code in Message yourself from your phone." : "Send this code privately from your other number to the linked account."}</p>
+          <p>Send this code privately from your other number to the linked account.</p>
           <strong className="select-all font-mono">{step.challenge}</strong>
         </> : <>
           <p>{mode === "personal" ? "Personal account" : "Separate number"} · {step.account}</p>

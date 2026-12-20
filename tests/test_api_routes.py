@@ -2482,19 +2482,23 @@ async def test_whatsapp_panel_pairing(db, mode, caplog):
             assert observed.json()["account"] == "Ending in 0100"
             assert "secret" not in observed.json()
             challenge = await client.post(path + "/confirm")
-            assert challenge.json()["challenge"]
-            assert (await client.post(path + "/confirm")).status_code == 409
-            for invalid in [
-                {"author": "stranger"},
-                {"chat": "111@g.us"},
-                {"forwarded": True},
-                {"fresh": False},
-            ]:
-                bridge.invalid = invalid
-                assert not (await client.get(path)).json().get("linked")
-                assert not await wa.store.linked()
-            bridge.invalid = None
-            assert (await client.get(path)).json()["linked"]
+            if mode == "personal":
+                assert challenge.json() == {"linked": True}
+                assert not bridge.code
+            else:
+                assert challenge.json()["challenge"]
+                assert (await client.post(path + "/confirm")).status_code == 409
+                for invalid in [
+                    {"author": "stranger"},
+                    {"chat": "111@g.us"},
+                    {"forwarded": True},
+                    {"fresh": False},
+                ]:
+                    bridge.invalid = invalid
+                    assert not (await client.get(path)).json().get("linked")
+                    assert not await wa.store.linked()
+                bridge.invalid = None
+                assert (await client.get(path)).json()["linked"]
             assert (await client.get(path)).status_code == 409
             assert await wa.store.linked()
             assert (await overrides.load())["messaging.whatsapp.mode"] == mode
@@ -2532,7 +2536,8 @@ async def test_whatsapp_panel_pairing(db, mode, caplog):
             else:
                 assert wa.access and not wa.access.scope.filtering
                 assert len(wa.access.scope.groups) == 2
-            assert bridge.code not in caplog.text and item["secret"] not in caplog.text
+            assert not bridge.code or bridge.code not in caplog.text
+            assert item["secret"] not in caplog.text
             assert (await client.delete(url)).status_code == 200
             assert not await wa.store.linked() and not wa.access
     finally:

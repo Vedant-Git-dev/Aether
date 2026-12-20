@@ -316,7 +316,7 @@ class Sync:
         ):
             return IngestResult(False, "filtered:contacts")
         if personal and not (
-            re.match(r"^/aether(?:\s|$)", msg.body)
+            re.match(r"^/a(?:\s|$)", msg.body)
             or msg.reply_id
             and msg.body.strip().lower() in ("approve", "deny", "details", "revise", "discard")
         ):

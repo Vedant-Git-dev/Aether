@@ -470,6 +470,36 @@ def test_exact_conversation_access():
     assert not allows(foreign)
 
 
+@pytest.mark.parametrize("fault", ["owner", "missing_device", "early_device"])
+async def test_personal_pairing_rejects_invalid_confirmation(config, cipher, fault):
+    from e2e.dev_server import PairBridge, PanelSession
+
+    class InvalidBridge(PairBridge):
+        async def exchange(self, frame):
+            response = await super().exchange(frame)
+            if frame.payload.kind == "confirm":
+                change = {"owner": self.owner} if fault == "owner" else {"device": ""}
+            elif frame.payload.kind == "observe" and fault == "early_device":
+                change = {"device": "synthetic"}
+            else:
+                return response
+            return response.model_copy(
+                update={"payload": response.payload.model_copy(update=change)}
+            )
+
+    connector = wa.WhatsAppConnector(config, None, cipher, transport=InvalidBridge)
+    connector.store = PanelSession()
+    pairing = connector.pairing
+    attempt = await pairing.start("personal", "")
+    args = attempt["attempt"], attempt["secret"]
+    if fault != "early_device":
+        await pairing.step(*args, "poll")
+    with pytest.raises(ProtocolError):
+        await pairing.step(*args, "poll" if fault == "early_device" else "confirm")
+    assert not await connector.store.linked()
+    await connector.stop()
+
+
 async def test_pairing_cancellation_expiry_and_attempt_limit(config, cipher):
     from e2e.dev_server import PairBridge, PanelSession
 
@@ -492,7 +522,8 @@ async def test_pairing_cancellation_expiry_and_attempt_limit(config, cipher):
     pairing.attempt.deadline = 0
     with pytest.raises(PairError):
         await pairing.step(*second, "poll")
-    last = await begin()
+    result = await pairing.start("dedicated", "+12025550101")
+    last = result["attempt"], result["secret"]
     await pairing.step(*last, "poll")
     await pairing.step(*last, "confirm")
     bridge.invalid = {"code": "incorrect"}

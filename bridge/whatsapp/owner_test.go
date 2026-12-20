@@ -36,13 +36,13 @@ func TestOwnerSelfChat(t *testing.T) {
 		t.Fatal("wrong participant")
 	}
 	text.ContextInfo = nil
-	for _, body := range []string{"Approve", "/aetherish", " /aether test", "note"} {
+	for _, body := range []string{"Approve", "/aether request", "/ask", " /a test", "note"} {
 		text.Text = &body
 		if b.normalize(e, "live") != nil {
 			t.Fatal("private self note")
 		}
 	}
-	text.Text = new("/aether question")
+	text.Text = new("/a question")
 	if b.normalize(e, "live")["device"] != "primary" {
 		t.Fatal("command lost")
 	}

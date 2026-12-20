@@ -55,7 +55,7 @@ panel change made against a different setup ID.
 In **Apps & Permissions**, select **Connect** on the WhatsApp card beside
 Telegram. Choose an account type and select **Show QR code**. On your phone,
 open **Linked devices** in WhatsApp and scan the code. Check the account
-before confirming, then send the verification code as directed. Disconnect
+before confirming. Only a separate number needs a verification message. Disconnect
 from **Configure** to end access. Saved history stays encrypted until you
 delete it under **Manage saved history** in the connection options.
 
@@ -65,7 +65,7 @@ device can decrypt incoming traffic before filtering. Contacts limits what
 Aether imports and uses. See [WhatsApp's terms](https://www.whatsapp.com/legal/terms-of-service).
 
 Pairing requires the authenticated panel, a short-lived QR code, confirmation
-of the masked account and proof from the owner's phone. A dedicated number
+of the masked account and a review of access for personal accounts. A dedicated number
 covers every chat and joined group on that number only. Its owner verifies
 a different number in private. On a personal account, confirm access in
 Contacts. The app setting overrides the global default. Filtering off includes
@@ -73,7 +73,8 @@ all chats. Enforced filtering admits exact matches only. A group includes all
 participants inside that group without granting access to their private chats.
 
 Aether accepts new private messages from the enrolled owner on a dedicated account. On a personal
-account, use **Message yourself** and start a request with `/aether`. Aether
+account, open **Message yourself** on your phone and type `/a` followed by a
+space and your request. For example, send `/a /status`. Aether
 ignores ordinary self-notes, forwarded commands and commands in groups.
 
 With WhatsApp enabled, eligible private owner chats on Telegram, Discord and

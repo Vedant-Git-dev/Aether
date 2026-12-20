@@ -92,7 +92,9 @@ class Pairing:
             if action == "confirm" and (not a.account or a.code):
                 raise PairError("This confirmation is no longer available.")
             try:
-                if action == "confirm":
+                if action == "confirm" and a.mode == "personal":
+                    await a.exchange("confirm")
+                elif action == "confirm":
                     a.code = secrets.token_hex(8)
                     await a.exchange("challenge")
                 else:
@@ -166,6 +168,12 @@ class Attempt:
             raise PairError("This link attempt expired. Start again.")
         if not isinstance(result, PairUpdate):
             raise ProtocolError
+        if self.mode == "personal" and (
+            result.proof
+            or result.owner != result.account
+            or bool(result.device) != (kind == "confirm")
+        ):
+            raise ProtocolError
         if not result.account:
             if self.account or not result.qr:
                 raise ProtocolError
@@ -180,15 +188,16 @@ class Attempt:
             self.owner = result.owner
         else:
             self.owner = self.account
+            self.device = result.device
+            return
         proof = result.proof
         if proof and kind == "check":
-            personal = self.mode == "personal"
             if (
                 proof.fresh
                 and not proof.forwarded
                 and not proof.edited
                 and proof.author == proof.chat == self.owner
-                and proof.device == ("primary" if personal else "external")
+                and proof.device == "external"
                 and proof.code.isascii()
                 and hmac.compare_digest(proof.code, self.code)
                 and result.device

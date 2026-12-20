@@ -206,7 +206,11 @@ def test_link_whatsapp(page, live_server, token, personal):
     card.get_by_text("Show QR code").click()
     card.locator("svg[role=img]").wait_for()
     card.get_by_text("Confirm account").click()
-    card.locator("strong").wait_for()
+    if personal:
+        card.get_by_text("Message yourself", exact=False).wait_for()
+        assert card.locator("strong").count() == 0
+    else:
+        card.locator("strong").wait_for()
     card.get_by_text("Disconnect").wait_for()
     page.reload()
     card.get_by_text("Configure").click()

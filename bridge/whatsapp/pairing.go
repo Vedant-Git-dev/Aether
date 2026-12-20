@@ -20,7 +20,6 @@ import (
 type enrollment struct {
 	mu                 sync.Mutex
 	owner, alias, code string
-	personal           bool
 	issued             time.Time
 	failures           int
 	proved             bool
@@ -53,10 +52,7 @@ func (e *enrollment) receive(event any) {
 	if !matches(info.Sender.ToNonAD().String()) || !matches(info.Chat.ToNonAD().String()) {
 		return
 	}
-	if info.IsFromMe != e.personal {
-		return
-	}
-	if e.personal && (info.Sender.Device != 0 || info.DeviceSentMeta == nil || !matches(info.DeviceSentMeta.DestinationJID)) {
+	if info.IsFromMe {
 		return
 	}
 	if subtle.ConstantTimeCompare([]byte(body), []byte(e.code)) != 1 {
@@ -68,6 +64,20 @@ func (e *enrollment) receive(event any) {
 }
 
 type pairCommand struct{ Kind, Mode, Owner, Code string }
+
+func (cmd pairCommand) validStep(scanned bool) bool {
+	switch cmd.Kind {
+	case "observe":
+		return cmd.Code == ""
+	case "confirm":
+		return scanned && cmd.Mode == "personal" && cmd.Code == ""
+	case "challenge":
+		return scanned && cmd.Mode == "dedicated" && len(cmd.Code) == 16
+	case "check":
+		return scanned && cmd.Mode == "dedicated" && cmd.Code == ""
+	}
+	return false
+}
 
 func (b *bridge) pair(first frame) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -95,7 +105,7 @@ func (b *bridge) pair(first frame) error {
 	if (mode == "personal" && tel != "") || (mode == "dedicated" && (len(tel) < 2 || tel[0] != '+' || !phoneJID.MatchString(tel[1:]+"@s.whatsapp.net"))) {
 		return invalid
 	}
-	e := &enrollment{personal: mode == "personal"}
+	e := &enrollment{}
 	connected := make(chan struct{}, 1)
 	client.AddEventHandler(func(event any) {
 		if _, ok := event.(*events.Connected); ok {
@@ -104,7 +114,9 @@ func (b *bridge) pair(first frame) error {
 			default:
 			}
 		}
-		e.receive(event)
+		if mode == "dedicated" {
+			e.receive(event)
+		}
 	})
 	qr, err := client.GetQRChannel(ctx)
 	if err != nil || client.ConnectContext(ctx) != nil {
@@ -148,7 +160,7 @@ func (b *bridge) pair(first frame) error {
 				account = d.GetJID().ToNonAD().String()
 				owner = account
 				alias = d.GetLID().ToNonAD().String()
-				if !e.personal {
+				if mode == "dedicated" {
 					peers, err := client.IsOnWhatsApp(ctx, []string{tel})
 					if err != nil || len(peers) != 1 || !peers[0].IsIn {
 						return invalid
@@ -172,7 +184,7 @@ func (b *bridge) pair(first frame) error {
 			update["account"] = account
 			update["owner"] = owner
 			e.mu.Lock()
-			if cmd.Kind == "challenge" && e.code == "" && len(cmd.Code) == 16 {
+			if cmd.Kind == "challenge" && e.code == "" {
 				e.owner, e.alias, e.code, e.issued = owner, alias, cmd.Code, time.Now()
 			}
 			proved, failed, challenge := e.proved, e.failures >= 5, e.code
@@ -181,11 +193,9 @@ func (b *bridge) pair(first frame) error {
 				return invalid
 			}
 			if proved && cmd.Kind == "check" {
-				device := "external"
-				if e.personal {
-					device = "primary"
-				}
-				update["proof"] = map[string]any{"message_id": e.messageID, "chat": owner, "author": owner, "device": device, "code": challenge, "fresh": true, "edited": false, "forwarded": false}
+				update["proof"] = map[string]any{"message_id": e.messageID, "chat": owner, "author": owner, "device": "external", "code": challenge, "fresh": true, "edited": false, "forwarded": false}
+			}
+			if cmd.Kind == "confirm" || update["proof"] != nil {
 				client.Disconnect()
 				ps.mu.Lock()
 				defer ps.mu.Unlock()
@@ -207,7 +217,7 @@ func (b *bridge) pair(first frame) error {
 		f, err = readFrame(b.in)
 		cmd = pairCommand{}
 		if err != nil || ctx.Err() != nil || !b.matches(f.header) || f.ID <= b.current.ID || decode(f.Payload, &cmd) != nil || cmd.Mode != mode || cmd.Owner != tel ||
-			(cmd.Kind != "observe" && cmd.Kind != "challenge" && cmd.Kind != "check") {
+			!cmd.validStep(account != "") {
 			return invalid
 		}
 	}
