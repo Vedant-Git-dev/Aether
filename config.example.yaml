@@ -55,6 +55,14 @@ messaging:
   # optional (default: false) requires DISCORD_BOT_TOKEN
   discord:
     enabled: false
+  # Live WhatsApp access remains disabled. For newly authorized external
+  # messages the random wait is followed by brief reading and typing time.
+  # Both limits are whole seconds from 0 to 3600. Schedules bypass pacing.
+  whatsapp:
+    enabled: false
+    pacing: true
+    delay_min_seconds: 30
+    delay_max_seconds: 300
 
 contacts:
   # optional (default: off) enforce | off

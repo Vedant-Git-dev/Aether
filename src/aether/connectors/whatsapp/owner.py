@@ -83,13 +83,11 @@ class OwnerChat(MessagingConnector):
             return
         text = msg.body
         if identity.owner == identity.account:
-            if not re.match(r"^/aether(?:\s|$)", text):
+            if not re.match(r"^/a(?:\s|$)", text):
                 return
-            text = text[len("/aether") :].strip()
+            text = text[len("/a") :].strip()
             if not text:
-                await self._send(
-                    identity, "Write /aether followed by your request.", msg.message_id
-                )
+                await self._send(identity, "Write /a followed by your request.", msg.message_id)
                 return
         if not text.strip() or re.match(
             r"^(?:/?(?:approve|deny|details|revise|discard)\b|(?:yes|no)[.!?]?$)",

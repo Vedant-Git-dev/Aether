@@ -41,6 +41,15 @@ _RECOVERY = {
 }
 
 
+def is_queued(row):
+    return (
+        row.get("status") == "pending"
+        and isinstance(row.get("data"), dict)
+        and row["data"].get("queued") is True
+        and str(row.get("operation_id", "")).startswith("write-")
+    )
+
+
 @dataclass(frozen=True)
 class ToolOutcome:
     status: str

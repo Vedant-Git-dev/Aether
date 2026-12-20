@@ -341,6 +341,27 @@ class ConfigManager:
         self._forget_legacy_servers()
         rows = await self._store.load()
         applied = 0
+        minimum = "messaging.whatsapp.delay_min_seconds"
+        maximum = "messaging.whatsapp.delay_max_seconds"
+        if minimum in rows and maximum in rows:
+            cfg = self._live.messaging.whatsapp
+            try:
+                pair = type(cfg).model_validate(
+                    {
+                        **cfg.model_dump(),
+                        "delay_min_seconds": rows[minimum],
+                        "delay_max_seconds": rows[maximum],
+                    }
+                )
+            except ValidationError:
+                log.warning("Invalid WhatsApp wait range skipped")
+            else:
+                if pair.delay_min_seconds > cfg.delay_max_seconds:
+                    cfg.delay_max_seconds = pair.delay_max_seconds
+                cfg.delay_min_seconds = pair.delay_min_seconds
+                cfg.delay_max_seconds = pair.delay_max_seconds
+                applied += 2
+            rows = {k: v for k, v in rows.items() if k not in (minimum, maximum)}
         for path in sorted(rows, key=lambda p: (p.count("."), p)):
             if path == "messaging.whatsapp.mode":
                 if rows[path] in ("personal", "dedicated"):
@@ -515,6 +536,8 @@ class ConfigManager:
         """Back to config.yaml: delete the row (and, for the mcp list, its
         item rows), restore from the snapshot, re-apply the hooks."""
         path = resolved.canonical
+        if path.startswith("messaging.whatsapp.delay_"):
+            self._validate_value(resolved, getattr(resolved.base_container, resolved.field))
         await self._store.delete(path)
         evidence.update(persisted=True, activation="unverified")
         if resolved.root == "mcp_servers" and resolved.kind == "list":
@@ -851,6 +874,9 @@ class ConfigManager:
                 return f" — new approvals now wait {hours:g}h before expiring"
             return " — the gate uses the new rules from the next call"
         if root == "messaging":
+            if resolved.field != "enabled":
+                evidence["activation"] = "next_use"
+                return " Applies to newly authorized messages."
             async with self._messaging_lock:
                 return await self._apply_messaging(evidence)
         if root == "mcp_servers":
@@ -1025,14 +1051,18 @@ class ConfigManager:
             platform = rest[0].lower() if rest else ""
             if (
                 len(rest) == 2
-                and rest[1].lower() == "enabled"
+                and (
+                    rest[1].lower() == "enabled"
+                    or platform == "whatsapp"
+                    and rest[1] in ("pacing", "delay_min_seconds", "delay_max_seconds")
+                )
                 and platform in type(self._live.messaging).model_fields
             ):
-                canonical = f"messaging.{platform}.enabled"
+                canonical = f"messaging.{platform}.{rest[1].lower()}"
                 return _Resolved(
                     root,
                     getattr(self._live.messaging, platform),
-                    "enabled",
+                    rest[1].lower(),
                     "scalar",
                     type(getattr(self._live.messaging, platform)),
                     None,

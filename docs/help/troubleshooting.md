@@ -268,3 +268,17 @@ database remains readable only with the old key; delete it yourself when you are
 `off`, `default`, and `base`. Use `off` (or leave it empty) to disable semantic
 memory, or a model such as `gemini-embedding-001` to enable it. `none` is sent to
 Gemini as a model named `none` and returns 404.
+
+## WhatsApp is unavailable
+
+Check the latest build if the panel reports a missing bridge. No token or
+environment variable is needed. A missing or incompatible bridge affects
+WhatsApp only. Rebuild using the [deployment instructions](../../DEPLOYMENT.md#whatsapp-bridge)
+on the target system and restart Aether. Check **Apps & Permissions**
+separately from the service health check.
+
+If access must end, disconnect in Apps & Permissions. If logout cannot be
+confirmed, remove the device in WhatsApp under **Linked devices**. Queued
+messages are canceled. Check any unconfirmed sends in the conversation.
+Keep the encrypted database and key during rollback. Check schema compatibility
+before installing an older version. Do not drop tables to force startup.

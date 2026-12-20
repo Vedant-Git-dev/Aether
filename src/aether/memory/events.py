@@ -710,6 +710,7 @@ class EventStore:
             limit,
         )
         result = []
+        latest = {}
         for row in rows:
             event = self._to_event(row)
             if event.source == "whatsapp":
@@ -718,6 +719,13 @@ class EventStore:
                     and self.whatsapp
                     and self.whatsapp.visible(event.meta)
                 )
+                if live:
+                    chat = event.meta["conversation"]["chat"]
+                    if chat in latest:
+                        latest[chat]["coalesced"] = True
+                    latest[chat] = meta = {"imported": False}
+                else:
+                    meta = {"imported": True}
                 event = Event(
                     event.id,
                     "whatsapp",
@@ -726,7 +734,7 @@ class EventStore:
                     {"text": "New WhatsApp activity."} if live else {},
                     0,
                     False,
-                    {"imported": not live},
+                    meta,
                 )
             result.append(event)
         return result

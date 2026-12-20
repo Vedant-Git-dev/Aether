@@ -27,7 +27,7 @@ from .protocol import (
     Transport,
 )
 from .store import DEVICE, Lease, RecoveryRequired, SessionStore
-from .transport import PipeTransport
+from .transport import PipeTransport, installed
 
 log = logging.getLogger("aether.connectors.whatsapp")
 REQUEST_TIMEOUT = 8
@@ -56,7 +56,7 @@ class WhatsAppConnector(OwnerChat):
         self.state: State = "disconnected"
         self.problem: str | None = None
         self._transport = transport
-        self.pairing_available = transport is not PipeTransport
+        self.pairing_available = transport is not PipeTransport or installed()
         self._lock = asyncio.Lock()
         self._stop = asyncio.Event()
         self._initialized = asyncio.Event()
@@ -71,6 +71,7 @@ class WhatsAppConnector(OwnerChat):
         self.directory = None
         self._epoch = 0
         self.sync = None
+        self.delivery = None
         self.failed = asyncio.Event()
         self._can_sync = False
 
@@ -113,6 +114,10 @@ class WhatsAppConnector(OwnerChat):
             self.access = None
 
     async def _shutdown(self):
+        if self.delivery:
+            await self.delivery.stop()
+            if not self.config.messaging.whatsapp.enabled:
+                await self.delivery.disable()
         self.invalidate()
         async with self.pairing.lock:
             await self.pairing.clear()
@@ -128,6 +133,8 @@ class WhatsAppConnector(OwnerChat):
         async with self._lock:
             self.invalidate()
             generation = await self.store.revoke(self._lease.generation if self._lease else None)
+            if self.delivery:
+                await self.delivery.drain_canceled()
             self._unlink = True
             self._logout_confirmed = False
             try:
@@ -160,6 +167,8 @@ class WhatsAppConnector(OwnerChat):
                     try:
                         async with asyncio.timeout(REQUEST_TIMEOUT):
                             await self.store.revoke(self._lease.generation)
+                            if self.delivery:
+                                self.delivery.wake.set()
                             await self.store.purge(self._lease.generation)
                     except Exception:
                         log.warning("Could not clear a revoked WhatsApp session")
@@ -191,9 +200,14 @@ class WhatsAppConnector(OwnerChat):
         clock = asyncio.get_running_loop().time
         renew = clock() + RENEW_INTERVAL
         try:
-            async with asyncio.timeout(REQUEST_TIMEOUT):
-                await bridge.start()
-            status = await self._request(bridge, lease, "start")
+            try:
+                async with asyncio.timeout(REQUEST_TIMEOUT):
+                    await bridge.start()
+                status = await self._request(bridge, lease, "start")
+            except (asyncio.IncompleteReadError, OSError) as exc:
+                if isinstance(bridge, PipeTransport):
+                    raise ProtocolError from exc
+                raise
             if "restore" not in status.capabilities:
                 raise ProtocolError
             self.state = "verifying"
@@ -251,7 +265,12 @@ class WhatsAppConnector(OwnerChat):
             "ready": self.chat_ready,
             "scope_ready": self.access is not None,
             "confirm_scope": bool(binding and not binding.confirmed),
-            "problem": self.problem,
+            "problem": self.problem
+            or (
+                "The WhatsApp bridge is missing. Reinstall Aether to connect."
+                if not self.pairing_available
+                else None
+            ),
             "progress": self.sync.status if self.sync else None,
         }
 
@@ -279,6 +298,8 @@ class WhatsAppConnector(OwnerChat):
         )
         numbers = {phone(h) or number(h) for h in entries} - {""}
         binding = lease.binding
+        if binding.mode == "dedicated" and number(binding.owner):
+            numbers.add(number(binding.owner))
         data = await self._exchange(
             Lookup(
                 account=binding.account,
@@ -382,6 +403,8 @@ class WhatsAppConnector(OwnerChat):
                 if self.sync and self._can_sync:
                     self.state = "syncing"
                     self.sync.start(self.access)
+                    if self.delivery:
+                        self.delivery.start()
 
     async def _request(self, bridge, lease, kind):
         async with self._io:

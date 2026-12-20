@@ -47,7 +47,7 @@ export default function TraceDetail({ t }) {
           {(p.trigger.messages || []).map((m, i) => (
             <div data-testid="trace-line" key={`m${i}`} className="text-sm text-ink-2">
               <span className="text-ink-3">{appLabel(m.surface) || "chat"} · </span>
-              {personName(m.surface, m.handle)} said: {quote(m.text, 220)}
+              {plainText(personName(m.surface, m.handle))} said: {quote(plainText(m.text), 220)}
             </div>
           ))}
           {(p.trigger.observations || []).map((o, i) => (

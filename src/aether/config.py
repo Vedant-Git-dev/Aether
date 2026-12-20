@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -410,6 +410,15 @@ WhatsAppMode = Literal["dedicated", "personal"]
 class WhatsAppConfig(BaseModel, extra="forbid", validate_assignment=True):
     enabled: bool = Field(default=False, strict=True)
     mode: WhatsAppMode | None = None
+    pacing: bool = Field(default=True, strict=True)
+    delay_min_seconds: int = Field(default=30, ge=0, le=3600, strict=True)
+    delay_max_seconds: int = Field(default=300, ge=0, le=3600, strict=True)
+
+    @model_validator(mode="after")
+    def check_delay(self):
+        if self.delay_min_seconds > self.delay_max_seconds:
+            raise ValueError("The shortest WhatsApp delay cannot exceed the longest.")
+        return self
 
 
 class MessagingConfig(BaseModel):

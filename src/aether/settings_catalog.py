@@ -278,6 +278,21 @@ SETTINGS_GROUPS: tuple[GroupSpec, ...] = (
                 hint="Enable Developer Mode in Discord, then choose Copy User ID on your profile.",
                 note="Use your personal account ID. Reset restores the setup value.",
             ),
+            FieldSpec(
+                "messaging.whatsapp.pacing",
+                "Pace WhatsApp replies",
+                "Wait briefly and show typing before sending to contacts and groups. Scheduled messages keep their time.",
+            ),
+            FieldSpec(
+                "messaging.whatsapp.delay_min_seconds",
+                "Shortest WhatsApp wait",
+                "Minimum initial wait in seconds, from 0 to 3600.",
+            ),
+            FieldSpec(
+                "messaging.whatsapp.delay_max_seconds",
+                "Longest WhatsApp wait",
+                "Maximum initial wait in seconds, from 0 to 3600.",
+            ),
         ),
         toggles="messaging",
         toggle_hint="Whether Aether listens and replies here.",

@@ -709,7 +709,14 @@ class ToolRegistry:
         return outcome.data.get("server_reply", outcome.message)
 
     async def execute_outcome(
-        self, name: str, params: dict[str, Any], *, destination=None, valid=None
+        self,
+        name: str,
+        params: dict[str, Any],
+        *,
+        destination=None,
+        valid=None,
+        operation=None,
+        dispatch=None,
     ) -> ToolOutcome:
         """The same call, typed: status plus the plain sentence."""
         tool = self.resolve(name)
@@ -722,12 +729,16 @@ class ToolRegistry:
             raise UnknownToolError(f"tool not available: {name}")
         try:
             if tool.spec.id == "whatsapp.send" and tool.kind == "native":
-                if not destination or not valid or not valid():
+                if not destination or not valid or not valid() or not operation or not dispatch:
                     return ToolOutcome.refused(
                         "Request authorization for this WhatsApp message first."
                     )
                 return await tool.handler(
-                    tool.spec.prepare(params).arguments, target=destination, valid=valid
+                    tool.spec.prepare(params).arguments,
+                    target=destination,
+                    valid=valid,
+                    op=operation,
+                    dispatch=dispatch,
                 )
             params = (await self.prepare(tool, params)).arguments
         except FieldError as exc:

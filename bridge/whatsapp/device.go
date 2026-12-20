@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"strings"
 
 	"go.mau.fi/libsignal/ecc"
 	"go.mau.fi/whatsmeow"
@@ -12,6 +15,19 @@ import (
 	"go.mau.fi/whatsmeow/util/keys"
 	waLog "go.mau.fi/whatsmeow/util/log"
 )
+
+const chunkSize = 240 << 10
+const indexPrefix = "snapshot:"
+const maxParts = 28
+
+type snapshotIndex struct {
+	Bank  int
+	Count int
+}
+
+func partRef(bank, index int) string {
+	return fmt.Sprintf("snapshot-%d-%d", bank, index)
+}
 
 type deviceRecord struct {
 	Enrollment                                           *enrollmentKeys `json:",omitempty"`
@@ -55,6 +71,27 @@ func (b *bridge) restore() error {
 	value, err := b.records(map[string]any{"kind": "load", "key": map[string]string{"namespace": "device", "ref": "current"}}, b.revision)
 	if err != nil {
 		return err
+	}
+	if strings.HasPrefix(value, indexPrefix) {
+		var index snapshotIndex
+		if decode([]byte(value[len(indexPrefix):]), &index) != nil || index.Bank < 0 || index.Bank > 1 || index.Count < 2 || index.Count > maxParts {
+			return invalid
+		}
+		var joined strings.Builder
+		joined.Grow(index.Count * chunkSize)
+		for i := 0; i < index.Count; i++ {
+			part, err := b.records(map[string]any{"kind": "load", "key": map[string]string{"namespace": "session", "ref": partRef(index.Bank, i)}}, b.revision)
+			if err != nil || len(part) > base64.StdEncoding.EncodedLen(chunkSize) {
+				return invalid
+			}
+			raw, err := base64.StdEncoding.DecodeString(part)
+			if err != nil || len(raw) == 0 || len(raw) > chunkSize || (i < index.Count-1 && len(raw) != chunkSize) {
+				return invalid
+			}
+			joined.Write(raw)
+		}
+		value = joined.String()
+		b.bank = index.Bank
 	}
 	var r deviceRecord
 	if decode([]byte(value), &r) != nil || !r.valid() {
@@ -140,7 +177,29 @@ func (b *bridge) saveDevice(record deviceRecord) error {
 	if err != nil {
 		return invalid
 	}
-	_, err = b.records(map[string]any{"kind": "save", "changes": []map[string]string{{"namespace": "device", "ref": "current", "value": string(data)}}}, b.revision+1)
+	save := func(namespace, ref, value string) error {
+		_, err := b.records(map[string]any{"kind": "save", "changes": []map[string]string{{"namespace": namespace, "ref": ref, "value": value}}}, b.revision+1)
+		return err
+	}
+	if len(data) <= chunkSize {
+		return save("device", "current", string(data))
+	}
+
+	// Write the inactive bank first. Only the final device write publishes it.
+	index := snapshotIndex{Bank: 1 - b.bank, Count: (len(data) + chunkSize - 1) / chunkSize}
+	if index.Count > maxParts {
+		return invalid
+	}
+	for i := 0; i < index.Count; i++ {
+		part := data[i*chunkSize : min(len(data), (i+1)*chunkSize)]
+		if err = save("session", partRef(index.Bank, i), base64.StdEncoding.EncodeToString(part)); err != nil {
+			return err
+		}
+	}
+	raw, _ := json.Marshal(index)
+	if err = save("device", "current", indexPrefix+string(raw)); err == nil {
+		b.bank = index.Bank
+	}
 	return err
 }
 

@@ -17,6 +17,22 @@ The implementation is `src/aether/authz/policy.py`. The classifier is a pure fun
 of the tool name, the call parameters, the call origin, and the effect a provider
 declares.
 
+## WhatsApp messages
+
+`whatsapp.send` requires an owner
+request or a valid grant and defaults to review. Contacts and group membership
+still apply under an allow rule. Only a dedicated number can start a new
+conversation. The owner must supply the full international number and approve
+the first message once, even under an allow rule. A deny rule still blocks it.
+
+Check the sending account, recipient or group, exact text and attachment.
+One approval covers that message only. A change to the destination, context,
+file or permissions can cancel it. New drafts need fresh authorization.
+A queued message has authorization and is still waiting to send. Acceptance,
+delivery and reading are separate outcomes. For an unconfirmed result, check
+the conversation before requesting another send. Aether does not automatically
+repeat a possibly successful submission.
+
 ## Order of evaluation
 
 The first matching rule gives a preliminary decision. The executor also checks

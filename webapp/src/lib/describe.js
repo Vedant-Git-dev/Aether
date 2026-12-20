@@ -41,6 +41,15 @@ export const OUTCOME_LABELS = {
   "parked for approval": "Awaiting your approval",
   "executed after approval": "Completed after your approval",
   "could not run after approval": "Could not run after approval",
+  "WhatsApp message queued": "WhatsApp message queued for sending",
+  "WhatsApp message canceled": "WhatsApp message canceled before sending",
+  "WhatsApp message expired": "WhatsApp message expired before sending",
+  "WhatsApp message refused": "WhatsApp message refused",
+  "Confirmed WhatsApp chat access": "Confirmed WhatsApp chat access",
+  "Deleted WhatsApp history": "Deleted WhatsApp history",
+  "WhatsApp message accepted": "WhatsApp accepted the message",
+  "WhatsApp message delivered": "WhatsApp confirmed delivery",
+  "WhatsApp message read": "WhatsApp marked the message as read",
   "approval expired": "Expired without a decision",
   "Change settings in the panel. Nothing was changed.": "Settings changes require the panel. Nothing changed.",
   "changed from the panel": "You made this change from the panel",
@@ -400,8 +409,15 @@ function collapseJson(text) {
 
 // Model-authored text (reasoning, replies, errors) can still mention a raw
 // tool name or paste a JSON result — transcribe both before it renders.
-export function plainText(text) {
-  return collapseJson(text)
+export function plainText(text, exact = false) {
+  const cleaned = collapseJson(text)
+    .replace(/\b(?:whatsapp\.send|send_whatsapp)\b/gi, "sending a WhatsApp message")
+    .replace(/\b[\w.:-]+@(?:s\.whatsapp\.net|g\.us|lid)\b|\bgroup-[a-f0-9]{32}\b/gi, "WhatsApp chat")
+    .replace(/\b(?:write-\d+|poll:[a-z_]+|action_(?:done|failed|denied|partial|pending|uncertain))\b/gi, "an action")
+    .replace(/\b(?:image|video|audio|application)\/[a-z0-9.+-]+\b/gi, "file")
+    .replace(/\b(?:builtin|default|user|routine|config):[\w-]+/gi, "a permission rule")
+    .replace(/\b\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)?/g, t => readableDate(t) || "a recorded time")
+    .replace(/[\p{Extended_Pictographic}\p{Regional_Indicator}\p{Emoji_Modifier}\uFE0F\u200D\u20E3]/gu, "")
     .replace(/\b[a-z][a-z0-9]*__[A-Za-z0-9_]+\b/g, (m) => {
       const plain = describeTool(m);
       return plain[0].toLowerCase() + plain.slice(1);
@@ -411,9 +427,8 @@ export function plainText(text) {
     // the panel strips them from stored notes
     .replace(/\[E\d+[^\]]*\]/g, "")
     .replace(/\bfinding[-_ ]?\d+\b/gi, "")
-    .replace(/\bsource_ids?\b/gi, "")
-    .replace(/[ \t]{2,}/g, " ")
-    .trim();
+    .replace(/\bsource_ids?\b/gi, "");
+  return exact ? cleaned : cleaned.replace(/[ \t]{2,}/g, " ").trim();
 }
 
 export function summarizeResult(result) {
@@ -438,9 +453,9 @@ export function summarizeResult(result) {
       const who = core.from || core.sender || core.organizer;
       const what = core.subject || core.title || core.summary || core.text;
       const bits = [who ? `from ${personName("", who)}` : "", what ? quote(what, 140) : ""].filter(Boolean);
-      if (bits.length) return bits.join(" — ");
+      if (bits.length) return plainText(bits.join(" — "));
       const identity = display || core.email || core.name || "";
-      if (identity) return identity;
+      if (identity) return plainText(identity);
     }
     return "The call returned data";
   }
@@ -837,5 +852,6 @@ export function describeResult(result, limit) {
   if (result.status === "partial") return "Partly complete. Check the remaining work.";
   if (result.status === "pending") return "Waiting for review.";
   const summary = summarizeResult(String(result.result));
+  if (result.plain_result) return summary;
   return result.is_error ? `Failed — ${quote(summary, limit)}` : summary;
 }

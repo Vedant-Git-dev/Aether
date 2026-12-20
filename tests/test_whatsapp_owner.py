@@ -77,7 +77,7 @@ async def chat(link, db, monkeypatch, request):
         elif isinstance(q, OwnerReply):
             b.sent.append(q)
             if personal:
-                await s.receive(wa.access, incoming(wa, q.operation, "/aether echo"))
+                await s.receive(wa.access, incoming(wa, q.operation, "/a echo"))
         else:
             return await exchange(frame)
         return frame.model_copy(
@@ -116,10 +116,10 @@ async def chat(link, db, monkeypatch, request):
 async def test_private_turn(chat, caplog):
     wa, b, kit, _ = chat
     loop = kit.loop
-    provider = FakeProvider([Turn(text="/aether synthetic answer")])
+    provider = FakeProvider([Turn(text="/a synthetic answer")])
     loop._providers = FakeRegistry(provider)
     personal = wa.identity.owner == ACCOUNT
-    prefix = "/aether " if personal else ""
+    prefix = "/a " if personal else ""
 
     async def receive(key, text, **kwargs):
         await wa.sync.receive(wa.access, incoming(wa, key, text, **kwargs))
@@ -136,7 +136,7 @@ async def test_private_turn(chat, caplog):
     )
     if personal:
         for i, body in enumerate(
-            ["note", "/aetherish request", " /aether request", "/AETHER request"]
+            ["note", "/aether request", "/ask request", " /a request", "/A request"]
         ):
             await receive(str(i), body)
     assert loop._queue.qsize() == 1
@@ -151,11 +151,11 @@ async def test_private_turn(chat, caplog):
     )
     assert all(value not in caplog.text for value in (ACCOUNT, b.owner, "synthetic question"))
     if personal:
-        await receive("usage", "/aether")
+        await receive("usage", "/a")
         assert "followed" in b.sent[-1].text
         await wa.stop()
         await wa.resume_link()
-        await receive(row.message_id, "/aether echo")
+        await receive(row.message_id, "/a echo")
         assert loop._queue.empty()
     await receive("stale", prefix + "ignored")
     await wa.refresh_scope()
@@ -229,7 +229,7 @@ async def test_shared_reviews(chat, db):
             {"origin": "replay"},
             {"word": "yes"},
             {"word": "Approve now"},
-            {"word": "/aether Approve"},
+            {"word": "/a Approve"},
         ]
     ):
         await respond(wa, ref, key=str(i), **args)
@@ -409,7 +409,7 @@ async def test_prompt_reindex_and_swap(chat, db):
 @pytest.mark.parametrize("chat", [True, False], indirect=True)
 async def test_status_uses_private_command_parser(chat):
     wa, b, kit, _ = chat
-    text = "/aether /status" if wa.identity.owner == ACCOUNT else "/status"
+    text = "/a /status" if wa.identity.owner == ACCOUNT else "/status"
     await wa.sync.receive(wa.access, incoming(wa, "status", text))
     await kit.loop._tick()
     assert len(b.sent) == 1 and "no approvals waiting" in b.sent[0].text

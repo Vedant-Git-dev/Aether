@@ -96,12 +96,16 @@ class PairBridge:
             if msg.kind == "challenge":
                 self.code = msg.code
             data = PairUpdate(account=self.account, owner=owner)
+            if msg.kind == "confirm":
+                assert personal and not msg.code and not self.code
+                data = PairUpdate(account=self.account, owner=owner, device="synthetic")
             if msg.kind == "check":
+                assert not personal and self.code
                 proof = Proof(
                     message_id="proof",
                     chat=owner,
                     author=owner,
-                    device="primary" if personal else "external",
+                    device="external",
                     fresh=True,
                     edited=False,
                     forwarded=False,
@@ -324,8 +328,32 @@ class FakeApprovals:
             ),
         }
 
+        self._rows[7] = Approval(
+            id=7,
+            tool_name="whatsapp__send",
+            params={"recipient": "+12025550102", "text": "Here is the itinerary.", "media_id": 17},
+            status=PENDING,
+            created_at=now,
+            expires_at=now + timedelta(hours=24),
+            decided_at=None,
+            decided_by=None,
+            rules_matched="default:fail-safe",
+            note="Review this WhatsApp message before sending.",
+        )
         for approval in self._rows.values():
             approval.review = {"fields": approval.params}
+        self._rows[7].review = {
+            "action": "whatsapp.send",
+            "fields": {
+                "sending_account": "+12025550100",
+                "recipient": "+12025550102",
+                "conversation": "First message",
+                "body": "Here is the itinerary.",
+                "filename": "itinerary.pdf",
+                "file_type": "application/pdf",
+                "size": "450 bytes",
+            },
+        }
         self._rows[1].review = {
             "fields": {
                 "schedule_review": "I missed “Thursday reply”, scheduled for 2026-12-17 18:00 IST. It has not run. Run it once now?",
@@ -436,6 +464,17 @@ class FakeAudit:
             },
         ]
 
+        for state in ("queued", "canceled", "expired", "refused", "accepted", "delivered", "read"):
+            self.rows.append(
+                dict(
+                    self.rows[-1],
+                    seq=len(self.rows) + 1,
+                    actor="agent",
+                    tool_name="whatsapp.send",
+                    outcome="WhatsApp message " + state,
+                )
+            )
+
     async def recent(self, limit: int = 100, offset: int = 0) -> list[dict]:
         rows = list(reversed(self.rows))  # newest first, matching the real AuditLog
         return rows[offset : offset + limit]
@@ -514,6 +553,25 @@ class FakeMediaStore:
 class FakeEventStore:
     def __init__(self, now: datetime) -> None:
         self.rows = [
+            Event(
+                id=9,
+                source="agent",
+                kind="action_done",
+                occurred_at=now,
+                payload={
+                    "tool": "whatsapp__send",
+                    "params": {
+                        "recipient": "12025550102@s.whatsapp.net",
+                        "text": "Synthetic message",
+                    },
+                    "detail": "WhatsApp accepted the message.",
+                    "receipt": {"accepted": True},
+                    "approval_id": 8,
+                },
+                salience_score=5.0,
+                memorable=True,
+                meta={},
+            ),
             # stored media, as the real ingest writes it: the sniffed
             # media_id beside the filename, sender under _sender
             Event(
@@ -978,7 +1036,12 @@ class FakeTraces:
                                 "surface": "telegram",
                                 "handle": "@sam",
                                 "text": "can you confirm thursday at 4?",
-                            }
+                            },
+                            {
+                                "surface": "whatsapp",
+                                "handle": "owner",
+                                "text": 'Review whatsapp__send {"operation_id":"write-100"}',
+                            },
                         ],
                         "observations": [
                             {"id": 1, "source": "mail", "kind": "poll:unread", "line": mail_line}
@@ -1005,6 +1068,27 @@ class FakeTraces:
                             "matched_rule": "user:telegram__send_message",
                             "reason": "one-tap sends",
                             "approval_id": 2,
+                        },
+                        {
+                            "name": "whatsapp__send",
+                            "plain": "Using whatsapp.send for 123@g.us at 2026-12-18T10:00:00Z",
+                            "params": {"recipient": "Sam", "text": "Synthetic message"},
+                            "decision": "allow",
+                            "status": "pending",
+                            "data": {"queued": True},
+                            "pending_ref": None,
+                            "operation_id": "write-99",
+                            "is_error": False,
+                            "result": "The WhatsApp message is queued. It hasn't been sent yet.",
+                        },
+                        {
+                            "name": "whatsapp__send",
+                            "status": "uncertain",
+                            "decision": "allow",
+                            "is_error": True,
+                            "params": {"recipient": "123@g.us"},
+                            "result": "private-receipt",
+                            "operation_id": "write-100",
                         },
                     ],
                     # a line repeated across loop steps — the panel collapses

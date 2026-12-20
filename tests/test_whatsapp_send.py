@@ -29,6 +29,7 @@ TEL = number(CHAT)
 @pytest.fixture
 async def sender(chat, monkeypatch):
     wa, b, kit, _ = chat
+    wa.config.messaging.whatsapp.pacing = False
     loop = kit.loop
     b.files = {}
     b.submitted = []
@@ -230,6 +231,8 @@ async def test_unconfirmed_first_never_establishes(sender, outcome):
     b.status = outcome
     await loop.decide(ref, "deny" if outcome == "deny" else "approve")
     assert not await wa.store.established(wa.identity.link_id, CHAT)
+    if outcome == "refused":
+        assert "WhatsApp message refused" in [r["outcome"] for r in await loop._audit.recent()]
     assert len(b.submitted) == int(outcome not in ("expired", "deny"))
     await loop.execute_decision(ref, APPROVED)
     assert len(b.submitted) == int(outcome not in ("expired", "deny"))
@@ -401,13 +404,19 @@ async def test_attachment_ceiling(sender):
         assert not b.files and len(b.submitted) == 1
 
 
-async def test_verified_request_loads_tool_and_quoted_approval_sends_once(sender):
+async def test_pipe_transport_loads_tool_and_quoted_approval_sends_once(sender, monkeypatch):
     from fakes import FakeProvider, FakeRegistry
     from test_whatsapp_owner import incoming, respond
 
+    from aether.connectors.whatsapp.transport import PipeTransport
     from aether.llm.types import Turn
 
     wa, b, loop = sender
+    bridge = PipeTransport()
+    monkeypatch.setattr(bridge, "exchange", b.exchange)
+    monkeypatch.setattr(wa, "_bridge", bridge)
+    await loop._tools.refresh_connections()
+    assert loop._tools.available("whatsapp.send")
     provider = FakeProvider(
         [
             Turn(tool_calls=[ToolCall("load", "tools__load", {"ids": ["whatsapp.send"]})]),
@@ -426,6 +435,9 @@ async def test_verified_request_loads_tool_and_quoted_approval_sends_once(sender
     await respond(wa, prompt.operation)
     await respond(wa, prompt.operation, key="late")
     assert len(b.submitted) == 1 and b.submitted[0].chat == CHAT
+    await wa.stop()
+    await loop._tools.refresh_connections()
+    assert not loop._tools.available("whatsapp.send")
 
 
 async def test_stale_prepared_and_canonical_duplicates(sender):

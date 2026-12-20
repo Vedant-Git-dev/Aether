@@ -55,6 +55,7 @@ from ..connectors.mail_allowlist import MailAllowlist
 from ..connectors.mcp_host import MCPHost
 from ..connectors.polling import next_poll_delay
 from ..connectors.registry import RegisteredTool, ToolRegistry
+from ..connectors.whatsapp.delivery import DeliveryWorker
 from ..connectors.whatsapp.send import operation_account, send_inputs, supplied_numbers
 from ..counters import today as counter_day
 from ..db_resilience import CircuitBreaker
@@ -109,7 +110,7 @@ from ..secret_env import EnvResolver
 from ..secret_store import SecretStore
 from ..tools.model import FieldError, PreparedCall, digest, validate_arguments
 from ..tools.pages import ResultPages
-from ..tools.result import ToolOutcome
+from ..tools.result import ToolOutcome, is_queued
 from ..workspace import SecretRejected, WorkspaceWriteError
 from .apps_wizard import AppsWizard
 from .composer import compose_answer, deterministic_compose, unresolved
@@ -1762,7 +1763,10 @@ class AgentLoop:
                 event
                 for event in observations
                 if event.kind != "delivery_failed"
-                and not (event.source == "whatsapp" and event.meta.get("imported"))
+                and not (
+                    event.source == "whatsapp"
+                    and (event.meta.get("imported") or event.meta.get("coalesced"))
+                )
             ]
         if messages:
             # a reply is waiting — the scoring spawns beside the turn; the
@@ -3317,6 +3321,8 @@ class AgentLoop:
                 ),
                 None,
             )
+            if unresolved == "pending" and any(is_queued(c) for c in calls):
+                unresolved = "queued"
             if unresolved:
                 reply = render_message(f"results.{unresolved}", locale=self._config.agent.locale)
                 outcome = Reply(reply) if messages else Notify(reply)
@@ -4638,6 +4644,24 @@ class AgentLoop:
                     turn.payload(),
                     tool.spec.definition_digest,
                 )
+                if tool.spec.id == "whatsapp.send":
+                    worker = self._delivery_worker(tool)
+                    review = {
+                        **context,
+                        "origin": turn.payload(),
+                        "whatsapp_send": destination,
+                        "inputs": digest(call.arguments),
+                    }
+                    plan = worker.plan(requested_name, call.arguments, review)
+                    op = await self._approvals.claim_allowed(
+                        binding, delivery=lambda: worker.schedule(plan)
+                    )
+                    outcome = op if isinstance(op, ToolOutcome) else await worker.enqueue(op, plan)
+                    if not isinstance(op, ToolOutcome):
+                        outcome = replace(outcome, operation_id=f"write-{op}")
+                    result = ToolResult.from_outcome(call.id, requested_name, outcome)
+                    self._note_call(trace, call, result, ruling=ruling)
+                    return result
                 op = await self._approvals.claim_allowed(binding)
                 if isinstance(op, ToolOutcome):
                     result = ToolResult.from_outcome(call.id, requested_name, op)
@@ -4652,9 +4676,7 @@ class AgentLoop:
                     ):
                         raise ProviderError("Permissions changed. Please request a new review.")
                     with record_steps(self._approvals, operation_id=op):
-                        outcome = await self._dispatch_write(
-                            tool, policy_name, call.arguments, context, destination
-                        )
+                        outcome = await self._tools.execute_outcome(policy_name, call.arguments)
                 elif pages and tool and tool.spec.risk == "read" and tool.spec.id != "tools.search":
                     scope = digest(
                         [
@@ -4858,19 +4880,38 @@ class AgentLoop:
             )
         return ruling
 
-    async def _dispatch_write(self, tool, name, params, context, destination, expires=None):
-        if tool.spec.id != "whatsapp.send":
-            return await self._tools.execute_outcome(name, params)
+    def _delivery_worker(self, tool):
+        link = tool.handler.link
+        if link.delivery is None:
+            link.delivery = DeliveryWorker(link, self)
+        return link.delivery
 
-        def valid():
-            return (
-                (expires is None or datetime.now(UTC) < expires)
-                and self._tools.get(name) is tool
-                and self._tools.available(name)
-                and all(context.get(k) == v for k, v in self._review_context().items())
-            )
-
-        return await self._tools.execute_outcome(name, params, destination=destination, valid=valid)
+    async def _delivery_result(self, approval, outcome, seq):
+        ref = f"approval-{approval.id}"
+        trace = {
+            **outcome.envelope(ref),
+            "approval_id": approval.id,
+            "tool": approval.tool_name,
+            "params": approval.params,
+            "decided_by": approval.decided_by,
+            "result": outcome.message,
+            "is_error": outcome.is_error,
+            "operation_id": ref,
+            "audit_seq": seq,
+            "audit_digest": params_digest(
+                {"operation_id": ref, "status": outcome.status, "receipt": outcome.receipt}
+            ),
+        }
+        kind = {
+            "ok": "action_done",
+            "partial": "action_partial",
+            "uncertain": "action_uncertain",
+        }.get(outcome.status, "action_failed")
+        await self._remember_outcome(approval, kind, outcome.message, trace)
+        await self._save_trace(
+            kind=CARRY_OUT, label=f"approval #{approval.id} — {approval.tool_name}", payload=trace
+        )
+        await self._decision_send(approval, outcome.message)
 
     def _whatsapp_ruling(self, ruling, target, origin, params):
         if ruling.decision is Decision.DENY:
@@ -4888,7 +4929,7 @@ class AgentLoop:
         if (
             origin["kind"] in (OriginKind.SCHEDULED, OriginKind.ALERT_ACTION)
             and (grant := origin["reference"].get("grant"))
-            and grant != digest([params, target])
+            and grant != digest([params, {k: v for k, v in target.items() if k != "context"}])
         ):
             return Ruling(
                 Decision.DENY,
@@ -5004,6 +5045,8 @@ class AgentLoop:
             fields["connected_account"] = account
         fields.update(provider.get("target", {}).get("details", {}))
         if destination and tool.spec.id == "whatsapp.send":
+            if origin["kind"] == "scheduled":
+                destination.pop("context", None)
             context["whatsapp_send"] = destination
             context["effect_inputs"] = send_inputs(destination)
             fields.update(destination["fields"])
@@ -5117,6 +5160,15 @@ class AgentLoop:
             await self._surfaces.send_to_user(
                 "I couldn't confirm whether an interrupted action finished. Check the destination before requesting it again."
             )
+        tool = self._tools.get("whatsapp.send")
+        if tool:
+            worker = self._delivery_worker(tool)
+            if self._config.messaging.whatsapp.enabled:
+                if ready:
+                    await worker.link.resume_link()
+                worker.start()
+            else:
+                await worker.disable()
         for approval_id in ready:
             await self.execute_decision(approval_id, APPROVED)
 
@@ -5162,7 +5214,19 @@ class AgentLoop:
             current = await self._current_review(approval, tool, run_params)
         except (ProviderError, ValueError, TypeError, KeyError):
             current = None
-        claimed = await self._approvals.claim(approval, current)
+        if current and current.get("whatsapp_send") and current == approval.review:
+            worker = self._delivery_worker(tool)
+            plan = worker.plan(approval.tool_name, run_params, current)
+            claimed = await self._approvals.claim(
+                approval, current, delivery=lambda: worker.schedule(plan)
+            )
+            if claimed:
+                outcome = await worker.enqueue(claimed, plan)
+                if outcome.status == "pending":
+                    await self._decision_send(approval, outcome.message)
+                return
+        else:
+            claimed = await self._approvals.claim(approval, current)
         if claimed is None:
             return
         if claimed and (
@@ -5190,14 +5254,7 @@ class AgentLoop:
             if current["provider"]:
                 origin.reference["provider"] = current["provider"]
             with use_origin(origin), record_steps(self._approvals, approval_id=approval.id):
-                outcome = await self._dispatch_write(
-                    tool,
-                    approval.tool_name,
-                    run_params,
-                    current,
-                    current.get("whatsapp_send"),
-                    approval.expires_at,
-                )
+                outcome = await self._tools.execute_outcome(approval.tool_name, run_params)
                 if outcome.status == "refused" and "field" in outcome.data:
                     raise ProviderError(
                         "Please provide the missing or corrected details and request the action again."
@@ -5264,7 +5321,9 @@ class AgentLoop:
             await self._acknowledge_decision(approval, outcome=instruction, fallback=fallback)
 
     async def _decision_send(self, approval: Approval, text: str) -> None:
-        review = approval.review or {}
+        await self._send_write_result(approval.review or {}, text)
+
+    async def _send_write_result(self, review, text):
         only = _reply_surfaces(review.get("origin", {}))
         if only is None:
             only = set(self._owner_destinations())
@@ -5333,7 +5392,7 @@ class AgentLoop:
                 payload={
                     "tool": approval.tool_name,
                     "params": approval.params,
-                    "plain": plain_outcome(approval.tool_name, approval.params, kind),
+                    "plain": plain_outcome(approval.tool_name, approval.params, kind, trace),
                     "detail": detail[:1000],
                     **{
                         k: v

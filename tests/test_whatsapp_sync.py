@@ -150,7 +150,7 @@ async def test_replay_edit_and_scope(link, db, indexed, monkeypatch):
     if not indexed:
         s.events._index = None
     a = wa.access
-    old = message(body="/aether urgent comet", timestamp=100)
+    old = message(body="/a urgent comet", timestamp=100)
     page = Page(
         account=ACCOUNT,
         chat=CHAT,
@@ -348,7 +348,7 @@ async def test_personal_scope_restart_and_panel(link, db):
     await pair(ACCOUNT)
     a = wa.access
     assert not (await s.receive(a, message(attachments=[file(b.data)]))).stored
-    for body in ("ordinary", "/aetherish", "/aether request", "/aether request"):
+    for body in ("ordinary", "/aether request", "/ask", "/a request", "/a request"):
         await s.receive(
             a,
             message(

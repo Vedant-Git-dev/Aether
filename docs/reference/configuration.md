@@ -315,10 +315,17 @@ An unset ID disables chat for that app. Only explicitly listed contacts can
 contribute messages from other accounts, even with filtering off.
 
 WhatsApp is disabled by default. The optional `messaging.whatsapp` section
-accepts `enabled` (a boolean) and `mode` (`personal` or `dedicated`). Leave it
-disabled. Pairing and live messaging are unavailable. A missing mode or
+accepts `enabled` (a boolean) and `mode` (`personal` or `dedicated`). Link the account
+in Apps & Permissions to set both automatically. A missing mode or
 binding leaves the connector disconnected. Never put WhatsApp device keys,
 owner identities or tokens in settings.
+
+The same section accepts `pacing` (default `true`), `delay_min_seconds`
+(default `30`) and `delay_max_seconds` (default `300`). Both bounds are whole
+seconds from 0 through 3600. The minimum cannot exceed the maximum. A
+random wait in that range precedes short reading and typing
+pauses for ordinary replies. Owner replies, approvals and scheduled sends
+skip the delay.
 
 ### `contacts`
 

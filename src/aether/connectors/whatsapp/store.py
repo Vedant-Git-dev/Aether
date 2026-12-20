@@ -93,6 +93,8 @@ class SessionStore:
                 conn, self.cipher, lease.generation, binding.model_dump()
             ):
                 raise StaleSession
+            if binding.mapping_revision != lease.binding.mapping_revision:
+                await storage.cancel_whatsapp(conn)
         lease.binding = binding
 
     async def claim(self, mode: WhatsAppMode) -> Lease | None:
@@ -133,8 +135,10 @@ class SessionStore:
             if not row:
                 return None
             generation = row["generation"]
-        if not await storage.revoke_whatsapp_link(self.pool, generation):
-            raise StaleSession
+        async with self.pool.acquire() as conn, conn.transaction():
+            if not await storage.revoke_whatsapp_link(conn, generation):
+                raise StaleSession
+            await storage.cancel_whatsapp(conn)
         return generation
 
     async def purge(self, generation: int):
@@ -196,6 +200,17 @@ class SessionStore:
             if revision is None:
                 raise StaleSession
             return Records(revision=revision)
+
+    async def context(self, conn, link_id, chat, *, advance=None):
+        key = {"namespace": "context", "ref": chat}
+        prior = await self._read(conn, link_id, "whatsapp_sync", key)
+        if advance is None:
+            return prior
+        if prior:
+            await storage.cancel_whatsapp(conn, prior["version"])
+        value = {"version": str(uuid4()), "length": min(160, advance)}
+        await self._write(conn, link_id, "whatsapp_sync", [{**key, "value": value}])
+        return value
 
     async def established(self, link_id, chat):
         return (

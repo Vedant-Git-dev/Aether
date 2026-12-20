@@ -23,7 +23,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
 from .. import restart
-from ..agent.tools import describe_call, with_plain_event
+from ..agent.tools import describe_call, whatsapp_action, with_plain_event
 from ..agent.traces import panel_payload
 from ..apps_catalog import CATALOG, recipe_for
 from ..config import is_legacy_composio_server
@@ -246,6 +246,37 @@ def _check_action(actions: dict[str, str], verb: str, reference: str) -> None:
         )
 
 
+def _review_fields(approval):
+    fields = (approval.review or {}).get("fields", approval.params)
+    if not isinstance(fields, dict):
+        return fields
+    nested = fields.get("WhatsApp message")
+    target = (
+        nested
+        if isinstance(nested, dict)
+        else fields
+        if whatsapp_action(approval.tool_name)
+        else {}
+    )
+    if "file_type" not in target:
+        return fields
+    kind = target["file_type"]
+    label = {
+        "application/pdf": "PDF document",
+        "application/zip": "ZIP archive",
+        "image/jpeg": "JPEG image",
+        "image/png": "PNG image",
+        "image/gif": "GIF image",
+        "image/webp": "WebP image",
+        "video/mp4": "MP4 video",
+        "video/webm": "WebM video",
+        "audio/ogg": "Ogg audio",
+        "audio/mpeg": "MP3 audio",
+    }.get(kind, "File")
+    readable = {**target, "file_type": label}
+    return readable if target is fields else {**fields, "WhatsApp message": readable}
+
+
 @router.get("/api/approvals")
 async def list_approvals(
     request: Request,
@@ -274,7 +305,7 @@ async def list_approvals(
                 "id": a.id,
                 "actions": actions[a.id],
                 "tool_name": a.tool_name,
-                "params": (a.review or {}).get("fields", a.params),
+                "params": _review_fields(a),
                 # why the gate parked it — the card's plain-language reason
                 "rules_matched": a.rules_matched,
                 "note": a.note,

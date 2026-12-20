@@ -2,13 +2,23 @@ import { useEffect, useRef, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { whatsapp } from "../lib/api.js";
 import { plainText } from "../lib/describe.js";
-import { Button, Card, Field } from "./ui.jsx";
+import IntegrationCard from "./IntegrationCard.jsx";
+import { Button, Field } from "./ui.jsx";
 
 function cancel(attempt) {
   if (attempt) whatsapp("/pair/" + attempt.attempt, "DELETE", null, attempt.secret).catch(() => {});
 }
 
-export default function WhatsApp() {
+function WhatsAppLogo() {
+  return <svg className="h-9 w-9 shrink-0" viewBox="0 0 36 36" aria-hidden="true">
+    <circle cx="18" cy="18" r="18" fill="#20ba62" />
+    <path d="M8 28l1.5-5.3A10.5 10.5 0 1 1 14 27Z" fill="none" stroke="white" strokeWidth="1.8" />
+    <path fill="white" d="M13 12q1.8-.7 2.2.5l1.1 2.6q.3.6-.9 1.8-.4.4.1 1.1 1.5 2.2 4 3.1.6.2 1-.4l1-1.3q.3-.4.9-.1l2.4 1.2q.6.3.3 1.4-.5 2.1-3.3 2.1-3.5-.3-7.2-4.1-4.8-5-1.6-7.9" />
+  </svg>;
+}
+
+export default function WhatsApp({ onReady }) {
+  const [open, setOpen] = useState(false);
   const [history, setHistory] = useState(null);
   const [selected, setSelected] = useState(null);
   const [status, setStatus] = useState(null);
@@ -23,6 +33,8 @@ export default function WhatsApp() {
   function reset() {
     cancel(attempt.current);
     attempt.current = null;
+    setSelected(null);
+    setHistory(null);
     setMode("");
     setOwner("");
     setStep(null);
@@ -52,6 +64,17 @@ export default function WhatsApp() {
     return () => clearTimeout(timer);
   }, [step, busy]);
 
+  useEffect(() => {
+    onReady(Boolean(status?.ready));
+    if (!status?.linked || busy || (status.ready && !open)) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      whatsapp().then(next => { if (active) setStatus(next); })
+        .catch(() => { if (active) setStatus({ ...status, ready: false, problem: "Checking connection…" }); });
+    }, 10000);
+    return () => { active = false; clearTimeout(timer); };
+  }, [status, busy, open, onReady]);
+
   async function manageHistory(remove) {
     setBusy(true);
     try {
@@ -75,7 +98,8 @@ export default function WhatsApp() {
     try {
       if (action === "disconnect") {
         const result = await whatsapp("", "DELETE");
-        setStatus({ ...status, linked: false });
+        setStatus(await whatsapp());
+        setOpen(false);
         if (!result.logged_out) setNotice("Local access ended. Remove Aether in WhatsApp under Linked devices.");
         return;
       }
@@ -93,6 +117,7 @@ export default function WhatsApp() {
       if (result.linked) {
         attempt.current = null;
         reset();
+        setOpen(true);
         setStatus(await whatsapp());
       } else setStep(result);
     } catch (error) {
@@ -103,16 +128,39 @@ export default function WhatsApp() {
     }
   }
 
-  return <Card className="mb-7 p-5" data-testid="whatsapp">
-    <h3 className="mb-2 text-sm font-semibold">WhatsApp</h3>
-    <div className="flex flex-col items-start gap-3 text-[13px] text-ink-2" aria-live="polite">
-      {notice && <p>{notice}</p>}
-      {status?.pairing_available === false && !status.linked ? <p>Live pairing is disabled in this build.</p> : status?.linked ? <>
+  const linked = status?.linked;
+  const available = status?.pairing_available;
+  const label = !status ? (notice || "Checking…") : linked
+    ? status.ready ? "On" : status.confirm_scope ? "Review access" : "Not ready"
+    : available ? "Not connected" : "Unavailable";
+
+  function configure() {
+    if (busy || !status) return;
+    if (mode) reset();
+    else if (!open && !linked && available) {
+      setNotice("");
+      setMode("choose");
+    } else {
+      setSelected(null);
+      setHistory(null);
+      setOpen(!open);
+    }
+  }
+
+  return <IntegrationCard data-testid="whatsapp" logo={<WhatsAppLogo />} name="WhatsApp"
+    subtitle="Linked device" permission="Read, reply, monitor" enabled={Boolean(status?.ready)}
+    statusText={label} statusTone={status?.ready ? "ok" : linked || !available ? "warn" : "idle"}
+    action={mode ? "Cancel" : open ? "Close" : linked || !available ? "Configure" : "Connect"} onConfigure={configure}>
+    {(mode || open || (notice && status)) && <div className="flex flex-col items-start gap-3 text-[13px] text-ink-2" aria-live="polite">
+      {notice && status && <p>{plainText(notice)}</p>}
+      {open && !available && !linked && <p>{plainText(status?.problem || "WhatsApp is unavailable.")}</p>}
+      {open && linked ? <>
         <p>{status.account ? (status.mode === "personal" ? "Personal account" : "Separate number") + " · " + status.account : "Saved account"}</p>
-        <p>{status.problem || status.progress || "Messaging and history sync are unavailable."}</p>
+        <p>{plainText(status.problem || status.progress || (status.ready ? "Connected" : "Waiting for chat access."))}</p>
+        {status.mode === "personal" && <p>On your phone, open Message yourself and start requests with /a followed by a space.</p>}
         {status.confirm_scope && <a href="#/contacts">Review chat access in Contacts</a>}
         <Button disabled={busy} onClick={() => update("disconnect")}>Disconnect</Button>
-      </> : !mode ? status && <Button onClick={() => { setMode("choose"); setNotice(""); }}>Connect</Button> : <>
+      </> : mode && <>
         {mode === "choose" ? <>
           <p>We recommend a separate number for Aether.</p>
           <Button onClick={() => setMode("dedicated")}>Separate number</Button>
@@ -127,20 +175,19 @@ export default function WhatsApp() {
           <Button kind="primary" disabled={busy || (mode === "dedicated" && !owner)} onClick={() => update("begin")}>Show QR code</Button>
         </> : step.qr ? <>
           <p>Open Linked devices in WhatsApp and scan this code.</p>
-          <QRCodeSVG value={step.qr} size={256} marginSize={4} title="Link WhatsApp" />
+          <QRCodeSVG className="max-w-full h-auto" value={step.qr} size={256} marginSize={4} title="Link WhatsApp" />
         </> : step.challenge ? <>
-          <p>{mode === "personal" ? "Send this code in Message yourself from your phone." : "Send this code privately from your other number to the linked account."}</p>
+          <p>Send this code privately from your other number to the linked account.</p>
           <strong className="select-all font-mono">{step.challenge}</strong>
         </> : <>
           <p>{mode === "personal" ? "Personal account" : "Separate number"} · {step.account}</p>
           <Button kind="primary" disabled={busy} onClick={() => update("confirm")}>Confirm account</Button>
         </>}
-        <Button disabled={busy} onClick={reset}>Cancel</Button>
       </>}
-      {!mode && status && <>
-        <Button disabled={busy} onClick={() => history ? setHistory(null) : manageHistory(false)}>
+      {status && (open || mode === "choose") && <>
+        <button className="text-xs text-ink-3 hover:underline" disabled={busy} onClick={() => { setSelected(null); history ? setHistory(null) : manageHistory(false); }}>
           {history ? "Close saved history" : "Manage saved history"}
-        </Button>
+        </button>
         {history?.length === 0 && <p>No saved WhatsApp history.</p>}
         {history?.map(item => <div key={item.id}>
           <p>Account {item.account} · {plainText(item.chat)} · {item.count} messages</p>
@@ -151,6 +198,6 @@ export default function WhatsApp() {
           </> : <Button disabled={busy} onClick={() => setSelected(item)}>Delete history</Button>}
         </div>)}
       </>}
-    </div>
-  </Card>;
+    </div>}
+  </IntegrationCard>;
 }

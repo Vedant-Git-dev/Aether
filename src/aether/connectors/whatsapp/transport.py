@@ -3,6 +3,7 @@
 import asyncio
 import os
 from contextlib import suppress
+from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 
 from .protocol import MAX_FRAME, Frame, ProtocolError
@@ -10,6 +11,19 @@ from .protocol import MAX_FRAME, Frame, ProtocolError
 EXECUTABLE = (
     Path(__file__).resolve().with_name("whatsapp-bridge" + (".exe" if os.name == "nt" else ""))
 )
+
+
+if not EXECUTABLE.is_file():
+    with suppress(PackageNotFoundError):
+        EXECUTABLE = Path(
+            distribution("aether-agent").locate_file(
+                "aether/connectors/whatsapp/" + EXECUTABLE.name
+            )
+        )
+
+
+def installed():
+    return EXECUTABLE.is_file() and os.access(EXECUTABLE, os.X_OK)
 
 
 class PipeTransport:

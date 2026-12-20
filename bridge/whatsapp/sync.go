@@ -28,6 +28,7 @@ type query struct {
 }
 
 type stream struct {
+	receipts    evidence
 	client      *whatsmeow.Client
 	ctx         context.Context
 	cancel      context.CancelFunc
@@ -85,6 +86,10 @@ func (b *bridge) openStream() {
 	go s.importHistory()
 }
 func (s *stream) receive(event any) {
+	if r, ok := event.(*events.Receipt); ok {
+		s.recordReceipt(r)
+		return
+	}
 	switch event.(type) {
 	case *events.OfflineSyncCompleted:
 		s.filter.fresh.Store(true)
@@ -141,12 +146,19 @@ func (b *bridge) normalize(e *events.Message, origin string) map[string]any {
 	if i.IsGroup {
 		kind = "group"
 	}
+	ownLID := ""
+	if b.client != nil && b.client.Store != nil {
+		ownLID = b.client.Store.GetLID().ToNonAD().String()
+	}
 	if i.IsFromMe {
 		direction, device = "outgoing", "unknown"
-		if i.Sender.Device == 0 && i.DeviceSentMeta != nil && i.DeviceSentMeta.DestinationJID == chat {
+		if ownLID != "" && chat == ownLID {
+			chat = b.account
+		}
+		if i.Sender.Device == 0 && i.DeviceSentMeta != nil && (i.DeviceSentMeta.DestinationJID == chat || chat == b.account && ownLID != "" && i.DeviceSentMeta.DestinationJID == ownLID) {
 			device = "primary"
 		}
-		if b.client != nil && b.client.Store != nil && i.Sender.ToNonAD() == b.client.Store.GetLID().ToNonAD() {
+		if ownLID != "" && author == ownLID {
 			author = b.account
 		}
 	}
@@ -217,7 +229,7 @@ func (b *bridge) normalize(e *events.Message, origin string) map[string]any {
 	}
 	if kind == "self" {
 		fields := strings.Fields(text)
-		command := len(fields) > 0 && fields[0] == "/aether" && strings.HasPrefix(text, "/aether")
+		command := len(fields) > 0 && fields[0] == "/a" && strings.HasPrefix(text, "/a")
 		decision := false
 		switch strings.ToLower(strings.TrimSpace(text)) {
 		case "approve", "deny", "details", "revise", "discard":
@@ -247,7 +259,7 @@ func (b *bridge) normalize(e *events.Message, origin string) map[string]any {
 	var reply, replyAuthor any
 	if ctx.GetStanzaID() != "" {
 		reply = ctx.GetStanzaID()
-		if ctx.GetQuotedMessage() != nil && ctx.GetParticipant() == b.account && (ctx.GetRemoteJID() == "" || ctx.GetRemoteJID() == chat) {
+		if ctx.GetQuotedMessage() != nil && (ctx.GetParticipant() == b.account || ownLID != "" && ctx.GetParticipant() == ownLID) && (ctx.GetRemoteJID() == "" || ctx.GetRemoteJID() == chat) {
 			replyAuthor = b.account
 		}
 	}
@@ -398,7 +410,7 @@ func (b *bridge) readChat(f frame) error {
 			default:
 			}
 		}
-		return b.write(map[string]any{"kind": "idle", "gap": s.gap.Swap(false)})
+		return b.write(map[string]any{"kind": "idle", "gap": s.gap.Swap(false), "receipts": s.receipts.takeChange()})
 	case "fetch":
 		return b.fetch(q)
 	case "older":

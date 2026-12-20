@@ -152,6 +152,54 @@ async def test_config_and_shared_contacts(config, cipher):
     )[0]
 
 
+@pytest.mark.parametrize(
+    "status,code,label",
+    [
+        ("refused", "expired", "expired before sending"),
+        ("refused", "stale", "canceled before sending"),
+        ("refused", "denied", "was refused"),
+        ("uncertain", "unconfirmed", "didn't confirm"),
+        ("partial", "partial_write", "unconfirmed"),
+    ],
+)
+def test_panel_delivery_outcomes(status, code, label):
+    from aether.agent.tools import plain_outcome
+    from aether.agent.traces import panel_payload
+
+    for name in ("whatsapp__send", "whatsapp.send", "send_whatsapp"):
+        row = {
+            "tool": name,
+            "status": status,
+            "error": {"code": code},
+            "params": {"recipient": "123@g.us"},
+            "result": "private",
+        }
+        view = panel_payload(row, "en")
+        assert view["is_error"] and view["plain_result"] and label in view["result"]
+        assert label in plain_outcome(name, row["params"], "action_" + status, row)
+        assert "private" not in str(view) and "@g.us" not in str(view)
+        assert "error" not in view
+
+
+def test_missing_bridge_does_not_start_on_status(tmp_path, monkeypatch, cipher):
+    monkeypatch.setattr(transport, "EXECUTABLE", tmp_path / "missing")
+    connector = wa.WhatsAppConnector(AppConfig(), None, cipher)
+    status = connector.summary()
+    assert "Reinstall" in status["problem"]
+    assert not status["ready"] and not status["pairing_available"]
+    assert connector._task is None
+
+
+def test_installed_bridge_offers_pairing_without_starting(tmp_path, monkeypatch, cipher):
+    binary = tmp_path / "whatsapp-bridge"
+    binary.touch(mode=0o755)
+    monkeypatch.setattr(transport, "EXECUTABLE", binary)
+    connector = wa.WhatsAppConnector(AppConfig(), None, cipher)
+    status = connector.summary()
+    assert status["pairing_available"] and not status["ready"] and not status["problem"]
+    assert connector._task is None
+
+
 def test_strict_and_bounded_frames():
     frame = Frame(
         version=1,
@@ -285,10 +333,15 @@ async def test_failure_isolation(linked, db, fault, monkeypatch, caplog):
 
 
 @pytest.mark.integration
-async def test_missing_runtime_and_offline_disconnect(linked, tmp_path, monkeypatch):
+@pytest.mark.parametrize("invalid", [False, True])
+async def test_missing_runtime_and_offline_disconnect(linked, tmp_path, monkeypatch, invalid):
     connector, _ = linked
     connector._transport = transport.PipeTransport
-    monkeypatch.setattr(transport, "EXECUTABLE", tmp_path / "missing")
+    binary = tmp_path / "bridge"
+    if invalid:
+        binary.write_bytes(b"invalid executable")
+        binary.chmod(0o700)
+    monkeypatch.setattr(transport, "EXECUTABLE", binary)
     await connector.start()
     await asyncio.wait_for(connector._task, 3)
     assert connector.problem and not connector.chat_ready
@@ -386,6 +439,8 @@ def test_exact_conversation_access():
         groups=[Group(jid=f"{i}@g.us", name="Friends") for i in (1, 2)],
         aliases={"+12025550101": [chat, "11@lid"]},
     )
+    dedicated = binding.model_copy(update={"mode": "dedicated", "owner": chat, "destination": chat})
+    assert "11@lid" in snapshot(dedicated, AppConfig().contacts, directory).direct
     assert not verified(directory)[chat].established
     access = Access(snapshot(binding, contacts, directory), 1, 3)
 
@@ -415,6 +470,36 @@ def test_exact_conversation_access():
     assert not allows(foreign)
 
 
+@pytest.mark.parametrize("fault", ["owner", "missing_device", "early_device"])
+async def test_personal_pairing_rejects_invalid_confirmation(config, cipher, fault):
+    from e2e.dev_server import PairBridge, PanelSession
+
+    class InvalidBridge(PairBridge):
+        async def exchange(self, frame):
+            response = await super().exchange(frame)
+            if frame.payload.kind == "confirm":
+                change = {"owner": self.owner} if fault == "owner" else {"device": ""}
+            elif frame.payload.kind == "observe" and fault == "early_device":
+                change = {"device": "synthetic"}
+            else:
+                return response
+            return response.model_copy(
+                update={"payload": response.payload.model_copy(update=change)}
+            )
+
+    connector = wa.WhatsAppConnector(config, None, cipher, transport=InvalidBridge)
+    connector.store = PanelSession()
+    pairing = connector.pairing
+    attempt = await pairing.start("personal", "")
+    args = attempt["attempt"], attempt["secret"]
+    if fault != "early_device":
+        await pairing.step(*args, "poll")
+    with pytest.raises(ProtocolError):
+        await pairing.step(*args, "poll" if fault == "early_device" else "confirm")
+    assert not await connector.store.linked()
+    await connector.stop()
+
+
 async def test_pairing_cancellation_expiry_and_attempt_limit(config, cipher):
     from e2e.dev_server import PairBridge, PanelSession
 
@@ -437,7 +522,8 @@ async def test_pairing_cancellation_expiry_and_attempt_limit(config, cipher):
     pairing.attempt.deadline = 0
     with pytest.raises(PairError):
         await pairing.step(*second, "poll")
-    last = await begin()
+    result = await pairing.start("dedicated", "+12025550101")
+    last = result["attempt"], result["secret"]
     await pairing.step(*last, "poll")
     await pairing.step(*last, "confirm")
     bridge.invalid = {"code": "incorrect"}

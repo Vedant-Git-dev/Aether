@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,6 +16,8 @@ import (
 type enrollmentKeys struct {
 	Identities     map[string][32]byte
 	Sessions       map[string][]byte
+	Senders        map[string][]byte `json:",omitempty"`
+	LIDs           map[string]string `json:",omitempty"`
 	PreKeys        map[uint32][32]byte
 	Last, Uploaded uint32
 }
@@ -54,7 +57,7 @@ func (s *pendingStore) DeleteDevice(_ context.Context, d *store.Device) error {
 func (s *pendingStore) PutIdentity(_ context.Context, id string, key [32]byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if old, ok := s.keys.Identities[id]; (ok && old != key) || len(s.keys.Identities) >= 128 {
+	if old, ok := s.keys.Identities[id]; (ok && old != key) || (!ok && len(s.keys.Identities) >= 128) {
 		return invalid
 	}
 	s.dirty = true
@@ -80,40 +83,132 @@ func (s *pendingStore) HasSession(ctx context.Context, id string) (bool, error) 
 	return sess != nil, nil
 }
 
-func (s *pendingStore) PutSession(_ context.Context, id string, data []byte) error {
+func (s *pendingStore) PutSession(ctx context.Context, id string, data []byte) error {
+	return s.PutManySessions(ctx, map[string][]byte{id: data})
+}
+
+func (s *pendingStore) GetManySessions(_ context.Context, ids []string) (map[string][]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.keys.Sessions) >= 64 || len(data) > 16384 {
+	result := make(map[string][]byte, len(ids))
+	for _, id := range ids {
+		result[id] = s.keys.Sessions[id]
+	}
+	return result, nil
+}
+
+func (s *pendingStore) PutManySessions(_ context.Context, sessions map[string][]byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	count := len(s.keys.Sessions)
+	for id, data := range sessions {
+		if _, ok := s.keys.Sessions[id]; !ok {
+			count++
+		}
+		if count > 128 || len(data) > 16384 {
+			return invalid
+		}
+	}
+	for id, data := range sessions {
+		s.keys.Sessions[id] = data
+		s.dirty = true
+	}
+	return nil
+}
+
+func (s *pendingStore) PutSenderKey(_ context.Context, group, user string, data []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.keys.Senders == nil {
+		s.keys.Senders = make(map[string][]byte)
+	}
+	id := group + "@" + user
+	if _, ok := s.keys.Senders[id]; (!ok && len(s.keys.Senders) >= 256) || len(data) > 16384 {
 		return invalid
 	}
+	s.keys.Senders[id] = data
 	s.dirty = true
-	s.keys.Sessions[id] = data
 	return nil
+}
+
+func (s *pendingStore) GetSenderKey(_ context.Context, group, user string) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.keys.Senders[group+"@"+user], nil
+}
+
+func (s *pendingStore) MigratePNToLID(_ context.Context, pn, lid types.JID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if lid.User == "" || s.keys.LIDs[pn.User] != lid.User || pn.Server != types.DefaultUserServer || lid.Server != types.HiddenUserServer {
+		return invalid
+	}
+	from, to := pn.SignalAddressUser()+":", lid.SignalAddressUser()+":"
+	for id, identity := range s.keys.Identities {
+		if suffix, ok := strings.CutPrefix(id, from); ok {
+			if other, exists := s.keys.Identities[to+suffix]; exists && other != identity {
+				return invalid
+			}
+		}
+	}
+	s.dirty = migrate(s.keys.Sessions, from, to) || s.dirty
+	s.dirty = migrate(s.keys.Identities, from, to) || s.dirty
+	s.dirty = migrate(s.keys.Senders, "@"+from, "@"+to) || s.dirty
+	return nil
+}
+
+func migrate[T any](items map[string]T, from, to string) bool {
+	changed := false
+	for id, val := range items {
+		if !strings.HasPrefix(id, from) && !(strings.HasPrefix(from, "@") && strings.Contains(id, from)) {
+			continue
+		}
+		next := strings.Replace(id, from, to, 1)
+		if _, ok := items[next]; !ok {
+			items[next] = val
+		}
+		delete(items, id)
+		changed = true
+	}
+	return changed
 }
 
 func (s *pendingStore) GetOrGenPreKeys(_ context.Context, count uint32) ([]*keys.PreKey, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if count > 256 || s.keys.Last+count > 512 {
+	if count > 1024 || s.keys.Last >= 1<<24-count {
 		return nil, invalid
 	}
-	result := make([]*keys.PreKey, count)
-	for i := range result {
+	result := make([]*keys.PreKey, 0, count)
+	for id := s.keys.Uploaded + 1; id <= s.keys.Last && uint32(len(result)) < count; id++ {
+		if priv, ok := s.keys.PreKeys[id]; ok {
+			result = append(result, &keys.PreKey{KeyPair: *keys.NewKeyPairFromPrivateKey(priv), KeyID: id})
+		}
+	}
+	if len(s.keys.PreKeys)+int(count)-len(result) > 1024 {
+		return nil, invalid
+	}
+	for uint32(len(result)) < count {
 		s.dirty = true
 		s.keys.Last++
 		key := keys.NewPreKey(s.keys.Last)
-		result[i] = key
+		result = append(result, key)
 		s.keys.PreKeys[key.KeyID] = *key.Priv
 	}
 	return result, nil
 }
 
-func (s *pendingStore) GenOnePreKey(ctx context.Context) (*keys.PreKey, error) {
-	list, err := s.GetOrGenPreKeys(ctx, 1)
-	if err != nil {
-		return nil, err
+func (s *pendingStore) GenOnePreKey(_ context.Context) (*keys.PreKey, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.keys.PreKeys) >= 1024 || s.keys.Last >= 1<<24-1 {
+		return nil, invalid
 	}
-	return list[0], nil
+	s.keys.Last++
+	key := keys.NewPreKey(s.keys.Last)
+	s.keys.PreKeys[key.KeyID] = *key.Priv
+	s.dirty = true
+	return key, nil
 }
 
 func (s *pendingStore) GetPreKey(_ context.Context, id uint32) (*keys.PreKey, error) {
@@ -138,6 +233,9 @@ func (s *pendingStore) MarkPreKeysAsUploaded(_ context.Context, id uint32) error
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.dirty = true
+	if id > s.keys.Last || id < s.keys.Uploaded {
+		return invalid
+	}
 	s.keys.Uploaded = id
 	return nil
 }
@@ -154,12 +252,63 @@ func (s *pendingStore) UploadedPreKeyCount(_ context.Context) (int, error) {
 	return count, nil
 }
 
-func (s *pendingStore) GetPNForLID(_ context.Context, _ types.JID) (types.JID, error) {
+func (s *pendingStore) PutLIDMapping(ctx context.Context, lid, pn types.JID) error {
+	return s.PutManyLIDMappings(ctx, []store.LIDMapping{{LID: lid, PN: pn}})
+}
+
+func (s *pendingStore) PutManyLIDMappings(_ context.Context, mappings []store.LIDMapping) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.keys.LIDs == nil {
+		s.keys.LIDs = make(map[string]string)
+	}
+	for _, m := range mappings {
+		if !phoneJID.MatchString(m.PN.ToNonAD().String()) || !lidJID.MatchString(m.LID.ToNonAD().String()) {
+			return invalid
+		}
+		if s.keys.LIDs[m.PN.User] == m.LID.User {
+			continue
+		}
+		if len(s.keys.LIDs) >= 2048 && s.keys.LIDs[m.PN.User] == "" {
+			return invalid
+		}
+		for pn, lid := range s.keys.LIDs {
+			if lid == m.LID.User {
+				delete(s.keys.LIDs, pn)
+			}
+		}
+		s.keys.LIDs[m.PN.User] = m.LID.User
+		s.dirty = true
+	}
+	return nil
+}
+
+func (s *pendingStore) GetPNForLID(_ context.Context, lid types.JID) (types.JID, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for pn, user := range s.keys.LIDs {
+		if lid.Server == types.HiddenUserServer && user == lid.User {
+			return types.JID{User: pn, Server: types.DefaultUserServer, Device: lid.Device}, nil
+		}
+	}
 	return types.EmptyJID, nil
 }
 
-func (s *pendingStore) GetLIDForPN(_ context.Context, _ types.JID) (types.JID, error) {
-	return types.EmptyJID, nil
+func (s *pendingStore) GetLIDForPN(ctx context.Context, pn types.JID) (types.JID, error) {
+	result, err := s.GetManyLIDsForPNs(ctx, []types.JID{pn})
+	return result[pn], err
+}
+
+func (s *pendingStore) GetManyLIDsForPNs(_ context.Context, pns []types.JID) (map[types.JID]types.JID, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	result := make(map[types.JID]types.JID)
+	for _, pn := range pns {
+		if user := s.keys.LIDs[pn.User]; pn.Server == types.DefaultUserServer && user != "" {
+			result[pn] = types.JID{User: user, Server: types.HiddenUserServer, Device: pn.Device}
+		}
+	}
+	return result, nil
 }
 
 func (b *bridge) connect() error {
@@ -175,14 +324,21 @@ func (b *bridge) connect() error {
 	d.SetAllStores(ps)
 	d.LIDs = ps
 	b.session = ps
+	b.client.SynchronousAck = true
 	if err := b.client.Connect(); err != nil {
 		return err
 	}
-	if !b.client.WaitForConnection(6*time.Second) || d.GetJID().ToNonAD().String() != b.account {
+	if !b.client.WaitForConnection(6*time.Second) || ps.revoked() || d.GetJID().ToNonAD().String() != b.account {
 		b.client.Disconnect()
 		return invalid
 	}
 	return nil
+}
+
+func (s *pendingStore) revoked() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.device == nil
 }
 
 func (b *bridge) flush() error {

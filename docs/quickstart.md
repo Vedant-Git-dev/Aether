@@ -11,6 +11,11 @@ For a local release installation, run the [command for your platform](../README.
 complete the wizard, then open a new terminal and run `aether`.
 See [release setup and updates](start/setup-wizard.md#install-or-update-a-release) for details.
 
+Standard builds include the [WhatsApp bridge](../DEPLOYMENT.md#whatsapp-bridge)
+and may download Go and its dependencies. To link an account, select
+**Connect** on the [WhatsApp card](channels/index.md#whatsapp-owner-chat)
+in Apps & Permissions.
+
 ## Guided install
 
 Have a Postgres connection string ready. You can use an empty [local or Neon database](#2-create-the-database).

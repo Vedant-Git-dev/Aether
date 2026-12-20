@@ -252,9 +252,17 @@ class Sync:
                 "reply_author": canonical(msg.reply_author),
             }
         )
-        return await self.events.ingest(
+        result = await self.events.ingest(
             source="whatsapp", kind="message", payload={}, whatsapp=(access, msg, wire_chat)
         )
+
+        if (
+            self.link.delivery
+            and msg.origin == "live"
+            and (result.stored or result.reason == "removed")
+        ):
+            self.link.delivery.wake.set()
+        return result
 
     async def persist(self, access, msg, wire_chat):
         self.check(access)
@@ -308,7 +316,7 @@ class Sync:
         ):
             return IngestResult(False, "filtered:contacts")
         if personal and not (
-            re.match(r"^/aether(?:\s|$)", msg.body)
+            re.match(r"^/a(?:\s|$)", msg.body)
             or msg.reply_id
             and msg.body.strip().lower() in ("approve", "deny", "details", "revise", "discard")
         ):
@@ -334,14 +342,25 @@ class Sync:
             )
             if deleted or (row and edited):
                 self.version += 1
+            if (
+                row
+                and not deleted
+                and (not edited or msg.edited_at <= self.metadata(row)["extra"]["edited_at"])
+            ):
+                return IngestResult(False, "duplicate")
+            if not control and (live or row and (edited or deleted)):
+                await self.store.context(
+                    conn,
+                    self.link._lease.link_id,
+                    chat.chat,
+                    advance=0 if outgoing or deleted else len(msg.body),
+                )
             if deleted:
                 await storage.forget_message(conn, self.cipher, tag)
                 return IngestResult(False, "removed")
             when = datetime.fromtimestamp(msg.timestamp, UTC).isoformat()
             if row:
                 old = self.metadata(row)
-                if not edited or msg.edited_at <= old["extra"]["edited_at"]:
-                    return IngestResult(False, "duplicate")
                 when = old["occurred_at"]
                 control = False
             if control:
@@ -417,11 +436,16 @@ class Sync:
             self.wake.set()
         return IngestResult(True, "new", event_id)
 
-    async def request(self, access, request, *, valid=None):
+    async def request(self, access, request, *, valid=None, before=None):
         async with self.link._io:
             self.check(access)
             if valid and not valid():
                 raise StaleSession
+            if before:
+                await before()
+                self.check(access)
+                if not valid():
+                    raise StaleSession
             exchange = asyncio.create_task(
                 self.link._exchange(request, self.link._lease, access.permission)
             )
@@ -507,6 +531,8 @@ class Sync:
                     ):
                         chats[result.chat] = None
                 elif isinstance(result, Idle):
+                    if result.receipts and self.link.delivery:
+                        self.link.delivery.start()
                     if result.gap:
                         self.gap = True
                         self.status = "Some earlier messages are unavailable."
