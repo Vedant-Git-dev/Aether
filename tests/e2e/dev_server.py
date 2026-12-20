@@ -1473,7 +1473,7 @@ class FakeProviderRuntime:
 
     def __init__(self) -> None:
         self.client_configured = False
-        self.connected = False
+        self.google_apps: set[str] = set()
         self.identity = ""
         self.github_connected = False
         self.github_identity = ""
@@ -1485,19 +1485,20 @@ class FakeProviderRuntime:
         self.picker_app_id = ""
 
     def _app(self) -> dict:
+        connected = "gmail" in self.google_apps
         return {
             "key": "gmail",
             "name": "Gmail",
             "provider": "google",
-            "connected": self.connected,
-            "status": "active" if self.connected else "not_connected",
-            "identity": self.identity,
+            "connected": connected,
+            "status": "active" if connected else "not_connected",
+            "identity": self.identity if connected else "",
             "auth_mode": "oauth",
             "scopes": [
                 "https://www.googleapis.com/auth/gmail.readonly",
                 "https://www.googleapis.com/auth/gmail.compose",
             ],
-            "actions": 6 if self.connected else 0,
+            "actions": 6 if connected else 0,
             "setup_required": not self.client_configured,
             "setup_url": "https://console.cloud.google.com/apis/credentials",
             "setup_steps": [
@@ -1515,19 +1516,20 @@ class FakeProviderRuntime:
         }
 
     def _calendar_app(self) -> dict:
+        connected = "calendar" in self.google_apps
         return {
             "key": "calendar",
             "name": "Google Calendar",
             "provider": "google",
-            "connected": self.connected,
-            "status": "active" if self.connected else "not_connected",
-            "identity": self.identity,
+            "connected": connected,
+            "status": "active" if connected else "not_connected",
+            "identity": self.identity if connected else "",
             "auth_mode": "oauth",
             "scopes": [
                 "https://www.googleapis.com/auth/calendar.readonly",
                 "https://www.googleapis.com/auth/calendar.events",
             ],
-            "actions": 5 if self.connected else 0,
+            "actions": 5 if connected else 0,
             "setup_required": not self.client_configured,
             "setup_url": "https://console.cloud.google.com/apis/credentials",
             "setup_steps": [
@@ -1544,17 +1546,18 @@ class FakeProviderRuntime:
             "token_url": "",
         }
 
-    def _drive_app(self) -> dict:
+    def _drive_app(self, key="drive") -> dict:
+        connected = key in self.google_apps
         return {
             "key": "drive",
             "name": "Google Drive",
             "provider": "google",
-            "connected": self.connected,
-            "status": "active" if self.connected else "not_connected",
-            "identity": self.identity,
+            "connected": connected,
+            "status": "active" if connected else "not_connected",
+            "identity": self.identity if connected else "",
             "auth_mode": "oauth",
             "scopes": ["https://www.googleapis.com/auth/drive.file"],
-            "actions": 3 if self.connected else 0,
+            "actions": 3 if connected else 0,
             "setup_required": not self.client_configured,
             "setup_url": "https://console.cloud.google.com/apis/credentials",
             "setup_steps": [
@@ -1573,10 +1576,9 @@ class FakeProviderRuntime:
 
     def _docs_app(self) -> dict:
         return {
-            **self._drive_app(),
+            **self._drive_app("docs"),
             "key": "docs",
             "name": "Google Docs",
-            "actions": 3 if self.connected else 0,
         }
 
     def _github_app(self) -> dict:
@@ -1793,6 +1795,9 @@ class FakeProviderRuntime:
                 redirect_url="https://www.linkedin.com/oauth/v2/authorization?state=e2e",
                 redirect_uri="http://test/api/oauth/linkedin/callback",
             )
+        if self.google_apps and app not in self.google_apps:
+            self.google_apps.add(app)
+            return ConnectResult(app=app, provider="google", already_connected=True)
         if not self.client_configured:
             return ConnectResult(
                 app=app,
@@ -1846,7 +1851,7 @@ class FakeProviderRuntime:
                 account_label=self.linkedin_identity,
                 access_token="token",
             )
-        self.connected = True
+        self.google_apps = {"gmail", "calendar", "drive", "docs"}
         self.identity = "me@example.com"
         return ProviderConnection(
             provider=provider,
@@ -1865,8 +1870,9 @@ class FakeProviderRuntime:
             self.linkedin_connected = False
             self.linkedin_identity = ""
             return
-        self.connected = False
-        self.identity = ""
+        self.google_apps.discard(app)
+        if not self.google_apps:
+            self.identity = ""
 
     async def poll_due(self) -> list:
         return []

@@ -287,6 +287,7 @@ async def test_exchange_keeps_the_stored_refresh_token_when_google_omits_it() ->
         access_token="old-access",
         refresh_token="refresh-1",
         scopes="read",
+        disabled_apps=("demo", "other"),
     )
 
     def no_refresh(request: httpx.Request) -> httpx.Response:
@@ -308,6 +309,7 @@ async def test_exchange_keeps_the_stored_refresh_token_when_google_omits_it() ->
     state = parse_qs(urlparse(url).query)["state"][0]
     connection = await engine.exchange(PROVIDER, code="code-2", state=state)
     assert connection.refresh_token == "refresh-1"
+    assert connection.disabled_apps == ("other",)
 
 
 @pytest.mark.asyncio

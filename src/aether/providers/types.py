@@ -120,6 +120,7 @@ class ProviderConnection:
     last_error: str = ""
     created_at: datetime | None = None
     updated_at: datetime | None = None
+    disabled_apps: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

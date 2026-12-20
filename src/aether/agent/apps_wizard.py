@@ -277,6 +277,8 @@ class AppsWizard:
                 f"open this and approve: {result.redirect_url}\n"
                 "(I'll take it from there)"
             )
+        if result.already_connected:
+            return f"{title} is connected."
         return f"couldn't start the {title} connection — nothing was connected."
 
     async def _answer_provider_setup_paste(self, text: str) -> str | None:

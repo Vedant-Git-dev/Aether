@@ -14,7 +14,7 @@ import httpx
 from ..authz.audit import AuditLog
 from ..config import AppConfig
 from ..connectors.polling import next_poll_delay
-from ..connectors.registry import ToolRegistry
+from ..connectors.registry import ToolRegistry, provider_capability
 from ..llm.types import WireSpec
 from ..message_catalog import render as render_message
 from ..origin import current_origin
@@ -192,12 +192,12 @@ class ProviderRuntime:
         if self._store is None or not self._config.providers.enabled:
             self._registry.drop_provider_tools()
             return 0
-        self._registry.drop_provider_tools()
         try:
             connections = await self._connection_map(refresh=True)
         except Exception:
             log.exception("could not load provider connections")
-            return 0
+            connections = {}
+        self._registry.drop_provider_tools()
         added = 0
         for _app_key, (provider, app) in self._apps.items():
             connection = connections.get(provider.key)
@@ -322,6 +322,8 @@ class ProviderRuntime:
         return handler
 
     def _available_tools(self, connection: ProviderConnection, app: AppDefinition):
+        if app.key in connection.disabled_apps:
+            return
         scopes = set(connection.scopes.split()) if connection.scopes else set()
         for tool in app.tools:
             if connection.auth_mode not in tool.available_in:
@@ -362,8 +364,10 @@ class ProviderRuntime:
                     "client_secret_name": provider.client_secret_name or "",
                 }
             )
-            connection = connections.get(provider.key)
             for app in provider.apps:
+                connection = connections.get(provider.key)
+                if connection and app.key in connection.disabled_apps:
+                    connection = None
                 available = 0
                 if connection is not None and connection.status == "active":
                     available = sum(1 for _ in self._available_tools(connection, app))
@@ -417,7 +421,8 @@ class ProviderRuntime:
                             if connection is not None and connection.status == "active"
                             else ""
                         ),
-                        poll_failing=await self._poll_failing(provider.key, app),
+                        poll_failing=connection is not None
+                        and await self._poll_failing(provider.key, app),
                         requested_scopes=requested_scopes,
                         granted_scopes=granted_scopes,
                         missing_scopes=missing_scopes,
@@ -467,7 +472,28 @@ class ProviderRuntime:
                 client_id_name=provider.client_id_name or "",
                 client_secret_name=provider.client_secret_name or "",
             )
-        existing = await self._connection_or_none(provider.key)
+        async with self._locks.setdefault(f"apps:{provider.key}", asyncio.Lock()):
+            existing = await self._connection_or_none(provider.key)
+            if (
+                existing
+                and existing.status == "active"
+                and existing.auth_mode == "oauth"
+                and app.key in existing.disabled_apps
+                and set(app.scopes).issubset(existing.scopes.split())
+            ):
+                await self._store.set_disabled_apps(
+                    provider.key, tuple(key for key in existing.disabled_apps if key != app.key)
+                )
+                await self.register_tools()
+                await self._audit.append(
+                    actor="owner",
+                    tool_name=f"{app.key}__connect",
+                    decision="allow",
+                    rules_matched="builtin:owner-connect",
+                    params={"provider": provider.key, "app": app.key},
+                    outcome=f"{app.name} connected",
+                )
+                return ConnectResult(app=app.key, provider=provider.key, already_connected=True)
         existing_scopes = (
             tuple(existing.scopes.split())
             if existing is not None and existing.auth_mode == "oauth" and existing.scopes
@@ -495,6 +521,7 @@ class ProviderRuntime:
                 existing is not None
                 and existing.auth_mode == "oauth"
                 and existing.status == "active"
+                and app.key not in existing.disabled_apps
             ),
         )
 
@@ -592,7 +619,7 @@ class ProviderRuntime:
             raise ProviderAuthError("file picking is only available for Drive")
         connection = await self._connection(provider.key)
         scopes = set(connection.scopes.split()) if connection.scopes else set()
-        if not set(app.scopes).issubset(scopes):
+        if app.key in connection.disabled_apps or not set(app.scopes).issubset(scopes):
             raise ProviderAuthError("Drive needs to be connected before files can be picked")
         ctx = ProviderContext(self, provider, app, connection)
         picked: list[dict[str, Any]] = []
@@ -658,7 +685,8 @@ class ProviderRuntime:
         provider = self._provider(provider_key)
         if self._store is None or self._oauth is None or not self._config.providers.enabled:
             raise ProviderNotConfigured("provider connections are disabled")
-        connection = await self._oauth.exchange(provider, code=code, state=state)
+        async with self._locks.setdefault(f"apps:{provider.key}", asyncio.Lock()):
+            connection = await self._oauth.exchange(provider, code=code, state=state)
         await self.register_tools()
         return connection
 
@@ -699,6 +727,9 @@ class ProviderRuntime:
             account_label=label,
             account_id=account_id,
             app=app.key,
+            disabled_apps=tuple(key for key in existing.disabled_apps if key != app.key)
+            if existing
+            else (),
             access_token=token,
             scopes="; ".join(permissions),
             expires_at=expires_at,
@@ -726,26 +757,42 @@ class ProviderRuntime:
         provider, app = self._app(app_key)
         if self._store is None or self._oauth is None or not self._config.providers.enabled:
             raise ProviderNotConfigured("provider connections are disabled")
-        connection = await self._connection_or_none(provider.key)
-        if connection is not None:
-            if connection.auth_mode == "oauth":
-                await self._oauth.revoke(provider, connection.access_token)
-                if connection.refresh_token:
-                    await self._oauth.revoke(provider, connection.refresh_token)
-            await self._store.delete(provider.key)
-        await self._fail_pending(
-            app.key, f"{app.key} was disconnected — the held action did not run"
-        )
-        self._registry.drop_provider_tools()
+        async with self._locks.setdefault(f"apps:{provider.key}", asyncio.Lock()):
+            connection = await self._connection_or_none(provider.key)
+            if connection is None or app.key in connection.disabled_apps:
+                return
+            remaining = any(
+                other.key != app.key
+                and other.key not in connection.disabled_apps
+                and (not other.tools or any(self._available_tools(connection, other)))
+                for other in provider.apps
+            )
+            if remaining:
+                await self._store.set_disabled_apps(
+                    provider.key, (*connection.disabled_apps, app.key)
+                )
+            else:
+                if connection.auth_mode == "oauth":
+                    await self._oauth.revoke(provider, connection.access_token)
+                    if connection.refresh_token:
+                        await self._oauth.revoke(provider, connection.refresh_token)
+                await self._store.delete(provider.key)
+                self._sync_values = {
+                    key: value for key, value in self._sync_values.items() if key[0] != provider.key
+                }
+            await self.register_tools()
+            for affected in (app,) if remaining else provider.apps:
+                await self._fail_pending(
+                    affected.key, f"{affected.key} was disconnected — the held action did not run"
+                )
         await self._audit.append(
             actor="owner",
             tool_name=f"{app.key}__disconnect",
             decision="allow",
             rules_matched="builtin:owner-disconnect",
             params={"provider": provider.key, "app": app.key},
-            outcome=f"{provider.name} disconnected",
+            outcome=f"{app.name} disconnected",
         )
-        await self.register_tools()
 
     async def get_sync(self, provider: str, app: str, key: str) -> str | None:
         if self._store is None:
@@ -783,6 +830,8 @@ class ProviderRuntime:
             if connection is None or connection.status != "active":
                 continue
             for app in provider.apps:
+                if app.key in connection.disabled_apps:
+                    continue
                 for poll in app.polls:
                     lock = self._locks.setdefault(f"poll:{app.key}:{poll.key}", asyncio.Lock())
                     async with lock:
@@ -1086,7 +1135,10 @@ class ProviderRuntime:
         if self._approvals is None:
             return
         try:
-            await self._approvals.fail_pending_matching(f"{app_key}__", reason)
+            capability = provider_capability(app_key)
+            prefixes = (f"{app_key}__", f"{capability}__", f"{capability}.")
+            for prefix in dict.fromkeys(prefixes):
+                await self._approvals.fail_pending_matching(prefix, reason)
         except Exception:
             log.exception("failing pending approvals for %s failed — continuing", app_key)
 

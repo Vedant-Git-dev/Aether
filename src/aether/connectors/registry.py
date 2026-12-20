@@ -109,9 +109,11 @@ _STOPWORDS = frozenset(
     }
 )
 
+
 # A provider app key becomes the user-facing capability. Gmail is the email
 # capability; the backend stays hidden in `backends`.
-_PROVIDER_CAPABILITY = {"gmail": "email"}
+def provider_capability(source: str) -> str:
+    return "email" if source == "gmail" else source
 
 
 _DISCOVERY = yaml.safe_load(
@@ -264,7 +266,7 @@ class ToolRegistry:
         """
         legacy = spec.name
         action = intent or legacy.split("__", 1)[-1]
-        capability = _PROVIDER_CAPABILITY.get(source, source)
+        capability = provider_capability(source)
         risk: Literal["read", "write", "external"] = (
             "read" if effect == "read" else "write" if effect == "write" else "external"
         )
