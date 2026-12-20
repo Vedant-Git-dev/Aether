@@ -25,7 +25,6 @@ from .protocol import (
     SendFile,
 )
 from .store import StaleSession, message_identity
-from .transport import PipeTransport
 
 UNAVAILABLE = "Check the WhatsApp connection and the selected conversation."
 FILE = "Check access to the file or upload it again and request a new review."
@@ -82,7 +81,7 @@ class WhatsAppSend:
         self.entities = entities
 
     async def connected(self):
-        return self.link.chat_ready and not isinstance(self.link._bridge, PipeTransport)
+        return self.link.chat_ready
 
     async def recipient(self, value, access):
         account = access.scope.account

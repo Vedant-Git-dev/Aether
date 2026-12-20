@@ -21,6 +21,8 @@ Notable changes to Aether are grouped by release. This project follows
   and confirm your account. Only a separate number needs a verification message.
   For a personal account, review chat access in Contacts and start requests
   in Message yourself with `/a` followed by a space.
+- Ask Aether to send a WhatsApp message or file to an eligible contact or
+  group. Review the recipient and content when Aether asks for approval.
 - In Apps & Permissions, you can delete saved WhatsApp history for one chat
   after disconnecting. Disconnecting alone keeps saved history encrypted.
   The panel distinguishes queued, canceled, expired, refused and unconfirmed
