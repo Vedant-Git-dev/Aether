@@ -125,7 +125,7 @@ def test_trace_row_expands_to_show_its_detail(page, live_server, token) -> None:
     detail = page.locator('[data-testid="trace-row"][data-open="1"]')
     assert "can you confirm thursday at 4?" in detail.inner_text()
     assert "approval #1" in detail.inner_text()
-    assert detail.locator('[data-testid="trace-call"]').count() == 2
+    assert detail.locator('[data-testid="trace-call"]').count() == 3
 
     # clicking again collapses it
     page.locator('[data-testid="trace-row"][data-open="1"] [data-testid="trace-head"]').click()

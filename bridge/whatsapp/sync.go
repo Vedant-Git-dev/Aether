@@ -28,6 +28,7 @@ type query struct {
 }
 
 type stream struct {
+	receipts    evidence
 	client      *whatsmeow.Client
 	ctx         context.Context
 	cancel      context.CancelFunc
@@ -85,6 +86,10 @@ func (b *bridge) openStream() {
 	go s.importHistory()
 }
 func (s *stream) receive(event any) {
+	if r, ok := event.(*events.Receipt); ok {
+		s.recordReceipt(r)
+		return
+	}
 	switch event.(type) {
 	case *events.OfflineSyncCompleted:
 		s.filter.fresh.Store(true)
@@ -398,7 +403,7 @@ func (b *bridge) readChat(f frame) error {
 			default:
 			}
 		}
-		return b.write(map[string]any{"kind": "idle", "gap": s.gap.Swap(false)})
+		return b.write(map[string]any{"kind": "idle", "gap": s.gap.Swap(false), "receipts": s.receipts.takeChange()})
 	case "fetch":
 		return b.fetch(q)
 	case "older":

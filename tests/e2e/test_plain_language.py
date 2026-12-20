@@ -103,6 +103,8 @@ def test_plain_renderings_against_the_fixture(page, live_server, token) -> None:
     assert "Approval #1 — Sending" in text
     # the model's own `plain` sentence wins where the loop recorded one
     assert "Emailing Sam the Thursday confirmation" in text
+    assert "The WhatsApp message is queued. It hasn't been sent yet." in text
+    assert "write-99" not in text and "Synthetic message" not in text
     # a call without `plain` (legacy row) is backfilled by the real route
     # from the backend vocabulary — "telegram__send_message" never shows
     assert "Sending a message (to @sam)" in text

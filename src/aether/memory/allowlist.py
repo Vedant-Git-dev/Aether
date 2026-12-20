@@ -67,6 +67,9 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
             "status",
             "expires_at",
             "dispatched_at",
+            "wake_at",
+            "context_id",
+            "media_id",
         }
     ),
     "pending_approvals": frozenset(

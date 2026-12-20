@@ -34,7 +34,7 @@ from ..message_catalog import render as render_message
 from ..origin import OriginKind, current_origin
 from ..tools.manifest import manifest_for, manifests
 from ..tools.model import MAX_SUMMARY, FieldError, PreparedCall, ToolSpec
-from ..tools.result import ToolOutcome
+from ..tools.result import ToolOutcome, is_queued
 from ..workspace import SecretRejected, WorkspaceWriteError
 
 log = logging.getLogger("aether.agent.tools")
@@ -817,7 +817,11 @@ def plain_replay(trace: Any, *, locale: str = "en") -> str:
         action = _plain_action(str(c.get("name", "")))
         decision = str(c.get("decision", ""))
         if c.get("status") in ("uncertain", "partial", "pending"):
-            lines.append(render_message("results." + c["status"], locale=locale))
+            lines.append(
+                render_message(
+                    "results.queued" if is_queued(c) else "results." + c["status"], locale=locale
+                )
+            )
         elif c.get("is_error") and decision != "deny":
             # the exact failure stays in the trace — chat gets the shape
             lines.append(f"I tried {action} — it didn't work out.")
@@ -1286,6 +1290,7 @@ def register_native_tools(
                     "recipient", "Start a conversation in a fresh owner request first."
                 )
             ready.destination.update(child.destination)
+            ready.destination.pop("context", None)
         ready.references["tool"] = target.spec.id
         ready.references["revision"] = child.definition_revision
         args.update(child.arguments)

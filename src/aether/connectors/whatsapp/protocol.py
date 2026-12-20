@@ -212,6 +212,7 @@ class Page(Conversation):
 
 
 class Idle(Model):
+    receipts: bool = False
     busy: bool = False
     kind: Literal["idle"] = "idle"
     gap: bool = False
@@ -268,15 +269,14 @@ class Send(Conversation):
 class Delivery(Conversation):
     kind: Literal["typing", "reconcile"]
     operation: Reference
-    text: str | None = None
-    media: Reference | None = None
+    active: bool = False
 
 
 class Receipt(Model):
     kind: Literal["receipt"] = "receipt"
     operation: Reference
     message_id: Reference | None
-    outcome: Literal["accepted", "delivered", "ambiguous", "refused", "uploaded"]
+    outcome: Literal["accepted", "delivered", "read", "ambiguous", "refused", "uploaded"]
 
 
 class Frame(Model):

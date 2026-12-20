@@ -4,7 +4,6 @@ import base64
 import hashlib
 import json
 import re
-import secrets
 from contextlib import nullcontext, suppress
 
 from ...media.store import sniff_media_type
@@ -62,6 +61,18 @@ def operation_account(target):
             target["conversation"],
             target["aliases"],
         ]
+    )
+
+
+def confirmation(state):
+    return ToolOutcome(
+        "ok",
+        {
+            "accepted": "WhatsApp accepted the message.",
+            "delivered": "WhatsApp confirmed delivery of the message.",
+            "read": "WhatsApp marked the message as read.",
+        }[state],
+        receipt={state: True},
     )
 
 
@@ -188,6 +199,12 @@ class WhatsAppSend:
             "scope": digest(access.scope.model_dump()),
             "fields": fields,
         }
+        async with link.sync.pool.acquire() as conn, conn.transaction():
+            await link.sync.fence(conn, access)
+            context = await link.store.context(conn, identity.link_id, jid)
+            target["context"] = context or await link.store.context(
+                conn, identity.link_id, jid, advance=0
+            )
         if event_id := args.get("reply_to"):
             row = await storage.whatsapp_message(link.store.pool, event_id=event_id)
             extra = link.sync.metadata(row)["extra"] if row else {}
@@ -252,11 +269,10 @@ class WhatsAppSend:
         except (ProtocolError, StaleSession, OSError, TimeoutError, ValueError):
             raise FieldError("recipient", UNAVAILABLE) from None
 
-    async def __call__(self, args, *, target, valid):
+    async def __call__(self, args, *, target, valid, op, dispatch):
         link = self.link
         sync = link.sync
         access = link.access
-        op = "3EB0" + secrets.token_hex(9).upper()
         staged = submitted = False
         try:
             async with sync.transfer if "media_id" in args else nullcontext():
@@ -264,6 +280,8 @@ class WhatsAppSend:
                 file = None
                 if "media_id" in args:
                     file = await self.attachment(args["media_id"], current)
+                if "context" not in target:
+                    current.pop("context")
                 if current != target or not valid():
                     return ToolOutcome.refused(
                         "The message or permissions changed. Request a new review."
@@ -302,18 +320,30 @@ class WhatsAppSend:
                     del file
                     latest = await self.resolve(args, access, reviewing=True)
                     await self.attachment(args["media_id"], latest)
+                    if "context" not in target:
+                        latest.pop("context")
                     if latest != current:
                         return ToolOutcome.refused(FILE)
                 key = message_identity(dest["account"], dest["chat"], dest["account"], op)
-                async with sync.pool.acquire() as conn, conn.transaction():
-                    await sync.fence(conn, access)
-                    await storage.forget_message(
-                        conn, sync.cipher, sync.cipher.dedup_mac(b"dedup:" + key.encode())
-                    )
-                if not valid() or not await self.connected():
-                    return ToolOutcome.refused("The authorization changed. Request a new review.")
-                submitted = True
-                result = await sync.request(access, request, valid=valid)
+
+                async def before():
+                    nonlocal submitted
+                    async with sync.pool.acquire() as conn, conn.transaction():
+                        await sync.fence(conn, access)
+                        if (
+                            "context" in target
+                            and await link.store.context(conn, target["link"], dest["chat"])
+                            != target["context"]
+                        ):
+                            raise StaleSession
+                        await storage.forget_message(
+                            conn, sync.cipher, sync.cipher.dedup_mac(b"dedup:" + key.encode())
+                        )
+                        if not valid() or not await dispatch(conn):
+                            raise StaleSession
+                    submitted = True
+
+                result = await sync.request(access, request, valid=valid, before=before)
                 staged = False
                 if isinstance(result, Receipt) and result.operation == op:
                     if result.outcome == "uploaded":
@@ -324,14 +354,15 @@ class WhatsAppSend:
                         )
                     if result.outcome == "refused":
                         return ToolOutcome.refused("WhatsApp refused the message.")
-                    if result.outcome in ("accepted", "delivered") and result.message_id == op:
+                    if (
+                        result.outcome in ("accepted", "delivered", "read")
+                        and result.message_id == op
+                    ):
                         if current["first"]:
                             async with sync.pool.acquire() as conn, conn.transaction():
                                 await sync.fence(conn, access)
                                 await link.store.establish(conn, current["link"], dest["chat"])
-                        return ToolOutcome(
-                            "ok", "WhatsApp accepted the message.", receipt={"accepted": True}
-                        )
+                        return confirmation(result.outcome)
         except (ProtocolError, StaleSession, ValueError, TimeoutError, OSError):
             if not submitted:
                 return ToolOutcome.refused(

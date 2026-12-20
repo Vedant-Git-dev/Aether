@@ -32,7 +32,7 @@ import asyncpg
 
 from ..memory.crypto import Cipher
 from ..message_catalog import render
-from ..tools.result import STATUSES
+from ..tools.result import STATUSES, is_queued
 
 log = logging.getLogger("aether.agent.traces")
 
@@ -180,6 +180,8 @@ def panel_payload(payload: dict, locale: str) -> dict:
                 if row.get("is_error") is False and row.get("result")
                 else "unknown"
             )
+        if is_queued(row):
+            return {"result": render("results.queued", locale=locale), "is_error": False}
         group = "results" if status in ("partial", "uncertain", "pending") else "trace"
         return {
             "result": render(f"{group}.{status}", locale=locale),

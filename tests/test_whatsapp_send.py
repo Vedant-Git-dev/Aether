@@ -29,6 +29,7 @@ TEL = number(CHAT)
 @pytest.fixture
 async def sender(chat, monkeypatch):
     wa, b, kit, _ = chat
+    wa.config.messaging.whatsapp.pacing = False
     loop = kit.loop
     b.files = {}
     b.submitted = []

@@ -18,6 +18,7 @@ locales:
     results.omitted: "Earlier result omitted for space."
     tools.offer_full: "These actions do not fit together. Load fewer actions."
     results.uncertain: "I couldn't confirm the change. Check the destination before deciding whether to try again."
+    results.queued: "The WhatsApp message is queued. It hasn't been sent yet."
     results.pending: "This is waiting for your one-tap approval."
     results.partial: "Only part of the request was completed. Check the remaining work before trying again."
     ask.options: "{question}\n\nOptions: {options}"

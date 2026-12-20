@@ -19,6 +19,7 @@ import asyncpg
 
 from ..memory.crypto import Cipher, CryptoError
 from ..memory.storage import operation_tokens, retire_whatsapp_prompt
+from ..message_catalog import render
 from ..tools.model import digest
 from ..tools.result import ToolOutcome
 from .audit import AuditLog
@@ -95,6 +96,15 @@ def _unpack(value: Any) -> tuple[str, dict[str, Any]]:
         return "", value
     revision, params = value[:2]
     return revision, params
+
+
+def queued_message(op):
+    return ToolOutcome(
+        "pending",
+        render("results.queued"),
+        data={"queued": True},
+        operation_id=f"write-{op}",
+    )
 
 
 def already_waiting(approval_id: int) -> ToolOutcome:
@@ -190,12 +200,14 @@ async def _time_review(conn, origin: dict, approval_id: int, *, claim: bool) -> 
 async def _finish_time_review(conn, approval_id: int, status: str) -> None:
     state = "done" if status == EXECUTED else status
     await conn.execute(
-        "UPDATE scheduled_actions SET status=$2 WHERE approval_id=$1 AND status IN ('waiting','executing')",
+        "UPDATE scheduled_actions SET status=$2 WHERE approval_id=$1 AND (status IN ('waiting','executing')"
+        " OR ($2='done' AND status IN ('uncertain','partial')))",
         approval_id,
         state,
     )
     await conn.execute(
-        "UPDATE alert_notifications SET child_state=$2 WHERE approval_id=$1 AND child_state IN ('waiting','executing')",
+        "UPDATE alert_notifications SET child_state=$2 WHERE approval_id=$1 AND (child_state IN ('waiting','executing')"
+        " OR ($2='done' AND child_state IN ('uncertain','partial')))",
         approval_id,
         state,
     )
@@ -261,11 +273,11 @@ class Approvals:
             "SELECT w.*, a.status AS decision, w.expires_at <= clock_timestamp() AS expired"
             " FROM write_operations w LEFT JOIN pending_approvals a ON a.id=w.approval_id"
             " WHERE intent_token=$1 OR (effect_token=$2 AND w.status IN"
-            " ('dispatched','uncertain','partial','pending') AND $3)"
+            " ('dispatched','uncertain','partial','pending','queued','typing','canceling') AND $3)"
             " ORDER BY (intent_token=$1) DESC LIMIT 1",
             intent,
             effect,
-            "review" not in binding,
+            "review" not in binding or binding["action"] == "whatsapp.send",
         )
         if not row:
             return None
@@ -273,6 +285,8 @@ class Approvals:
             return ToolOutcome(
                 "refused", "This request expired. Please request a new review.", code="expired"
             )
+        if row["status"] in ("queued", "typing", "canceling"):
+            return queued_message(row["id"])
         if row["intent_token"] != intent:
             return ToolOutcome.uncertain()
         try:
@@ -321,14 +335,183 @@ class Approvals:
         )
         return op
 
-    async def claim_allowed(self, binding: dict) -> int | ToolOutcome:
+    async def claim_allowed(self, binding: dict, *, delivery=None) -> int | ToolOutcome:
         async with self._pool.acquire() as conn, conn.transaction():
             prior = await self._prior(conn, binding)
             if prior:
                 return prior
             if self._ttl <= timedelta(0):
                 return ToolOutcome.refused("The action window has expired.")
-            return await self._reserve(conn, binding, datetime.now(UTC) + self._ttl)
+            expires = datetime.now(UTC) + self._ttl
+            op = await self._reserve(conn, binding, expires)
+            if delivery:
+                await self._queue(conn, op, {**binding, "approval_id": None}, delivery, expires)
+            return op
+
+    async def _queue(self, conn, op, binding, schedule, expires):
+        delivery = schedule()
+        delivery["expires"] = expires.isoformat()
+        wake = datetime.fromisoformat(delivery["start"])
+        await conn.execute(
+            "UPDATE write_operations SET status='queued', dispatched_at=NULL, wake_at=$2,"
+            " context_id=$3, media_id=$4, binding_enc=$5 WHERE id=$1",
+            op,
+            min(wake, expires),
+            delivery["context"].get("version"),
+            delivery["params"].get("media_id"),
+            self._cipher.encrypt_json(
+                {**binding, "delivery": delivery}, aad=f"write_operations:binding_enc:{op}"
+            ),
+        )
+
+        if delivery["paced"]:
+            await self._audit.enqueue(
+                conn,
+                actor="agent",
+                tool_name="whatsapp.send",
+                decision="allow" if not binding.get("approval_id") else "info",
+                outcome="WhatsApp message queued",
+                params={"operation_id": f"write-{op}"},
+            )
+
+    async def next_delivery(self, *, op=None, uncertain_after=None):
+        if uncertain_after is not None:
+            row = await self._pool.fetchrow(
+                "SELECT * FROM write_operations WHERE wake_at IS NOT NULL AND id>$1"
+                " AND status IN ('uncertain','partial') AND expires_at>now() ORDER BY id LIMIT 1",
+                uncertain_after,
+            )
+        else:
+            row = await self._pool.fetchrow(
+                "SELECT * FROM write_operations WHERE status IN ('queued','typing','canceling')"
+                " AND ($1::bigint IS NULL OR id=$1) ORDER BY wake_at,id LIMIT 1",
+                op,
+            )
+        if row:
+            try:
+                binding = self._cipher.decrypt_json(
+                    row["binding_enc"], aad=f"write_operations:binding_enc:{row['id']}"
+                )
+            except CryptoError:
+                binding = None
+            return dict(row), binding
+
+    async def delivery_result(self, op):
+        receipt = await self._pool.fetchval(
+            "SELECT receipt_enc FROM write_operations WHERE id=$1", op
+        )
+        if receipt:
+            return ToolOutcome.from_record(
+                self._cipher.decrypt_json(receipt, aad=f"write_operations:receipt_enc:{op}")
+            )
+        return ToolOutcome.uncertain()
+
+    async def start_typing(self, op, due):
+        return await self._pool.fetchval(
+            "UPDATE write_operations SET status='typing',wake_at=least($2,expires_at)"
+            " WHERE id=$1 AND status='queued' AND expires_at>clock_timestamp() RETURNING id",
+            op,
+            due,
+        )
+
+    async def dispatch_delivery(self, conn, row, binding):
+        op = row["id"]
+        if operation_tokens(self._cipher, binding) != (
+            row["intent_token"],
+            row["effect_token"],
+            row["key_token"],
+        ):
+            return False
+        if ref := row["approval_id"]:
+            saved = await conn.fetchrow(
+                "SELECT * FROM pending_approvals WHERE id=$1 AND status='approved'"
+                " AND claimed_at IS NOT NULL AND expires_at>clock_timestamp() FOR UPDATE",
+                ref,
+            )
+            approval = self._to_approval(saved) if saved else None
+            if (
+                not approval
+                or not approval.review
+                or digest(approval.review) != binding.get("review")
+            ):
+                return False
+            reference = approval.review["origin"]["reference"]
+            if reference.get("task_id") and not await self._task_current(
+                conn, reference["task_id"], ref
+            ):
+                return False
+            if reference.get("action_id") and not await conn.fetchval(
+                "SELECT id FROM scheduled_actions WHERE id=$1 AND approval_id=$2 AND status='executing' FOR UPDATE",
+                reference["action_id"],
+                ref,
+            ):
+                return False
+            if reference.get("alert_id") and not await conn.fetchval(
+                "SELECT id FROM alerts WHERE id=$1 AND revision::text=$2 AND status='active' FOR UPDATE",
+                reference["alert_id"],
+                reference.get("revision"),
+            ):
+                return False
+        return await conn.fetchval(
+            "UPDATE write_operations SET status='dispatched',dispatched_at=clock_timestamp()"
+            " WHERE id=$1 AND status=$2 AND binding_enc=$3 AND expires_at>clock_timestamp()"
+            " AND dispatched_at IS NULL RETURNING id",
+            op,
+            row["status"],
+            row["binding_enc"],
+        )
+
+    async def finish_delivery(
+        self, row, outcome, *, submitted=False, reconcile=False, task_id=None
+    ):
+        op, ref = row["id"], row["approval_id"]
+        allowed = (
+            ["uncertain", "partial"]
+            if reconcile
+            else ["dispatched", "uncertain"]
+            if submitted
+            else ["queued", "typing", "canceling"]
+        )
+        key = f"approval-{ref}" if ref else f"write-{op}"
+        record = outcome.envelope(key)
+        record["operation_id"] = key
+        async with self._pool.acquire() as conn, conn.transaction():
+            if not await conn.fetchval(
+                "UPDATE write_operations SET status=$2,receipt_enc=$3,media_id=NULL,context_id=NULL"
+                " WHERE id=$1 AND status=ANY($4::text[]) AND wake_at IS NOT NULL RETURNING id",
+                op,
+                outcome.status,
+                self._cipher.encrypt_json(record, aad=f"write_operations:receipt_enc:{op}"),
+                allowed,
+            ):
+                return False
+            if ref:
+                status = {"ok": EXECUTED, "partial": "partial", "uncertain": "uncertain"}.get(
+                    outcome.status, FAILED
+                )
+                await conn.execute(
+                    "UPDATE pending_approvals SET status=$2,media_id=NULL WHERE id=$1"
+                    " AND status IN ('approved','uncertain','partial')",
+                    ref,
+                    status,
+                )
+                await _finish_time_review(conn, ref, status)
+                await self._settle_task(conn, task_id, ref, status)
+            pending = await self._audit.enqueue(
+                conn,
+                actor="agent",
+                tool_name="whatsapp.send",
+                decision="info",
+                outcome=(
+                    "WhatsApp message " + next(iter(outcome.receipt))
+                    if outcome.status == "ok"
+                    else "WhatsApp message canceled"
+                    if outcome.status == "refused"
+                    else outcome.status
+                ),
+                params={"operation_id": key, "status": outcome.status, "receipt": outcome.receipt},
+            )
+        return await self._audit.append(pending_id=pending)
 
     async def checkpoint(self, receipt: dict, *, operation_id=None, approval_id=None) -> None:
         async with self._pool.acquire() as conn, conn.transaction():
@@ -386,17 +569,32 @@ class Approvals:
             if not await self._ready(conn):
                 return [], 0
             interrupted = await conn.fetch(
-                "UPDATE write_operations SET status='uncertain' WHERE status='dispatched'"
-                " RETURNING approval_id"
+                "UPDATE write_operations SET status='uncertain',media_id=NULL WHERE status='dispatched'"
+                " RETURNING id,approval_id,wake_at"
             )
+            for row in interrupted:
+                if row["wake_at"] is not None:
+                    await self._audit.enqueue(
+                        conn,
+                        actor="system",
+                        tool_name="whatsapp.send",
+                        decision="info",
+                        outcome="uncertain",
+                        params={"operation_id": f"write-{row['id']}"},
+                    )
             reviewed = await conn.fetch(
-                "UPDATE pending_approvals SET status='uncertain' WHERE status='approved'"
+                "UPDATE pending_approvals SET status='uncertain',media_id=NULL WHERE status='approved'"
                 " AND claimed_at IS NOT NULL AND (id=ANY($1::bigint[]) OR NOT EXISTS"
-                " (SELECT FROM write_operations WHERE approval_id=pending_approvals.id)) RETURNING id",
+                " (SELECT FROM write_operations WHERE approval_id=pending_approvals.id)) RETURNING *",
                 [r["approval_id"] for r in interrupted if r["approval_id"]],
             )
+            queued_refs = {r["approval_id"] for r in interrupted if r["wake_at"] is not None}
             for row in reviewed:
                 await _finish_time_review(conn, row["id"], "uncertain")
+                if row["id"] in queued_refs:
+                    review = self._to_approval(row).review or {}
+                    task_id = review.get("origin", {}).get("reference", {}).get("task_id")
+                    await self._settle_task(conn, task_id, row["id"], "uncertain")
             ready = await conn.fetch(
                 "SELECT a.id FROM pending_approvals a JOIN write_operations w ON w.approval_id=a.id"
                 " WHERE a.status='approved' AND a.claimed_at IS NULL AND w.status='reserved'"
@@ -532,7 +730,34 @@ class Approvals:
         log.info("approval %s decided %s by %s", approval_id, decision, decided_by)
         return approval
 
-    async def claim(self, approval: Approval, current: dict | None) -> bool | None:
+    async def _settle_task(self, conn, task_id, ref, status):
+        if task_id and await self._task_current(conn, task_id, ref, settling=True):
+            await conn.execute(
+                "UPDATE proactive_tasks SET status=$2,updated_at=now() WHERE id=$1",
+                task_id,
+                "done" if status == EXECUTED else status,
+            )
+
+    async def _task_current(self, conn, task_id, ref, *, settling=False):
+        task = await conn.fetchrow(
+            "SELECT plan_enc FROM proactive_tasks WHERE id=$1 AND (status='waiting' OR ($2 AND status IN ('uncertain','partial')))"
+            " AND ($2 OR feedback IS NULL OR feedback='approved') FOR UPDATE",
+            task_id,
+            settling,
+        )
+        if not task or not task["plan_enc"]:
+            return False
+        try:
+            plan = self._cipher.decrypt_json(
+                task["plan_enc"], aad=f"proactive_tasks:plan_enc:{task_id}"
+            )
+            return plan.get("approval_id") == ref
+        except CryptoError:
+            return False
+
+    async def claim(
+        self, approval: Approval, current: dict | None, *, delivery=None
+    ) -> bool | int | None:
         """Only the winner may dispatch or report a stale review. A crash never reopens it."""
         async with self._pool.acquire() as conn, conn.transaction():
             if not await self._ready(conn) and approval.review:
@@ -575,24 +800,7 @@ class Approvals:
                 valid = False
             task_id = (stored.review or {}).get("origin", {}).get("reference", {}).get("task_id")
             if valid and task_id is not None:
-                task = await conn.fetchrow(
-                    "SELECT status, feedback, plan_enc FROM proactive_tasks WHERE id=$1 FOR UPDATE",
-                    task_id,
-                )
-                valid = bool(
-                    task
-                    and task["status"] == "waiting"
-                    and task["feedback"] in (None, "approved")
-                    and task["plan_enc"]
-                )
-                if valid:
-                    try:
-                        plan = self._cipher.decrypt_json(
-                            task["plan_enc"], aad=f"proactive_tasks:plan_enc:{task_id}"
-                        )
-                        valid = plan.get("approval_id") == approval.id
-                    except CryptoError:
-                        valid = False
+                valid = await self._task_current(conn, task_id, approval.id)
             claimed = await conn.fetchval(
                 "UPDATE pending_approvals SET claimed_at=clock_timestamp() WHERE id=$1"
                 " RETURNING $2::boolean AND expires_at > claimed_at",
@@ -601,6 +809,9 @@ class Approvals:
             )
             if claimed and not await _time_review(conn, current["origin"], approval.id, claim=True):
                 return False
+            if claimed and delivery:
+                await self._queue(conn, operation["id"], binding, delivery, stored.expires_at)
+                return operation["id"]
             if claimed:
                 await conn.execute(
                     "UPDATE write_operations SET status='dispatched', dispatched_at=clock_timestamp()"
@@ -679,7 +890,9 @@ class Approvals:
 
     async def expire_overdue(self) -> int:
         """Flip pending rows past their TTL to expired; audit each."""
-        await self._pool.execute("DELETE FROM write_operations WHERE expires_at <= now()")
+        await self._pool.execute(
+            "DELETE FROM write_operations WHERE expires_at <= now() AND status NOT IN ('queued','typing','canceling') AND (wake_at IS NULL OR status <> 'dispatched')"
+        )
         async with self._pool.acquire() as conn, conn.transaction():
             rows = await conn.fetch(
                 "UPDATE pending_approvals SET status = 'expired', telegram_card_enc=NULL"

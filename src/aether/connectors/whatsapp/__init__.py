@@ -71,6 +71,7 @@ class WhatsAppConnector(OwnerChat):
         self.directory = None
         self._epoch = 0
         self.sync = None
+        self.delivery = None
         self.failed = asyncio.Event()
         self._can_sync = False
 
@@ -113,6 +114,10 @@ class WhatsAppConnector(OwnerChat):
             self.access = None
 
     async def _shutdown(self):
+        if self.delivery:
+            await self.delivery.stop()
+            if not self.config.messaging.whatsapp.enabled:
+                await self.delivery.disable()
         self.invalidate()
         async with self.pairing.lock:
             await self.pairing.clear()
@@ -128,6 +133,8 @@ class WhatsAppConnector(OwnerChat):
         async with self._lock:
             self.invalidate()
             generation = await self.store.revoke(self._lease.generation if self._lease else None)
+            if self.delivery:
+                await self.delivery.drain_canceled()
             self._unlink = True
             self._logout_confirmed = False
             try:
@@ -160,6 +167,8 @@ class WhatsAppConnector(OwnerChat):
                     try:
                         async with asyncio.timeout(REQUEST_TIMEOUT):
                             await self.store.revoke(self._lease.generation)
+                            if self.delivery:
+                                self.delivery.wake.set()
                             await self.store.purge(self._lease.generation)
                     except Exception:
                         log.warning("Could not clear a revoked WhatsApp session")
@@ -382,6 +391,8 @@ class WhatsAppConnector(OwnerChat):
                 if self.sync and self._can_sync:
                     self.state = "syncing"
                     self.sync.start(self.access)
+                    if self.delivery:
+                        self.delivery.start()
 
     async def _request(self, bridge, lease, kind):
         async with self._io:

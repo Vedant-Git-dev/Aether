@@ -1006,6 +1006,18 @@ class FakeTraces:
                             "reason": "one-tap sends",
                             "approval_id": 2,
                         },
+                        {
+                            "name": "whatsapp__send",
+                            "plain": "Sending a WhatsApp message",
+                            "params": {"recipient": "Sam", "text": "Synthetic message"},
+                            "decision": "allow",
+                            "status": "pending",
+                            "data": {"queued": True},
+                            "pending_ref": None,
+                            "operation_id": "write-99",
+                            "is_error": False,
+                            "result": "The WhatsApp message is queued. It hasn't been sent yet.",
+                        },
                     ],
                     # a line repeated across loop steps — the panel collapses
                     # consecutive duplicates rather than showing it twice

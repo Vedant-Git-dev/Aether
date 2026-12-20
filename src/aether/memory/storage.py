@@ -536,7 +536,19 @@ async def forget_message(conn, cipher, tag):
         await release_file(conn, row["media_id"])
 
 
+async def cancel_whatsapp(conn, context_id=None):
+    return await conn.fetchval(
+        "WITH canceled AS (UPDATE write_operations SET status='canceling', wake_at='-infinity'"
+        " WHERE status IN ('queued','typing') AND ($1::uuid IS NULL OR context_id=$1)"
+        " RETURNING id) SELECT EXISTS (SELECT FROM canceled)",
+        context_id,
+    )
+
+
 PROTECTED_MEDIA = """
+    SELECT media_id FROM write_operations WHERE media_id IS NOT NULL
+       AND status IN ('queued','typing','dispatched') AND expires_at > now()
+    UNION
     SELECT media_id FROM pending_approvals
      WHERE media_id IS NOT NULL
        AND (status='pending' OR (status='approved' AND EXISTS (

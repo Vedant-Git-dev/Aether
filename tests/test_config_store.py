@@ -1049,3 +1049,17 @@ async def test_panel_owner_is_encrypted_and_reset_restores_setup(db):
     assert (await reboot.set_verdict(op="reset", path=path, source="panel"))[0]
     await ConfigManager(store, _settings(), config).bootstrap()
     assert config.messaging.telegram.owner_id == 42
+
+
+async def test_whatsapp_delay_validation_and_restart():
+    manager, store, config = _manager()
+    minimum = "messaging.whatsapp.delay_min_seconds"
+    maximum = "messaging.whatsapp.delay_max_seconds"
+    for path, value in [(minimum, -1), (maximum, 3601), (minimum, True), (maximum, 1)]:
+        assert not (await manager.set_verdict(op="set", path=path, value=value))[0]
+    for path, value in [(minimum, 1), (maximum, 5), ("messaging.whatsapp.pacing", False)]:
+        assert (await manager.set_verdict(op="set", path=path, value=value))[0]
+    assert not (await manager.set_verdict(op="reset", path=minimum))[0]
+    restored, _, live = _manager(await store.load())
+    assert await restored.bootstrap() == 3
+    assert live.messaging.whatsapp == config.messaging.whatsapp
