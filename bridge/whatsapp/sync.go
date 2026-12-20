@@ -152,6 +152,9 @@ func (b *bridge) contactAddress(jid types.JID, alternate string) string {
 		alternate = pn.ToNonAD().String()
 	}
 	if phoneJID.MatchString(alternate) && alternate != b.account {
+		if b.allows(b.current, b.account, "direct", id) && !b.allows(b.current, b.account, "direct", alternate) {
+			return id
+		}
 		return alternate
 	}
 	return id
@@ -367,7 +370,11 @@ func (s *stream) decodeHistory(data []byte) error {
 			}
 		}
 		for _, c := range history.GetInlineContacts() {
-			s.filter.session.rememberContact(c.GetPnJID(), c.GetFullName(), c.GetFirstName(), true)
+			id := c.GetPnJID()
+			if !phoneJID.MatchString(id) {
+				id = c.GetLidJID()
+			}
+			s.filter.session.rememberContact(id, c.GetFullName(), c.GetFirstName(), true)
 		}
 	}
 	for _, c := range history.GetConversations() {

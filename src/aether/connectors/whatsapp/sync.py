@@ -179,7 +179,8 @@ class Sync:
                 name = item["label"]
                 if not all(t in name.casefold() for t in terms):
                     continue
-                jid = item["handle"][1:] + "@s.whatsapp.net"
+                handle = item["handle"]
+                jid = handle if direct(handle) else handle[1:] + "@s.whatsapp.net"
                 chat = Conversation(account=access.scope.account, chat=jid, chat_type="direct")
                 if access.allows(chat, access.generation, access.permission):
                     matches.add(jid)
@@ -188,7 +189,10 @@ class Sync:
         if len(matches) > 1:
             if not await self.authorized() or version != self.version:
                 return [], ""
-            endings = ", ".join(masked(jid) for jid in sorted(matches)[:5])
+            endings = ", ".join(
+                masked(jid) or "Account ending in " + jid.split("@")[0][-4:]
+                for jid in sorted(matches)[:5]
+            )
             return (
                 [],
                 f"Several WhatsApp contacts match ({endings}). Ask which number to check before quoting messages.",
@@ -217,7 +221,8 @@ class Sync:
             return [], ""
         info = ""
         if matches:
-            info = f"Matching WhatsApp contact ({masked(target)}). Names are unverified."
+            label = masked(target) or "Number hidden"
+            info = f"Matching WhatsApp contact ({label}). Names are unverified."
         hits = [e for e in found if e]
         if info and not hits:
             info += " No accessible saved messages found. History may be incomplete."

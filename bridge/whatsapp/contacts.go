@@ -8,6 +8,7 @@ import (
 
 	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/store"
+	"go.mau.fi/whatsmeow/types/events"
 )
 
 // Only the personal contact collection is readable. Keep the incremental
@@ -127,8 +128,41 @@ func (s *pendingStore) PutAppStateMutationMACs(_ context.Context, name string, v
 	return nil
 }
 
+// The bulk callback skips the separate lid_contact and out_contact records.
+func (s *pendingStore) contactEvent(event any) {
+	e, ok := event.(*events.AppState)
+	if !s.personal || !ok || len(e.Index) < 2 || e.SyncActionValue == nil {
+		return
+	}
+	id := e.Index[1]
+	switch e.Index[0] {
+	case appstate.IndexLIDContact:
+		if a := e.GetLidContactAction(); a != nil && lidJID.MatchString(id) {
+			s.rememberContact(id, a.GetFullName(), a.GetFirstName(), true)
+		}
+	case appstate.IndexOutContact:
+		if a := e.GetOutContactAction(); a != nil && phoneJID.MatchString(id) {
+			s.rememberContact(id, a.GetFullName(), a.GetFirstName(), true)
+		}
+	}
+}
+
 func (b *bridge) syncContacts() {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	_ = b.client.FetchAppState(ctx, appstate.WAPatchCriticalUnblockLow, false, true)
+	s := b.session
+	s.mu.Lock()
+	if !s.personal || s.contacts.version != 0 || time.Now().Before(s.nextContactSync) {
+		s.mu.Unlock()
+		return
+	}
+	s.nextContactSync = time.Now().Add(time.Minute)
+	s.mu.Unlock()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := b.client.FetchAppState(ctx, appstate.WAPatchCriticalUnblockLow, false, true); err != nil {
+			s.mu.Lock()
+			s.nextContactSync = time.Now().Add(30 * time.Second)
+			s.mu.Unlock()
+		}
+	}()
 }

@@ -10,9 +10,11 @@ import (
 	"time"
 
 	"go.mau.fi/whatsmeow"
+	"go.mau.fi/whatsmeow/appstate"
 	"go.mau.fi/whatsmeow/proto/waCommon"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
+	"go.mau.fi/whatsmeow/proto/waSyncAction"
 	"go.mau.fi/whatsmeow/proto/waWeb"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
@@ -233,5 +235,42 @@ func TestContactSyncStore(t *testing.T) {
 	}
 	if s.DeleteAppStateMutationMACs(ctx, contactCollection, [][]byte{mac.IndexMAC}) != nil || len(s.contacts.macs) != 0 || s.DeleteAppStateVersion(ctx, contactCollection) != nil {
 		t.Fatal("clear")
+	}
+}
+
+func TestPersonalDirectoryBeforeFiltering(t *testing.T) {
+	b := sampleStream().filter
+	b.scope.Direct = nil
+	s := pending()
+	b.session = s
+	lid := types.NewJID("452345", types.HiddenUserServer)
+	pn := types.NewJID("12025550104", types.DefaultUserServer)
+	event := &events.AppState{Index: []string{appstate.IndexLIDContact, lid.String()}, SyncActionValue: &waSyncAction.SyncActionValue{LidContactAction: &waSyncAction.LidContactAction{FullName: new("Alex")}}}
+	s.contactEvent(event)
+	if len(s.keys.Contacts) != 0 {
+		t.Fatal("dedicated directory")
+	}
+	s.personal = true
+	s.contactEvent(event)
+	s.contactEvent(&events.AppState{Index: []string{appstate.IndexOutContact, "12025550103@s.whatsapp.net"}, SyncActionValue: &waSyncAction.SyncActionValue{OutContactAction: &waSyncAction.OutContactAction{FirstName: new("Casey")}}})
+	s.rememberContact(b.account, "Owner", "", true)
+	s.rememberContact("555@lid", "Owner", "", true)
+	names := s.contactNames(b.account, "555@lid")
+	if len(names) != 2 || names[lid.String()] != "Alex" || names["12025550103@s.whatsapp.net"] != "Casey" || b.allows(b.current, b.account, "direct", lid.String()) {
+		t.Fatal("directory changed access or lost contacts")
+	}
+	if s.PutContactName(t.Context(), lid, "", "Alex Hill") != nil || s.PutLIDMapping(t.Context(), lid, pn) != nil {
+		t.Fatal("mapping")
+	}
+	names = s.contactNames(b.account, "555@lid")
+	if len(names) != 2 || names[pn.String()] != "Alex Hill" {
+		t.Fatal("late mapping")
+	}
+	if s.PutContactName(t.Context(), pn, "", "") != nil || len(s.contactNames(b.account, "555@lid")) != 1 {
+		t.Fatal("removed alias retained")
+	}
+	b.scope.Direct = []string{lid.String()}
+	if b.contactAddress(lid, pn.String()) != lid.String() {
+		t.Fatal("lost verified address")
 	}
 }

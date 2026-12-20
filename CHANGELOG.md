@@ -21,7 +21,8 @@ Notable changes to Aether are grouped by release. This project follows
   and confirm your account. Only a separate number needs a verification message.
   For a personal account, review chat access in Contacts and start requests
   in Message yourself with `/a` followed by a space. Search for people and
-  joined groups together by name in Contacts, or find a chat by number.
+  joined groups together by name in Contacts, even when WhatsApp hides a
+  phone number. Refresh contacts if groups appear first.
   Ask about saved WhatsApp messages by name or number and reply directly
   to a recent Aether answer to continue the conversation.
 - Ask Aether to send a WhatsApp message or file to an eligible contact or

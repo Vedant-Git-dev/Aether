@@ -374,14 +374,14 @@ class WhatsAppConnector(OwnerChat):
                     break
                 if record["link_id"] != lease.link_id:
                     raise ProtocolError
-                if number(record["ref"]) and record["value"] is True:
+                if direct(record["ref"]) and record["value"] is True:
                     names.setdefault(record["ref"], "")
             if self._lease is not lease or self._stop.is_set():
                 raise ProtocolError
         return [
-            {"handle": number(jid), "label": name}
+            {"handle": number(jid) or jid, "label": name}
             for jid, name in names.items()
-            if number(jid) and jid != account
+            if direct(jid) and jid != account
         ]
 
     async def groups(self):

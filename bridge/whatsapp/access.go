@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"maps"
 	"regexp"
 	"strings"
 	"time"
@@ -109,13 +108,8 @@ func (b *bridge) lookup(data json.RawMessage) error {
 		if b.mode != "personal" || b.session == nil || query.Groups || len(query.Numbers)+len(query.Handles) != 0 {
 			return invalid
 		}
-		b.session.mu.Lock()
-		names := maps.Clone(b.session.keys.Contacts)
-		b.session.mu.Unlock()
-		delete(names, b.account)
-		if names == nil {
-			names = map[string]string{}
-		}
+		b.syncContacts()
+		names := b.session.contactNames(b.account, b.client.Store.GetLID().ToNonAD().String())
 		return b.write(map[string]any{"kind": "directory", "account": b.account, "groups": groups, "aliases": aliases, "contacts": names})
 	}
 	if query.Groups {
@@ -158,11 +152,33 @@ func (b *bridge) lookup(data json.RawMessage) error {
 	return b.write(map[string]any{"kind": "directory", "account": b.account, "groups": groups, "aliases": aliases, "handles": handles})
 }
 
+func (s *pendingStore) contactNames(account, ownLID string) map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	names := make(map[string]string, len(s.keys.Contacts))
+	for id, name := range s.keys.Contacts {
+		if id != account && id != ownLID {
+			names[id] = name
+		}
+	}
+	for pn, lid := range s.keys.LIDs {
+		alias := lid + "@lid"
+		if name, ok := names[alias]; ok {
+			delete(names, alias)
+			id := pn + "@s.whatsapp.net"
+			if id != account && names[id] == "" {
+				names[id] = name
+			}
+		}
+	}
+	return names
+}
+
 func (s *pendingStore) rememberContact(jid, name, fallback string, saved bool) {
 	if name == "" {
 		name = fallback
 	}
-	if name == "" || !phoneJID.MatchString(jid) {
+	if name == "" || (!phoneJID.MatchString(jid) && !lidJID.MatchString(jid)) {
 		return
 	}
 	if len(name) > 384 {

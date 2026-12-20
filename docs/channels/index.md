@@ -76,7 +76,10 @@ In Contacts, search for a person or joined group in the same field. Check the
 number before adding a person. Names can come from the sender and can be
 shared by several people. Aether keeps up to 2,048 available contact names
 with the encrypted personal session. WhatsApp may supply only part of your
-address book. You can also search known chats by number, including numbers
+address book. If only groups appear, select **Refresh contacts**. You can
+leave filtering on. When WhatsApp hides a number, the panel shows the last
+digits of the account ID instead. If you're unsure who a name refers to,
+enter the full phone number. You can also search known chats by number, including numbers
 with spaces, parentheses or hyphens. Enter the full number with its country
 code to add someone new.
 

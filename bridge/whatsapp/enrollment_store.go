@@ -26,13 +26,14 @@ type enrollmentKeys struct {
 
 type pendingStore struct {
 	*store.NoopStore
-	mu       sync.Mutex
-	keys     enrollmentKeys
-	device   *deviceRecord
-	dirty    bool
-	personal bool
-	pairing  bool
-	contacts contactState
+	mu              sync.Mutex
+	keys            enrollmentKeys
+	device          *deviceRecord
+	dirty           bool
+	personal        bool
+	pairing         bool
+	contacts        contactState
+	nextContactSync time.Time
 }
 
 func pending() *pendingStore {
@@ -330,6 +331,10 @@ func (b *bridge) connect() error {
 	d.SetAllStores(ps)
 	d.LIDs = ps
 	b.session = ps
+	if ps.personal {
+		b.client.EmitAppStateEventsOnFullSync = true
+		b.client.AddEventHandler(ps.contactEvent)
+	}
 	b.client.SynchronousAck = true
 	if err := b.client.Connect(); err != nil {
 		return err
@@ -338,9 +343,7 @@ func (b *bridge) connect() error {
 		b.client.Disconnect()
 		return invalid
 	}
-	if ps.personal {
-		go b.syncContacts()
-	}
+	b.syncContacts()
 	return nil
 }
 
@@ -373,20 +376,26 @@ func (b *bridge) flush() error {
 	return nil
 }
 
-func (s *pendingStore) PutContactName(_ context.Context, jid types.JID, first, full string) error {
+func (s *pendingStore) PutContactName(ctx context.Context, jid types.JID, first, full string) error {
 	if !s.personal {
 		return nil
 	}
 	if jid.Server == types.HiddenUserServer {
-		jid, _ = s.GetPNForLID(context.Background(), jid)
+		if pn, _ := s.GetPNForLID(ctx, jid); !pn.IsEmpty() {
+			jid = pn
+		}
 	}
 	id := jid.ToNonAD().String()
 	if first == "" && full == "" {
 		s.mu.Lock()
-		if _, ok := s.keys.Contacts[id]; ok {
-			delete(s.keys.Contacts, id)
-			s.dirty = true
+		before := len(s.keys.Contacts)
+		delete(s.keys.Contacts, id)
+		if jid.Server == types.DefaultUserServer {
+			if lid := s.keys.LIDs[jid.User]; lid != "" {
+				delete(s.keys.Contacts, lid+"@lid")
+			}
 		}
+		s.dirty = s.dirty || len(s.keys.Contacts) != before
 		s.mu.Unlock()
 	} else {
 		s.rememberContact(id, full, first, true)

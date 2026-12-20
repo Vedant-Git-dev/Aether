@@ -30,6 +30,8 @@ export default function ContactsPage() {
   const [query, setQuery] = useState("");
   const [groups, setGroups] = useState([]);
   const [contacts, setContacts] = useState([]);
+  const [contactRefresh, setContactRefresh] = useState(0);
+  const [loadingContacts, setLoadingContacts] = useState(false);
   const [browsing, setBrowsing] = useState(false);
   const [resultLimit, setResultLimit] = useState(50);
   const [busy, setBusy] = useState(false);
@@ -72,6 +74,11 @@ export default function ContactsPage() {
   const phoneQuery = /^[+0-9 ().-]+$/.test(needle) ? needle.replace(/[^0-9]/g, "") : "";
   const matchesNumber = handle => phoneQuery && handle.startsWith("+") &&
     handle.replace(/[^0-9]/g, "").includes(phoneQuery);
+  const addressLabel = handle => {
+    if (handle.startsWith("group-")) return "Group";
+    if (handle.endsWith("@lid")) return "Account ending in " + handle.split("@")[0].slice(-4);
+    return handle;
+  };
   const visible = entries.filter((entry) => {
     if (!needle || (wa && matchesNumber(entry.handle))) return true;
     return [label(entry), entry.handle, platformLabel(entry.platform)]
@@ -79,7 +86,7 @@ export default function ContactsPage() {
   });
   const listed = new Set(entries.map(e => e.handle));
   const suggestions = wa && (needle || browsing) ? Array.from(directory, ([handle, name]) => ({ handle, name }))
-    .filter(({ handle, name }) => !listed.has(handle) && !handle.endsWith("@lid") && (name.toLowerCase().includes(needle)
+    .filter(({ handle, name }) => !listed.has(handle) && (name.toLowerCase().includes(needle)
       || matchesNumber(handle)))
     .sort((a, b) => a.name.localeCompare(b.name)) : [];
   const canAdd = needle && (!wa || /^\+[1-9]\d{6,14}$/.test(needle.replace(/[ ().-]/g, "")));
@@ -99,22 +106,33 @@ export default function ContactsPage() {
   useEffect(() => {
     let active = true;
     setGroups([]);
-    setContacts([]);
     setBrowsing(false);
     if (wa && !dedicated) {
       whatsapp("/groups").then(data => active && setGroups(data))
         .catch(() => active && toast("Joined groups are unavailable.", "err"));
-      let timer;
-      const load = (attempt = 0) => whatsapp("/contacts").then(data => {
-        if (!active) return;
-        setContacts(data);
-        if (attempt < 2) timer = setTimeout(() => load(attempt + 1), 5000 * (attempt + 1));
-      }).catch(() => active && toast("WhatsApp names are unavailable. You can still enter a number.", "err"));
-      load();
-      return () => { active = false; clearTimeout(timer); };
     }
     return () => { active = false; };
   }, [wa, dedicated, app?.generation, app?.confirm_scope]);
+
+  useEffect(() => {
+    setContacts([]);
+    if (!wa || dedicated) return;
+    let active = true;
+    setLoadingContacts(true);
+    let timer;
+    const load = (attempt = 0) => whatsapp("/contacts").then(data => {
+      if (!active) return;
+      setContacts(data);
+      setLoadingContacts(false);
+      if (attempt < 2) timer = setTimeout(() => load(attempt + 1), 5000 * (attempt + 1));
+    }).catch(() => {
+      if (!active) return;
+      setLoadingContacts(false);
+      toast("WhatsApp names are unavailable. You can still enter a number.", "err");
+    });
+    load();
+    return () => { active = false; clearTimeout(timer); };
+  }, [wa, dedicated, app?.generation, app?.confirm_scope, contactRefresh]);
 
   // every write answers with the fresh state, so the page updates in one
   // round-trip — refusals arrive as plain words and only toast
@@ -249,7 +267,13 @@ export default function ContactsPage() {
           {dedicated ? <p className="mt-3 text-sm">All chats and joined groups on this separate number are in scope.</p> : <>
           {wa && <div className="mt-3 space-y-2 text-sm">
             <p>Personal account · {app.account}. Groups include all participants inside the group only.</p>
-            {needle && !suggestions.length && !visible.length && <p className="text-ink-2">
+            {!contacts.length && <div className="flex flex-wrap items-center gap-2 text-ink-2">
+              {loadingContacts ? "Looking for contacts…" : <>
+                No WhatsApp contacts available yet. You can still enter a full number.
+                <Button onClick={() => setContactRefresh(n => n + 1)}>Refresh contacts</Button>
+              </>}
+            </div>}
+            {contacts.length > 0 && needle && !suggestions.length && !visible.length && <p className="text-ink-2">
               No matching WhatsApp contacts or groups yet. Try the full number with country code.
             </p>}
             {suggestions.length > 0 && <ul aria-label="People and groups" className="max-h-56 overflow-y-auto divide-y divide-line rounded-lg border border-line">
@@ -258,7 +282,7 @@ export default function ContactsPage() {
                   <button type="button" disabled={busy} onClick={() => add(handle)}
                     className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-[13px] hover:bg-white/5">
                     <span className="min-w-0 flex-1 truncate">{name}</span>
-                    <span className="shrink-0 text-ink-2">{handle.startsWith("group-") ? "Group" : handle}</span>
+                    <span className="shrink-0 text-ink-2">{addressLabel(handle)}</span>
                     <span className="text-accent">Add</span>
                   </button>
                 </li>
@@ -297,7 +321,7 @@ export default function ContactsPage() {
                       ) : null}
                     </div>
                     <div className="truncate text-[11.5px] text-ink-3">
-                      {wa ? (entry.handle.startsWith("group-") ? "WhatsApp group" : entry.handle.startsWith("+") && directory.has(entry.handle) ? entry.handle : "WhatsApp") : platformLabel(entry.platform) + " · " + entry.handle}
+                      {wa ? (entry.handle.startsWith("group-") ? "WhatsApp group" : directory.has(entry.handle) ? addressLabel(entry.handle) : "WhatsApp") : platformLabel(entry.platform) + " · " + entry.handle}
                     </div>
                   </div>
                   <Button data-testid="contact-remove" disabled={busy} onClick={() => removeEntry(entry)}>

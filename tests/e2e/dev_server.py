@@ -131,7 +131,11 @@ class PairBridge:
                 groups=[Group(jid=f"{n}@g.us", name="Friends") for n in [111, 222]]
                 if msg.groups
                 else [],
-                contacts={"12025550102@s.whatsapp.net": "Sam", "12025550103@s.whatsapp.net": "Sam"}
+                contacts={
+                    "12025550102@s.whatsapp.net": "Sam",
+                    "12025550103@s.whatsapp.net": "Sam",
+                    "452345@lid": "Alex Hill",
+                }
                 if msg.contacts
                 else {},
             )
