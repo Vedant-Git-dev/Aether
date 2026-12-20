@@ -225,12 +225,15 @@ class Transfer(Conversation):
     end: bool
 
 
-class OwnerFile(Model):
-    kind: Literal["owner_file"] = "owner_file"
+class FileChunk(Model):
     operation: Reference
     offset: Counter
     size: int = Field(gt=0, le=20 * 1024 * 1024)
     chunk: str = Field(min_length=1, max_length=350000)
+
+
+class OwnerFile(FileChunk):
+    kind: Literal["owner_file"] = "owner_file"
 
 
 class OwnerReply(Model):
@@ -242,8 +245,28 @@ class OwnerReply(Model):
     media_type: str = Field(default="", max_length=255)
 
 
+class SendFile(FileChunk, Conversation):
+    kind: Literal["send_file"] = "send_file"
+
+
+class DiscardFile(Model):
+    kind: Literal["discard_file"] = "discard_file"
+    operation: Reference
+
+
+class Send(Conversation):
+    kind: Literal["send"] = "send"
+    operation: Reference
+    text: str = Field(max_length=32000)
+    reply_id: Reference | None = None
+    participant: Reference | None = None
+    filename: str = Field(default="", max_length=255)
+    media_type: str = Field(default="", max_length=255)
+    digest: str = Field(default="", pattern=r"^(?:[0-9a-f]{64})?$")
+
+
 class Delivery(Conversation):
-    kind: Literal["send", "typing", "reconcile"]
+    kind: Literal["typing", "reconcile"]
     operation: Reference
     text: str | None = None
     media: Reference | None = None
@@ -253,7 +276,7 @@ class Receipt(Model):
     kind: Literal["receipt"] = "receipt"
     operation: Reference
     message_id: Reference | None
-    outcome: Literal["accepted", "delivered", "ambiguous", "refused"]
+    outcome: Literal["accepted", "delivered", "ambiguous", "refused", "uploaded"]
 
 
 class Frame(Model):
@@ -281,6 +304,9 @@ class Frame(Model):
         | Transfer
         | OwnerFile
         | OwnerReply
+        | DiscardFile
+        | SendFile
+        | Send
         | Delivery
         | Receipt
     ) = Field(discriminator="kind")

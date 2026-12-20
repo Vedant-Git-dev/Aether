@@ -685,11 +685,16 @@ class ToolRegistry:
 
     # -- use ------------------------------------------------------------------
 
-    async def prepare(self, tool: RegisteredTool, params: dict[str, Any]) -> PreparedCall:
+    async def prepare(
+        self, tool: RegisteredTool, params: dict[str, Any], *, reviewing=False
+    ) -> PreparedCall:
         try:
             ready = tool.spec.prepare(params)
             if tool.prepare:
-                await tool.prepare(ready)
+                if reviewing and tool.spec.id == "whatsapp.send":
+                    await tool.prepare(ready, reviewing=True)
+                else:
+                    await tool.prepare(ready)
         except FieldError as exc:
             if tool.hints and exc.field in tool.hints:
                 raise FieldError(exc.field, tool.hints[exc.field]) from exc
@@ -701,7 +706,9 @@ class ToolRegistry:
         outcome = await self.execute_outcome(name, params)
         return outcome.data.get("server_reply", outcome.message)
 
-    async def execute_outcome(self, name: str, params: dict[str, Any]) -> ToolOutcome:
+    async def execute_outcome(
+        self, name: str, params: dict[str, Any], *, destination=None, valid=None
+    ) -> ToolOutcome:
         """The same call, typed: status plus the plain sentence."""
         tool = self.resolve(name)
         if tool is None:
@@ -712,6 +719,14 @@ class ToolRegistry:
         if not await tool.refresh_connection() or not self.available(tool.spec.id):
             raise UnknownToolError(f"tool not available: {name}")
         try:
+            if tool.spec.id == "whatsapp.send" and tool.kind == "native":
+                if not destination or not valid or not valid():
+                    return ToolOutcome.refused(
+                        "Request authorization for this WhatsApp message first."
+                    )
+                return await tool.handler(
+                    tool.spec.prepare(params).arguments, target=destination, valid=valid
+                )
             params = (await self.prepare(tool, params)).arguments
         except FieldError as exc:
             return ToolOutcome.refused(str(exc), field=exc.field)

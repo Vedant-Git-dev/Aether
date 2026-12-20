@@ -787,7 +787,9 @@ def create_app(
             )
         app.state.proactive_path = proactive_path
 
+        app.state.whatsapp = WhatsAppConnector(config, pool, cipher)
         native = register_native_tools(
+            whatsapp=app.state.whatsapp,
             registry=tools,
             schedule_lead_seconds=config.tools.schedule_lead_seconds,
             search_results=config.tools.search_results,
@@ -860,7 +862,6 @@ def create_app(
         # the same one the chat surfaces' buttons take
         app.state.proactive_worker = proactive_worker
 
-        app.state.whatsapp = WhatsAppConnector(config, pool, cipher)
         app.state.whatsapp.attach_memory(events, media_store, app.state.attachments, budget=budget)
         connectors = build_messaging_connectors(
             settings,

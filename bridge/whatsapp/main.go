@@ -135,6 +135,13 @@ func (b *bridge) run() error {
 			watchdog.Stop()
 			return b.pair(f)
 		}
+		if liveAccess && externalSends && (tag.Kind == "send" || tag.Kind == "send_file" || tag.Kind == "discard_file") {
+			watchdog.Reset(90 * time.Second)
+			if err = b.external(f, b.client); err != nil {
+				return err
+			}
+			continue
+		}
 		if liveAccess && (tag.Kind == "owner_reply" || tag.Kind == "owner_file") {
 			watchdog.Reset(90 * time.Second)
 			if err = b.ownerReply(f); err != nil {

@@ -202,7 +202,7 @@ class WhatsAppConnector(OwnerChat):
             if "scope" in status.capabilities:
                 self._bridge = bridge
                 if lease.binding.confirmed:
-                    await self.refresh_scope()
+                    await self.refresh_scope(restoring=True)
             self.state = "syncing" if self.access and self._can_sync else "disconnected"
             self.problem = None
             self._initialized.set()
@@ -337,7 +337,7 @@ class WhatsAppConnector(OwnerChat):
                 for g in directory.groups
             ]
 
-    async def refresh_scope(self, *, confirm=None):
+    async def refresh_scope(self, *, confirm=None, restoring=False):
         if confirm is not None and (
             not self._lease
             or self._lease.generation != confirm
@@ -360,7 +360,11 @@ class WhatsAppConnector(OwnerChat):
             await self._control(self._bridge, lease, "pause")
             directory = await self._lookup(lease)
             updated = binding.model_copy(
-                update={"confirmed": True, "permission": binding.permission + 1}
+                update={
+                    "confirmed": True,
+                    "permission": binding.permission + 1,
+                    "mapping_revision": binding.mapping_revision + int(not restoring),
+                }
             )
             scope = snapshot(updated, self.config.contacts, directory)
             await self.store.update(lease, updated)

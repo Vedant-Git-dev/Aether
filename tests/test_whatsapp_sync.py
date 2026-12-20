@@ -502,11 +502,14 @@ async def test_rotated_tokens_and_stale_claim(link, db):
     await wa.sync.download(wa.access, row)
     await wa.stop()
     rotated = Cipher(secrets.token_bytes(32), key_id="next", previous={"k1": old})
-    jobs = await retokenize(db, rotated, tables={"whatsapp_keys", "events", "media_blobs"})
+    jobs = await retokenize(
+        db, rotated, tables={"whatsapp_keys", "whatsapp_sync", "events", "media_blobs"}
+    )
     assert all(j.updated == 1 and not j.failed for j in jobs)
     wa.store = SessionStore(db, rotated)
     wire()
     await wa.resume_link()
+    assert await wa.store.established(wa._lease.link_id, CHAT)
     assert (await wa.sync.receive(wa.access, message())).reason == "duplicate"
     assert (await wa.sync.receive(wa.access, message("gone"))).reason == "forgotten"
     assert len(await wa.sync.search("comet")) == 1

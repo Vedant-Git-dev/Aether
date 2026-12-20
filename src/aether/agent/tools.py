@@ -322,6 +322,9 @@ _NATIVE_WORDS: dict[str, ActionWords] = {
     "look_at_media": ActionWords(
         "Look at the image again", "looking at the stored image", "looked at the stored image"
     ),
+    "send_whatsapp": ActionWords(
+        "Send a WhatsApp message", "sending a WhatsApp message", "sent a WhatsApp message"
+    ),
     "share_media": ActionWords(
         "Share the stored file",
         "sharing the stored file with you",
@@ -390,6 +393,7 @@ _NATIVE_ALIASES = {
 }
 _NATIVE_ALIASES.update(
     {
+        "whatsapp.send": "send_whatsapp",
         "message__reply": "reply_user",
         "message__notify": "notify_user",
         "message__ask": "ask_user",
@@ -859,7 +863,7 @@ def check_background_target(registry: ToolRegistry, name: str) -> RegisteredTool
             "media.view",
             "media.edit",
         }
-        or target.spec.provenance == "owner"
+        or (target.spec.provenance == "owner" and target.spec.id != "whatsapp.send")
     ):
         raise FieldError("tool", "Choose an available action.")
     return target
@@ -885,6 +889,7 @@ def register_native_tools(
     pipeline: Any = None,
     web: Any = None,
     media: Any = None,
+    whatsapp: Any = None,
     providers: Any = None,
     editor: Any = None,
     generator: Any = None,
@@ -1275,6 +1280,12 @@ def register_native_tools(
             child = await registry.prepare(target, args)
         except FieldError as exc:
             raise FieldError(f"params.{exc.field}", exc.hint) from exc
+        if child.destination:
+            if child.destination["first"]:
+                raise FieldError(
+                    "recipient", "Start a conversation in a fresh owner request first."
+                )
+            ready.destination.update(child.destination)
         ready.references["tool"] = target.spec.id
         ready.references["revision"] = child.definition_revision
         args.update(child.arguments)
@@ -2410,6 +2421,27 @@ def register_native_tools(
                 ),
             ]
         )
+    if whatsapp is not None:
+        from ..connectors.whatsapp.send import WhatsAppSend
+
+        sender = WhatsAppSend(whatsapp, entities)
+        positive = {"type": "integer", "minimum": 1, "maximum": 2**63 - 1}
+        natives.append(
+            (
+                _spec(
+                    "send_whatsapp",
+                    "Send one message to a WhatsApp contact, full international number or joined group. Use a stored file ID and an optional message event number to reply in the same chat.",
+                    {
+                        "recipient": {"type": "string", "minLength": 1, "maxLength": 256},
+                        "text": {"type": "string", "maxLength": 32000},
+                        "media_id": positive,
+                        "reply_to": positive,
+                    },
+                    ["recipient"],
+                ),
+                sender,
+            )
+        )
     preparations = {
         memory_search: prepare_search,
         edit_video: prepare_media,
@@ -2421,6 +2453,8 @@ def register_native_tools(
         offer_alert: prepare_alert,
         update_alert: prepare_alert,
     }
+    if whatsapp is not None:
+        preparations[sender] = sender.prepare
     for wire, handler in natives:
         spec = _declared_spec(wire)
         hints = (
@@ -2429,6 +2463,8 @@ def register_native_tools(
             else None
         )
         registry.add_native(spec, handler, prepare=preparations.get(handler), hints=hints)
+    if whatsapp is not None:
+        registry.check_connection("whatsapp.send", sender.connected)
     for name, probe in getattr(web, "connection_checks", {}).items():
         registry.check_connection(name, probe)
     return len(natives)

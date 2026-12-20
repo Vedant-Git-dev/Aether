@@ -55,6 +55,7 @@ from ..connectors.mail_allowlist import MailAllowlist
 from ..connectors.mcp_host import MCPHost
 from ..connectors.polling import next_poll_delay
 from ..connectors.registry import RegisteredTool, ToolRegistry
+from ..connectors.whatsapp.send import operation_account, send_inputs, supplied_numbers
 from ..counters import today as counter_day
 from ..db_resilience import CircuitBreaker
 from ..llm.agent import run_tool_loop
@@ -3057,6 +3058,7 @@ class AgentLoop:
                             tool.spec.account,
                             tool.spec.definition_digest,
                             ready.arguments,
+                            *([operation_account(ready.destination)] if ready.destination else []),
                             *([cursors[call.id]] if call.id in cursors else []),
                         ]
                     )
@@ -3188,6 +3190,11 @@ class AgentLoop:
         origin_token = set_origin(
             owner_message(
                 {
+                    **(
+                        {"supplied_numbers": supplied_numbers(messages)}
+                        if self._config.messaging.whatsapp.enabled
+                        else {}
+                    ),
                     "senders": [
                         {
                             "surface": m.surface,
@@ -4475,6 +4482,7 @@ class AgentLoop:
             self._note_call(trace, call, result)
             return result
         root = ""
+        destination = None
         try:
             if saved and turn.reference.get("schedule_review"):
                 check_background_target(self._tools, call.name)
@@ -4488,6 +4496,7 @@ class AgentLoop:
                 ready = prepared or await self._tools.prepare(tool, arguments)
                 arguments = ready.arguments
                 root = ready.references.get("root", "")
+                destination = ready.destination
         except FieldError as exc:
             return await self._invalid_arguments(trace, call, exc, saved)
         policy_name = requested_name
@@ -4541,6 +4550,8 @@ class AgentLoop:
                 self._note_call(trace, call, result)
                 return result
 
+        if destination and tool.spec.id == "whatsapp.send":
+            ruling = self._whatsapp_ruling(ruling, destination, turn.payload(), call.arguments)
         preliminary = None
         if (
             is_setting
@@ -4622,8 +4633,8 @@ class AgentLoop:
                 context = self._review_context()
                 binding = write_binding(
                     tool.spec.id,
-                    tool.spec.account,
-                    digest(call.arguments),
+                    operation_account(destination) if destination else tool.spec.account,
+                    send_inputs(destination) if destination else digest(call.arguments),
                     turn.payload(),
                     tool.spec.definition_digest,
                 )
@@ -4641,7 +4652,9 @@ class AgentLoop:
                     ):
                         raise ProviderError("Permissions changed. Please request a new review.")
                     with record_steps(self._approvals, operation_id=op):
-                        outcome = await self._tools.execute_outcome(policy_name, call.arguments)
+                        outcome = await self._dispatch_write(
+                            tool, policy_name, call.arguments, context, destination
+                        )
                 elif pages and tool and tool.spec.risk == "read" and tool.spec.id != "tools.search":
                     scope = digest(
                         [
@@ -4761,7 +4774,7 @@ class AgentLoop:
         )
         try:
             review = await self._review(
-                tool, call.name, call.arguments, ruling, turn.payload(), origin
+                tool, call.name, call.arguments, ruling, turn.payload(), origin, destination
             )
         except ProviderError as exc:
             result = ToolResult(
@@ -4769,19 +4782,15 @@ class AgentLoop:
             )
             self._note_call(trace, call, result, ruling=ruling)
             return result
-        # REQUIRE_APPROVAL: park it, ask, and let the turn go on — but a
-        # connected action that names a stored file never parks. An approval must only
-        # ever be asked for an action that can run exactly as offered: a
-        # missing or unreadable file can't run (there is nothing to
-        # attach), and a present one can't run either — the connected
-        # actions take parameters, not bytes, so the file would silently
-        # stay behind while "sent" got said. Both are refused in plain
-        # words before any row is created; the model relays the reason, or
-        # proposes the action again without the file if the user wants it.
+        # Only adapters that can deliver reviewed bytes may park a file.
         media_id = call.arguments.get("media_id") if isinstance(call.arguments, dict) else None
         if isinstance(media_id, bool) or not isinstance(media_id, int) or media_id < 1:
             media_id = None
-        if media_id is not None and tool.spec.id not in _PRIVATE_FILES:
+        if (
+            media_id is not None
+            and tool.spec.id not in _PRIVATE_FILES
+            and not (tool.spec.id == "whatsapp.send" and destination and destination.get("file"))
+        ):
             record = await self._media.get(media_id) if self._media is not None else None
             if record is None:
                 why = (
@@ -4849,6 +4858,69 @@ class AgentLoop:
             )
         return ruling
 
+    async def _dispatch_write(self, tool, name, params, context, destination, expires=None):
+        if tool.spec.id != "whatsapp.send":
+            return await self._tools.execute_outcome(name, params)
+
+        def valid():
+            return (
+                (expires is None or datetime.now(UTC) < expires)
+                and self._tools.get(name) is tool
+                and self._tools.available(name)
+                and all(context.get(k) == v for k, v in self._review_context().items())
+            )
+
+        return await self._tools.execute_outcome(name, params, destination=destination, valid=valid)
+
+    def _whatsapp_ruling(self, ruling, target, origin, params):
+        if ruling.decision is Decision.DENY:
+            return ruling
+        if params["recipient"] != target["address"]:
+            exact = self._policy.classify(
+                "whatsapp.send",
+                {**params, "recipient": target["address"]},
+                native=True,
+                declared="approval",
+                aliases=self._tools.aliases_for("whatsapp.send"),
+            )
+            if exact.decision is Decision.DENY:
+                return exact
+        if (
+            origin["kind"] in (OriginKind.SCHEDULED, OriginKind.ALERT_ACTION)
+            and (grant := origin["reference"].get("grant"))
+            and grant != digest([params, target])
+        ):
+            return Ruling(
+                Decision.DENY,
+                "builtin:review",
+                "The saved WhatsApp message changed. Request a new review.",
+            )
+        if any(
+            sender.get("surface") == "whatsapp" and sender.get("link_id") != target["link"]
+            for sender in origin["reference"].get("senders", [origin["reference"]])
+        ):
+            return Ruling(
+                Decision.DENY,
+                "builtin:owner-only",
+                "The linked WhatsApp account changed. Ask again.",
+            )
+        owner = origin["kind"] == OriginKind.OWNER_MESSAGE
+        if target["first"] and (
+            not owner or target["address"] not in origin["reference"].get("supplied_numbers", [])
+        ):
+            return Ruling(
+                Decision.DENY,
+                "builtin:owner-only",
+                "Ask the owner to provide the full international number in a new message.",
+            )
+        if target["first"] or not owner:
+            return Ruling(
+                Decision.REQUIRE_APPROVAL,
+                "builtin:review",
+                "Review this WhatsApp message before sending.",
+            )
+        return ruling
+
     def _disclosure_rule(
         self, tool: RegisteredTool | None, params: dict, ruling: Ruling, grant: str | None = None
     ) -> Ruling:
@@ -4882,7 +4954,7 @@ class AgentLoop:
         else:
             return None
         child = self._tools.resolve(name)
-        if child and child.spec.id in _REVIEW_ACTIONS | {"workspace.remember"}:
+        if child and child.spec.id in _REVIEW_ACTIONS | {"workspace.remember", "whatsapp.send"}:
             return _grant(child, args)
         return None
 
@@ -4904,6 +4976,7 @@ class AgentLoop:
         ruling: Ruling,
         origin: dict,
         source: str | None,
+        destination=None,
     ) -> dict:
         context = self._review_context()
         reference = origin.get("reference", {})
@@ -4930,12 +5003,25 @@ class AgentLoop:
         if account:
             fields["connected_account"] = account
         fields.update(provider.get("target", {}).get("details", {}))
-        fields.update(params)
+        if destination and tool.spec.id == "whatsapp.send":
+            context["whatsapp_send"] = destination
+            context["effect_inputs"] = send_inputs(destination)
+            fields.update(destination["fields"])
+        else:
+            fields.update(params)
         if tool.spec.id in {"schedule.create", "alerts.create", "alerts.offer", "alerts.update"}:
             target = params.get("tool_name") or (params.get("action") or {}).get("tool")
             if target:
                 context["child_definition"] = self._tools.resolve(target).spec.definition_digest
         grant = self._child_grant(tool, params)
+        if grant and destination:
+            if tool.spec.id == "schedule.create":
+                args = fields.pop("params")
+                fields.pop("tool_name")
+            else:
+                args = fields.pop("action")["params"]
+            fields["WhatsApp message"] = destination["fields"]
+            grant = digest([args, destination])
         if grant:
             context["grant"] = grant
         if tool.spec.id == "web.search":
@@ -4961,7 +5047,7 @@ class AgentLoop:
                 fields["destination"] = next(iter(destinations))
         return {
             "action": tool.spec.id,
-            "account": tool.spec.account,
+            "account": operation_account(destination) if destination else tool.spec.account,
             "origin": origin,
             "source": source,
             **context,
@@ -4990,7 +5076,7 @@ class AgentLoop:
             return None
         if tool.spec.id == "config.set" and params.pop("_walk_connect", None) is not True:
             return None
-        ready = await self._tools.prepare(tool, params)
+        ready = await self._tools.prepare(tool, params, reviewing=True)
         if digest(ready.arguments) != previous["inputs"]:
             return None
         name = tool.spec.wire_name if tool.kind == "mcp" else approval.tool_name
@@ -5007,6 +5093,10 @@ class AgentLoop:
             native=tool.kind == "native",
             declared=tool.spec.decision if tool.kind == "native" else None,
         )
+        if ready.destination and tool.spec.id == "whatsapp.send":
+            ruling = self._whatsapp_ruling(
+                ruling, ready.destination, previous["origin"], ready.arguments
+            )
         ruling = self._disclosure_rule(tool, ready.arguments, ruling)
         ruling = self._time_ruling(ruling, previous["origin"])
         if ruling.decision is not Decision.REQUIRE_APPROVAL:
@@ -5018,6 +5108,7 @@ class AgentLoop:
             ruling,
             previous["origin"],
             previous["source"],
+            ready.destination,
         )
 
     async def recover_writes(self) -> None:
@@ -5099,7 +5190,14 @@ class AgentLoop:
             if current["provider"]:
                 origin.reference["provider"] = current["provider"]
             with use_origin(origin), record_steps(self._approvals, approval_id=approval.id):
-                outcome = await self._tools.execute_outcome(approval.tool_name, run_params)
+                outcome = await self._dispatch_write(
+                    tool,
+                    approval.tool_name,
+                    run_params,
+                    current,
+                    current.get("whatsapp_send"),
+                    approval.expires_at,
+                )
                 if outcome.status == "refused" and "field" in outcome.data:
                     raise ProviderError(
                         "Please provide the missing or corrected details and request the action again."
@@ -5289,7 +5387,10 @@ class AgentLoop:
                 when=local_stamp(action.run_at, self._config.memory.default_timezone),
                 locale=self._config.agent.locale,
             )
-        elif payload.get("grant"):
+        target = self._tools.resolve(call.name)
+        if payload.get("grant") and (
+            (not missed and not legacy) or (target and target.spec.id == "whatsapp.send")
+        ):
             origin.reference["grant"] = payload["grant"]
         with use_origin(origin):
             result = await self._execute(call, trace=calls)

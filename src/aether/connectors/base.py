@@ -117,6 +117,7 @@ class InboundMessage:
     message_id: str = ""  # this message's own platform id, when there is one
     actor_id: int | None = None
     whatsapp: WhatsAppOrigin | None = None
+    forwarded: bool = False
 
 
 InboundHandler = Callable[[InboundMessage], Awaitable[None]]

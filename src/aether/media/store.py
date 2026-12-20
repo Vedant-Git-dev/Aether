@@ -32,6 +32,7 @@ from typing import Any
 
 from ..config import MediaConfig
 from ..memory.crypto import Cipher, CryptoError
+from ..memory.storage import PROTECTED_MEDIA
 
 log = logging.getLogger("aether.media")
 
@@ -108,24 +109,6 @@ class MediaSummary:
 class MediaStoreFull(Exception):
     """The quota is spent and nothing evictable remains. The caller
     turns this into a plain note — media is refused, never a crash."""
-
-
-# the blobs eviction must never touch: referenced by a still-pending
-# approval (expiry included in the filter — a lazily expired row stops
-# protecting on its own) or by an undelivered task result (a result
-# stored but not yet given a verdict). Status, not a cleared column,
-# decides — a missed clear cannot strand a blob.
-_PROTECTED_SQL = """
-    SELECT media_id FROM pending_approvals
-     WHERE media_id IS NOT NULL
-       AND status = 'pending'
-       AND expires_at > now()
-    UNION
-    SELECT media_id FROM proactive_tasks
-     WHERE media_id IS NOT NULL
-       AND result_enc IS NOT NULL
-       AND feedback IS NULL
-"""
 
 
 class MediaStore:
@@ -220,13 +203,16 @@ class MediaStore:
             )
         return MediaRef(media_id=media_id, media_type=media_type, filename=filename, size=len(data))
 
-    async def get(self, media_id: int, *, event_id: int | None = None) -> MediaRecord | None:
+    async def get(
+        self, media_id: int, *, event_id: int | None = None, max_bytes: int | None = None
+    ) -> MediaRecord | None:
         """One blob opened, its last use refreshed. None means the caller
         should say the plain words — gone, evicted, or unreadable all
         read the same from the outside and never raise."""
         row = await self._pool.fetchrow(
-            "SELECT size, bytes_enc, meta_enc FROM media_blobs WHERE id = $1",
+            "SELECT size, bytes_enc, meta_enc FROM media_blobs WHERE id = $1 AND ($2::bigint IS NULL OR size <= $2)",
             media_id,
+            max_bytes,
         )
         if row is None:
             return None
@@ -324,7 +310,7 @@ class MediaStore:
         evictable = await conn.fetchrow(
             "SELECT COALESCE(SUM(size), 0) AS freeable FROM media_blobs"
             " WHERE id <> $1"
-            f" AND id NOT IN ({_PROTECTED_SQL})",
+            f" AND id NOT IN ({PROTECTED_MEDIA})",
             media_id,
         )
         if int(evictable["freeable"]) < need:
@@ -338,7 +324,7 @@ class MediaStore:
             "    SELECT id, size,"
             "           SUM(size) OVER (ORDER BY last_used_at ASC, id ASC) AS running"
             "    FROM media_blobs WHERE id <> $1"
-            f"    AND id NOT IN ({_PROTECTED_SQL})"
+            f"    AND id NOT IN ({PROTECTED_MEDIA})"
             "  ) ranked WHERE running - size < $2"
             ")"
             " DELETE FROM media_blobs WHERE id IN (SELECT id FROM doomed)",

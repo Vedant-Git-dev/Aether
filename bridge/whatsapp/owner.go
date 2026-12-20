@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
 	"regexp"
 	"time"
 
@@ -13,9 +16,9 @@ import (
 var ownerID = regexp.MustCompile("^3EB0[A-F0-9]{18}$")
 
 type ownerUpload struct {
-	operation string
-	size      int
-	file      sink
+	operation, chat string
+	size            int
+	file            sink
 }
 
 type ownerRequest struct {
@@ -31,7 +34,7 @@ func (s *stream) stage(q ownerRequest) error {
 		return invalid
 	}
 	if q.Offset == 0 {
-		s.upload = &ownerUpload{q.Operation, q.Size, sink{data: make([]byte, 0, q.Size+26), limit: int64(q.Size + 26)}}
+		s.upload = &ownerUpload{q.Operation, "", q.Size, sink{data: make([]byte, 0, q.Size+26), limit: int64(q.Size + 26)}}
 	}
 	u := s.upload
 	if u == nil || u.size != q.Size || u.operation != q.Operation || len(u.file.data) != q.Offset || q.Offset+len(q.Chunk) > q.Size {
@@ -63,22 +66,40 @@ func (b *bridge) ownerReply(f frame) error {
 	if err != nil || !phoneJID.MatchString(b.scope.Owner) || (b.scope.Owner == b.account) != (b.mode == "personal") {
 		return invalid
 	}
+	return b.submit(b.client, to, q, b.scope.Owner, "", "", receipt)
+}
+
+type sender interface {
+	UploadReader(context.Context, io.Reader, io.ReadWriteSeeker, whatsmeow.MediaType) (whatsmeow.UploadResponse, error)
+	SendMessage(context.Context, types.JID, *waE2E.Message, ...whatsmeow.SendRequestExtra) (whatsmeow.SendResponse, error)
+}
+
+func (b *bridge) submit(client sender, to types.JID, q ownerRequest, participant, chat, digest string, receipt func(string, any) error) error {
 	ctx, cancel := context.WithTimeout(b.stream.ctx, 7*time.Second)
 	defer cancel()
 	var quote *waE2E.ContextInfo
 	if q.ReplyID != "" {
-		quote = &waE2E.ContextInfo{StanzaID: &q.ReplyID, Participant: &b.scope.Owner, QuotedMessage: &waE2E.Message{}}
+		quote = &waE2E.ContextInfo{StanzaID: &q.ReplyID, Participant: &participant, QuotedMessage: &waE2E.Message{}}
 	}
 	msg := &waE2E.Message{}
 	if q.Filename != "" {
 		u := b.stream.upload
 		b.stream.upload = nil
-		if u == nil || u.operation != q.Operation || len(u.file.data) != u.size || q.MediaType == "" {
+		if u == nil || u.operation != q.Operation || u.chat != chat || len(u.file.data) != u.size || q.MediaType == "" {
 			return invalid
 		}
-		file, err := b.client.UploadReader(ctx, &u.file, &u.file, whatsmeow.MediaDocument)
+		if chat != "" {
+			hash := sha256.Sum256(u.file.data)
+			if hex.EncodeToString(hash[:]) != digest {
+				return invalid
+			}
+		}
+		file, err := client.UploadReader(ctx, &u.file, &u.file, whatsmeow.MediaDocument)
 		if err != nil || file.FileLength != uint64(u.size) {
 			return receipt("refused", nil)
+		}
+		if chat != "" && hex.EncodeToString(file.FileSHA256) != digest {
+			return receipt("uploaded", nil)
 		}
 		msg.DocumentMessage = &waE2E.DocumentMessage{
 			URL: &file.URL, DirectPath: &file.DirectPath, MediaKey: file.MediaKey,
@@ -91,8 +112,11 @@ func (b *bridge) ownerReply(f frame) error {
 		}
 		msg.ExtendedTextMessage = &waE2E.ExtendedTextMessage{Text: &q.Text, ContextInfo: quote}
 	}
-	result, err := b.client.SendMessage(ctx, to, msg, whatsmeow.SendRequestExtra{ID: q.Operation})
+	result, err := client.SendMessage(ctx, to, msg, whatsmeow.SendRequestExtra{ID: q.Operation})
 	if err != nil || result.ID != q.Operation {
+		if chat != "" && q.Filename != "" {
+			return receipt("uploaded", nil)
+		}
 		return receipt("ambiguous", nil)
 	}
 	return receipt("accepted", result.ID)

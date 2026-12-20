@@ -155,6 +155,9 @@ const DEFAULT_NOUN = { Email: "email", Calendar: "events", Slack: "messages", Te
   Drive: "files", Docs: "documents" };
 
 const NATIVE_TOOLS = {
+  "whatsapp.send": "Sending a WhatsApp message",
+  whatsapp__send: "Sending a WhatsApp message",
+  send_whatsapp: "Sending a WhatsApp message",
   memory_search: "Searching memory",
   memory_forget: "Forgetting that memory",
   note_entity: "Saving a note about someone",

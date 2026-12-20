@@ -52,6 +52,7 @@ class Sync:
         self.media_worker = None
         self.retained = None
         self.version = 0
+        self.established = set()
         self.gap = False
         self.paused = False
         events.whatsapp = media.whatsapp = self
@@ -67,6 +68,7 @@ class Sync:
 
     def stop(self, *, outage=False):
         self.version += 1
+        self.established.clear()
         for task in (self.worker, self.media_worker):
             if task and not task.cancelling():
                 task.cancel()
@@ -387,9 +389,18 @@ class Sync:
                     extra["classify"] = True
                     pending = True
                 await storage.save_message(conn, self.cipher, event_id, payload, meta, pending)
+                if chat.chat_type == "direct" and chat.chat not in self.established:
+                    await self.store.establish(conn, self.link._lease.link_id, chat.chat)
                 if row:
                     await storage.release_file(conn, row["media_id"])
                 self.check(access)
+        if (
+            not control
+            and chat.chat_type == "direct"
+            and access is self.link.access
+            and len(self.established) < 2048
+        ):
+            self.established.add(chat.chat)
         if control:
             self.check(access)
             if (
@@ -406,9 +417,11 @@ class Sync:
             self.wake.set()
         return IngestResult(True, "new", event_id)
 
-    async def request(self, access, request):
+    async def request(self, access, request, *, valid=None):
         async with self.link._io:
             self.check(access)
+            if valid and not valid():
+                raise StaleSession
             exchange = asyncio.create_task(
                 self.link._exchange(request, self.link._lease, access.permission)
             )

@@ -490,6 +490,13 @@ async def whatsapp_rows(pool, before, *, pending=False):
     )
 
 
+async def whatsapp_file_sources(pool, media_id):
+    return await pool.fetch(
+        "SELECT event_id FROM whatsapp_messages WHERE media_id=$1 ORDER BY event_id DESC LIMIT 2",
+        media_id,
+    )
+
+
 async def whatsapp_message(conn, *, event_id=None, tag=None, source=None):
     return await conn.fetchrow(
         "SELECT event_id AS id, media_id, pending, meta_enc, payload_enc, dedup_mac FROM whatsapp_messages"
@@ -529,13 +536,27 @@ async def forget_message(conn, cipher, tag):
         await release_file(conn, row["media_id"])
 
 
+PROTECTED_MEDIA = """
+    SELECT media_id FROM pending_approvals
+     WHERE media_id IS NOT NULL
+       AND (status='pending' OR (status='approved' AND EXISTS (
+           SELECT 1 FROM write_operations w WHERE w.approval_id=pending_approvals.id
+             AND w.status IN ('reserved','dispatched'))))
+       AND expires_at > now()
+    UNION
+    SELECT media_id FROM proactive_tasks
+     WHERE media_id IS NOT NULL
+       AND result_enc IS NOT NULL
+       AND feedback IS NULL
+"""
+
+
 async def release_file(conn, media_id):
     if media_id:
         await conn.execute(
             "DELETE FROM media_blobs WHERE id=$1 AND NOT EXISTS"
             " (SELECT 1 FROM whatsapp_messages WHERE media_id=$1)"
-            " AND NOT EXISTS (SELECT 1 FROM pending_approvals WHERE media_id=$1 AND status='pending' AND expires_at>now())"
-            " AND NOT EXISTS (SELECT 1 FROM proactive_tasks WHERE media_id=$1 AND feedback IS NULL AND result_enc IS NOT NULL)",
+            f" AND id NOT IN ({PROTECTED_MEDIA})",
             media_id,
         )
 

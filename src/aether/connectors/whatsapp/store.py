@@ -197,6 +197,25 @@ class SessionStore:
                 raise StaleSession
             return Records(revision=revision)
 
+    async def established(self, link_id, chat):
+        return (
+            await self._read(
+                self.pool, link_id, "whatsapp_sync", {"namespace": "established", "ref": chat}
+            )
+            is True
+        )
+
+    async def establish(self, conn, link_id, chat):
+        if not await self._read(
+            conn, link_id, "whatsapp_sync", {"namespace": "established", "ref": chat}
+        ):
+            await self._write(
+                conn,
+                link_id,
+                "whatsapp_sync",
+                [{"namespace": "established", "ref": chat, "value": True}],
+            )
+
     async def save_progress(self, generation: int, progress: Progress, *, access=None) -> None:
         async with self.pool.acquire() as conn, conn.transaction():
             row = await storage.lock_whatsapp_link(conn, generation)
@@ -238,5 +257,6 @@ class SessionStore:
                 record = self.cipher.decrypt_json(
                     row["record_enc"], f"whatsapp_sync:record_enc:{row['id']}"
                 )
-                yield Progress.model_validate(record["value"])
+                if record["namespace"] == "chat":
+                    yield Progress.model_validate(record["value"])
             after = batch[-1]["id"]
