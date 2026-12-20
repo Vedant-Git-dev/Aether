@@ -261,7 +261,7 @@ async def test_factory_reloads_one_child_and_drains_commits(linked, config, db):
 
 
 @pytest.mark.integration
-async def test_overlap_and_handoff(linked, config, db, cipher):
+async def test_overlap_and_handoff(linked, config, db, cipher, caplog):
     first, fake = linked
     second_fake = FakeBridge()
     second = wa.WhatsAppConnector(config, db, cipher, transport=lambda: second_fake)
@@ -274,6 +274,8 @@ async def test_overlap_and_handoff(linked, config, db, cipher):
             while second.state != "reconnecting":
                 await asyncio.sleep(0.005)
         assert not second_fake.started.is_set()
+        assert "previous WhatsApp connection" in second.problem
+        assert "connection interrupted" not in caplog.text
         await first.stop()
         await wait(second_fake.restored)
         assert fake.closed.is_set() and second._lease.generation > old

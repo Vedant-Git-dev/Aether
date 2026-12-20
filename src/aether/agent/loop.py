@@ -4886,7 +4886,7 @@ class AgentLoop:
             link.delivery = DeliveryWorker(link, self)
         return link.delivery
 
-    async def _delivery_result(self, approval, outcome, seq):
+    async def _delivery_result(self, approval, outcome, seq, *, notify):
         ref = f"approval-{approval.id}"
         trace = {
             **outcome.envelope(ref),
@@ -4911,7 +4911,7 @@ class AgentLoop:
         await self._save_trace(
             kind=CARRY_OUT, label=f"approval #{approval.id} — {approval.tool_name}", payload=trace
         )
-        await self._decision_send(approval, outcome.message)
+        await self._send_write_result(approval.review, outcome.message, quiet_whatsapp=not notify)
 
     def _whatsapp_ruling(self, ruling, target, origin, params):
         if ruling.decision is Decision.DENY:
@@ -5223,7 +5223,11 @@ class AgentLoop:
             if claimed:
                 outcome = await worker.enqueue(claimed, plan)
                 if outcome.status == "pending":
-                    await self._decision_send(approval, outcome.message)
+                    await self._send_write_result(
+                        current,
+                        outcome.message,
+                        quiet_whatsapp=current["origin"]["kind"] == OriginKind.OWNER_MESSAGE,
+                    )
                 return
         else:
             claimed = await self._approvals.claim(approval, current)
@@ -5323,7 +5327,7 @@ class AgentLoop:
     async def _decision_send(self, approval: Approval, text: str) -> None:
         await self._send_write_result(approval.review or {}, text)
 
-    async def _send_write_result(self, review, text):
+    async def _send_write_result(self, review, text, *, quiet_whatsapp=False):
         only = _reply_surfaces(review.get("origin", {}))
         if only is None:
             only = set(self._owner_destinations())
@@ -5333,6 +5337,10 @@ class AgentLoop:
         if review and review.get("destinations") != self._review_context()["destinations"]:
             text = "The destination changed. Please review the action in the panel."
             only = None
+        if quiet_whatsapp and only is not None:
+            only.discard("whatsapp")
+            if not only:
+                return
         await self._surfaces.send_to_user(text, only=only)
 
     async def _acknowledge_decision(self, approval: Approval, outcome: str, fallback: str) -> None:

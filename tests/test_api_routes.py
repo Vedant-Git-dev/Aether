@@ -2461,6 +2461,7 @@ async def test_whatsapp_panel_pairing(db, mode, caplog):
                 ("DELETE", pair + "/x"),
                 ("DELETE", url),
                 ("GET", url + "/groups"),
+                ("GET", url + "/contacts"),
                 ("GET", url + "/history"),
                 ("DELETE", url + "/history/x"),
                 ("POST", url + "/access"),
@@ -2505,7 +2506,15 @@ async def test_whatsapp_panel_pairing(db, mode, caplog):
             assert not wa.chat_ready
             status = (await client.get(url)).json()
             assert status["linked"] and not status["ready"]
+            directory = await client.get(url + "/contacts")
+            if mode == "dedicated":
+                assert directory.status_code == 409
             if mode == "personal":
+                assert directory.headers["cache-control"] == "no-store"
+                assert directory.json() == [
+                    {"handle": "+12025550102", "label": "Sam"},
+                    {"handle": "+12025550103", "label": "Sam"},
+                ]
                 assert status["confirm_scope"] and not wa.access
                 groups = (await client.get(url + "/groups")).json()
                 assert groups[0]["label"] != groups[1]["label"] and "@g.us" not in str(groups)

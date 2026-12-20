@@ -232,6 +232,7 @@ async def test_unconfirmed_first_never_establishes(sender, outcome):
     await loop.decide(ref, "deny" if outcome == "deny" else "approve")
     assert not await wa.store.established(wa.identity.link_id, CHAT)
     if outcome == "refused":
+        assert any("WhatsApp refused" in q.text for q in b.sent)
         assert "WhatsApp message refused" in [r["outcome"] for r in await loop._audit.recent()]
     assert len(b.submitted) == int(outcome not in ("expired", "deny"))
     await loop.execute_decision(ref, APPROVED)
@@ -434,6 +435,11 @@ async def test_pipe_transport_loads_tool_and_quoted_approval_sends_once(sender, 
     assert TEL in prompt.text and "Synthetic text" in prompt.text and not b.submitted
     await respond(wa, prompt.operation)
     await respond(wa, prompt.operation, key="late")
+    await respond(wa, prompt.operation, word="Approved", key="past")
+    await respond(wa, b.submitted[0].operation, word="Approved", key="sent")
+    await wa.sync.receive(wa.access, incoming(wa, "standalone", "Approved."))
+    assert loop._queue.empty()
+    assert not any("accepted the message" in q.text for q in b.sent)
     assert len(b.submitted) == 1 and b.submitted[0].chat == CHAT
     await wa.stop()
     await loop._tools.refresh_connections()

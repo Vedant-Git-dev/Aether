@@ -72,6 +72,12 @@ Contacts. The app setting overrides the global default. Filtering off includes
 all chats. Enforced filtering admits exact matches only. A group includes all
 participants inside that group without granting access to their private chats.
 
+In Contacts, search for a person or joined group in the same field. Check the
+number before adding a person. Names can come from the sender and can be
+shared by several people. Aether keeps up to 2,048 available contact names
+with the encrypted personal session. WhatsApp may supply only part of your
+address book. Enter the full number with its country code if a name is missing.
+
 Aether accepts new private messages from the enrolled owner on a dedicated account. On a personal
 account, open **Message yourself** on your phone and type `/a` followed by a
 space and your request. For example, send `/a /status`. Aether
@@ -83,6 +89,12 @@ reviews stay in the requesting chat. On WhatsApp, reply directly to the original
 prompt with **Approve**, **Deny** or **Details**. No prefix is needed. Details
 shows the full review without deciding. Only the first valid decision counts.
 If a prompt cannot show the full review safely, use the panel.
+
+When you ask Aether to send a message, it skips the initial random wait.
+With pacing on, it still allows time for reading and typing. Proactive
+replies keep the extra wait and scheduled sends keep their scheduled time.
+Check the panel for routine send results. Aether still alerts you in
+WhatsApp if a send fails or the outcome is uncertain.
 
 ### History and files
 

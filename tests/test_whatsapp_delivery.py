@@ -1,6 +1,7 @@
 """Exercise the encrypted delivery ledger against a synthetic link and a manual clock."""
 
 import asyncio
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock
 
@@ -50,18 +51,24 @@ async def queue(sender, monkeypatch):
     return wa, b, loop, worker
 
 
-@pytest.mark.parametrize(("wait", "length", "read", "typing"), [(30, 1, 1, 1), (300, 300, 8, 12)])
+@pytest.mark.parametrize(
+    ("wait", "length", "read", "typing"), [(0, 24, 2, 2), (30, 1, 1, 1), (300, 300, 8, 12)]
+)
 async def test_limits_restart_and_one_submission(queue, db, wait, length, read, typing):
     wa, b, loop, worker = queue
     worker.draw.return_value = wait
     for index in range(3):
         await wa.sync.receive(wa.access, message(str(index), origin="live", body="x" * length))
-    with owner():
+    with nullcontext() if wait else owner():
         ref = (await loop._execute(call(text="a" * length))).pending_ref
     assert not b.presence and not b.submitted and not worker.draw.called
     await loop.decide(ref, "approve")
     await loop.execute_decision(ref, "approved")
-    worker.draw.assert_called_once_with(30, 300)
+    if wait:
+        worker.draw.assert_called_once_with(30, 300)
+    else:
+        worker.draw.assert_not_called()
+        assert not any("queued" in q.text for q in b.sent)
     row, binding = await worker.ledger.next_delivery()
     assert row["status"] == "queued" and row["dispatched_at"] is None
     assert CHAT.encode() not in row["binding_enc"]
@@ -82,6 +89,7 @@ async def test_limits_restart_and_one_submission(queue, db, wait, length, read, 
     other = DeliveryWorker(wa, loop, clock=worker.clock)
     await asyncio.gather(worker.step(), other.step())
     assert len(b.submitted) == 1
+    assert not any("accepted the message" in q.text for q in b.sent)
     assert b.submitted[0].operation == binding["delivery"]["operation"]
     assert b.presence == [(CHAT, True), (CHAT, False)]
     assert (await worker.ledger.get(ref)).status == "executed"
@@ -107,7 +115,7 @@ async def test_cancel_during_typing(queue, change, db):
         assert queued.status == "pending" and "queued" in queued.content
         assert (await loop._execute(call())).status == "pending"
     assert await db.fetchval("SELECT count(*) FROM write_operations") == 1
-    b.now += timedelta(seconds=30)
+    worker.draw.assert_not_called()
     await worker.step()
     assert b.presence == [(CHAT, True)]
     if change == "manual":

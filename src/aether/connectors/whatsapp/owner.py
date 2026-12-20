@@ -90,7 +90,7 @@ class OwnerChat(MessagingConnector):
                 await self._send(identity, "Write /a followed by your request.", msg.message_id)
                 return
         if not text.strip() or re.match(
-            r"^(?:/?(?:approve|deny|details|revise|discard)\b|(?:yes|no)[.!?]?$)",
+            r"^(?:/?(?:approved?|deny|details|revise|discard)\b|(?:yes|no)[.!?]?$)",
             text.strip(),
             re.I,
         ):

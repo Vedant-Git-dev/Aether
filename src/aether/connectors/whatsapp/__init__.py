@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import Counter
 from collections.abc import Callable
 from contextlib import suppress
 
@@ -11,7 +12,7 @@ from ...config import AppConfig, WhatsAppMode
 from ...config_validation import whatsapp_config_error
 from ...memory.crypto import Cipher
 from ...whatsapp_identity import direct, number, phone
-from .access import Access, group_key, group_label, rules, snapshot, verified
+from .access import Access, group_key, group_title, rules, snapshot, verified
 from .owner import OwnerChat
 from .pairing import PairError, Pairing, masked
 from .protocol import (
@@ -26,7 +27,7 @@ from .protocol import (
     Status,
     Transport,
 )
-from .store import DEVICE, Lease, RecoveryRequired, SessionStore
+from .store import DEVICE, Lease, RecoveryRequired, SessionInUse, SessionStore
 from .transport import PipeTransport, installed
 
 log = logging.getLogger("aether.connectors.whatsapp")
@@ -74,6 +75,7 @@ class WhatsAppConnector(OwnerChat):
         self.delivery = None
         self.failed = asyncio.Event()
         self._can_sync = False
+        self._can_list_contacts = False
 
     def attach_memory(self, events, media, processor=None, owner=None, *, budget=None):
         from .sync import Sync
@@ -161,6 +163,11 @@ class WhatsAppConnector(OwnerChat):
                 if not self._stop.is_set():
                     await self._serve(self._lease)
                 return
+            except SessionInUse:
+                self.state = "reconnecting"
+                self.problem = "Waiting for the previous WhatsApp connection to close."
+                if delay == 1:
+                    log.info(self.problem)
             except RecoveryRequired as error:
                 self.invalidate()
                 if isinstance(error, Revoked) and self._lease:
@@ -213,6 +220,7 @@ class WhatsAppConnector(OwnerChat):
             self.state = "verifying"
             await self._request(bridge, lease, "restore")
             self._can_sync = "chat" in status.capabilities
+            self._can_list_contacts = "contacts" in status.capabilities
             if "scope" in status.capabilities:
                 self._bridge = bridge
                 if lease.binding.confirmed:
@@ -344,19 +352,46 @@ class WhatsAppConnector(OwnerChat):
             ):
                 raise PairError("WhatsApp could not verify that address.")
 
+    async def contacts(self):
+        async with self._io:
+            lease = self._lease
+            if not self._bridge or not lease or lease.binding.mode != "personal":
+                raise PairError("Link a personal account first.")
+            if not self._can_list_contacts:
+                return []
+            account = lease.binding.account
+            directory = await self._exchange(
+                Lookup(account=account, numbers=[], groups=False, contacts=True),
+                lease,
+                lease.binding.permission,
+            )
+            if not isinstance(directory, Directory) or directory.account != account:
+                raise ProtocolError
+            return [
+                {"handle": number(jid), "label": name}
+                for jid, name in directory.contacts.items()
+                if number(jid) and jid != account
+            ]
+
     async def groups(self):
         async with self._io:
             lease = self._lease
             if not self._bridge or not lease or lease.binding.mode != "personal":
                 raise PairError("Link a personal account first.")
             directory = await self._lookup(lease, include_people=False)
-            return [
-                {
-                    "handle": group_key(directory.account, g.jid),
-                    "label": group_label(directory.account, g),
-                }
-                for g in directory.groups
-            ]
+            counts = Counter(group_title(g) for g in directory.groups)
+            seen = Counter()
+            choices = []
+            for group in sorted(directory.groups, key=lambda g: g.jid):
+                title = group_title(group)
+                label = title
+                if counts[title] > 1:
+                    seen[title] += 1
+                    label = f"{title} ({seen[title]} of {counts[title]})"
+                    if group.members:
+                        label += f" · {group.members} members"
+                choices.append({"handle": group_key(directory.account, group.jid), "label": label})
+            return choices
 
     async def refresh_scope(self, *, confirm=None, restoring=False):
         if confirm is not None and (

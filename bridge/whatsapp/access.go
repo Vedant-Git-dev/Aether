@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"regexp"
+	"strings"
 	"time"
 
 	"go.mau.fi/whatsmeow/types"
@@ -70,14 +72,14 @@ func (b *bridge) lookup(data json.RawMessage) error {
 	var query struct {
 		Kind, Account    string
 		Numbers, Handles []string
-		Groups           bool
+		Groups, Contacts bool
 	}
 	if b.client == nil || !b.client.IsLoggedIn() || decode(data, &query) != nil || query.Account != b.account || len(query.Numbers) > 2048 || len(query.Handles) > 256 {
 		return invalid
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 7*time.Second)
 	defer cancel()
-	groups := []map[string]string{}
+	groups := []map[string]any{}
 	aliases := map[string][]string{}
 	handles := []string{}
 	if len(query.Handles) > 0 {
@@ -103,6 +105,19 @@ func (b *bridge) lookup(data json.RawMessage) error {
 			}
 		}
 	}
+	if query.Contacts {
+		if b.mode != "personal" || b.session == nil || query.Groups || len(query.Numbers)+len(query.Handles) != 0 {
+			return invalid
+		}
+		b.session.mu.Lock()
+		names := maps.Clone(b.session.keys.Contacts)
+		b.session.mu.Unlock()
+		delete(names, b.account)
+		if names == nil {
+			names = map[string]string{}
+		}
+		return b.write(map[string]any{"kind": "directory", "account": b.account, "groups": groups, "aliases": aliases, "contacts": names})
+	}
 	if query.Groups {
 		joined, err := b.client.GetJoinedGroups(ctx)
 		if err != nil {
@@ -110,7 +125,7 @@ func (b *bridge) lookup(data json.RawMessage) error {
 		}
 		for _, g := range joined {
 			if g.JID.Server == types.GroupServer {
-				groups = append(groups, map[string]string{"jid": g.JID.String(), "name": g.Name})
+				groups = append(groups, map[string]any{"jid": g.JID.String(), "name": g.Name, "members": max(g.ParticipantCount, len(g.Participants))})
 			}
 		}
 	}
@@ -141,4 +156,36 @@ func (b *bridge) lookup(data json.RawMessage) error {
 		}
 	}
 	return b.write(map[string]any{"kind": "directory", "account": b.account, "groups": groups, "aliases": aliases, "handles": handles})
+}
+
+func (s *pendingStore) rememberContact(jid, name, fallback string, saved bool) {
+	if name == "" {
+		name = fallback
+	}
+	if name == "" || !phoneJID.MatchString(jid) {
+		return
+	}
+	if len(name) > 384 {
+		return
+	}
+	name = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r < ' ' || r == '<' || r == '>' || r == '&' || r >= 0x2028 && r <= 0x202e || r >= 0x2066 && r <= 0x2069 {
+			return -1
+		}
+		return r
+	}, name))
+	if name == "" || len(name) > 96 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old := s.keys.Contacts[jid]
+	if old == name || old != "" && !saved || old == "" && len(s.keys.Contacts) >= 2048 {
+		return
+	}
+	if s.keys.Contacts == nil {
+		s.keys.Contacts = map[string]string{}
+	}
+	s.keys.Contacts[jid] = strings.Clone(name)
+	s.dirty = true
 }

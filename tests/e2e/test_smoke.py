@@ -218,7 +218,20 @@ def test_link_whatsapp(page, live_server, token, personal):
     page.goto(f"{live_server}/#/contacts")
     page.get_by_test_id("contact-app").select_option("whatsapp")
     if personal:
-        page.get_by_label("Add a joined group").select_option(index=1)
+        field = page.get_by_test_id("contact-search")
+        field.fill("saM")
+        choices = page.get_by_role("list", name="People and groups")
+        choices.get_by_text("+12025550102").wait_for()
+        assert choices.get_by_role("button").count() == 2
+        field.press("Enter")
+        assert page.get_by_test_id("contact-row").count() == 0
+        choices.get_by_text("+12025550103").click()
+        page.get_by_test_id("contact-row").filter(has_text="+12025550103").wait_for()
+        field.fill("sam")
+        assert page.get_by_test_id("contact-row").filter(has_text="Sam").count() == 1
+        field.fill("friends")
+        choices.get_by_text("Friends (1 of 2)", exact=True).click()
+        page.get_by_test_id("contact-row").filter(has_text="Friends (1 of 2)").wait_for()
         page.get_by_text("Confirm chat access").click()
         page.get_by_test_id("contact-row").filter(has_text="Friends").first.wait_for()
         assert "@g.us" not in page.locator("body").inner_text()

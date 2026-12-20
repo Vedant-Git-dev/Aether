@@ -74,7 +74,7 @@ class Control(Model):
 class Status(Model):
     kind: Literal["status"] = "status"
     state: State
-    capabilities: list[Literal["restore", "scope", "chat"]] = Field(max_length=3)
+    capabilities: list[Literal["restore", "scope", "chat", "contacts"]] = Field(max_length=4)
     account: Reference | None = None
     error: Literal["invalid_session", "revoked", "temporary", "unavailable"] | None = None
 
@@ -130,11 +130,13 @@ class Lookup(Model):
     handles: list[Reference] = Field(default_factory=list, max_length=256)
     numbers: list[Reference]
     groups: bool
+    contacts: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class Group(Model):
     jid: str = Field(pattern=r"^[0-9-]{1,40}@g\.us$")
     name: str = Field(max_length=256)
+    members: Counter = 0
 
 
 class Directory(Model):
@@ -143,6 +145,9 @@ class Directory(Model):
     handles: list[Reference] = Field(default_factory=list, max_length=256)
     aliases: dict[Reference, list[Reference]]
     groups: list[Group]
+    contacts: dict[Reference, Annotated[str, Field(max_length=96)]] = Field(
+        default_factory=dict, max_length=2048
+    )
 
 
 class Scope(Model):

@@ -25,5 +25,5 @@ result = subprocess.run([sys.argv[1]], input=len(request).to_bytes(4) + request,
 assert not result.stderr
 assert int.from_bytes(result.stdout[:4]) == len(result.stdout) - 4
 payload = json.loads(result.stdout[4:])["payload"]
-assert payload == {"kind":"status","state":"disconnected","capabilities":["restore","scope","chat"]}
+assert payload == {"kind":"status","state":"disconnected","capabilities":["restore","scope","chat","contacts"]}
 PY

@@ -14,6 +14,7 @@ import (
 )
 
 type enrollmentKeys struct {
+	Contacts       map[string]string `json:",omitempty"`
 	Identities     map[string][32]byte
 	Sessions       map[string][]byte
 	Senders        map[string][]byte `json:",omitempty"`
@@ -24,10 +25,11 @@ type enrollmentKeys struct {
 
 type pendingStore struct {
 	*store.NoopStore
-	mu     sync.Mutex
-	keys   enrollmentKeys
-	device *deviceRecord
-	dirty  bool
+	mu       sync.Mutex
+	keys     enrollmentKeys
+	device   *deviceRecord
+	dirty    bool
+	personal bool
 }
 
 func pending() *pendingStore {
@@ -317,6 +319,7 @@ func (b *bridge) connect() error {
 	record := deviceData(d)
 	ps.device = &record
 	ps.keys = *b.bootstrap
+	ps.personal = b.mode == "personal"
 	if ps.keys.Identities == nil || ps.keys.PreKeys == nil || ps.keys.Sessions == nil {
 		return invalid
 	}
@@ -361,5 +364,38 @@ func (b *bridge) flush() error {
 		return err
 	}
 	s.dirty = false
+	return nil
+}
+
+func (s *pendingStore) PutContactName(_ context.Context, jid types.JID, first, full string) error {
+	if !s.personal {
+		return nil
+	}
+	id := jid.ToNonAD().String()
+	if first == "" && full == "" {
+		s.mu.Lock()
+		if _, ok := s.keys.Contacts[id]; ok {
+			delete(s.keys.Contacts, id)
+			s.dirty = true
+		}
+		s.mu.Unlock()
+	} else {
+		s.rememberContact(id, full, first, true)
+	}
+	return nil
+}
+
+func (s *pendingStore) PutAllContactNames(ctx context.Context, entries []store.ContactEntry) error {
+	if !s.personal {
+		return nil
+	}
+	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := s.PutContactName(ctx, e.JID, e.FirstName, e.FullName); err != nil {
+			return err
+		}
+	}
 	return nil
 }

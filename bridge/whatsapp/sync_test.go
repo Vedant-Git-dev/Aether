@@ -14,6 +14,7 @@ import (
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
 	"go.mau.fi/whatsmeow/proto/waWeb"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
@@ -121,5 +122,45 @@ func TestEarlyHistoryIsBounded(t *testing.T) {
 	s.queueHistory(m)
 	if !s.gap.Load() {
 		t.Fatal("unreported gap")
+	}
+}
+
+func TestPersonalContactNames(t *testing.T) {
+	s := sampleStream()
+	s.filter.session = pending()
+	jid := "12025550101@s.whatsapp.net"
+	other := "12025550102@s.whatsapp.net"
+	h := &waHistorySync.HistorySync{SyncType: waHistorySync.HistorySync_FULL.Enum(),
+		InlineContacts: []*waHistorySync.InlineContact{{PnJID: &jid, FullName: new("Sam")}},
+		Conversations:  []*waHistorySync.Conversation{{ID: &other, Name: new("Filtered")}}}
+	data, err := proto.Marshal(h)
+	if err != nil || s.decodeHistory(compressed(data)) != nil {
+		t.Fatal("history")
+	}
+	s.filter.session.rememberContact(jid, "Replacement", "", false)
+	s.filter.session.rememberContact("111@g.us", "Group", "", true)
+	if names := s.filter.session.keys.Contacts; len(names) != 1 || names[jid] != "Sam" {
+		t.Fatal("unexpected names")
+	}
+	s.filter.mode = "dedicated"
+	s.filter.session = pending()
+	if s.decodeHistory(compressed(data)) != nil || len(s.filter.session.keys.Contacts) != 0 {
+		t.Fatal("dedicated contacts")
+	}
+}
+
+func TestContactUpdates(t *testing.T) {
+	s := pending()
+	s.personal = true
+	jid := types.NewJID("12025550101", types.DefaultUserServer)
+	if s.PutAllContactNames(t.Context(), []store.ContactEntry{{JID: jid, FirstName: "Sam", FullName: "Sam Hill"}}) != nil || s.keys.Contacts[jid.String()] != "Sam Hill" {
+		t.Fatal("saved contact")
+	}
+	if s.PutContactName(t.Context(), jid, "", "") != nil || len(s.keys.Contacts) != 0 {
+		t.Fatal("removed contact")
+	}
+	s.personal = false
+	if s.PutContactName(t.Context(), jid, "Sam", "") != nil || len(s.keys.Contacts) != 0 {
+		t.Fatal("dedicated contact")
 	}
 }

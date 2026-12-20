@@ -87,7 +87,11 @@ class PairBridge:
 
     async def exchange(self, frame):
         msg = frame.payload
-        data = Status(state="disconnected", account=self.account, capabilities=["restore", "scope"])
+        data = Status(
+            state="disconnected",
+            account=self.account,
+            capabilities=["restore", "scope", "contacts"],
+        )
         if msg.kind == "begin":
             data = PairUpdate(qr="synthetic")
         elif isinstance(msg, Enrollment):
@@ -124,7 +128,12 @@ class PairBridge:
                 account=self.account,
                 handles=msg.handles,
                 aliases=aliases,
-                groups=[Group(jid=f"{n}@g.us", name="Friends") for n in [111, 222]],
+                groups=[Group(jid=f"{n}@g.us", name="Friends") for n in [111, 222]]
+                if msg.groups
+                else [],
+                contacts={"12025550102@s.whatsapp.net": "Sam", "12025550103@s.whatsapp.net": "Sam"}
+                if msg.contacts
+                else {},
             )
         return Frame.decode(frame.model_copy(update={"payload": data}).encode())
 

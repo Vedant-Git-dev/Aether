@@ -16,6 +16,10 @@ class StaleSession(Exception):
     pass
 
 
+class SessionInUse(StaleSession):
+    pass
+
+
 class RecoveryRequired(Exception):
     pass
 
@@ -106,7 +110,7 @@ class SessionStore:
                     if not existing["leased"]:
                         await storage.purge_whatsapp_link(conn, existing["generation"])
                 elif existing:
-                    raise StaleSession
+                    raise SessionInUse
                 return None
             try:
                 binding = Binding.model_validate(

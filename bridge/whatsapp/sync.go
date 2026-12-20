@@ -63,7 +63,7 @@ func (b *bridge) openStream() {
 	b.closeStream()
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &stream{client: b.client, ctx: ctx, cancel: cancel, live: make(chan json.RawMessage, 16), pages: make(chan json.RawMessage, 1), history: make(chan *waE2E.HistorySyncNotification, 1),
-		filter: &bridge{client: b.client, scope: b.scope, current: b.current, account: b.account, mode: b.mode}}
+		filter: &bridge{client: b.client, session: b.session, scope: b.scope, current: b.current, account: b.account, mode: b.mode}}
 	b.stream = s
 	s.filter.fresh.Store(b.fresh.Load())
 	s.handler = b.client.AddEventHandler(s.receive)
@@ -256,6 +256,9 @@ func (b *bridge) normalize(e *events.Message, origin string) map[string]any {
 	} else if text == "" && len(flags) == 0 {
 		return nil
 	}
+	if b.mode == "personal" && b.session != nil && kind == "direct" && !i.IsFromMe && len(flags) == 0 {
+		b.session.rememberContact(chat, i.PushName, "", false)
+	}
 	var reply, replyAuthor any
 	if ctx.GetStanzaID() != "" {
 		reply = ctx.GetStanzaID()
@@ -312,6 +315,11 @@ func (s *stream) decodeHistory(data []byte) error {
 	if err != nil || len(raw) > 2<<20 || (proto.UnmarshalOptions{RecursionLimit: 32, DiscardUnknown: true}).Unmarshal(raw, &history) != nil {
 		return invalid
 	}
+	if s.filter.mode == "personal" && s.filter.session != nil {
+		for _, c := range history.GetInlineContacts() {
+			s.filter.session.rememberContact(c.GetPnJID(), c.GetFullName(), c.GetFirstName(), true)
+		}
+	}
 	for _, c := range history.GetConversations() {
 		jid, err := types.ParseJID(c.GetID())
 		if err != nil || c.GetEphemeralExpiration() != 0 {
@@ -323,6 +331,9 @@ func (s *stream) decodeHistory(data []byte) error {
 		}
 		if !s.filter.allows(s.filter.current, s.filter.account, kind, c.GetID()) {
 			continue
+		}
+		if kind == "direct" && s.filter.mode == "personal" && s.filter.session != nil {
+			s.filter.session.rememberContact(c.GetID(), c.GetName(), c.GetDisplayName(), false)
 		}
 		entries := c.GetMessages()
 		sort.SliceStable(entries, func(i, j int) bool {
