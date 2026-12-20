@@ -87,7 +87,6 @@
       $urKey = G "UPTIME_API_KEY"
 
       $wb = G "WORKBENCH_PROVIDER" "none"
-      $needsPublic = ($apps -ne "") -or ($wb -eq "github_actions")
 
       $configPath = Join-Path $StateDir 'config.generated.yaml'
       $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($configPath))
@@ -177,14 +176,9 @@
             $envp["AETHER_ENCRYPTION_KEY"] = $enc
           }
           Api "PATCH" "/services/$sid" (@{ autoDeployTrigger = "off" } | ConvertTo-Json) | Out-Null
-          $url = $svc.serviceDetails.url
           foreach ($k in $envp.Keys) {
             Api "PUT" "/services/$sid/env-vars/$k" (@{ value = $envp[$k] } | ConvertTo-Json) | Out-Null
           }
-          $dep = Api "POST" "/services/$sid/deploys" (@{ clearCache = "do_not_clear" } | ConvertTo-Json)
-          $depId = $dep.id
-        } else {
-          $url = "https://$name.onrender.com"
         }
       } else {
         $sd = [ordered]@{
@@ -199,7 +193,6 @@
         if ($dry) {
           Out "  [dry-run] would POST /services to create '$name' on plan '$plan' in $region"
           $sid = "srv-dryrun"
-          $url = "https://$name.onrender.com"
         } else {
           $payload = @{ type = "web_service"; name = $name; ownerId = $owner; repo = $repo; autoDeployTrigger = "off"; envVars = $arr; serviceDetails = $sd } | ConvertTo-Json -Depth 12
           Out "Creating Render service '$name'..."
@@ -210,26 +203,25 @@
           } catch {
             throw "Render service creation failed: $($_.Exception.Message)"
           }
-          $svc = Api "GET" "/services/$sid"
-          $url = $svc.serviceDetails.url
-          if (-not $url) { $url = "https://$name.onrender.com" }
-          Api "PUT" "/services/$sid/env-vars/AETHER_PUBLIC_URL" (@{ value = $url } | ConvertTo-Json) | Out-Null
-          if ($needsPublic) {
-            $dep = Api "POST" "/services/$sid/deploys" (@{ clearCache = "do_not_clear" } | ConvertTo-Json)
-            $depId = $dep.id
-          } else {
-            $first = @(Api "GET" "/services/$sid/deploys?limit=1")
-            if ($first.Count -and $first[0].deploy.id) {
-              $depId = $first[0].deploy.id
-            } else {
-              $dep = Api "POST" "/services/$sid/deploys" (@{ clearCache = "do_not_clear" } | ConvertTo-Json)
-              $depId = $dep.id
-            }
-          }
+          Write-Kv (Join-Path $StateDir "state.env") @{ SERVICE_ID = $sid }
         }
       }
 
-      if (-not $dry) {
+      if ($dry) {
+        $url = "https://<assigned-host>"
+      } else {
+        for ($attempt = 1; $attempt -le 5; $attempt++) {
+          if ($attempt -gt 1) { Start-Sleep -Seconds 2 }
+          try { $svc = Api "GET" "/services/$sid" } catch { continue }
+          if ($svc.serviceDetails.url -match '^https://[a-z0-9-]+\.onrender\.com/?$') {
+            $url = $svc.serviceDetails.url.TrimEnd('/')
+            break
+          }
+        }
+        if (-not $url) { throw "Render did not return a public URL for $sid. Rerun setup to retry." }
+        Api "PUT" "/services/$sid/env-vars/AETHER_PUBLIC_URL" (@{ value = $url } | ConvertTo-Json) | Out-Null
+        $dep = Api "POST" "/services/$sid/deploys" (@{ clearCache = "do_not_clear" } | ConvertTo-Json)
+        $depId = $dep.id
         Out "Waiting for the deploy (the first build takes a few minutes)..."
         $status = ""; $tries = 0
         while ($tries -lt 120) {
@@ -326,14 +318,9 @@
       }
 
       # OAuth redirect URIs (the code path is /api/oauth/<provider>/callback)
-      if ($apps) {
+      if ($apps -match 'github|linkedin') {
         Out ""
         Out "OAuth redirect URIs to register:"
-        if ($apps -match 'gmail|calendar|drive|docs') {
-          Out "  Google:   $url/api/oauth/google/callback"
-          Out "  Origin:   $url  (authorized JavaScript origin for the Drive picker)"
-          OpenUrl "https://console.cloud.google.com/apis/credentials"
-        }
         if ($apps -match 'github') {
           Out "  GitHub:   $url/api/oauth/github/callback"
           OpenUrl "https://github.com/settings/developers"

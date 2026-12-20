@@ -52,6 +52,12 @@ async def test_provider_store_round_trip(db) -> None:
     assert loaded.account_label == "me@example.com"
     assert loaded.scopes == "read write"
 
+    assert loaded.disabled_apps == ()
+    await store.set_disabled_apps("google", ("drive",))
+    listed = next(row for row in await store.list() if row.provider == "google")
+    assert listed.disabled_apps == ("drive",)
+    assert listed.updated_at == loaded.updated_at
+
     await store.update_tokens(
         "google",
         access_token="new-access",
@@ -62,6 +68,7 @@ async def test_provider_store_round_trip(db) -> None:
     )
     updated = await store.get("google")
     assert updated is not None
+    assert updated.disabled_apps == ("drive",)
     assert updated.access_token == "new-access"
     assert updated.refresh_token == "new-refresh"
 
