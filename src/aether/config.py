@@ -404,9 +404,18 @@ class PlatformToggle(BaseModel):
     enabled: bool = False
 
 
+WhatsAppMode = Literal["dedicated", "personal"]
+
+
+class WhatsAppConfig(BaseModel, extra="forbid", validate_assignment=True):
+    enabled: bool = Field(default=False, strict=True)
+    mode: WhatsAppMode | None = None
+
+
 class MessagingConfig(BaseModel):
     telegram: PlatformToggle = Field(default_factory=PlatformToggle)
     discord: PlatformToggle = Field(default_factory=PlatformToggle)
+    whatsapp: WhatsAppConfig = Field(default_factory=WhatsAppConfig)
 
 
 class ContactRule(BaseModel):
@@ -455,6 +464,7 @@ class ContactsConfig(BaseModel):
     gmail: AppContacts = Field(default_factory=AppContacts)
     telegram: AppContacts = Field(default_factory=AppContacts)
     discord: AppContacts = Field(default_factory=AppContacts)
+    whatsapp: AppContacts = Field(default_factory=AppContacts)
 
 
 class AuthzRule(BaseModel):

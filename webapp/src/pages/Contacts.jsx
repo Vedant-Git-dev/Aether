@@ -9,8 +9,8 @@ import { Button, Card, Field, Select } from "../components/ui.jsx";
 import EmptyState, { NoToken } from "../components/EmptyState.jsx";
 import { useToast } from "../components/Toasts.jsx";
 import { useData } from "../store.jsx";
-import { api, hasToken } from "../lib/api.js";
-import { personName, platformLabel } from "../lib/describe.js";
+import { api, hasToken, whatsapp } from "../lib/api.js";
+import { personName, platformLabel, plainText } from "../lib/describe.js";
 
 // what each app's list governs, in the app's own words
 const APP_HINTS = {
@@ -28,6 +28,7 @@ export default function ContactsPage() {
   const [error, setError] = useState("");
   const [selectedApp, setSelectedApp] = useState("");
   const [query, setQuery] = useState("");
+  const [groups, setGroups] = useState([]);
   const [busy, setBusy] = useState(false);
 
   // the dropdown offers only apps that are actually connected
@@ -36,12 +37,18 @@ export default function ContactsPage() {
 
   // cross-app rules count on every app, so they appear in every app's list
   // and carry their own Remove path
-  const wildcard = (state?.allowlist || []).map((entry) => ({ ...entry, list: "any" }));
-  const entries = app ? [...app.allowlist, ...wildcard] : [];
+  const wildcard = (state?.allowlist || []).filter(entry => entry.platform !== "whatsapp").map((entry) => ({ ...entry, list: "any" }));
+  const wa = app?.key === "whatsapp";
+  const dedicated = wa && app.account_mode === "dedicated";
+  const label = entry => wa && entry.handle.startsWith("group-")
+    ? groups.find(g => g.handle === entry.handle)?.label || "Group · " + entry.handle.slice(-6)
+    : wa && entry.handle.endsWith("@lid") ? "Verified account · " + entry.handle.split("@")[0].slice(-4)
+    : personName(entry.platform, entry.handle);
+  const entries = wa ? app.allowlist : app ? [...app.allowlist, ...wildcard] : [];
   const needle = query.trim().toLowerCase();
   const visible = entries.filter((entry) => {
     if (!needle) return true;
-    return [personName(entry.platform, entry.handle), entry.handle, platformLabel(entry.platform)]
+    return [label(entry), entry.handle, platformLabel(entry.platform)]
       .some((value) => value.toLowerCase().includes(needle));
   });
   const everyone = app ? (app.mode ?? state.mode) === "off" : false;
@@ -56,6 +63,14 @@ export default function ContactsPage() {
       .catch((e) => alive && setError(e.message));
     return () => { alive = false; };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    setGroups([]);
+    if (wa && !dedicated) whatsapp("/groups").then(data => active && setGroups(data.map(g => ({ ...g, label: plainText(g.label) }))))
+      .catch(() => active && toast("Joined groups are unavailable.", "err"));
+    return () => { active = false; };
+  }, [wa, dedicated, app?.generation]);
 
   // every write answers with the fresh state, so the page updates in one
   // round-trip — refusals arrive as plain words and only toast
@@ -84,7 +99,7 @@ export default function ContactsPage() {
     write(
       `/api/contacts/apps/${app.key}/allowlist`,
       jsonOpts("POST", { platform: app.key, handle: who }),
-      `${personName(app.key, who)} can now reach Aether on ${title}.`,
+      wa ? "Updated WhatsApp access." : `${personName(app.key, who)} can now reach Aether on ${title}.`,
     );
     setQuery("");
   };
@@ -98,7 +113,7 @@ export default function ContactsPage() {
     write(
       path,
       jsonOpts("DELETE", { platform: entry.platform, handle: entry.handle }),
-      entry.list === "any"
+      wa ? "Updated WhatsApp access." : entry.list === "any"
         ? `${personName(entry.platform, entry.handle)} can no longer reach Aether anywhere.`
         : `${personName(entry.platform, entry.handle)} can no longer reach Aether on ${title}.`,
     );
@@ -150,11 +165,12 @@ export default function ContactsPage() {
                 <option key={a.key} value={a.key}>{appTitle(a.key)}</option>
               ))}
             </Select>
+            {!dedicated && <>
             <Field
               data-testid="contact-search"
               type="text"
               aria-label="Search or add a name"
-              placeholder="Search or add a name"
+              placeholder={wa ? "Search or add a number with country code" : "Search or add a name"}
               value={query}
               disabled={busy}
               onChange={(e) => setQuery(e.target.value)}
@@ -180,10 +196,23 @@ export default function ContactsPage() {
                 Everyone
               </Button>
             </div>
+            </>}
           </div>
-
+          {dedicated ? <p className="mt-3 text-sm">All chats and joined groups on this separate number are in scope.</p> : <>
+          {wa && <div className="mt-3 space-y-2 text-sm">
+            <p>Personal account · {app.account}. Groups include all participants inside the group only.</p>
+            {groups.length > 0 && <Select aria-label="Add a joined group" value="" disabled={busy}
+              onChange={e => write("/api/contacts/apps/whatsapp/allowlist", jsonOpts("POST", { handle: e.target.value }))}>
+              <option value="" disabled>Add a joined group</option>
+              {groups.map(g => <option key={g.handle} value={g.handle}>{g.label}</option>)}
+            </Select>}
+            {app.confirm_scope && <>
+              <p>Access is paused. Review the list and filtering setting before applying them to this account.</p>
+              <Button disabled={busy} onClick={() => write("/api/whatsapp/access", jsonOpts("POST", { generation: app.generation }))}>Confirm chat access</Button>
+            </>}
+          </div>}
           <p className="mt-3 text-[12px] text-ink-2" data-testid="contact-mode-text">
-            {everyone
+            {wa ? (everyone ? "Filtering is off. All chats are in scope." : "Filtering is on. Only the chats below are in scope.") : everyone
               ? `Everyone can reach Aether on ${title} right now.`
               : `Only the people below can reach Aether on ${title}.`}
           </p>
@@ -201,13 +230,13 @@ export default function ContactsPage() {
                 >
                   <div className="min-w-0">
                     <div className="truncate text-[13px] text-ink">
-                      {personName(entry.platform, entry.handle)}
+                      {label(entry)}
                       {entry.list === "any" ? (
                         <span className="ml-2 text-[11.5px] text-ink-3">any app</span>
                       ) : null}
                     </div>
                     <div className="truncate text-[11.5px] text-ink-3">
-                      {platformLabel(entry.platform)} · {entry.handle}
+                      {wa ? (entry.handle.startsWith("group-") ? "WhatsApp group" : "WhatsApp") : platformLabel(entry.platform) + " · " + entry.handle}
                     </div>
                   </div>
                   <Button data-testid="contact-remove" disabled={busy} onClick={() => removeEntry(entry)}>
@@ -230,6 +259,7 @@ export default function ContactsPage() {
               />
             </div>
           )}
+          </>}
         </Card>
       )}
     </div>

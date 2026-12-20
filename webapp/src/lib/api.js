@@ -42,3 +42,14 @@ export async function fetchMedia(path) {
   if (!res.ok) throw new Error(`media request failed (${res.status})`);
   return res.blob();
 }
+
+export function whatsapp(path = "", method = "GET", body, secret) {
+  return api("/api/whatsapp" + path, {
+    method, cache: "no-store", keepalive: method === "DELETE",
+    headers: {
+      ...(secret && { "x-aether-attempt": secret }),
+      ...(body && { "content-type": "application/json" }),
+    },
+    body: body && JSON.stringify(body),
+  });
+}

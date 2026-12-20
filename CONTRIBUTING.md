@@ -123,7 +123,10 @@ config and the fixture server.
 - Do not add attribution trailers of any kind.
 
 CI runs Ruff, the sealed-storage guard, unit tests on Python 3.12 and 3.14,
-Postgres integration tests, the panel build, and Chromium browser tests.
+Postgres integration tests, offline WhatsApp bridge tests, the panel build,
+and Chromium browser tests. For bridge changes, use Go 1.27.5 in
+`bridge/whatsapp` and run `go mod verify`, `go vet ./...` and
+`CGO_ENABLED=0 go test ./...`. Keep the tests offline and use synthetic devices.
 
 ## Changelog and releases
 

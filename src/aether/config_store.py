@@ -22,6 +22,7 @@ still correct, and the next boot merges the same rows.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from dataclasses import dataclass
@@ -294,6 +295,9 @@ class ConfigManager:
         self._base = live.model_copy(deep=True)  # the yaml snapshot reset falls back to
         self._loop: Any = None
         self._surfaces: Any = None
+        self._whatsapp = None
+        self._contacts_lock = asyncio.Lock()
+        self._messaging_lock = asyncio.Lock()
         self._tools: Any = None
         self._host: Any = None
         self._approvals: Any = None
@@ -305,6 +309,7 @@ class ConfigManager:
         *,
         loop: Any = None,
         surfaces: Any = None,
+        whatsapp=None,
         tools: Any = None,
         host: Any = None,
         approvals: Any = None,
@@ -316,6 +321,7 @@ class ConfigManager:
         still persists — it merges at the next boot."""
         self._loop = loop
         self._surfaces = surfaces
+        self._whatsapp = whatsapp
         self._tools = tools
         self._host = host
         self._approvals = approvals
@@ -336,6 +342,11 @@ class ConfigManager:
         rows = await self._store.load()
         applied = 0
         for path in sorted(rows, key=lambda p: (p.count("."), p)):
+            if path == "messaging.whatsapp.mode":
+                if rows[path] in ("personal", "dedicated"):
+                    self._live.messaging.whatsapp.mode = rows[path]
+                    applied += 1
+                continue
             if path in _OWNER_PATHS:
                 app = _OWNER_PATHS[path]
                 saved = rows[path]
@@ -435,7 +446,11 @@ class ConfigManager:
         try:
             if evidence is None:
                 evidence = {}
-            note = await self._set(op, path.strip(), value, source, evidence)
+            if path.strip().lower().startswith("contacts."):
+                async with self._contacts_lock:
+                    note = await self._set(op, path.strip(), value, source, evidence)
+            else:
+                note = await self._set(op, path.strip(), value, source, evidence)
             return True, note
         except ConfigError as exc:
             return False, str(exc)
@@ -801,6 +816,15 @@ class ConfigManager:
         plain-words apply note ("" when there's nothing to say). Unwired
         refs log and continue — the row is already persisted."""
         root = resolved.root
+        if (
+            root == "contacts"
+            and self._whatsapp
+            and resolved.canonical.startswith(
+                ("contacts.whatsapp.", "contacts.mode", "contacts.allowlist")
+            )
+        ):
+            await self._whatsapp.refresh_scope()
+            return ""
         if root == "llm":
             evidence["activation"] = "restart_required"
             if restart.request():
@@ -827,7 +851,8 @@ class ConfigManager:
                 return f" — new approvals now wait {hours:g}h before expiring"
             return " — the gate uses the new rules from the next call"
         if root == "messaging":
-            return await self._apply_messaging(evidence)
+            async with self._messaging_lock:
+                return await self._apply_messaging(evidence)
         if root == "mcp_servers":
             return await self._apply_mcp(evidence)
         evidence["activation"] = "next_use"
@@ -850,6 +875,7 @@ class ConfigManager:
             on_decision=self._loop.execute_decision,
             on_inbound=self._loop.handle_inbound,
             on_task_decision=self._on_task_decision,
+            whatsapp=self._whatsapp,
         )
         desired = {c.name: c for c in fresh}
         current = {c.name: c for c in self._surfaces.connectors}
@@ -1218,7 +1244,9 @@ class ConfigManager:
         if name == "messaging":
             m = live.messaging
             onoff = lambda t: "on" if t.enabled else "off"  # noqa: E731
-            return f"messaging: telegram {onoff(m.telegram)} · discord {onoff(m.discord)}"
+            return f"messaging: telegram {onoff(m.telegram)} · discord {onoff(m.discord)}" + (
+                " · WhatsApp on" if m.whatsapp.enabled else ""
+            )
         if name == "contacts":
             c = live.contacts
             senders = (
@@ -1228,7 +1256,7 @@ class ConfigManager:
             )
             apps = [
                 f"{app} {s.mode or 'default'} ({len(s.allowlist)})"
-                for app in ("gmail", "telegram", "discord")
+                for app in ("gmail", "telegram", "discord", "whatsapp")
                 if (s := getattr(c, app)) is not None and (s.mode is not None or s.allowlist)
             ]
             own = f" · own lists: {', '.join(apps)}" if apps else ""
@@ -1274,7 +1302,7 @@ class ConfigManager:
                 lines.append(f"  {_plain_entry(s)}{marker}")
             return "\n".join(lines)
         if name == "messaging":
-            for platform in ("telegram", "discord"):
+            for platform in type(self._live.messaging).model_fields:
                 live_v = getattr(self._live.messaging, platform).enabled
                 base_v = getattr(self._base.messaging, platform).enabled
                 marker = " (changed from config.yaml)" if live_v != base_v else ""

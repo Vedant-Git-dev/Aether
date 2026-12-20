@@ -18,7 +18,7 @@ from typing import Any
 import asyncpg
 
 from ..memory.crypto import Cipher, CryptoError
-from ..memory.storage import operation_tokens
+from ..memory.storage import operation_tokens, retire_whatsapp_prompt
 from ..tools.model import digest
 from ..tools.result import ToolOutcome
 from .audit import AuditLog
@@ -119,7 +119,7 @@ def _review_binding(review: dict) -> dict:
         **write_binding(
             review["action"],
             review["account"],
-            review["inputs"],
+            review.get("effect_inputs", review["inputs"]),
             review["origin"],
             review["definition"],
         ),
@@ -418,10 +418,8 @@ class Approvals:
         media_id: int | None = None,
     ) -> Approval | ToolOutcome:
         """Park a call. The row is written (params encrypted, bound to the
-        row id via AAD) and an audit entry records the hold. `media_id`
-        stays supported for rows parked before media-carrying calls began
-        being refused at the gate — those legacy references keep their
-        blobs safe from eviction while their questions still wait."""
+        row id via AAD) and an audit entry records the hold. A referenced
+        file stays protected while the review waits for a decision."""
         expires_at = datetime.now(UTC) + self._ttl
         binding = _review_binding(review) if review and "action" in review else None
         async with self._pool.acquire() as conn, conn.transaction():
@@ -484,7 +482,7 @@ class Approvals:
         return approval
 
     async def decide(
-        self, approval_id: int, decision: str, decided_by: str = "user"
+        self, approval_id: int, decision: str, decided_by: str = "user", *, validate=None
     ) -> Approval | None:
         """Approve or deny a still-pending, unexpired approval. Returns the
         updated Approval, or None if it was already decided or expired."""
@@ -498,21 +496,27 @@ class Approvals:
             if row is None:
                 return None
             approval = self._to_approval(row)
+            if decided_by == "whatsapp" and (
+                validate is None or not await validate(conn, approval)
+            ):
+                return None
             approval.status = decision
             approval.decided_by = decided_by
             approval.decided_at = datetime.now(UTC)
             updated = await conn.fetchval(
                 "UPDATE pending_approvals SET status=$1, decided_by=$2, decided_at=$3,"
-                " media_id=NULL, telegram_card_enc=NULL, params_enc=COALESCE($4,params_enc)"
+                " media_id=CASE WHEN $6 THEN media_id END, telegram_card_enc=NULL, params_enc=COALESCE($4,params_enc)"
                 " WHERE id=$5 AND expires_at > clock_timestamp() RETURNING id",
                 decision,
                 decided_by,
                 approval.decided_at,
                 approval.seal(self._cipher) if approval.review else None,
                 approval_id,
+                decision == APPROVED and (approval.review or {}).get("action") == "whatsapp.send",
             )
             if updated is None:
                 return None
+            await retire_whatsapp_prompt(conn, approval_id)
             if decision == DENIED:
                 await _finish_time_review(conn, approval_id, DENIED)
             params = approval.params
@@ -545,7 +549,10 @@ class Approvals:
                 bool(current)
                 and stored == approval
                 and stored.review == current
-                and (stored.decided_by == "user" or stored.decided_by in current["destinations"])
+                and (
+                    stored.decided_by == "user"
+                    or stored.decided_by in current.get("approval_chats", current["destinations"])
+                )
             )
             operation = await conn.fetchrow(
                 "SELECT * FROM write_operations WHERE approval_id=$1 AND status='reserved'"
@@ -614,7 +621,7 @@ class Approvals:
             await self._record(conn, outcome, None, approval_id)
             await _finish_time_review(conn, approval_id, status)
             tool = await conn.fetchval(
-                "UPDATE pending_approvals SET status=$1 WHERE id=$2"
+                "UPDATE pending_approvals SET status=$1, media_id=NULL WHERE id=$2"
                 " AND status IN ('approved','uncertain') RETURNING tool_name",
                 status,
                 approval_id,
@@ -680,6 +687,7 @@ class Approvals:
                 " RETURNING id, tool_name, params_enc"
             )
             for row in rows:
+                await retire_whatsapp_prompt(conn, row["id"])
                 await _finish_time_review(conn, row["id"], "expired")
                 try:
                     _, params = _unpack(

@@ -43,6 +43,19 @@ from aether.config import (
 )
 from aether.config_store import apply_note
 from aether.connectors.base import InboundMessage
+from aether.connectors.whatsapp import WhatsAppConnector
+from aether.connectors.whatsapp.protocol import (
+    Directory,
+    Enrollment,
+    Frame,
+    Group,
+    Load,
+    PairUpdate,
+    Proof,
+    Records,
+    Status,
+)
+from aether.connectors.whatsapp.store import DEVICE, Lease
 from aether.memory.entities import Entity, EntityNote
 from aether.memory.events import Event
 from aether.proactive import ProactiveTask
@@ -57,7 +70,112 @@ API_TOKEN = "secret"
 _QUIET_HOURS_RE = _re_compile(r"\d{2}:\d{2}-\d{2}:\d{2}")
 
 # the apps that carry their own contacts slice, matching the config model
-_APPS_WITH_OWN_LISTS = ("gmail", "telegram", "discord")
+_APPS_WITH_OWN_LISTS = ("gmail", "telegram", "discord", "whatsapp")
+
+
+class PairBridge:
+    account = "12025550100@s.whatsapp.net"
+    owner = "12025550101@s.whatsapp.net"
+    code = ""
+    invalid = None
+
+    async def start(self):
+        pass
+
+    async def close(self):
+        pass
+
+    async def exchange(self, frame):
+        msg = frame.payload
+        data = Status(state="disconnected", account=self.account, capabilities=["restore", "scope"])
+        if msg.kind == "begin":
+            data = PairUpdate(qr="synthetic")
+        elif isinstance(msg, Enrollment):
+            personal = msg.mode == "personal"
+            owner = self.account if personal else self.owner
+            if msg.kind == "challenge":
+                self.code = msg.code
+            data = PairUpdate(account=self.account, owner=owner)
+            if msg.kind == "check":
+                proof = Proof(
+                    message_id="proof",
+                    chat=owner,
+                    author=owner,
+                    device="primary" if personal else "external",
+                    fresh=True,
+                    edited=False,
+                    forwarded=False,
+                    code=self.code,
+                )
+                if self.invalid:
+                    proof = proof.model_copy(update=self.invalid)
+                data = PairUpdate(
+                    account=self.account, owner=owner, proof=proof, device="synthetic"
+                )
+        elif msg.kind == "restore":
+            data = Load(key=DEVICE, revision=msg.revision)
+        elif msg.kind == "lookup":
+            aliases = {n: [n[1:] + "@s.whatsapp.net"] for n in msg.numbers}
+            data = Directory(
+                account=self.account,
+                handles=msg.handles,
+                aliases=aliases,
+                groups=[Group(jid=f"{n}@g.us", name="Friends") for n in [111, 222]],
+            )
+        return Frame.decode(frame.model_copy(update={"payload": data}).encode())
+
+
+class PanelHistory:
+    status = worker = media_worker = None
+
+    def __init__(self):
+        self.saved = [
+            {"id": "a" * 64, "account": "Ending in 0100", "chat": "Friends · 123abc", "count": 2}
+        ]
+
+    def stop(self, *, outage=False):
+        pass
+
+    async def history(self):
+        return self.saved
+
+    async def delete(self, key):
+        if self.saved and self.saved[0]["id"] == key:
+            return self.saved.pop()["count"]
+        return 0
+
+
+class PanelSession:
+    binding = None
+
+    async def reserve(self):
+        if self.binding:
+            raise ValueError
+        return 1
+
+    async def linked(self):
+        return self.binding is not None
+
+    async def purge(self, generation):
+        self.binding = None
+
+    async def activate(self, generation, binding, device):
+        self.binding = binding
+
+    async def claim(self, mode):
+        return Lease(2, self.binding, 0) if self.binding else None
+
+    async def update(self, lease, binding):
+        lease.binding = self.binding = binding
+
+    async def keys(self, generation, request):
+        return Records(revision=0, value="synthetic")
+
+    async def revoke(self, generation):
+        return 2
+
+    async def release(self, generation):
+        pass
 
 
 class FakeApprovals:
@@ -816,8 +934,8 @@ class FakeTraces:
                             # the real parked-call result is an instruction to
                             # the model — the panel must not quote it
                             "result": (
-                                "held for approval (#1) — the user has been asked on "
-                                "their chat surfaces and the web panel"
+                                "held for approval (#1) — the request is available in the panel. "
+                                "Do not propose this call again or narrate the wait in your reply."
                             ),
                             "is_error": False,
                             "approval_id": 1,
@@ -1835,6 +1953,9 @@ def build_app() -> FastAPI:
     app.state.proactive_worker = FakeProactiveWorker(proactive_store)
     app.state.workspace = FakeWorkspace(now)
     app.state.config_manager = FakeConfigManager(config)
+    app.state.whatsapp = WhatsAppConnector(config, None, None, transport=PairBridge)
+    app.state.whatsapp.store = PanelSession()
+    app.state.whatsapp.sync = PanelHistory()
     app.state.tools = FakeTools()
     secret_store = FakeSecretStore()
     app.state.secrets = secret_store

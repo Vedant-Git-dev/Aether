@@ -130,7 +130,7 @@ export function describeOutcome(outcome) {
 const APP_NAMES = {
   gmail: "Email", mail: "Email", email: "Email", outlook: "Email",
   calendar: "Calendar", gcal: "Calendar",
-  slack: "Slack", telegram: "Telegram", discord: "Discord", teams: "Teams",
+  slack: "Slack", whatsapp: "WhatsApp", telegram: "Telegram", discord: "Discord", teams: "Teams",
   github: "GitHub", drive: "Drive", docs: "Docs", linkedin: "LinkedIn",
   filesystem: "Files", fs: "Files",
   phone: "Phone (SMS)", sms: "Phone (SMS)", call: "Phone call",
@@ -155,6 +155,9 @@ const DEFAULT_NOUN = { Email: "email", Calendar: "events", Slack: "messages", Te
   Drive: "files", Docs: "documents" };
 
 const NATIVE_TOOLS = {
+  "whatsapp.send": "Sending a WhatsApp message",
+  whatsapp__send: "Sending a WhatsApp message",
+  send_whatsapp: "Sending a WhatsApp message",
   memory_search: "Searching memory",
   memory_forget: "Forgetting that memory",
   note_entity: "Saving a note about someone",

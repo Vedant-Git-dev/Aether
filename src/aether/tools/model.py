@@ -52,6 +52,7 @@ class PreparedCall:
     present: frozenset[str]
     definition_revision: str
     references: dict[str, str] = field(default_factory=dict)
+    destination: dict[str, Any] = field(default_factory=dict)
 
 
 def _properties(validator, properties, instance, schema):

@@ -23,6 +23,7 @@ from rapidfuzz import fuzz
 from ..authz.audit import AuditLog
 from ..llm.json_utils import extract_json
 from ..llm.types import Message
+from ..whatsapp_identity import contact
 from .crypto import Cipher
 
 log = logging.getLogger("aether.memory.entities")
@@ -62,6 +63,9 @@ def normalize_handle(platform: str, handle: str) -> str:
     """
     platform = (platform or "").strip().lower()
     h = (handle or "").strip()
+    if platform == "whatsapp":
+        key = contact(h)
+        return f"whatsapp:{key}" if key else ""
     if h.lower().startswith("mailto:"):
         h = h[7:]
     h = h.strip().lower()
@@ -378,10 +382,14 @@ class Entities:
         """Link a reference to an identity — exact match, fuzzy candidates
         confirmed by the LLM, or a fresh identity."""
         normalized = normalize_handle(platform, handle)
+        if platform.strip().lower() == "whatsapp" and not normalized:
+            raise ValueError("Expected a verified WhatsApp address")
         exact = await self._by_normalized(normalized)
         if exact is not None:
             return exact
 
+        if platform.strip().lower() == "whatsapp":
+            return await self._create(platform, handle, normalized, display_name)
         new = PersonRef(platform, handle, display_name)
         rows = await self._pool.fetch(
             "SELECT ih.id AS handle_id, ih.handle_enc, ih.identity_id, i.profile_enc"
@@ -393,6 +401,8 @@ class Entities:
         for row in rows:
             handle_platform, raw_handle = _handle_ref(self._cipher, row)
             name, _ = _profile_for(self._cipher, row["identity_id"], row["profile_enc"])
+            if handle_platform.lower() == "whatsapp":
+                continue
             ref = PersonRef(handle_platform, raw_handle, name)
             score = candidate_score(new, ref)
             if score >= CANDIDATE_FLOOR:

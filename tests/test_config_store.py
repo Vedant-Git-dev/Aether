@@ -515,7 +515,8 @@ async def test_show_renders_the_app_slices_in_plain_words() -> None:
     assert "  gmail: off (changed from config.yaml)" in section
     assert "  telegram: follows the default (changed from config.yaml)" in section
     assert "    */@priya" in section
-    assert section.endswith("  discord: follows the default")
+    assert "  discord: follows the default" in section
+    assert section.endswith("  whatsapp: follows the default")
     # no raw model ever reaches the words
     assert "AppContacts" not in section and "mode=None" not in section
 
@@ -687,6 +688,7 @@ async def test_messaging_change_diffs_the_connectors_live(monkeypatch) -> None:
         on_decision=None,
         on_inbound=None,
         on_task_decision=None,
+        whatsapp=None,
     ):
         seen.append(
             {
@@ -850,6 +852,7 @@ async def test_a_same_value_messaging_write_still_reconciles(tmp_path, monkeypat
         on_decision=None,
         on_inbound=None,
         on_task_decision=None,
+        whatsapp=None,
     ):
         builds.append(settings)
         return []

@@ -1,0 +1,7 @@
+id: whatsapp.send
+legacy: send_whatsapp
+risk: external
+decision: approval
+provenance: owner
+core: false
+summary: Send one WhatsApp message or stored file to a verified person or group.

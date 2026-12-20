@@ -572,7 +572,7 @@ class VectorMemory:
             return None
         rows = await self._pool.fetch(
             "SELECT id, payload_enc, meta_enc, created_at FROM events"
-            " WHERE indexed_at IS NULL ORDER BY id LIMIT $1",
+            " WHERE indexed_at IS NULL AND NOT EXISTS (SELECT 1 FROM whatsapp_messages WHERE event_id=events.id) ORDER BY id LIMIT $1",
             batch,
         )
         if not rows:
@@ -586,6 +586,8 @@ class VectorMemory:
             except Exception:
                 payload = {}
             source, kind, occurred_at = self._event_meta(row)
+            if source == "whatsapp":
+                continue
             if kind in _RICH_INDEX_KINDS:
                 # an old shared document: the attachment processor indexed
                 # new ones at ingest; here the preview is all that exists

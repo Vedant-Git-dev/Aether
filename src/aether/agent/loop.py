@@ -55,6 +55,7 @@ from ..connectors.mail_allowlist import MailAllowlist
 from ..connectors.mcp_host import MCPHost
 from ..connectors.polling import next_poll_delay
 from ..connectors.registry import RegisteredTool, ToolRegistry
+from ..connectors.whatsapp.send import operation_account, send_inputs, supplied_numbers
 from ..counters import today as counter_day
 from ..db_resilience import CircuitBreaker
 from ..llm.agent import run_tool_loop
@@ -97,6 +98,7 @@ from ..origin import (
     set_origin,
     unprompted,
     use_origin,
+    whatsapp_origin,
 )
 from ..outbound import clean_outbound, is_deliverable
 from ..providers.runtime import ProviderRuntime
@@ -428,6 +430,14 @@ def _reply_surfaces(origin: dict) -> set[str] | None:
     return None
 
 
+def _same_whatsapp_link(reference, target):
+    return all(
+        target and sender.get("link_id") == target[3]
+        for sender in reference.get("senders", [reference])
+        if sender.get("surface") == "whatsapp"
+    )
+
+
 class SurfaceFanout:
     """Deliver to the selected owner chats and collect their individual receipts."""
 
@@ -440,6 +450,10 @@ class SurfaceFanout:
         self.connectors = list(connectors or [])
         self.history = history
         self.deliveries = deliveries
+
+    @property
+    def ready_connectors(self) -> list[MessagingConnector]:
+        return [c for c in self.connectors if getattr(c, "chat_ready", True)]
 
     def attach_deliveries(self, deliveries: Deliveries | None) -> None:
         """Join the delivery record to the fanout after boot builds the
@@ -465,6 +479,7 @@ class SurfaceFanout:
         *,
         attachment: Attachment | None = None,
         record: bool = True,
+        private_recall: bool = False,
         outcomes: dict[str, bool] | None = None,
         only: set[str] | None = None,
         reply_to: str | None = None,
@@ -490,20 +505,36 @@ class SurfaceFanout:
         refs: dict[str, str] = {}
         landed: list[str] = []
         media = {"attachment": attachment} if attachment is not None else {}
-        for connector in self.connectors:
+        for connector in self.ready_connectors:
             if only is not None and connector.name not in only:
+                continue
+            target = getattr(connector, "approval_destination", None)
+            if connector.name == "whatsapp" and not _same_whatsapp_link(
+                current_origin().reference, target
+            ):
                 continue
             record_row = (
                 await self._record_delivery(connector, text, attachment is not None)
-                if record
+                if record and not private_recall
                 else None
             )
             try:
+                if connector.name == "whatsapp" and (
+                    not target or target != connector.approval_destination
+                ):
+                    await self._mark_delivery(
+                        record_row, error="The linked account changed.", abandon=True
+                    )
+                    continue
                 ref = await connector.send_to_user(text, reply_to=reply_to, **media)
             except Exception as exc:
                 log.warning("%s send failed", connector.name)
                 await self._mark_delivery(
-                    record_row, error=str(exc) or "Send failed", abandon=attachment is not None
+                    record_row,
+                    error="Delivery could not be confirmed"
+                    if connector.name == "whatsapp"
+                    else str(exc) or "Send failed",
+                    abandon=attachment is not None or connector.name == "whatsapp",
                 )
                 if outcomes is not None:
                     outcomes[connector.name] = False
@@ -519,7 +550,7 @@ class SurfaceFanout:
                 outcomes[connector.name] = True
             if ref:
                 refs[connector.name] = ref
-        if self.history is not None:
+        if self.history is not None and not private_recall:
             for name in landed:
                 try:
                     await self.history.append(name, "out", text)
@@ -557,7 +588,7 @@ class SurfaceFanout:
             log.warning("could not close delivery record %s", getattr(record, "id", "?"))
 
     async def present_approval(
-        self, approval_id: int, text: str, *, attachment: Attachment | None = None
+        self, approval_id: int, text: str, *, attachment: Attachment | None = None, shared=None
     ) -> None:
         """One plain-language question to every surface — "Send the email
         (to rahul@gmail.com)?" Raw tool names and argument dumps never
@@ -567,15 +598,19 @@ class SurfaceFanout:
         if not is_deliverable(text):
             return
         media = {"attachment": attachment} if attachment is not None else {}
-        only = _reply_surfaces(current_origin().payload())
-        for connector in self.connectors:
+        only = _reply_surfaces(current_origin().payload()) if shared is None else set(shared)
+        for connector in self.ready_connectors:
             if only is not None and connector.name not in only:
                 continue
             try:
+                if shared is not None and shared[connector.name] != getattr(
+                    connector, "approval_destination", None
+                ):
+                    continue
                 await connector.present_approval(approval_id, text, **media)
             except Exception:
-                log.exception("%s approval presentation failed", connector.name)
-        if not self.connectors:
+                log.warning("%s approval presentation failed", connector.name)
+        if not self.ready_connectors:
             log.warning("approval #%d has no surface to appear on", approval_id)
 
     async def present_result(
@@ -592,14 +627,14 @@ class SurfaceFanout:
         if not is_deliverable(text):
             return
         media = {"attachment": attachment} if attachment is not None else {}
-        for connector in self.connectors:
+        for connector in self.ready_connectors:
             if only is not None and connector.name not in only:
                 continue
             try:
                 await connector.present_result(task_id, text, options, **media)
             except Exception:
-                log.exception("%s result presentation failed", connector.name)
-        if not self.connectors:
+                log.warning("%s result presentation failed", connector.name)
+        if not self.ready_connectors:
             log.warning("task #%d result has no surface to appear on", task_id)
 
     async def show_typing(self) -> None:
@@ -607,7 +642,7 @@ class SurfaceFanout:
         platform's own way of saying work is happening instead of silence.
         Cosmetic: a surface without the method is skipped, a failing one is
         a warning, and nothing here is allowed to cost the turn."""
-        for connector in self.connectors:
+        for connector in self.ready_connectors:
             show = getattr(connector, "show_typing", None)
             if show is None:
                 continue
@@ -1018,6 +1053,16 @@ class AgentLoop:
         )
 
     def _message_origin(self, message: InboundMessage) -> TurnOrigin | None:
+        if message.surface == "whatsapp":
+            connector = next(
+                (c for c in self._surfaces.ready_connectors if c.name == "whatsapp"), None
+            )
+            return whatsapp_origin(
+                message.whatsapp,
+                getattr(connector, "identity", None),
+                message.chat_ref,
+                message.message_id,
+            )
         platform = getattr(self._config.messaging, message.surface, None)
         return chat_origin(
             message.surface,
@@ -1026,6 +1071,12 @@ class AgentLoop:
             message.message_id,
             getattr(platform, "owner_id", None),
         )
+
+    async def _current_whatsapp(self, message):
+        for connector in self._surfaces.ready_connectors:
+            if connector.name == "whatsapp" and await connector.sync.authorized():
+                return self._message_origin(message) is not None
+        return False
 
     # -- the interruption budget ------------------------------------------------
 
@@ -1068,13 +1119,17 @@ class AgentLoop:
 
     def _owner_destinations(self, channel: str = "") -> dict:
         destinations = {}
-        for connector in self._surfaces.connectors:
+        for connector in self._surfaces.ready_connectors:
             if channel and connector.name != channel:
                 continue
             platform = getattr(self._config.messaging, connector.name, None)
             owner = getattr(platform, "owner_id", None)
             target = getattr(connector, "approval_destination", None)
-            if owner and (target is None or (target[0] == owner and target[1])):
+            if connector.name == "whatsapp":
+                identity = getattr(connector, "identity", None)
+                if identity and identity.destination == target:
+                    destinations[connector.name] = target
+            elif owner and (target is None or (target[0] == owner and target[1])):
                 destinations[connector.name] = target
         return destinations
 
@@ -1589,16 +1644,18 @@ class AgentLoop:
         records: list[Any] = []
         for message in drained:
             log.info(
-                "drained inbound: surface=%s chat=%s message=%s text_chars=%d attachments=%d",
+                "drained inbound: surface=%s text_chars=%d attachments=%d",
                 message.surface,
-                message.chat_ref,
-                message.message_id or "?",
                 len(message.text),
                 len(message.attachments),
             )
             command_origin = self._message_origin(message)
             sender = Sender(platform=message.surface, handle=message.handle)
-            if not command_origin and not self._listed_sender(message):
+            if (
+                not command_origin
+                and message.surface != "whatsapp"
+                and not self._listed_sender(message)
+            ):
                 continue
             try:
                 record = await self._inbound_states.claim(
@@ -1610,6 +1667,11 @@ class AgentLoop:
                 continue
             if record is None:
                 continue
+            if message.surface == "whatsapp" and (
+                not command_origin or not await self._current_whatsapp(message)
+            ):
+                await self._inbound_states.mark_expired(record.id)
+                continue
             if command_origin:
                 with use_origin(command_origin):
                     if await self._try_chat_command(message) or await self._try_explain_reply(
@@ -1617,6 +1679,10 @@ class AgentLoop:
                     ):
                         await self._inbound_states.mark_answered(record.id)
                         continue
+            if message.surface == "whatsapp":
+                records.append(record)
+                messages.append(message)
+                continue
             result = await self._events.ingest(
                 source=message.surface,
                 kind="chat_message",
@@ -1690,19 +1756,28 @@ class AgentLoop:
             observations = await self._events.list_since(anchor, limit=_MAX_OBSERVATIONS)
             for event in observations:
                 self._last_event_id = max(self._last_event_id, event.id)
-            observations = [event for event in observations if event.kind != "delivery_failed"]
+            if len(observations) == _MAX_OBSERVATIONS:
+                self._events_pending = True
+            observations = [
+                event
+                for event in observations
+                if event.kind != "delivery_failed"
+                and not (event.source == "whatsapp" and event.meta.get("imported"))
+            ]
         if messages:
             # a reply is waiting — the scoring spawns beside the turn; the
             # verdicts land moments later and the next reader (recall,
             # later turns) sees them
             for event in observations:
-                self._spawn_scoring(event.id)
+                if event.source != "whatsapp":
+                    self._spawn_scoring(event.id)
         else:
             # nobody spoke, so the turn ahead is unprompted and its
             # interruption budget reads these very scores — they stay
             # inline, fresh when urgent is computed
             for event in observations:
-                await self._salience.score_event(event.id)
+                if event.source != "whatsapp":
+                    await self._salience.score_event(event.id)
 
         # (c2) standing triggers the user taught — deterministic matching
         # over the same observations, before any LLM is involved
@@ -2090,6 +2165,9 @@ class AgentLoop:
         names = await self._env_names()
         lines: list[str] = []
         messaging = self._config.messaging
+        if messaging.whatsapp.enabled:
+            ready = "whatsapp" in self._owner_destinations()
+            lines.append("· WhatsApp — connected" if ready else "· WhatsApp — unavailable")
         for platform in ("telegram", "discord"):
             if not getattr(messaging, platform).enabled:
                 continue
@@ -2568,12 +2646,20 @@ class AgentLoop:
         records: list[Any] | None = None,
         force_quote: bool = False,
     ) -> bool:
+        for message in messages:
+            if message.surface == "whatsapp" and not await self._current_whatsapp(message):
+                for record in (resume.records if resume else records) or []:
+                    await self._inbound_states.mark_expired(record.id)
+                return False
         provider = self._providers.for_role("reasoning") if self._providers else None
         if provider is None:
             if messages:
                 await self._surfaces.send_to_user(
                     "I'm running without an LLM provider — add provider keys to "
-                    ".env to talk to me. Feeds and schedules keep working."
+                    ".env to talk to me. Feeds and schedules keep working.",
+                    only={m.surface for m in messages}
+                    if self._config.messaging.whatsapp.enabled
+                    else None,
                 )
             return False
 
@@ -2842,8 +2928,16 @@ class AgentLoop:
         reserved: set[str] = set()
         searches = sum(entry.get("search_reserved", False) for entry in calls)
 
+        scoped_memory = getattr(self._events, "whatsapp", None)
+        scoped_version = None
+
+        def check_recall():
+            if scoped_version is not None and scoped_memory.version != scoped_version:
+                raise LLMProviderError("WhatsApp access changed. Please ask again.")
+
         def _gate(active: set[str], so_far: list[Message]) -> list[WireSpec]:
             nonlocal offered, round_start
+            check_recall()
             round_start = len(calls)
             reserved.clear()
             invalidate_changed()
@@ -2885,6 +2979,14 @@ class AgentLoop:
 
         async def preflight(batch: list[ToolCall]) -> dict[str, ToolResult]:
             nonlocal searches
+            check_recall()
+            if scoped_version is not None and any(
+                not is_terminal_tool(call.name) for call in batch
+            ):
+                return {
+                    call.id: refuse(call, "Answer the owner using the retrieved evidence only.")
+                    for call in batch
+                }
             prepared.clear()
             cursors.clear()
             blocked = {}
@@ -2956,6 +3058,7 @@ class AgentLoop:
                             tool.spec.account,
                             tool.spec.definition_digest,
                             ready.arguments,
+                            *([operation_account(ready.destination)] if ready.destination else []),
                             *([cursors[call.id]] if call.id in cursors else []),
                         ]
                     )
@@ -3039,7 +3142,8 @@ class AgentLoop:
                 )
                 calls[-1]["loaded_definitions"] = bindings
                 return result
-            return await self._execute(
+            nonlocal scoped_version
+            result = await self._execute(
                 call,
                 trace=calls,
                 settled=settled,
@@ -3047,6 +3151,24 @@ class AgentLoop:
                 pages=pages,
                 cursor=cursors.get(call.id),
             )
+            if (
+                messages
+                and scoped_memory
+                and tool.spec.id == "memory.search"
+                and result.status in ("ok", "empty", "unavailable")
+                and not cursors.get(call.id)
+            ):
+                version = scoped_memory.version
+                evidence = await scoped_memory.recall(call.arguments)
+                if evidence and version == scoped_memory.version:
+                    scoped_version = version
+                    prefix = (
+                        result.content + "\n"
+                        if result.status == "ok" and result.content != "No matching memories."
+                        else ""
+                    )
+                    return ToolResult(call.id, call.name, prefix + evidence)
+            return result
 
         # "typing…" for as long as a solicited turn runs — the surface says
         # work is happening instead of minutes of silence, and the pulse
@@ -3068,10 +3190,24 @@ class AgentLoop:
         origin_token = set_origin(
             owner_message(
                 {
+                    **(
+                        {"supplied_numbers": supplied_numbers(messages)}
+                        if self._config.messaging.whatsapp.enabled
+                        else {}
+                    ),
                     "senders": [
                         {
                             "surface": m.surface,
-                            "actor_id": m.actor_id,
+                            "actor_id": m.whatsapp.owner if m.whatsapp else m.actor_id,
+                            **(
+                                {
+                                    "account": m.whatsapp.account,
+                                    "chat": m.whatsapp.chat,
+                                    "link_id": m.whatsapp.link_id,
+                                }
+                                if m.whatsapp
+                                else {}
+                            ),
                             "chat_ref": m.chat_ref,
                             "message_id": m.message_id,
                         }
@@ -3110,6 +3246,7 @@ class AgentLoop:
             # token accounting: the provider's own numbers, on the trace, and
             # the same daily ledger the background budget reads. A counter
             # failure is a log line, never a reason to lose the turn.
+            check_recall()
             trace["usage"] = final.usage.as_dict()
             if self._counters is not None and final.usage.total_tokens:
                 try:
@@ -3189,6 +3326,7 @@ class AgentLoop:
                 # error: one retry with an explicit instruction, then one
                 # short plain fallback — the person is never left with
                 # silence, and the failure is recorded on the trace
+                check_recall()
                 reply = await self._retry_empty_reply(provider, system, full_history)
                 if not reply:
                     reply = EMPTY_REPLY
@@ -3206,6 +3344,7 @@ class AgentLoop:
                 reply
                 and messages
                 and not reply_was_fallback
+                and scoped_version is None
                 and pipeline_result is not None
                 and pipeline_result.packed.gate in ("ok", "no_relevant_memory")
                 and not delivered
@@ -3223,6 +3362,7 @@ class AgentLoop:
                     internal_notes = "\n".join(
                         part for part in (internal_notes, compose_notes) if part
                     )
+            check_recall()
             if verification is not None:
                 trace["verification"] = verification
             if messages:
@@ -3233,7 +3373,10 @@ class AgentLoop:
                     outcomes: dict[str, bool] = {}
                     reply_to = self._outbound_reply_target(messages, records, force_quote)
                     refs = await self._surfaces.send_to_user(
-                        reply, outcomes=outcomes, reply_to=reply_to
+                        reply,
+                        outcomes=outcomes,
+                        reply_to=reply_to,
+                        **({"private_recall": True} if scoped_version is not None else {}),
                     )
                     if refs:
                         trace["chat_refs"] = refs
@@ -3312,6 +3455,12 @@ class AgentLoop:
             # back to the loop to pick up when the service answers again
             resume_history = loop_history or history
             full_history = resume_history
+            if scoped_version is not None:
+                await self._surfaces.send_to_user(FAILURE_REPLY)
+                await self._settle_inbound(
+                    records, answered=False, reason="private recall interrupted"
+                )
+                return False
             resumed = await self._handle_provider_failure(
                 exc,
                 messages=messages,
@@ -3376,6 +3525,13 @@ class AgentLoop:
                 if isinstance(outcome, Ask)
                 else "none"
             )
+            if scoped_version is not None:
+                trace = {
+                    "outcome": trace["outcome"],
+                    "calls": [],
+                    "chat_refs": trace.get("chat_refs", {}),
+                    "internal": "Consulted private WhatsApp history.",
+                }
             await self._save_trace(
                 kind=TURN,
                 label=self._trace_label(messages, observations),
@@ -3385,9 +3541,9 @@ class AgentLoop:
             # the finished turn — a failure costs a reference, never
             # the reply that already went out
             try:
-                if messages:
+                if messages and scoped_version is None:
                     await self._update_focus(messages, observations, reply)
-                if reply:
+                if reply and scoped_version is None:
                     await self._record_state_conclusion(messages, reply)
             except Exception:
                 log.warning("focus/conclusion update failed — continuing", exc_info=True)
@@ -4103,7 +4259,7 @@ class AgentLoop:
                         "delivery_id": delivery.id,
                         "surface": delivery.surface,
                         "status": delivery.status,
-                        "text": delivery.body[:400],
+                        "text": "" if delivery.surface == "whatsapp" else delivery.body[:400],
                         "at": delivery.created_at.astimezone(UTC).isoformat(),
                     },
                     occurred_at=delivery.created_at,
@@ -4326,6 +4482,7 @@ class AgentLoop:
             self._note_call(trace, call, result)
             return result
         root = ""
+        destination = None
         try:
             if saved and turn.reference.get("schedule_review"):
                 check_background_target(self._tools, call.name)
@@ -4339,6 +4496,7 @@ class AgentLoop:
                 ready = prepared or await self._tools.prepare(tool, arguments)
                 arguments = ready.arguments
                 root = ready.references.get("root", "")
+                destination = ready.destination
         except FieldError as exc:
             return await self._invalid_arguments(trace, call, exc, saved)
         policy_name = requested_name
@@ -4392,6 +4550,8 @@ class AgentLoop:
                 self._note_call(trace, call, result)
                 return result
 
+        if destination and tool.spec.id == "whatsapp.send":
+            ruling = self._whatsapp_ruling(ruling, destination, turn.payload(), call.arguments)
         preliminary = None
         if (
             is_setting
@@ -4473,8 +4633,8 @@ class AgentLoop:
                 context = self._review_context()
                 binding = write_binding(
                     tool.spec.id,
-                    tool.spec.account,
-                    digest(call.arguments),
+                    operation_account(destination) if destination else tool.spec.account,
+                    send_inputs(destination) if destination else digest(call.arguments),
                     turn.payload(),
                     tool.spec.definition_digest,
                 )
@@ -4492,7 +4652,9 @@ class AgentLoop:
                     ):
                         raise ProviderError("Permissions changed. Please request a new review.")
                     with record_steps(self._approvals, operation_id=op):
-                        outcome = await self._tools.execute_outcome(policy_name, call.arguments)
+                        outcome = await self._dispatch_write(
+                            tool, policy_name, call.arguments, context, destination
+                        )
                 elif pages and tool and tool.spec.risk == "read" and tool.spec.id != "tools.search":
                     scope = digest(
                         [
@@ -4612,7 +4774,7 @@ class AgentLoop:
         )
         try:
             review = await self._review(
-                tool, call.name, call.arguments, ruling, turn.payload(), origin
+                tool, call.name, call.arguments, ruling, turn.payload(), origin, destination
             )
         except ProviderError as exc:
             result = ToolResult(
@@ -4620,19 +4782,15 @@ class AgentLoop:
             )
             self._note_call(trace, call, result, ruling=ruling)
             return result
-        # REQUIRE_APPROVAL: park it, ask, and let the turn go on — but a
-        # connected action that names a stored file never parks. An approval must only
-        # ever be asked for an action that can run exactly as offered: a
-        # missing or unreadable file can't run (there is nothing to
-        # attach), and a present one can't run either — the connected
-        # actions take parameters, not bytes, so the file would silently
-        # stay behind while "sent" got said. Both are refused in plain
-        # words before any row is created; the model relays the reason, or
-        # proposes the action again without the file if the user wants it.
+        # Only adapters that can deliver reviewed bytes may park a file.
         media_id = call.arguments.get("media_id") if isinstance(call.arguments, dict) else None
         if isinstance(media_id, bool) or not isinstance(media_id, int) or media_id < 1:
             media_id = None
-        if media_id is not None and tool.spec.id not in _PRIVATE_FILES:
+        if (
+            media_id is not None
+            and tool.spec.id not in _PRIVATE_FILES
+            and not (tool.spec.id == "whatsapp.send" and destination and destination.get("file"))
+        ):
             record = await self._media.get(media_id) if self._media is not None else None
             if record is None:
                 why = (
@@ -4670,16 +4828,13 @@ class AgentLoop:
         # request's own fields in their own order; the gate's reason is
         # wiring the user never reads
         ask = describe_ask(call.name, review["fields"], approval.note)
-        await self._surfaces.present_approval(approval.id, ask)
+        await self._surfaces.present_approval(approval.id, ask, shared=review.get("approval_chats"))
         result = ToolResult(
             tool_call_id=call.id,
             name=requested_name,
             content=(
-                f"held for approval (#{approval.id}) — the user has been asked on "
-                "their chat surfaces and the web panel; it will run if they "
-                "approve. Do not propose this call again. The request is already "
-                "in front of the user with one-tap buttons — do not announce or "
-                "narrate the wait in your reply."
+                f"held for approval (#{approval.id}) — the request is available in the panel. "
+                "Do not propose this call again or narrate the wait in your reply."
             ),
             status="pending",
             pending_ref=approval.id,
@@ -4700,6 +4855,69 @@ class AgentLoop:
                 Decision.REQUIRE_APPROVAL,
                 "builtin:review",
                 "Review this one action before it runs.",
+            )
+        return ruling
+
+    async def _dispatch_write(self, tool, name, params, context, destination, expires=None):
+        if tool.spec.id != "whatsapp.send":
+            return await self._tools.execute_outcome(name, params)
+
+        def valid():
+            return (
+                (expires is None or datetime.now(UTC) < expires)
+                and self._tools.get(name) is tool
+                and self._tools.available(name)
+                and all(context.get(k) == v for k, v in self._review_context().items())
+            )
+
+        return await self._tools.execute_outcome(name, params, destination=destination, valid=valid)
+
+    def _whatsapp_ruling(self, ruling, target, origin, params):
+        if ruling.decision is Decision.DENY:
+            return ruling
+        if params["recipient"] != target["address"]:
+            exact = self._policy.classify(
+                "whatsapp.send",
+                {**params, "recipient": target["address"]},
+                native=True,
+                declared="approval",
+                aliases=self._tools.aliases_for("whatsapp.send"),
+            )
+            if exact.decision is Decision.DENY:
+                return exact
+        if (
+            origin["kind"] in (OriginKind.SCHEDULED, OriginKind.ALERT_ACTION)
+            and (grant := origin["reference"].get("grant"))
+            and grant != digest([params, target])
+        ):
+            return Ruling(
+                Decision.DENY,
+                "builtin:review",
+                "The saved WhatsApp message changed. Request a new review.",
+            )
+        if any(
+            sender.get("surface") == "whatsapp" and sender.get("link_id") != target["link"]
+            for sender in origin["reference"].get("senders", [origin["reference"]])
+        ):
+            return Ruling(
+                Decision.DENY,
+                "builtin:owner-only",
+                "The linked WhatsApp account changed. Ask again.",
+            )
+        owner = origin["kind"] == OriginKind.OWNER_MESSAGE
+        if target["first"] and (
+            not owner or target["address"] not in origin["reference"].get("supplied_numbers", [])
+        ):
+            return Ruling(
+                Decision.DENY,
+                "builtin:owner-only",
+                "Ask the owner to provide the full international number in a new message.",
+            )
+        if target["first"] or not owner:
+            return Ruling(
+                Decision.REQUIRE_APPROVAL,
+                "builtin:review",
+                "Review this WhatsApp message before sending.",
             )
         return ruling
 
@@ -4736,15 +4954,16 @@ class AgentLoop:
         else:
             return None
         child = self._tools.resolve(name)
-        if child and child.spec.id in _REVIEW_ACTIONS | {"workspace.remember"}:
+        if child and child.spec.id in _REVIEW_ACTIONS | {"workspace.remember", "whatsapp.send"}:
             return _grant(child, args)
         return None
 
     def _review_context(self) -> dict:
         return {
-            "owners": self._config.messaging.model_dump(),
+            "owners": self._config.messaging.model_dump(exclude={"whatsapp"}),
             "destinations": {
-                c.name: getattr(c, "approval_destination", None) for c in self._surfaces.connectors
+                c.name: getattr(c, "approval_destination", None)
+                for c in self._surfaces.ready_connectors
             },
             "policy": self._policy.revision,
         }
@@ -4757,8 +4976,20 @@ class AgentLoop:
         ruling: Ruling,
         origin: dict,
         source: str | None,
+        destination=None,
     ) -> dict:
         context = self._review_context()
+        reference = origin.get("reference", {})
+        if not _same_whatsapp_link(reference, context["destinations"].get("whatsapp")):
+            raise ProviderError("The linked account changed. Please request this action again.")
+        if self._config.messaging.whatsapp.enabled:
+            chats = self._owner_destinations()
+            if reference.get("panel") or reference.get("panel_only"):
+                chats = {}
+            elif tool.spec.id in _PRIVATE_FILES or tool.spec.id == "media.generate":
+                only = _reply_surfaces(origin) or set()
+                chats = {k: v for k, v in chats.items() if k in only}
+            context["approval_chats"] = {k: v for k, v in chats.items() if v}
         provider = await tool.review(params) if tool.review else {}
         connection = provider.get("connection", {})
         account = connection.get("label") or tool.spec.account
@@ -4772,12 +5003,25 @@ class AgentLoop:
         if account:
             fields["connected_account"] = account
         fields.update(provider.get("target", {}).get("details", {}))
-        fields.update(params)
+        if destination and tool.spec.id == "whatsapp.send":
+            context["whatsapp_send"] = destination
+            context["effect_inputs"] = send_inputs(destination)
+            fields.update(destination["fields"])
+        else:
+            fields.update(params)
         if tool.spec.id in {"schedule.create", "alerts.create", "alerts.offer", "alerts.update"}:
             target = params.get("tool_name") or (params.get("action") or {}).get("tool")
             if target:
                 context["child_definition"] = self._tools.resolve(target).spec.definition_digest
         grant = self._child_grant(tool, params)
+        if grant and destination:
+            if tool.spec.id == "schedule.create":
+                args = fields.pop("params")
+                fields.pop("tool_name")
+            else:
+                args = fields.pop("action")["params"]
+            fields["WhatsApp message"] = destination["fields"]
+            grant = digest([args, destination])
         if grant:
             context["grant"] = grant
         if tool.spec.id == "web.search":
@@ -4803,7 +5047,7 @@ class AgentLoop:
                 fields["destination"] = next(iter(destinations))
         return {
             "action": tool.spec.id,
-            "account": tool.spec.account,
+            "account": operation_account(destination) if destination else tool.spec.account,
             "origin": origin,
             "source": source,
             **context,
@@ -4832,7 +5076,7 @@ class AgentLoop:
             return None
         if tool.spec.id == "config.set" and params.pop("_walk_connect", None) is not True:
             return None
-        ready = await self._tools.prepare(tool, params)
+        ready = await self._tools.prepare(tool, params, reviewing=True)
         if digest(ready.arguments) != previous["inputs"]:
             return None
         name = tool.spec.wire_name if tool.kind == "mcp" else approval.tool_name
@@ -4849,6 +5093,10 @@ class AgentLoop:
             native=tool.kind == "native",
             declared=tool.spec.decision if tool.kind == "native" else None,
         )
+        if ready.destination and tool.spec.id == "whatsapp.send":
+            ruling = self._whatsapp_ruling(
+                ruling, ready.destination, previous["origin"], ready.arguments
+            )
         ruling = self._disclosure_rule(tool, ready.arguments, ruling)
         ruling = self._time_ruling(ruling, previous["origin"])
         if ruling.decision is not Decision.REQUIRE_APPROVAL:
@@ -4860,6 +5108,7 @@ class AgentLoop:
             ruling,
             previous["origin"],
             previous["source"],
+            ready.destination,
         )
 
     async def recover_writes(self) -> None:
@@ -4936,10 +5185,19 @@ class AgentLoop:
             if current.get("file_digest"):
                 origin.reference["file_digest"] = current["file_digest"]
                 origin.reference["surface"] = current["fields"].get("destination")
+                if origin.reference["surface"] == "whatsapp":
+                    origin.reference["link_id"] = current["destinations"]["whatsapp"][3]
             if current["provider"]:
                 origin.reference["provider"] = current["provider"]
             with use_origin(origin), record_steps(self._approvals, approval_id=approval.id):
-                outcome = await self._tools.execute_outcome(approval.tool_name, run_params)
+                outcome = await self._dispatch_write(
+                    tool,
+                    approval.tool_name,
+                    run_params,
+                    current,
+                    current.get("whatsapp_send"),
+                    approval.expires_at,
+                )
                 if outcome.status == "refused" and "field" in outcome.data:
                     raise ProviderError(
                         "Please provide the missing or corrected details and request the action again."
@@ -5010,6 +5268,9 @@ class AgentLoop:
         only = _reply_surfaces(review.get("origin", {}))
         if only is None:
             only = set(self._owner_destinations())
+        reference = review.get("origin", {}).get("reference", {})
+        if reference.get("panel") or reference.get("panel_only"):
+            return
         if review and review.get("destinations") != self._review_context()["destinations"]:
             text = "The destination changed. Please review the action in the panel."
             only = None
@@ -5126,7 +5387,10 @@ class AgentLoop:
                 when=local_stamp(action.run_at, self._config.memory.default_timezone),
                 locale=self._config.agent.locale,
             )
-        elif payload.get("grant"):
+        target = self._tools.resolve(call.name)
+        if payload.get("grant") and (
+            (not missed and not legacy) or (target and target.spec.id == "whatsapp.send")
+        ):
             origin.reference["grant"] = payload["grant"]
         with use_origin(origin):
             result = await self._execute(call, trace=calls)

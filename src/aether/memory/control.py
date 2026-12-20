@@ -72,6 +72,10 @@ def describe_event(
         kind = event.kind or kind
         payload = event.payload or payload or {}
     payload = payload or {}
+    if event and event.source == "whatsapp":
+        return "WhatsApp · " + _clip(
+            str(payload.get("text") or payload.get("description") or "Attachment"), 120
+        )
     if kind == MAIL_KIND:
         who = _sender_name(payload.get("sender"))
         subject = _clip(str(payload.get("subject") or ""), 80)
@@ -168,6 +172,8 @@ class MemoryControl:
                 found.append(event)
         else:
             found = self._index.recent(limit)
+        if query.strip() and (sync := getattr(self._events, "whatsapp", None)):
+            found = (await sync.search(query, limit) + found)[:limit]
         return [self._item(event) for event in found]
 
     async def claims(self, *, limit: int = 50) -> list[dict[str, Any]]:
@@ -267,6 +273,14 @@ class MemoryControl:
         if row is None:
             return ForgetReport(found=False)
         event = await self._events.get(event_id)
+        if event and event.source == "whatsapp":
+            removed = await self._events.whatsapp.delete(event_id=event_id)
+            await self._audit_forget("event", event_id, actor, "Forgot a WhatsApp message")
+            return ForgetReport(
+                found=bool(removed), kind="event", label="Forgot a WhatsApp message."
+            )
+        if event is None:
+            return ForgetReport(found=False)
         label = f"Forgot {describe_event(event)}."
 
         chunks = 0

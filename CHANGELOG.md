@@ -6,6 +6,20 @@ Notable changes to Aether are grouped by release. This project follows
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- Aether creates encrypted storage for WhatsApp sessions and private approval
+  prompts on startup. Saved attachments are linked to their conversations.
+  Apps & Permissions shows WhatsApp availability. Live pairing and messaging
+  remain disabled, including sends to contacts and groups. Existing
+  installations need no new runtime or credentials.
+
+### Added
+
+- In Apps & Permissions, you can delete saved WhatsApp history for one chat
+  after disconnecting. Disconnecting alone keeps saved history encrypted.
+
+
 ## [0.2.1] - 2026-12-20
 
 ### Upgrade notes

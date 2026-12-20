@@ -129,3 +129,35 @@ def chat_origin(
             "message_ids": [message_id] if message_id else [],
         }
     )
+
+
+@dataclass(frozen=True, repr=False)
+class WhatsAppOrigin:
+    account: str
+    owner: str
+    chat: str
+    link_id: int
+    generation: int
+    permission: int
+
+    @property
+    def destination(self):
+        return [self.owner, self.chat, self.account, self.link_id]
+
+
+def whatsapp_origin(
+    proof: WhatsAppOrigin | None, current: WhatsAppOrigin | None, chat_ref: str, message_id: str
+) -> TurnOrigin | None:
+    if not proof or proof != current or not message_id or not chat_ref or proof.owner != proof.chat:
+        return None
+    return owner_message(
+        {
+            "surface": "whatsapp",
+            "actor_id": proof.owner,
+            "account": proof.account,
+            "chat": proof.chat,
+            "link_id": proof.link_id,
+            "chat_refs": [chat_ref],
+            "message_ids": [message_id],
+        }
+    )

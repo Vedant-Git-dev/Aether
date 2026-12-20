@@ -218,6 +218,8 @@ class MemoryIndex:
     # -- maintenance --------------------------------------------------------
 
     def upsert(self, event: IndexedEvent) -> None:
+        if event.source == "whatsapp":
+            return
         previous = self._events.get(event.id)
         if previous is not None:
             old = (previous.occurred_at, previous.id)
@@ -310,7 +312,8 @@ class MemoryIndex:
         """Load the newest events by sequence — the boot pass. Returns how
         many rows were read (undecryptable ones are skipped and counted)."""
         rows = await pool.fetch(
-            f"SELECT {_EVENT_COLUMNS} FROM events ORDER BY id DESC LIMIT $1", hot_limit
+            f"SELECT {_EVENT_COLUMNS} FROM events WHERE NOT EXISTS (SELECT 1 FROM whatsapp_messages WHERE event_id=events.id) ORDER BY id DESC LIMIT $1",
+            hot_limit,
         )
         self._events.clear()
         self._order.clear()
@@ -354,7 +357,7 @@ class MemoryIndex:
                 self._covers_from = datetime.min.replace(tzinfo=UTC)
                 return
             rows = await pool.fetch(
-                f"SELECT {_EVENT_COLUMNS} FROM events WHERE id < $1 ORDER BY id DESC LIMIT $2",
+                f"SELECT {_EVENT_COLUMNS} FROM events WHERE id < $1 AND NOT EXISTS (SELECT 1 FROM whatsapp_messages WHERE event_id=events.id) ORDER BY id DESC LIMIT $2",
                 oldest_id,
                 batch,
             )

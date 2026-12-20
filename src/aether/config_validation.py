@@ -256,6 +256,12 @@ def format_startup_problems(problems: list[str]) -> str:
     return f"Aether cannot start until these are fixed:\n{body}"
 
 
+def whatsapp_config_error(config: AppConfig) -> str | None:
+    if config.messaging.whatsapp.mode not in ("personal", "dedicated"):
+        return "Choose the WhatsApp account type before connecting."
+    return None
+
+
 def owner_id_error(value: str) -> str | None:
     if not value.isascii() or not value.isdecimal() or value.startswith("0"):
         return "Enter your numeric user ID using digits only, without a leading zero."

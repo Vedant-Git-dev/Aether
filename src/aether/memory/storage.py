@@ -33,7 +33,7 @@ from .allowlist import (
     check_write,
     classify,
 )
-from .crypto import Cipher
+from .crypto import Cipher, CryptoError
 
 log = logging.getLogger("aether.memory.storage")
 
@@ -309,3 +309,328 @@ async def held_note_rows(pool: asyncpg.Pool, limit: int) -> list[asyncpg.Record]
 
 async def delete_held_notes(pool: asyncpg.Pool, note_ids: list[int]) -> None:
     await pool.execute("DELETE FROM held_notes WHERE id = ANY($1::bigint[])", note_ids)
+
+
+# WhatsApp device state and committed sync progress share one fenced link.
+
+
+async def insert_whatsapp_link(conn, cipher: Cipher, binding: dict) -> int:
+    link_id = await conn.fetchval(
+        "INSERT INTO whatsapp_links (binding_enc, key_version) VALUES ($1, $2) RETURNING id",
+        b"",
+        cipher.key_id,
+    )
+    await conn.execute(
+        "UPDATE whatsapp_links SET binding_enc=$1 WHERE id=$2",
+        cipher.encrypt_json(binding, f"whatsapp_links:binding_enc:{link_id}"),
+        link_id,
+    )
+    return link_id
+
+
+async def claim_whatsapp_link(conn):
+    return await conn.fetchrow(
+        "UPDATE whatsapp_links SET generation=nextval('whatsapp_generation'),"
+        " lease_until=clock_timestamp()+interval '20 minutes'"
+        " WHERE NOT revoked AND (lease_until IS NULL OR lease_until <= clock_timestamp())"
+        " RETURNING *"
+    )
+
+
+async def whatsapp_link(conn):
+    return await conn.fetchrow(
+        "SELECT generation, revoked, lease_until > clock_timestamp() AS leased FROM whatsapp_links"
+    )
+
+
+async def lock_whatsapp_link(conn, generation: int):
+    return await conn.fetchrow(
+        "SELECT * FROM whatsapp_links WHERE generation=$1 AND NOT revoked"
+        " AND lease_until > clock_timestamp() FOR UPDATE",
+        generation,
+    )
+
+
+async def renew_whatsapp_link(conn, generation: int) -> bool:
+    return bool(
+        await conn.fetchval(
+            "UPDATE whatsapp_links SET lease_until=clock_timestamp()+interval '20 minutes'"
+            " WHERE generation=$1 AND NOT revoked AND lease_until > clock_timestamp() RETURNING id",
+            generation,
+        )
+    )
+
+
+async def release_whatsapp_link(pool, generation: int):
+    await pool.execute("UPDATE whatsapp_links SET lease_until=NULL WHERE generation=$1", generation)
+
+
+async def revoke_whatsapp_link(pool, generation: int):
+    return await pool.fetchval(
+        "UPDATE whatsapp_links SET revoked=true,"
+        " lease_until=CASE WHEN revoked THEN NULL ELSE lease_until END"
+        " WHERE generation=$1 RETURNING id",
+        generation,
+    )
+
+
+async def purge_whatsapp_link(pool, generation: int):
+    await pool.execute("DELETE FROM whatsapp_links WHERE revoked AND generation=$1", generation)
+
+
+def check_whatsapp_table(table: str):
+    if table not in {"whatsapp_keys", "whatsapp_sync", "whatsapp_prompts"}:
+        raise StorageGuardError("Invalid WhatsApp table")
+
+
+def whatsapp_token(cipher: Cipher, table: str, link_id: int, record: dict) -> bytes:
+    return cipher.blind_token(table, f"{link_id}:{record['namespace']}:{record['ref']}")
+
+
+async def whatsapp_tokens_current(conn, key_id: str) -> bool:
+    return await conn.fetchval(
+        "SELECT NOT EXISTS (SELECT 1 FROM whatsapp_keys WHERE token_version<>$1)"
+        " AND NOT EXISTS (SELECT 1 FROM whatsapp_prompts WHERE token_version<>$1)"
+        " AND NOT EXISTS (SELECT 1 FROM whatsapp_sync WHERE token_version<>$1)",
+        key_id,
+    )
+
+
+async def retoken_whatsapp(conn, cipher: Cipher, row, *, table: str) -> bool:
+    check_whatsapp_table(table)
+    link = await conn.fetchval(
+        "SELECT id FROM whatsapp_links WHERE id=$1 AND (lease_until IS NULL OR lease_until<=clock_timestamp()) FOR UPDATE",
+        row["link_id"],
+    )
+    if not link:
+        return False
+    try:
+        record = cipher.decrypt_json(row["record_enc"], f"{table}:record_enc:{row['id']}")
+        if record["link_id"] != link:
+            return False
+        token = whatsapp_token(cipher, table, link, record)
+    except (CryptoError, ValueError, KeyError, TypeError):
+        return False
+    return bool(
+        await conn.fetchval(
+            f"UPDATE {table} SET lookup_token=$1, token_version=$2 WHERE id=$3 AND record_enc=$4 RETURNING id",
+            token,
+            cipher.key_id,
+            row["id"],
+            row["record_enc"],
+        )
+    )
+
+
+async def whatsapp_record(conn, table: str, token: bytes):
+    check_whatsapp_table(table)
+    return await conn.fetchrow(f"SELECT id, record_enc FROM {table} WHERE lookup_token=$1", token)
+
+
+async def write_whatsapp_records(conn, table: str, rows: list, deletes: list[bytes]):
+    check_whatsapp_table(table)
+    if deletes:
+        await conn.execute(f"DELETE FROM {table} WHERE lookup_token=ANY($1::bytea[])", deletes)
+    if rows:
+        await conn.executemany(
+            f"INSERT INTO {table} (id, link_id, lookup_token, record_enc, key_version, token_version)"
+            " VALUES ($1,$2,$3,$4,$5,$5) ON CONFLICT (lookup_token) DO UPDATE SET"
+            " id=excluded.id, record_enc=excluded.record_enc, key_version=excluded.key_version,"
+            " token_version=excluded.token_version",
+            rows,
+        )
+
+
+async def advance_whatsapp_revision(conn, generation: int, revision: int):
+    return await conn.fetchval(
+        "UPDATE whatsapp_links SET revision=revision+1 WHERE generation=$1 AND revision=$2"
+        " AND NOT revoked AND lease_until > clock_timestamp() RETURNING revision",
+        generation,
+        revision,
+    )
+
+
+async def reserve_whatsapp(conn, cipher):
+    await conn.execute(
+        "DELETE FROM whatsapp_links WHERE revoked AND (lease_until IS NULL OR lease_until <= clock_timestamp())"
+    )
+    link = await insert_whatsapp_link(conn, cipher, {"pending": True})
+    return await conn.fetchval(
+        "UPDATE whatsapp_links SET revoked=true, lease_until=clock_timestamp()+interval '4 minutes' WHERE id=$1 RETURNING generation",
+        link,
+    )
+
+
+async def save_whatsapp_binding(conn, cipher, generation, binding, *, activate=False):
+    row = await conn.fetchrow(
+        "SELECT id FROM whatsapp_links WHERE generation=$1 AND revoked=$2 AND lease_until > clock_timestamp() FOR UPDATE",
+        generation,
+        activate,
+    )
+    if not row:
+        return None
+    link = row["id"]
+    await conn.execute(
+        "UPDATE whatsapp_links SET binding_enc=$1,key_version=$2,revoked=false,"
+        " lease_until=CASE WHEN revoked THEN NULL ELSE lease_until END WHERE id=$3",
+        cipher.encrypt_json(binding, f"whatsapp_links:binding_enc:{link}"),
+        cipher.key_id,
+        link,
+    )
+    return link
+
+
+async def whatsapp_rows(pool, before, *, pending=False):
+    return await pool.fetch(
+        "SELECT event_id AS id, media_id, pending, meta_enc, payload_enc, dedup_mac FROM whatsapp_messages"
+        " JOIN events ON event_id=events.id WHERE event_id<$1 AND (NOT $2 OR pending)"
+        " ORDER BY event_id DESC LIMIT 32",
+        before,
+        pending,
+    )
+
+
+async def whatsapp_file_sources(pool, media_id):
+    return await pool.fetch(
+        "SELECT event_id FROM whatsapp_messages WHERE media_id=$1 ORDER BY event_id DESC LIMIT 2",
+        media_id,
+    )
+
+
+async def whatsapp_message(conn, *, event_id=None, tag=None, source=None):
+    return await conn.fetchrow(
+        "SELECT event_id AS id, media_id, pending, meta_enc, payload_enc, dedup_mac FROM whatsapp_messages"
+        " JOIN events ON event_id=events.id WHERE event_id=$1 OR (dedup_mac=$2 AND source_token=$3)",
+        event_id,
+        tag,
+        source,
+    )
+
+
+async def save_message(conn, cipher, event_id, payload, meta, pending, media_id=None):
+    await conn.execute(
+        "UPDATE events SET meta_enc=$2, payload_enc=$3, indexed_at=now(), key_version=$4 WHERE id=$1",
+        event_id,
+        cipher.encrypt_json(meta, f"events:meta_enc:{event_id}"),
+        cipher.encrypt_json(payload, f"events:payload_enc:{event_id}"),
+        cipher.key_id,
+    )
+    await conn.execute(
+        "INSERT INTO whatsapp_messages (event_id, pending, media_id) VALUES ($1,$2,$3)"
+        " ON CONFLICT (event_id) DO UPDATE SET pending=$2,media_id=$3",
+        event_id,
+        pending,
+        media_id,
+    )
+
+
+async def forget_message(conn, cipher, tag):
+    await conn.execute(
+        "INSERT INTO forgotten_events (dedup_mac, source_token) VALUES ($1,$2) ON CONFLICT DO NOTHING",
+        tag,
+        cipher.blind_token("source", "whatsapp"),
+    )
+    row = await whatsapp_message(conn, tag=tag, source=cipher.blind_token("source", "whatsapp"))
+    if row:
+        await conn.execute("DELETE FROM events WHERE id=$1", row["id"])
+        await release_file(conn, row["media_id"])
+
+
+PROTECTED_MEDIA = """
+    SELECT media_id FROM pending_approvals
+     WHERE media_id IS NOT NULL
+       AND (status='pending' OR (status='approved' AND EXISTS (
+           SELECT 1 FROM write_operations w WHERE w.approval_id=pending_approvals.id
+             AND w.status IN ('reserved','dispatched'))))
+       AND expires_at > now()
+    UNION
+    SELECT media_id FROM proactive_tasks
+     WHERE media_id IS NOT NULL
+       AND result_enc IS NOT NULL
+       AND feedback IS NULL
+"""
+
+
+async def release_file(conn, media_id):
+    if media_id:
+        await conn.execute(
+            "DELETE FROM media_blobs WHERE id=$1 AND NOT EXISTS"
+            " (SELECT 1 FROM whatsapp_messages WHERE media_id=$1)"
+            f" AND id NOT IN ({PROTECTED_MEDIA})",
+            media_id,
+        )
+
+
+async def reserve_message(conn, cipher, tag):
+    return await conn.fetchval(
+        "INSERT INTO events(payload_enc,meta_enc,key_version,source_token,dedup_mac)"
+        " VALUES ($1,$1,$2,$3,$4) RETURNING id",
+        b"",
+        cipher.key_id,
+        cipher.blind_token("source", "whatsapp"),
+        tag,
+    )
+
+
+async def lock_messages(conn):
+    await conn.execute("SELECT pg_advisory_xact_lock(834671001)")
+
+
+async def history_deleted(conn, tags):
+    return await conn.fetchval(
+        "SELECT 1 FROM forgotten_events WHERE dedup_mac=ANY($1::bytea[]) LIMIT 1", tags
+    )
+
+
+async def whatsapp_cursors(pool, generation, after):
+    return await pool.fetch(
+        "SELECT s.id,s.record_enc FROM whatsapp_sync s JOIN whatsapp_links l ON s.link_id=l.id"
+        " WHERE l.generation=$1 AND NOT revoked AND lease_until>clock_timestamp()"
+        " AND s.id>$2 ORDER BY s.id LIMIT 64",
+        generation,
+        after,
+    )
+
+
+async def retire_whatsapp_prompt(conn, approval_id):
+    await conn.execute("DELETE FROM whatsapp_prompts WHERE approval_id=$1", approval_id)
+
+
+async def bind_whatsapp_prompt(conn, cipher, record, approval_id, task_id):
+    from uuid import uuid4
+
+    link = record["link_id"]
+    key = uuid4()
+    await conn.execute(
+        "DELETE FROM whatsapp_prompts WHERE approval_id=$1 OR task_id=$2",
+        approval_id,
+        task_id,
+    )
+    await conn.execute(
+        "INSERT INTO whatsapp_prompts(id,link_id,approval_id,task_id,lookup_token,record_enc,key_version,token_version)"
+        " VALUES ($1,$2,$3,$4,$5,$6,$7,$7)",
+        key,
+        link,
+        approval_id,
+        task_id,
+        whatsapp_token(cipher, "whatsapp_prompts", link, record),
+        cipher.encrypt_json(record, f"whatsapp_prompts:record_enc:{key}"),
+        cipher.key_id,
+    )
+
+
+async def pending_whatsapp_item(conn, item_id, task):
+    return await conn.fetchval(
+        "SELECT updated_at FROM proactive_tasks WHERE id=$1 AND feedback IS NULL AND result_enc IS NOT NULL FOR UPDATE"
+        if task
+        else "SELECT id FROM pending_approvals WHERE id=$1 AND status='pending' AND expires_at>clock_timestamp() FOR UPDATE",
+        item_id,
+    )
+
+
+async def take_whatsapp_task(conn, task_id, token):
+    return await conn.fetchval(
+        "DELETE FROM whatsapp_prompts WHERE task_id=$1 AND lookup_token=$2 RETURNING id",
+        task_id,
+        token,
+    )

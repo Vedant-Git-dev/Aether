@@ -93,6 +93,29 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: pytest -m integration
 
+  whatsapp-tests:
+    name: WhatsApp bridge (Go)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: bridge/whatsapp
+    env:
+      CGO_ENABLED: "0"
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.27.5"
+          cache-dependency-path: bridge/whatsapp/go.sum
+      - run: test -z "$(gofmt -l .)"
+      - run: go mod tidy -diff
+      - run: go mod verify
+      - run: go vet ./...
+      - run: go test -count=1 ./...
+      - run: go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/whatsapp-bridge" .
+
   webapp-build:
     name: webapp build (Vite)
     runs-on: ubuntu-latest
@@ -140,7 +163,7 @@ jobs:
   release:
     name: Publish GitHub Release
     if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created
-    needs: [lint, unit-tests, integration-tests, webapp-build, e2e-tests]
+    needs: [lint, unit-tests, integration-tests, whatsapp-tests, webapp-build, e2e-tests]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

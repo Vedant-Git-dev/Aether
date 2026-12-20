@@ -3663,3 +3663,39 @@ async def test_silent_reminder_turn_is_not_delivery():
     kit = LoopKit(FakeProvider([Turn(text="")]))
     assert not await kit.loop._turn([], [_event(1)])
     assert not kit.connector.sent
+
+
+async def test_whatsapp_history_advances_without_hiding_interleaved_live_event():
+    kit = LoopKit(FakeProvider([Turn(text="")]))
+    for i in (1, 3):
+        event = _event(i, "whatsapp", "message")
+        event.meta["imported"] = True
+        kit.events.events[i] = event
+    kit.events.events[2] = _event(2)
+    await kit.loop._tick()
+    assert kit.loop._last_event_id == 3
+    assert kit.salience.scored == [2]
+    assert [o["id"] for o in kit.traces.created[-1]["payload"]["trigger"]["observations"]] == [2]
+
+
+async def test_whatsapp_recall_is_ephemeral():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    provider = FakeProvider(
+        [
+            Turn(
+                text="",
+                tool_calls=[
+                    ToolCall(id="search", name="memory_search", arguments={"query": "comet"})
+                ],
+            ),
+            Turn(text="scoped reply"),
+        ]
+    )
+    kit = LoopKit(provider, config_manager=FakeConfigManager())
+    kit.events.whatsapp = SimpleNamespace(version=1, recall=AsyncMock(return_value="scoped result"))
+    await kit.loop._turn([_msg("find comet")], [])
+    assert "scoped result" in _held_contents(provider, 1)
+    assert "scoped result" not in str(kit.traces.created)
+    assert "scoped reply" not in str(kit.traces.created)

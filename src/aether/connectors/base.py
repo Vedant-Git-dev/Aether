@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from ..authz.approvals import EXPIRED, PENDING
+from ..origin import WhatsAppOrigin
 
 
 class UnknownToolError(LookupError):
@@ -106,7 +107,7 @@ class InboundMessage:
     with the exact inbound that started it.
     """
 
-    surface: str  # "telegram" | "discord"
+    surface: str  # "telegram" | "discord" | "whatsapp"
     handle: str
     text: str
     chat_ref: str  # opaque, surface-specific reply target
@@ -115,6 +116,8 @@ class InboundMessage:
     attachments: tuple[Attachment, ...] = ()
     message_id: str = ""  # this message's own platform id, when there is one
     actor_id: int | None = None
+    whatsapp: WhatsAppOrigin | None = None
+    forwarded: bool = False
 
 
 InboundHandler = Callable[[InboundMessage], Awaitable[None]]
@@ -157,6 +160,7 @@ class MessagingConnector:
     """
 
     name = ""
+    chat_ready = True
 
     def __init__(
         self,
@@ -192,12 +196,18 @@ class MessagingConnector:
         approval_id: int,
         decision: str,
         *,
+        validate=None,
         on_saved: Callable[[], Awaitable[None]] | None = None,
     ) -> Any:
         """The one shared path behind every platform's approve/deny buttons."""
         result = None
         if self._approvals is not None:
-            result = await self._approvals.decide(approval_id, decision, decided_by=self.name)
+            result = await self._approvals.decide(
+                approval_id,
+                decision,
+                decided_by=self.name,
+                **({"validate": validate} if validate else {}),
+            )
         if result is not None and on_saved is not None:
             await on_saved()
         if result is not None and self._on_decision is not None:

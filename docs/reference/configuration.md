@@ -314,6 +314,12 @@ or as the local `owner_id` shown above. Panel changes are encrypted in
 An unset ID disables chat for that app. Only explicitly listed contacts can
 contribute messages from other accounts, even with filtering off.
 
+WhatsApp is disabled by default. The optional `messaging.whatsapp` section
+accepts `enabled` (a boolean) and `mode` (`personal` or `dedicated`). Leave it
+disabled. Pairing and live messaging are unavailable. A missing mode or
+binding leaves the connector disconnected. Never put WhatsApp device keys,
+owner identities or tokens in settings.
+
 ### `contacts`
 
 | Key | Default | Notes |
@@ -323,6 +329,7 @@ contribute messages from other accounts, even with filtering off.
 | `gmail` | empty slice | `{mode, allowlist}`; Gmail's list also filters inbox reads |
 | `telegram` | empty slice | `{mode, allowlist}` |
 | `discord` | empty slice | `{mode, allowlist}` |
+| `whatsapp` | empty slice | Uses the same filtering settings as Telegram. With filtering off, every personal chat is in scope once linked. |
 
 An app's `mode: null` follows the section default. `platform: email` matches Gmail
 senders.
