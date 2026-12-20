@@ -31,6 +31,11 @@ func TestOwnerSelfChat(t *testing.T) {
 	if msg["reply_author"] != b.account || msg["reply_id"] != "prompt" || bytes.Contains(raw, []byte("untrusted")) {
 		t.Fatal("wrong quote")
 	}
+	ctx.StanzaID = new("3EB0012345678901234567")
+	text.Text = new("the earlier one")
+	if b.normalize(e, "live")["reply_author"] != b.account {
+		t.Fatal("lost follow-up")
+	}
 	ctx.Participant = new("12025550101@s.whatsapp.net")
 	if b.normalize(e, "live")["reply_author"] != nil {
 		t.Fatal("wrong participant")

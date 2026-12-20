@@ -164,3 +164,74 @@ func TestContactUpdates(t *testing.T) {
 		t.Fatal("dedicated contact")
 	}
 }
+
+func TestMappedPersonalMessage(t *testing.T) {
+	b := sampleStream().filter
+	b.session = pending()
+	b.session.personal = true
+	lid := types.NewJID("8888", types.HiddenUserServer)
+	pn := types.NewJID("12025550101", types.DefaultUserServer)
+	e := &events.Message{Info: types.MessageInfo{ID: "sample", PushName: "Sam", Timestamp: time.Now(), MessageSource: types.MessageSource{Chat: lid, Sender: lid}}, Message: &waE2E.Message{Conversation: new("test")}}
+	if b.normalize(e, "live") != nil {
+		t.Fatal("unknown alias")
+	}
+	e.Info.SenderAlt = pn
+	msg := b.normalize(e, "live")
+	if msg["chat"] != pn.String() || msg["author"] != pn.String() || b.session.keys.Contacts[pn.String()] != "Sam" {
+		t.Fatal("missing mapped message")
+	}
+	if b.session.PutLIDMapping(t.Context(), lid, pn) != nil {
+		t.Fatal("mapping")
+	}
+	e.Info.SenderAlt = types.NewJID("12025550102", types.DefaultUserServer)
+	if b.normalize(e, "live") != nil {
+		t.Fatal("conflicting alias")
+	}
+	if b.session.PutContactName(t.Context(), lid, "Sam", "Sam Hill") != nil || b.session.keys.Contacts[pn.String()] != "Sam Hill" {
+		t.Fatal("saved name")
+	}
+}
+
+func TestContactSyncStore(t *testing.T) {
+	s := pending()
+	ctx := t.Context()
+	key := store.AppStateSyncKey{Data: make([]byte, 32)}
+	id := []byte{255, 0}
+	if s.PutAppStateSyncKey(ctx, id, key) == nil {
+		t.Fatal("dedicated key")
+	}
+	s.personal = true
+	if s.PutAppStateSyncKey(ctx, id, key) != nil {
+		t.Fatal("key")
+	}
+	data, err := json.Marshal(s.keys)
+	restored := pending()
+	restored.personal = true
+	if err != nil || json.Unmarshal(data, &restored.keys) != nil {
+		t.Fatal("restore")
+	}
+	got, err := restored.GetAppStateSyncKey(ctx, id)
+	if err != nil || got == nil || !bytes.Equal(got.Data, key.Data) {
+		t.Fatal("missing key")
+	}
+	key.Data[0] = 1
+	if restored.PutAppStateSyncKey(ctx, id, key) == nil {
+		t.Fatal("replaced key")
+	}
+	if _, _, err := s.GetAppStateVersion(ctx, "regular"); err == nil {
+		t.Fatal("unrelated collection")
+	}
+	mac := store.AppStateMutationMAC{IndexMAC: make([]byte, 32), ValueMAC: make([]byte, 32)}
+	if s.PutAppStateVersion(ctx, contactCollection, 1, [128]byte{1}) != nil || s.PutAppStateMutationMACs(ctx, contactCollection, 1, []store.AppStateMutationMAC{mac}) != nil {
+		t.Fatal("snapshot")
+	}
+	if v, h, err := s.GetAppStateVersion(ctx, contactCollection); err != nil || v != 1 || h[0] != 1 {
+		t.Fatal("version")
+	}
+	if m, err := s.GetAppStateMutationMAC(ctx, contactCollection, mac.IndexMAC); err != nil || !bytes.Equal(m, mac.ValueMAC) {
+		t.Fatal("mutation")
+	}
+	if s.DeleteAppStateMutationMACs(ctx, contactCollection, [][]byte{mac.IndexMAC}) != nil || len(s.contacts.macs) != 0 || s.DeleteAppStateVersion(ctx, contactCollection) != nil {
+		t.Fatal("clear")
+	}
+}

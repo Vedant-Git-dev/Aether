@@ -176,7 +176,16 @@ class PanelSession:
         self.binding = binding
 
     async def claim(self, mode):
-        return Lease(2, self.binding, 0) if self.binding else None
+        return Lease(2, self.binding, 0, link_id=1) if self.binding else None
+
+    async def records(self, generation, namespace):
+        if self.binding and generation == 2 and namespace == "established":
+            yield {
+                "namespace": namespace,
+                "link_id": 1,
+                "ref": "12025550109@s.whatsapp.net",
+                "value": True,
+            }
 
     async def update(self, lease, binding):
         lease.binding = self.binding = binding

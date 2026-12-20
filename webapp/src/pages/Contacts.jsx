@@ -55,7 +55,9 @@ export default function ContactsPage() {
         }
       }
     }
-    for (const item of [...contacts, ...groups]) names.set(item.handle, plainText(item.label));
+    for (const item of [...contacts, ...groups]) {
+      names.set(item.handle, plainText(item.label) || names.get(item.handle) || "WhatsApp contact");
+    }
     return names;
   }, [wa, dedicated, people, contacts, groups]);
   const label = entry => {
@@ -67,15 +69,18 @@ export default function ContactsPage() {
   };
   const entries = wa ? app.allowlist : app ? [...app.allowlist, ...wildcard] : [];
   const needle = query.trim().toLowerCase();
+  const phoneQuery = /^[+0-9 ().-]+$/.test(needle) ? needle.replace(/[^0-9]/g, "") : "";
+  const matchesNumber = handle => phoneQuery && handle.startsWith("+") &&
+    handle.replace(/[^0-9]/g, "").includes(phoneQuery);
   const visible = entries.filter((entry) => {
-    if (!needle) return true;
+    if (!needle || (wa && matchesNumber(entry.handle))) return true;
     return [label(entry), entry.handle, platformLabel(entry.platform)]
       .some((value) => value.toLowerCase().includes(needle));
   });
   const listed = new Set(entries.map(e => e.handle));
   const suggestions = wa && (needle || browsing) ? Array.from(directory, ([handle, name]) => ({ handle, name }))
     .filter(({ handle, name }) => !listed.has(handle) && !handle.endsWith("@lid") && (name.toLowerCase().includes(needle)
-      || (handle.startsWith("+") && handle.includes(needle))))
+      || matchesNumber(handle)))
     .sort((a, b) => a.name.localeCompare(b.name)) : [];
   const canAdd = needle && (!wa || /^\+[1-9]\d{6,14}$/.test(needle.replace(/[ ().-]/g, "")));
   const everyone = app ? (app.mode ?? state.mode) === "off" : false;
@@ -99,8 +104,14 @@ export default function ContactsPage() {
     if (wa && !dedicated) {
       whatsapp("/groups").then(data => active && setGroups(data))
         .catch(() => active && toast("Joined groups are unavailable.", "err"));
-      whatsapp("/contacts").then(data => active && setContacts(data))
-        .catch(() => active && toast("WhatsApp names are unavailable. You can still enter a number.", "err"));
+      let timer;
+      const load = (attempt = 0) => whatsapp("/contacts").then(data => {
+        if (!active) return;
+        setContacts(data);
+        if (attempt < 2) timer = setTimeout(() => load(attempt + 1), 5000 * (attempt + 1));
+      }).catch(() => active && toast("WhatsApp names are unavailable. You can still enter a number.", "err"));
+      load();
+      return () => { active = false; clearTimeout(timer); };
     }
     return () => { active = false; };
   }, [wa, dedicated, app?.generation, app?.confirm_scope]);
@@ -238,6 +249,9 @@ export default function ContactsPage() {
           {dedicated ? <p className="mt-3 text-sm">All chats and joined groups on this separate number are in scope.</p> : <>
           {wa && <div className="mt-3 space-y-2 text-sm">
             <p>Personal account · {app.account}. Groups include all participants inside the group only.</p>
+            {needle && !suggestions.length && !visible.length && <p className="text-ink-2">
+              No matching WhatsApp contacts or groups yet. Try the full number with country code.
+            </p>}
             {suggestions.length > 0 && <ul aria-label="People and groups" className="max-h-56 overflow-y-auto divide-y divide-line rounded-lg border border-line">
               {suggestions.slice(0, resultLimit).map(({ handle, name }) => (
                 <li key={handle}>

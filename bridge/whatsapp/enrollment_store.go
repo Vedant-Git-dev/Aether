@@ -14,7 +14,8 @@ import (
 )
 
 type enrollmentKeys struct {
-	Contacts       map[string]string `json:",omitempty"`
+	ContactKeys    map[string]store.AppStateSyncKey `json:",omitempty"`
+	Contacts       map[string]string                `json:",omitempty"`
 	Identities     map[string][32]byte
 	Sessions       map[string][]byte
 	Senders        map[string][]byte `json:",omitempty"`
@@ -30,6 +31,8 @@ type pendingStore struct {
 	device   *deviceRecord
 	dirty    bool
 	personal bool
+	pairing  bool
+	contacts contactState
 }
 
 func pending() *pendingStore {
@@ -335,6 +338,9 @@ func (b *bridge) connect() error {
 		b.client.Disconnect()
 		return invalid
 	}
+	if ps.personal {
+		go b.syncContacts()
+	}
 	return nil
 }
 
@@ -370,6 +376,9 @@ func (b *bridge) flush() error {
 func (s *pendingStore) PutContactName(_ context.Context, jid types.JID, first, full string) error {
 	if !s.personal {
 		return nil
+	}
+	if jid.Server == types.HiddenUserServer {
+		jid, _ = s.GetPNForLID(context.Background(), jid)
 	}
 	id := jid.ToNonAD().String()
 	if first == "" && full == "" {

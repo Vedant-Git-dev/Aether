@@ -76,12 +76,25 @@ In Contacts, search for a person or joined group in the same field. Check the
 number before adding a person. Names can come from the sender and can be
 shared by several people. Aether keeps up to 2,048 available contact names
 with the encrypted personal session. WhatsApp may supply only part of your
-address book. Enter the full number with its country code if a name is missing.
+address book. You can also search known chats by number, including numbers
+with spaces, parentheses or hyphens. Enter the full number with its country
+code to add someone new.
 
 Aether accepts new private messages from the enrolled owner on a dedicated account. On a personal
 account, open **Message yourself** on your phone and type `/a` followed by a
 space and your request. For example, send `/a /status`. Aether
 ignores ordinary self-notes, forwarded commands and commands in groups.
+
+Ask `/a What did Sam say on WhatsApp?` to search accessible saved messages.
+If several contacts match, give the full number. The newest messages come
+first, even when older messages were imported later. Missing history can
+mean WhatsApp hasn't shared that conversation with Aether.
+
+For a follow-up, use `/a` again or reply directly to a recent Aether answer
+on your phone. Aether keeps up to eight exchanges in memory for the current
+connection. It keeps the question alone when the answer used private history.
+Changing access or reconnecting clears this context. After that, use `/a`
+and include the name or question again.
 
 With WhatsApp enabled, eligible private owner chats on Telegram, Discord and
 WhatsApp share the panel’s pending requests. Ordinary replies and private file

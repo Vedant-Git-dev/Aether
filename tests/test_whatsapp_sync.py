@@ -380,6 +380,9 @@ async def test_personal_scope_restart_and_panel(link, db):
     wa.config.contacts.whatsapp.mode = "off"
     await wa.refresh_scope()
     assert await s.search("comet")
+    assert "Several WhatsApp contacts" in await s.recall({"query": "WhatsApp: Sam"})
+    assert not await s.search("Sam")
+    assert await s.search("+1 (202) 555-0102")
     await wa.disconnect()
     await pair("442025550100@s.whatsapp.net")
     assert not await s.search("comet")

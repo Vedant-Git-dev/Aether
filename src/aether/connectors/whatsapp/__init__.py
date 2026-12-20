@@ -352,7 +352,7 @@ class WhatsAppConnector(OwnerChat):
             ):
                 raise PairError("WhatsApp could not verify that address.")
 
-    async def contacts(self):
+    async def contacts(self, *, include_chats=False):
         async with self._io:
             lease = self._lease
             if not self._bridge or not lease or lease.binding.mode != "personal":
@@ -367,11 +367,22 @@ class WhatsAppConnector(OwnerChat):
             )
             if not isinstance(directory, Directory) or directory.account != account:
                 raise ProtocolError
-            return [
-                {"handle": number(jid), "label": name}
-                for jid, name in directory.contacts.items()
-                if number(jid) and jid != account
-            ]
+            names = dict(directory.contacts)
+        if include_chats:
+            async for record in self.store.records(lease.generation, "established"):
+                if len(names) >= 2048:
+                    break
+                if record["link_id"] != lease.link_id:
+                    raise ProtocolError
+                if number(record["ref"]) and record["value"] is True:
+                    names.setdefault(record["ref"], "")
+            if self._lease is not lease or self._stop.is_set():
+                raise ProtocolError
+        return [
+            {"handle": number(jid), "label": name}
+            for jid, name in names.items()
+            if number(jid) and jid != account
+        ]
 
     async def groups(self):
         async with self._io:

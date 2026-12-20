@@ -223,10 +223,16 @@ def test_link_whatsapp(page, live_server, token, personal):
         choices = page.get_by_role("list", name="People and groups")
         choices.get_by_text("+12025550102").wait_for()
         assert choices.get_by_role("button").count() == 2
+        field.fill("555-0109")
+        choices.get_by_text("+12025550109").wait_for()
+        field.fill("(202) 555-0103")
+        assert choices.get_by_role("button").count() == 1
         field.press("Enter")
         assert page.get_by_test_id("contact-row").count() == 0
         choices.get_by_text("+12025550103").click()
         page.get_by_test_id("contact-row").filter(has_text="+12025550103").wait_for()
+        field.fill("+1 (202) 555-0103")
+        assert page.get_by_test_id("contact-row").count() == 1
         field.fill("sam")
         assert page.get_by_test_id("contact-row").filter(has_text="Sam").count() == 1
         field.fill("friends")

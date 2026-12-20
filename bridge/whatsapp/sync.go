@@ -139,6 +139,24 @@ func (s *stream) queueHistory(m *events.Message) bool {
 	return false
 }
 
+func (b *bridge) contactAddress(jid types.JID, alternate string) string {
+	id := jid.ToNonAD().String()
+	if b.mode != "personal" || b.session == nil || !lidJID.MatchString(id) {
+		return id
+	}
+	pn, _ := b.session.GetPNForLID(context.Background(), jid)
+	if !pn.IsEmpty() {
+		if alternate != "" && alternate != pn.ToNonAD().String() {
+			return ""
+		}
+		alternate = pn.ToNonAD().String()
+	}
+	if phoneJID.MatchString(alternate) && alternate != b.account {
+		return alternate
+	}
+	return id
+}
+
 func (b *bridge) normalize(e *events.Message, origin string) map[string]any {
 	i, m := e.Info, e.Message
 	chat, author := i.Chat.ToNonAD().String(), i.Sender.ToNonAD().String()
@@ -162,6 +180,19 @@ func (b *bridge) normalize(e *events.Message, origin string) map[string]any {
 			author = b.account
 		}
 	}
+	if !i.IsGroup && chat != ownLID && lidJID.MatchString(chat) {
+		if !i.IsFromMe && author != chat {
+			return nil
+		}
+		alt := i.SenderAlt
+		if i.IsFromMe {
+			alt = i.RecipientAlt
+		}
+		chat = b.contactAddress(i.Chat, alt.ToNonAD().String())
+		if !i.IsFromMe {
+			author = chat
+		}
+	}
 	if i.IsFromMe && chat == b.account && !i.IsGroup && b.mode == "personal" && device == "primary" {
 		kind = "self"
 	} else if !b.allows(b.current, b.account, kind, chat) {
@@ -178,7 +209,7 @@ func (b *bridge) normalize(e *events.Message, origin string) map[string]any {
 	}
 	if p != nil {
 		key := p.GetKey()
-		if key.GetID() == "" || key.GetRemoteJID() != "" && key.GetRemoteJID() != chat {
+		if key.GetID() == "" || key.GetRemoteJID() != "" && key.GetRemoteJID() != chat && key.GetRemoteJID() != i.Chat.ToNonAD().String() {
 			return nil
 		}
 		i.ID = key.GetID()
@@ -235,7 +266,7 @@ func (b *bridge) normalize(e *events.Message, origin string) map[string]any {
 		case "approve", "deny", "details", "revise", "discard":
 			decision = ctx.GetStanzaID() != ""
 		}
-		if !command && !decision {
+		if !command && !decision && !ownerID.MatchString(ctx.GetStanzaID()) {
 			return nil
 		}
 	}
@@ -262,7 +293,9 @@ func (b *bridge) normalize(e *events.Message, origin string) map[string]any {
 	var reply, replyAuthor any
 	if ctx.GetStanzaID() != "" {
 		reply = ctx.GetStanzaID()
-		if ctx.GetQuotedMessage() != nil && (ctx.GetParticipant() == b.account || ownLID != "" && ctx.GetParticipant() == ownLID) && (ctx.GetRemoteJID() == "" || ctx.GetRemoteJID() == chat) {
+		sameChat := ctx.GetRemoteJID() == "" || ctx.GetRemoteJID() == chat || kind == "self" && ctx.GetRemoteJID() == ownLID
+		own := ctx.GetParticipant() == b.account || ownLID != "" && ctx.GetParticipant() == ownLID
+		if ctx.GetQuotedMessage() != nil && sameChat && own {
 			replyAuthor = b.account
 		}
 	}
@@ -315,7 +348,24 @@ func (s *stream) decodeHistory(data []byte) error {
 	if err != nil || len(raw) > 2<<20 || (proto.UnmarshalOptions{RecursionLimit: 32, DiscardUnknown: true}).Unmarshal(raw, &history) != nil {
 		return invalid
 	}
+	phones := map[string]string{}
 	if s.filter.mode == "personal" && s.filter.session != nil {
+		for _, m := range history.GetPhoneNumberToLidMappings() {
+			lid, pn := m.GetLidJID(), m.GetPnJID()
+			if !lidJID.MatchString(lid) || !phoneJID.MatchString(pn) || len(phones) >= 2048 {
+				continue
+			}
+			if prior, ok := phones[lid]; ok && prior != pn {
+				phones[lid] = "invalid"
+			} else {
+				phones[lid] = pn
+			}
+		}
+		for _, p := range history.GetPushnames() {
+			if jid, err := types.ParseJID(p.GetID()); err == nil {
+				s.filter.session.rememberContact(s.filter.contactAddress(jid, phones[p.GetID()]), p.GetPushname(), "", false)
+			}
+		}
 		for _, c := range history.GetInlineContacts() {
 			s.filter.session.rememberContact(c.GetPnJID(), c.GetFullName(), c.GetFirstName(), true)
 		}
@@ -329,11 +379,25 @@ func (s *stream) decodeHistory(data []byte) error {
 		if jid.Server == types.GroupServer {
 			kind = "group"
 		}
-		if !s.filter.allows(s.filter.current, s.filter.account, kind, c.GetID()) {
+		pn := c.GetPnJID()
+		if mapped := phones[c.GetID()]; mapped != "" {
+			if mapped == "invalid" || pn != "" && pn != mapped {
+				continue
+			}
+			pn = mapped
+		}
+		chat := s.filter.contactAddress(jid, pn)
+		if chat != c.GetID() {
+			if !phoneJID.MatchString(chat) {
+				continue
+			}
+			jid, _ = types.ParseJID(chat)
+		}
+		if !s.filter.allows(s.filter.current, s.filter.account, kind, chat) {
 			continue
 		}
 		if kind == "direct" && s.filter.mode == "personal" && s.filter.session != nil {
-			s.filter.session.rememberContact(c.GetID(), c.GetName(), c.GetDisplayName(), false)
+			s.filter.session.rememberContact(chat, c.GetName(), c.GetDisplayName(), false)
 		}
 		entries := c.GetMessages()
 		sort.SliceStable(entries, func(i, j int) bool {
@@ -349,7 +413,7 @@ func (s *stream) decodeHistory(data []byte) error {
 			ref, _ := json.Marshal(boundary)
 			older := history.GetSyncType() != waHistorySync.HistorySync_ON_DEMAND || len(entries) >= 50
 			page, err := json.Marshal(map[string]any{
-				"kind": "page", "account": s.filter.account, "chat": c.GetID(), "chat_type": kind,
+				"kind": "page", "account": s.filter.account, "chat": chat, "chat_type": kind,
 				"messages": batch, "cursor": base64.RawStdEncoding.EncodeToString(ref),
 				"more": !final || older, "request": final && older,
 			})
