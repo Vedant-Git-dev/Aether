@@ -2551,6 +2551,7 @@ def register_native_tools(
     if work and work.enabled:
         from uuid import NAMESPACE_URL, UUID, uuid5
 
+        from ..memory import methods
         from ..memory.access import revision
         from ..memory.work import WorkChange
         from ..scope import AccessChanged, current_scope
@@ -2592,6 +2593,17 @@ def register_native_tools(
                     if item[k]
                 )
                 lines.append(f"Work {item['id']} revision {item['revision']}: {fields}")
+                if work.learning:
+                    lines.extend(item.get("confirmations", []))
+                    for field, label in [
+                        ("suggestion", "Unapproved draft"),
+                        ("method", "Approved planning aid"),
+                        ("previous_method", "Inactive previous version"),
+                    ]:
+                        if item.get(field):
+                            lines.append(
+                                label + " (not permission): " + methods.render(item[field])
+                            )
             if page["cursor"]:
                 lines.append("Next cursor: " + page["cursor"])
             return ToolOutcome.ok("\n".join(lines) or "No work saved here.")
@@ -2617,6 +2629,12 @@ def register_native_tools(
                 if key:
                     item = page["items"][0]
                     ready.references["current_objective"] = item["objective"]
+                    if edit.action in methods.REVIEW:
+                        if not work.learning:
+                            raise AccessChanged
+                        ready.references["criteria"] = item["success"]
+                        if edit.action == "restore_method" and item.get("previous_method"):
+                            ready.references["restoring"] = methods.render(item["previous_method"])
                     if (
                         item["title"] != title
                         or edit.revision != item["revision"]
@@ -2654,6 +2672,16 @@ def register_native_tools(
         fields["action"]["enum"] = [
             a for a in fields["action"]["enum"] if a not in ("link", "forget")
         ]
+        guide_help = ""
+        if work.learning:
+            fields["reach"] = {"type": "string", "enum": list(methods.SCOPE)}
+            guide_help = " Only after inspection and direct request, accept_method or revise_method with purpose, steps, checks, exclusions and reach (local, or matching for identical success criteria here); reject_method, remove_method or restore_method without extra fields. Methods never grant access."
+        else:
+            for name in methods.FIELDS:
+                fields.pop(name)
+            fields["action"]["enum"] = [
+                a for a in fields["action"]["enum"] if a not in methods.REVIEW
+            ]
         for field in fields.values():
             field.pop("default", None)
             field.pop("title", None)
@@ -2672,7 +2700,8 @@ def register_native_tools(
                 (
                     _spec(
                         "change_work",
-                        "Only on direct owner request. Start with revision zero, title and objective. Otherwise inspect first and supply work_id, current_title and revision. Rename with title; redirect with objective. Use note for a blocker, its resolution, confirmed progress or the owner’s acceptance to finish. Never infer completion or authorization. No scheduling.",
+                        "Only on direct owner request. Start with revision zero, title and objective. Otherwise inspect first and supply work_id, current_title and revision. Rename with title; redirect with objective. Use note for a blocker, its resolution, confirmed progress or the owner’s acceptance to finish. Never infer completion or authorization. No scheduling."
+                        + guide_help,
                         fields,
                         ["action", "revision"],
                     ),

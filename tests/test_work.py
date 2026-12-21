@@ -80,6 +80,10 @@ async def test_work_upgrade_recovery_and_rotation(db):
     for key in (one, two):
         await store.change(key, start("Marker"))
     await db.execute(migration)
+    upgrade = Path("src/aether/migrations/042_reviewed_methods.sql").read_text()
+    await db.execute(upgrade.rsplit("CREATE INDEX", 1)[0])
+    await db.execute(upgrade)
+    assert not await db.fetchval("SELECT count(method_token) FROM work_items")
     assert not await run_migrations(db) and not await schema_violations(db)
     row = await db.fetchrow("SELECT * FROM work_items WHERE id=$1", one)
     assert row["key_version"] == "k1" and b"Marker" not in row["body_enc"]

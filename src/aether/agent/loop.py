@@ -3079,7 +3079,7 @@ class AgentLoop:
             and self.memory_access
             and self._work
             and self._work.enabled
-            and self._config.continuity_ceiling == "local"
+            and self._config.continuity_ceiling in ("local", "learning")
             and not bound.forwarded
             and bound.surface != "whatsapp"
         )
@@ -5467,7 +5467,7 @@ class AgentLoop:
                         if passage is not None:
                             if (
                                 self.memory_access
-                                and self._config.continuity_ceiling == "local"
+                                and self._config.continuity_ceiling in ("local", "learning")
                                 and self._tools.resolve(policy_name) is tool
                                 and self._tools.available(policy_name)
                                 and ruling.matched_rule != "builtin:review"
@@ -5849,6 +5849,15 @@ class AgentLoop:
         if tool.spec.id == "work.change" and "work_id" in fields:
             fields.pop("work_id")
             fields["current_objective"] = references["current_objective"]
+            if "criteria" in references:
+                from ..memory.methods import SCOPE
+
+                fields["action"] = fields["action"].replace("_", " ")
+                fields["success_criteria"] = references["criteria"]
+                if fields.get("reach"):
+                    fields["reach"] = SCOPE[fields["reach"]]
+                if "restoring" in references:
+                    fields["restoring"] = references["restoring"]
         if tool.spec.id in {"schedule.create", "alerts.create", "alerts.offer", "alerts.update"}:
             target = params.get("tool_name") or (params.get("action") or {}).get("tool")
             if target:

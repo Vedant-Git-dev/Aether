@@ -731,6 +731,11 @@ def test_work_explains_waiting_and_recovers_a_stale_edit(page, live_server, toke
     work.get_by_text("Waiting for: Choose the entrance").wait_for()
     assert "Last confirmed progress: Measured the rooms" in work.inner_text()
     assert "Next step: Send the selected layout" in work.inner_text()
+    work.get_by_role("button", name="Review and accept").click()
+    assert "Measured the rooms" in work.get_by_label("Steps", exact=True).input_value()
+    assert work.get_by_label("Scope", exact=True).input_value() == "local"
+    work.get_by_label("Quality checks").fill("Compare the measurements")
+    work.get_by_role("button", name="Go back").click()
     work.get_by_role("button", name="Resume").click()
     work.get_by_label("How was the blocker resolved?").fill("North entrance")
     work.get_by_role("button", name="Confirm change").click()

@@ -866,6 +866,9 @@ const WORK_ACTIONS = {
   progress: "Confirm progress", wait: "Mark waiting", pause: "Pause", resume: "Resume",
   cancel: "Cancel work", finish: "Accept and finish", reopen: "Reopen", archive: "Archive",
   link: "Link a reference", forget: "Forget work",
+  accept_method: "Review and accept", revise_method: "Edit method", restore_method: "Restore previous method",
+  remove_method: "Remove method", reject_method: "Dismiss suggestion",
+  local: "Only this objective", matching: "Same conversation and identical success criteria",
 };
 
 export function describeWork(action) {

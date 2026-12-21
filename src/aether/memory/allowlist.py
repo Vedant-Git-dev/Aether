@@ -197,6 +197,7 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
             "notifications",
             "images",
             "sandbox_jobs",
+            "summary_calls",
             "updated_at",
         }
     ),
@@ -295,7 +296,16 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
     "held_notes": frozenset({"id", "created_at", "key_version"}),
     "workspace_files": frozenset({"id", "name_token", "updated_at", "key_version"}),
     "work_items": frozenset(
-        {"id", "owner_token", "scope_token", "revision", "status", "updated_at", "key_version"}
+        {
+            "id",
+            "owner_token",
+            "scope_token",
+            "method_token",
+            "revision",
+            "status",
+            "updated_at",
+            "key_version",
+        }
     ),
     "work_evidence": frozenset(
         {

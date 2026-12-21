@@ -275,6 +275,7 @@ class EventStore:
     # -- ingestion ----------------------------------------------------------
 
     access = None
+    learn_threads = False
 
     async def ingest(
         self,
@@ -332,6 +333,15 @@ class EventStore:
             }
         when = occurred_at or datetime.now(tz=UTC)
         extra = dict(meta or {})
+        extra.pop("thread_learning", None)
+        if (
+            self.learn_threads
+            and rev
+            and not preferences.restricted
+            and not owner_chat
+            and stored_payload.get("thread_id")
+        ):
+            extra["thread_learning"] = True
         if scope_key():
             await require_access()
             extra["scope"] = scope_key()

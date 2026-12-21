@@ -7,11 +7,20 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..origin import OriginKind, current_origin
 from ..scope import AccessChanged, in_model_context, require_access, scope_key
+from . import methods
 from .access import revision
 from .focus import Focus
 from .lexical import tokenize
 from .query import refers_back
-from .storage import delete_work, work_links, work_outcomes, work_rows, write_work
+from .storage import (
+    delete_work,
+    method_sources,
+    method_tags,
+    work_links,
+    work_outcomes,
+    work_rows,
+    write_work,
+)
 
 PANEL = "owner-panel"
 ACTIONS = {
@@ -62,6 +71,11 @@ class WorkChange(BaseModel):
         "reopen",
         "link",
         "forget",
+        "accept_method",
+        "revise_method",
+        "reject_method",
+        "remove_method",
+        "restore_method",
     ]
     revision: int = Field(ge=0, lt=2**63)
     access_revision: int = Field(ge=0, lt=2**63)
@@ -73,6 +87,12 @@ class WorkChange(BaseModel):
     note: str = Field(default="", max_length=600)
     kind: Literal["commitment", "approval", "job", "artifact"] | None = None
     reference: int | None = Field(default=None, gt=0, lt=2**63)
+
+    purpose: str = Field(default="", max_length=200)
+    steps: str = Field(default="", max_length=1300)
+    checks: str = Field(default="", max_length=600)
+    exclusions: str = Field(default="", max_length=600)
+    reach: Literal["local", "matching"] | None = None
 
     def validate_action(self):
         fields = set(self.model_dump(exclude_defaults=True)) - {
@@ -89,6 +109,8 @@ class WorkChange(BaseModel):
             "finish": {"note"},
             "link": {"kind", "reference"},
         }.get(self.action, set())
+        if self.action in ("accept_method", "revise_method"):
+            required = set(methods.FIELDS)
         allowed = required.copy()
         if self.action in ("start", "redirect"):
             allowed.update(("constraints", "success", "next_step"))
@@ -140,11 +162,12 @@ def describe_work(key, revision, status, body, links, enabled):
 class WorkStore:
     """The panel is the owner's management view. Chat always supplies its verified home."""
 
-    def __init__(self, access, *, enabled=False):
+    def __init__(self, access, *, enabled=False, learning=False):
         self.access = access
         self.cipher = access.cipher
         self.focus = Focus(access.pool, self.cipher)
         self.enabled = enabled
+        self.learning = enabled and learning
         # Single-owner installation. Include prior keys so key rotation doesn't
         # hide a durable objective or require a destructive rebuild.
         self.owners = self.cipher.dedup_tags(b"aether:work:owner")
@@ -206,6 +229,29 @@ class WorkStore:
             raise AccessChanged
         read.work_revision = (key, updated["revision"])
 
+    async def guide(self, row, body):
+        """Only an unambiguous accepted version, never a draft or a fuzzy match."""
+        if not self.learning or row["status"] != "active":
+            return None
+        if method := body.get("method"):
+            return method, None
+        if not body.get("success"):
+            return None
+        candidates = await method_sources(
+            self.access.pool, self.owners, self.homes(body["home"]), method_tags(self.cipher, body)
+        )
+        if len(candidates) != 1:
+            return None
+        source = candidates[0]
+        other = self.decode(source, body["home"])
+        if (
+            other.get("success") == body["success"]
+            and (method := other.get("method"))
+            and method["reach"] == "matching"
+        ):
+            return method, (source["id"], source["revision"])
+        return None
+
     async def anchor(self, conn, home, state, quote, text):
         """Only a scoped receipt can switch work. Never trust quoted text."""
         target = state.target("") if state.explicit and state.target("") else state.target(quote)
@@ -254,6 +300,7 @@ class WorkStore:
                 conn, self.cipher, {op for _, b in pairs for op in b.get("operations", [])}
             )
             for item, (_, body) in zip(items, pairs, strict=True):
+                methods.describe(item, body, self.learning and enabled)
                 item["links"].extend(outcomes[op] for op in body.get("operations", []))
             if enabled:
                 selected = await self.focus.selected(conn, {body["home"] for _, body in pairs})
@@ -286,10 +333,15 @@ class WorkStore:
                 if not await delete_work(conn, key, edit.revision, self.owners):
                     raise AccessChanged
             return {"plain": "Forgot this work. Separate records and actions were not removed."}
+        plain = "Saved the change. No action was scheduled."
         async with self.access.pool.acquire() as conn, conn.transaction():
             rev, prefs = await self.access.read(conn)
             enabled = bool(self.enabled and rev and not prefs.restricted)
-            if rev != edit.access_revision or not enabled and (home or action != "cancel"):
+            if (
+                rev != edit.access_revision
+                or not enabled
+                and (home or action not in ("cancel", "remove_method"))
+            ):
                 raise AccessChanged
             status = "active"
             if action == "start":
@@ -305,11 +357,16 @@ class WorkStore:
                 status = row["status"]
                 if (
                     row["revision"] != edit.revision
-                    or action not in ACTIONS[status]
+                    or (action not in methods.REVIEW and action not in ACTIONS[status])
                     or (expected_title is not None and body["title"] != expected_title)
                 ):
                     raise AccessChanged
-            if action in ("start", "redirect"):
+            if action in methods.REVIEW:
+                plain = methods.review(body, edit, self.learning and enabled)
+            elif action in ("start", "redirect"):
+                if action == "redirect":
+                    for field in ("confirmed", "method", "previous_method", "muted"):
+                        body.pop(field, None)
                 body.update(
                     objective=edit.objective,
                     constraints=edit.constraints,
@@ -331,6 +388,8 @@ class WorkStore:
                     body["next_step"] = edit.next_step
             elif action in ("progress", "finish"):
                 # Only an explicit owner confirmation; never inferred from a job.
+                if self.learning:
+                    methods.confirm(body, edit)
                 body.update(progress=edit.note, next_step=edit.next_step)
             elif action == "link":
                 ref = (edit.kind, edit.reference)
@@ -380,5 +439,5 @@ class WorkStore:
         return {
             "id": str(key),
             "revision": edit.revision + 1,
-            "plain": "Saved the change. No action was scheduled.",
+            "plain": plain,
         }

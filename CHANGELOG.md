@@ -8,6 +8,11 @@ Notable changes to Aether are grouped by release. This project follows
 
 ### Upgrade notes
 
+- Startup adds a private lookup index for reviewed methods and a daily
+  counter for optional model summaries. Summaries remain off
+  by default. When enabled, up to 24 calls can be attempted per local day,
+  independently of scheduled work. No configuration change is required.
+
 - Older extracted claims need owner review before they can guide your profile.
   Review old workspace exports before restoring: a retired profile entry can
   prevent a restore. No database migration or new setting is required.
@@ -38,6 +43,10 @@ Notable changes to Aether are grouped by release. This project follows
   No new environment variables are required.
 
 ### Added
+
+- Review recent thread summaries and their original items in Memory & Context.
+  Refreshing a thread no longer discards earlier source links and repeatedly
+  treats the same messages as new. Learning methods from saved work remains off.
 
 - Review preferences, suggestions and the sources of disputed claims together
   in Memory & Context. Correct a standing entry there or use `/profile Label: value`

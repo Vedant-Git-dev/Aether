@@ -60,6 +60,8 @@ class ScopedRead:
         self.events: dict[int, list[str]] = {}
         self.dependencies = {}
         self.work_revision = None
+        self.method_revision = None
+        self.guide = ""
         self.reply_kind = ""
         self.reply_reference = ""
         self.dialogue = ""
@@ -147,7 +149,9 @@ class ScopedRead:
             return (
                 scope_key() == self.message.scope.key
                 and all(self.permitted(k) == v for k, v in self.dependencies.items())
-                and await self.work.access.evidence.valid(self.ids, self.work_revision)
+                and await self.work.access.evidence.valid(
+                    self.ids, self.work_revision, self.method_revision
+                )
             )
         except Exception:
             return False
@@ -294,7 +298,7 @@ class ScopedRead:
         associated = {a["exchange"] for a in state.anchors if a["work"] == target}
         if exchange not in associated:
             exchange = ""
-        return (row["status"], body), associated, exchange
+        return (row, body), associated, exchange
 
     def _add(self, span, lines, remaining):
         if any(span.text == old.text for old in self.passages.values()):
@@ -493,6 +497,10 @@ class ScopedRead:
                 continue
             if line not in lines:
                 lines.append(line)
+        if self.guide and any(self.guide in m.text for m in history if m.role == "user"):
+            lines.append(
+                "I included a planning guide you accepted for this work or its exact success criteria."
+            )
         if self.dialogue and any(self.dialogue in m.text for m in history if m.role == "user"):
             lines.append(
                 "I used the earlier conversation to understand the reference, not as proof."
@@ -534,7 +542,8 @@ class ScopedRead:
             self.selected = associated
             self.exchange = exchange
             if selected:
-                status, body = selected
+                row, body = selected
+                status = row["status"]
                 for field in (
                     "title",
                     "objective",
@@ -554,6 +563,23 @@ class ScopedRead:
                             min(room, budget // 4 - sum(len(line) + 1 for line in lines)),
                         )
                         room -= used
+                if (
+                    not self.question
+                    and not self.ambiguity
+                    and (guide := await self.work.guide(row, body))
+                ):
+                    from .methods import render
+
+                    method, source = guide
+                    line = (
+                        "Owner-reviewed planning aid only. Current request and constraints override it. Never evidence, consent or permission to act.\n"
+                        + render(method)
+                    )
+                    if len(line) + 1 <= min(room, budget // 4):
+                        self.guide = line
+                        self.method_revision = source
+                        lines.append(line)
+                        room -= len(line) + 1
         else:
             associated, exchange = self.selected, self.exchange if self.message.reply_to_id else ""
         if self.transcript:

@@ -279,7 +279,7 @@ and does not turn off the existing memory system.
 | --- | --- | --- |
 | `query_pipeline` | `true` | The routed retrieval pipeline (route, lexical + structured + optional vector, fuse, gate, cite); `false` keeps the vector-only recall |
 | `enrichment` | `true` | Model classification at write time (urgency, deadlines, commitments, summary); the deterministic floor always runs. It also extracts candidate facts |
-| `summaries` | `false` | Opt-in model-written thread, daily and weekly summaries |
+| `summaries` | `false` | Opt-in model-written thread, daily and weekly summaries. At most 24 attempts per configured local day, including failed calls. Separate from proactive task limits |
 | `summary_thread_messages` | `10` | New messages before a thread summary refreshes |
 | `core_facts_chars` | `1500` | Character budget for the always-on facts block |
 | `hot_events` | `2000` | Resident event index size; lower it on a small host |

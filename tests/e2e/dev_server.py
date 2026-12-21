@@ -57,6 +57,7 @@ from aether.connectors.whatsapp.protocol import (
     Status,
 )
 from aether.connectors.whatsapp.store import DEVICE, Lease
+from aether.memory import methods
 from aether.memory.entities import Entity, EntityNote
 from aether.memory.events import Event
 from aether.memory.work import describe_work
@@ -876,7 +877,12 @@ class FakeWork:
             "blocker": "Choose the entrance",
             "links": [],
         }
-        item = describe_work("a743ee42-c610-41d7-89a7-9c14ecaf413e", 2, "waiting", body, {}, True)
+        item = describe_work("a743ee42-c610-41d7-89a7-9c14ecaf413e", 4, "waiting", body, {}, True)
+        body["confirmed"] = [
+            {"revision": i, "note": note, "time": datetime.now(UTC).timestamp()}
+            for i, note in enumerate(("Checked the scale", "Measured the rooms"), 2)
+        ]
+        methods.describe(item, body, True)
         return {
             "items": [dict(item, selected=False)],
             "enabled": True,

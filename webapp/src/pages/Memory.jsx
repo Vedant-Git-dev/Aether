@@ -338,6 +338,9 @@ export default function MemoryPage() {
                         {describeClaimKind(claim.kind)}
                       </p>
                       <p className="whitespace-pre-wrap break-words text-[13px] text-ink">{plainText(claim.plain)}</p>
+                      {claim.sources?.length > 0 && <details><summary>Original items behind this summary</summary>
+                        {claim.sources.map(source => <p key={source.id}>{plainText(source.plain)}</p>)}
+                      </details>}
                       {claim.kind === "evidence" && <p className="text-[12px] text-ink-3">Expires within a day. Forgetting removes all links to this copy, not the original.</p>}
                     </div>
                     <ForgetControl

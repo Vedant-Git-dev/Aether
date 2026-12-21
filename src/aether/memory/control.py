@@ -25,6 +25,7 @@ from typing import Any
 import asyncpg
 
 from ..authz.audit import AuditLog
+from ..scope import owner_source
 from .access import at_revision
 from .commitments import CANCELLED
 from .crypto import Cipher
@@ -34,7 +35,7 @@ from .indexes import MemoryIndex
 from .lexical import LexicalIndex
 from .mail import MAIL_KIND, parse_addresses
 from .storage import MemoryAccess
-from .summaries import DAILY, WEEKLY, Summaries
+from .summaries import DAILY, THREAD, WEEKLY, Summaries
 
 log = logging.getLogger("aether.memory.control")
 
@@ -224,19 +225,40 @@ class MemoryControl:
                     }
                 )
         if self._summaries is not None:
-            for kind in (DAILY, WEEKLY):
+            for kind in (DAILY, WEEKLY, THREAD):
                 try:
-                    rows = await self._summaries.recent(kind, limit=limit)
+                    rows = await self._summaries.recent(
+                        kind, limit=min(limit, 10) if kind == THREAD else limit
+                    )
                 except Exception:
                     rows = []
-                for summary in rows:
-                    out.append(
-                        {
-                            "id": summary.id,
-                            "kind": "summary",
-                            "plain": _clip(f"{kind} summary: {summary.text}"),
-                        }
+                sources = {}
+                if kind == THREAD and rows:
+                    ids = {i for row in rows for i in row.source_event_ids}
+                    originals = await self._pool.fetch(
+                        "SELECT id,payload_enc,meta_enc,created_at FROM events WHERE id=ANY($1::bigint[]) AND NOT EXISTS (SELECT 1 FROM whatsapp_messages WHERE event_id=events.id)",
+                        list(ids),
                     )
+                    for row in originals:
+                        event = self._events._to_event(row)
+                        if owner_source(event.source, event.kind) and not event.meta.get("scope"):
+                            sources[event.id] = describe_event(event)
+                for summary in rows:
+                    if kind == THREAD and (
+                        not summary.source_event_ids
+                        or not sources.keys() >= set(summary.source_event_ids)
+                    ):
+                        continue
+                    item = {
+                        "id": summary.id,
+                        "kind": "summary",
+                        "plain": _clip(f"{kind} summary: {summary.text}"),
+                    }
+                    if kind == THREAD:
+                        item["sources"] = [
+                            {"id": i, "plain": sources[i]} for i in summary.source_event_ids
+                        ]
+                    out.append(item)
         out.extend(await self.access.evidence.inspect())
         return out
 
@@ -261,6 +283,7 @@ class MemoryControl:
     async def overview(self) -> dict[str, Any]:
         """The status line: how much is resident, what is on, how search works."""
         counts = await self._pool.fetchrow("""SELECT (SELECT count(*) FROM memory_chunks) AS chunks,
+            (SELECT COALESCE(sum(octet_length(body_enc)),0) FROM summaries) AS summary_bytes,
             (SELECT COALESCE(sum(octet_length(body_enc)),0) FROM work_items) AS work_bytes,
             COALESCE(sum(octet_length(body_enc)+32*cardinality(exchange_tokens)),0) AS evidence_bytes
             FROM work_evidence WHERE expires_at>clock_timestamp()""")
@@ -286,6 +309,7 @@ class MemoryControl:
         return {
             "resident_events": len(self._index),
             "indexed_chunks": counts["chunks"],
+            "summary_bytes": counts["summary_bytes"],
             "work_bytes": counts["work_bytes"],
             "temporary_source_bytes": counts["evidence_bytes"],
             "active_facts": facts,

@@ -19,7 +19,16 @@ log = logging.getLogger("aether.counters")
 # the columns the vocabulary accepts — the SQL is always formed from this
 # set, never from a caller's string
 FIELDS = frozenset(
-    {"searches", "tasks", "tokens", "sandbox_seconds", "notifications", "images", "sandbox_jobs"}
+    {
+        "searches",
+        "tasks",
+        "tokens",
+        "sandbox_seconds",
+        "notifications",
+        "images",
+        "sandbox_jobs",
+        "summary_calls",
+    }
 )
 
 # guards against unbounded growth the same way every other time-scoped

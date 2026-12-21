@@ -973,7 +973,7 @@ class EvidenceStore:
         await require_access()
         return found
 
-    async def valid(self, ids, work):
+    async def valid(self, ids, work, method=None):
         """A write removes workspace references in the same transaction as the edit."""
         from ..scope import scope_key
 
@@ -984,12 +984,15 @@ class EvidenceStore:
             (SELECT count(*) FROM work_evidence WHERE scope_token=$1 AND key_version=$2
               AND id=ANY($3::bigint[]) AND expires_at>clock_timestamp())=$4
             AND ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM work_items WHERE id=$5
-              AND revision=$6 AND status IN ('active','waiting')))""",
+              AND revision=$6 AND status IN ('active','waiting')))
+            AND ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM work_items WHERE id=$7
+              AND revision=$8 AND status IN ('active','completed')))""",
             self.cipher.blind_token("evidence.scope", scope_key()),
             self.cipher.key_id,
             list(ids),
             len(ids),
             *(work or (None, None)),
+            *(method or (None, None)),
         )
 
     async def inspect(self, *, exchange=None, spec=None):
@@ -1073,13 +1076,22 @@ async def work_rows(conn, owners, homes, *, item=None, cursor=None, limit=1, key
     )
 
 
+def method_tags(cipher, body):
+    return cipher.dedup_tags(
+        b"aether:method:criteria:" + body["home"].encode() + b"\x00" + body["success"].encode()
+    )
+
+
 async def write_work(conn, cipher, key, owner, home, status, expected, body):
     # The caller holds the access row through the focus change and read-back.
     blob = cipher.encrypt_json(body, f"work_items:body_enc:{key}:{expected + 1}:{status}")
     if expected:
+        token = None
+        if body.get("method", {}).get("reach") == "matching" and status in ("active", "completed"):
+            token = method_tags(cipher, body)[0]
         return await conn.fetchrow(
             """UPDATE work_items SET owner_token=$2,scope_token=$3,
-            status=$4,key_version=$5,body_enc=$6,revision=revision+1,updated_at=clock_timestamp()
+            status=$4,key_version=$5,body_enc=$6,revision=revision+1,updated_at=clock_timestamp(),method_token=$8
             WHERE id=$1 AND revision=$7 RETURNING *""",
             key,
             owner,
@@ -1088,6 +1100,7 @@ async def write_work(conn, cipher, key, owner, home, status, expected, body):
             cipher.key_id,
             blob,
             expected,
+            token,
         )
     return await conn.fetchrow(
         """INSERT INTO work_items
@@ -1169,3 +1182,14 @@ async def work_outcomes(conn, cipher, operations):
         else:
             results[op] = "Action unconfirmed. Check before repeating it."
     return results
+
+
+async def method_sources(conn, owners, homes, tags):
+    return await conn.fetch(
+        """SELECT * FROM work_items WHERE owner_token=ANY($1::bytea[])
+        AND scope_token=ANY($2::bytea[]) AND status IN ('active','completed')
+        AND method_token=ANY($3::bytea[]) LIMIT 2""",
+        owners,
+        homes,
+        tags,
+    )

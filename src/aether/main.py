@@ -619,6 +619,8 @@ def create_app(
             events=events,
             summaries=summaries,
             summarizer=summarizer,
+            counters=counters,
+            learning=config.continuity_ceiling == "learning",
             memory=config.memory,
             timezone=config.memory.default_timezone,
         )
@@ -644,8 +646,11 @@ def create_app(
         )
         app.state.memory_control = memory_control
         app.state.work = WorkStore(
-            memory_control.access, enabled=config.continuity_ceiling == "local"
+            memory_control.access,
+            enabled=config.continuity_ceiling in ("local", "learning"),
+            learning=config.continuity_ceiling == "learning",
         )
+        events.learn_threads = app.state.work.learning
         events.access = memory_control.access
         vectors.access = events.access
         await events.access.read()

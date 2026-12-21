@@ -400,6 +400,33 @@ Corrections stop queued answers and withdraw earlier generated replies from
 context because those replies may reflect the old profile. They do not cancel
 work or rewrite confirmed progress. Source-backed briefs are assembled on demand.
 
+### Thread summaries and reviewed methods
+
+The summary worker checks the latest 400 records. A thread refresh uses at most
+80 eligible original records, not its last summary. It compares source IDs with
+the newest covered event, then replaces the encrypted summary only if the
+version it read is still current. Forgetting a source removes dependent
+summaries. Forgetting just a summary suppresses regeneration for that period.
+Recent thread summaries and their source labels appear in **Memory & Context**.
+Use the original records for exact values, not a summary.
+
+**Learning from saved work is not enabled in this build.** The restricted
+implementation keeps up to eight distinct confirmed results per objective,
+linked to their original work revisions. Two within 30 days can suggest a
+checklist in **Tasks**. Drafts are calculated on demand, not stored separately.
+Dismissal mutes the suggestion for that objective. Redirecting it clears the
+checklist history and method versions. Nothing rewrites the workspace.
+
+The owner can edit purpose, steps, checks, exclusions and scope before
+accepting, restore the previous version, or remove both. The default scope is
+one objective. Broader reuse requires identical, nonempty success criteria in
+the same conversation. Only a single matching active or completed objective qualifies. A scoped
+keyed token limits lookup to explicitly shared guides. A selected active objective's own
+method takes precedence. Current instructions and constraints override methods.
+A method is planning context, never evidence, a tool grant, a job or permission
+to act. Forgetting the work also removes its guide, not external copies, prior
+approval records or execution history.
+
 ### Media
 
 `src/aether/media/` keeps shared and generated media encrypted in Postgres under a quota
