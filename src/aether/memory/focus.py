@@ -20,6 +20,7 @@ from typing import Any
 import asyncpg
 
 from .crypto import Cipher
+from .storage import guard_write
 
 log = logging.getLogger("aether.memory.focus")
 
@@ -138,16 +139,18 @@ class Focus:
     async def save(self, chat_ref: str, state: FocusState) -> None:
         token = self._token(chat_ref)
         state.updated_at = datetime.now(UTC)
-        await self._pool.execute(
-            "INSERT INTO focus (chat_ref_token, state_enc, key_version, updated_at)"
-            " VALUES ($1, $2, $3, now())"
-            " ON CONFLICT (chat_ref_token) DO UPDATE SET"
-            " state_enc = EXCLUDED.state_enc, key_version = EXCLUDED.key_version,"
-            " updated_at = now()",
-            token,
-            self._cipher.encrypt_json(state.to_payload(), aad=self._aad(token)),
-            self._cipher.key_id,
-        )
+        async with self._pool.acquire() as conn, conn.transaction():
+            await guard_write(conn)
+            await conn.execute(
+                "INSERT INTO focus (chat_ref_token, state_enc, key_version, updated_at)"
+                " VALUES ($1, $2, $3, now())"
+                " ON CONFLICT (chat_ref_token) DO UPDATE SET"
+                " state_enc = EXCLUDED.state_enc, key_version = EXCLUDED.key_version,"
+                " updated_at = now()",
+                token,
+                self._cipher.encrypt_json(state.to_payload(), aad=self._aad(token)),
+                self._cipher.key_id,
+            )
 
     async def record_turn(
         self,

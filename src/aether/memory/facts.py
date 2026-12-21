@@ -36,6 +36,7 @@ from typing import Any
 import asyncpg
 
 from ..authz.audit import AuditLog
+from ..memory.storage import guard_write
 from .crypto import Cipher
 
 log = logging.getLogger("aether.memory.facts")
@@ -345,6 +346,7 @@ class Facts:
         token = self._token(subject_identity_id, subject, key)
         try:
             async with self._pool.acquire() as conn, conn.transaction():
+                await guard_write(conn)
                 row = await conn.fetchrow(
                     "INSERT INTO facts (subject_identity_id, key_token, status,"
                     " body_enc, key_version) VALUES ($1, $2, $3, $4, $5)"
@@ -385,17 +387,19 @@ class Facts:
     async def _supersede(self, facts: list[Fact], now: datetime) -> None:
         """End the active claims without touching their words — the row keeps
         what was believed and gains an end of validity."""
-        for fact in facts:
-            await self._pool.execute(
-                "UPDATE facts SET status = $1, body_enc = $2 WHERE id = $3 AND status = $4",
-                SUPERSEDED,
-                self._cipher.encrypt_json(
-                    _fact_body(fact, valid_until=now),
-                    aad=_aad(fact.id),
-                ),
-                fact.id,
-                ACTIVE,
-            )
+        async with self._pool.acquire() as conn, conn.transaction():
+            await guard_write(conn)
+            for fact in facts:
+                await conn.execute(
+                    "UPDATE facts SET status = $1, body_enc = $2 WHERE id = $3 AND status = $4",
+                    SUPERSEDED,
+                    self._cipher.encrypt_json(
+                        _fact_body(fact, valid_until=now),
+                        aad=_aad(fact.id),
+                    ),
+                    fact.id,
+                    ACTIVE,
+                )
 
     async def forget(self, fact_id: int) -> bool:
         """End one claim for good: it leaves every read, and the row keeps

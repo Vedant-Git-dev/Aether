@@ -67,6 +67,8 @@ from ..llm.projection import offer_size
 from ..llm.registry import ProviderRegistry
 from ..llm.types import PLAIN_PARAM, Message, ToolCall, ToolResult, WireSpec
 from ..logging_setup import log_trace_counts
+from ..memory.access import at_revision
+from ..memory.access import revision as memory_revision
 from ..memory.conclusions import Conclusions
 from ..memory.context import ContextBuilder
 from ..memory.deliveries import FAILED, Deliveries
@@ -893,6 +895,7 @@ class AgentLoop:
         self._approvals = approvals
         self._audit = audit
         self._events = events
+        self.memory_access = getattr(events, "access", None)
         self._salience = salience
         self._context = context
         self._scheduler = scheduler
@@ -901,6 +904,7 @@ class AgentLoop:
         self._config = config
         self._surfaces.messaging = config.messaging
         self._command_scope = None
+        self._command_revision = None
         self._host = host
         self._traces = traces
         self._agent_settings = agent_settings
@@ -1117,6 +1121,8 @@ class AgentLoop:
 
     async def _current(self, message):
         try:
+            if self.memory_access and not await self.memory_access.current(message.memory_revision):
+                return False
             if message.whatsapp and not await message.connector.sync.authorized():
                 return False
             bound = self._bind(message)
@@ -1133,11 +1139,22 @@ class AgentLoop:
         """Bind before the first await, including durable receipt creation."""
         if not message.message_id or not (bound := self._bind(message)):
             return
+        if self.memory_access:
+            try:
+                rev, _ = await self.memory_access.read()
+            except Exception:
+                log.warning("Could not verify memory preferences. Message not processed.")
+                return
+            bound = replace(bound, memory_revision=rev)
         if bound.scope and await self._current(bound):
             try:
                 await self._inbound_states.record(bound.surface, bound.scope.key, bound.message_id)
             except Exception:
                 log.warning("Receipt deferred until the next tick", exc_info=True)
+        if bound.memory_revision and bound.reply_to_text and not bound.whatsapp:
+            # Never import an old or private quote from the transport after
+            # a change of access. The scoped transcript is authoritative.
+            bound = replace(bound, reply_to_text="")
         self.submit_message(bound)
 
     def _listed_sender(self, message: InboundMessage) -> bool:
@@ -1265,12 +1282,20 @@ class AgentLoop:
         try:
             await self._held_notes.hold(text, destinations)
         except Exception:
-            log.warning("could not store a held note, keeping it in memory", exc_info=True)
-            await self._held_spill.hold(text, destinations)
+            log.warning("could not store a held note", exc_info=True)
+            if not self.memory_access:
+                await self._held_spill.hold(text, destinations)
 
     async def flush_held(self) -> None:
         if not self._held_waiting or self._quiet_now():
             return
+        if self.memory_access:
+            rev, _ = await self.memory_access.read()
+            with at_revision(rev), use_scope(None, lambda: self.memory_access.current(rev)):
+                return await self._flush_pending()
+        await self._flush_pending()
+
+    async def _flush_pending(self):
         self._held_waiting = False
         batches = []
         for store in (self._held_notes, self._held_spill):
@@ -1518,7 +1543,15 @@ class AgentLoop:
             return
         observations = [self._reminder_event(item) for item in due]
         try:
-            delivered = await self._turn([], observations)
+            if self.memory_access and (await self.memory_access.read())[1].restricted:
+                # Keep requested reminders independent of optional recall.
+                delivered = bool(
+                    await self._surfaces.send_to_user(
+                        "You have a reminder due. Open Tasks to review it.", record=False
+                    )
+                )
+            else:
+                delivered = await self._turn([], observations)
         except Exception:
             log.exception("reminder turn failed")
             delivered = False
@@ -1690,6 +1723,41 @@ class AgentLoop:
 
         self._summary_task = asyncio.create_task(_summarize(), name="memory-summary")
 
+    async def _restricted_reply(self, message, record, preferences):
+        """A single transient text exchange, outside command and tool dispatch."""
+        text = "This chat is text only. I did not open or save the attachment."
+        if message.surface == "whatsapp":
+            text = "Use another linked chat for private questions. WhatsApp keeps its own delivery records."
+        elif not message.attachments:
+            text = "I could not answer this time. I will not retry it."
+            try:
+                provider = self._providers.for_role("reasoning") if self._providers else None
+                if provider:
+                    history = []
+                    if preferences.recent and not preferences.private:
+                        history = await self._transcript_messages([message])
+                    await require_access()
+                    turn = await asyncio.wait_for(
+                        provider.complete(
+                            "Answer the current question in text only. No actions or saving are available. Say so when asked to perform one.",
+                            [*history, Message.user(message.text)],
+                            [],
+                        ),
+                        timeout=self._config.agent.turn_timeout_seconds,
+                    )
+                    if turn.tool_calls:
+                        text = "I cannot take actions in this chat. Nothing was run."
+                    elif is_deliverable(turn.text or ""):
+                        text = turn.text
+            except Exception:
+                # Provider errors can echo the request. Never log or queue it.
+                pass
+        refs = await self._surfaces.send_to_user(text, private_recall=True, only={message.surface})
+        if refs:
+            await self._inbound_states.mark_answered(record.id)
+        else:
+            await self._inbound_states.mark_expired(record.id)
+
     async def _tick(self) -> None:
         self._surfaces.messaging = self._config.messaging
         # an open circuit means the database was unreachable moments ago.
@@ -1757,95 +1825,119 @@ class AgentLoop:
                 len(message.text),
                 len(message.attachments),
             )
-            if not await self._current(message):
-                continue
-            command_origin = self._message_origin(message) if message.scope else None
-            sender = Sender(platform=message.surface, handle=message.handle)
-            try:
-                record = await self._inbound_states.claim(
-                    message.surface,
-                    message.scope.key if message.scope else message.chat_ref,
-                    message.message_id,
-                )
-            except Exception:
-                log.warning("Inbound claim deferred", exc_info=True)
-                self._queue.put_nowait(message)
-                continue
-            if record is None:
-                continue
-            if not await self._current(message):
-                await self._inbound_states.mark_expired(record.id)
-                continue
-            if command_origin and not message.forwarded:
-                if self._command_scope != message.scope:
-                    self._wizard = self._apps_walk = self._profile_confirm = None
-                    self._command_scope = message.scope
-                with (
-                    use_origin(command_origin),
-                    use_scope(message.scope, lambda m=message: self._current(m)),
-                ):
-                    if await self._try_chat_command(message) or await self._try_explain_reply(
-                        message
-                    ):
-                        await self._inbound_states.mark_answered(record.id)
-                        continue
-            if message.surface == "whatsapp":
-                records.append(record)
-                messages.append(message)
-                continue
-            with use_scope(message.scope, lambda m=message: self._current(m)):
-                result = await self._events.ingest(
-                    source=message.surface,
-                    kind="chat_message",
-                    payload={"text": message.text, "chat_ref": message.chat_ref},
-                    sender=sender,
-                    owner_chat=command_origin is not None,
-                    meta={"scope": message.scope.key if message.scope else "contact"},
-                    dedup_key=inbound_key(message.surface, message.chat_ref, message.message_id, "")
-                    or None,
-                )
-            if not command_origin or result.reason == "filtered:contacts":
-                await self._inbound_states.mark_expired(record.id)
-                continue
-            if result.stored and result.event_id is not None:
-                with use_scope(message.scope, lambda m=message: self._current(m)):
-                    self._spawn_scoring(result.event_id)
-                self._last_event_id = max(self._last_event_id, result.event_id)
-            records.append(record)
-            # (b2) files the user shared: described (images) or extracted
-            # (documents) into memory here — past the allowlist, before the
-            # observation list is built, so they reach this same tick's turn
-            if self._attachments is not None and message.attachments:
+            if self.memory_access:
+                rev, preferences = await self.memory_access.read()
+                if message.memory_revision is None:
+                    # Production submissions must be bound by handle_inbound.
+                    continue
+                if rev != message.memory_revision:
+                    continue
+            with at_revision(message.memory_revision):
+                if not await self._current(message):
+                    continue
+                command_origin = self._message_origin(message) if message.scope else None
+                sender = Sender(platform=message.surface, handle=message.handle)
                 try:
-                    with use_scope(message.scope, lambda m=message: self._current(m)):
-                        await require_access()
-                        results = await self._attachments.process(message)
+                    record = await self._inbound_states.claim(
+                        message.surface,
+                        message.scope.key if message.scope else message.chat_ref,
+                        message.message_id,
+                    )
                 except Exception:
-                    log.exception("attachment processing failed — continuing")
-                    results = []
-                for one in results:
+                    log.warning("Inbound claim deferred", exc_info=True)
+                    self._queue.put_nowait(message)
+                    continue
+                if record is None:
+                    continue
+                if not await self._current(message):
+                    await self._inbound_states.mark_expired(record.id)
+                    continue
+                if self.memory_access and command_origin and preferences.restricted:
+                    with (
+                        use_origin(command_origin),
+                        use_scope(message.scope, lambda m=message: self._current(m)),
+                    ):
+                        await self._restricted_reply(message, record, preferences)
+                    continue
+                if command_origin and not message.forwarded:
                     if (
-                        one.ingested is not None
-                        and one.ingested.stored
-                        and one.ingested.event_id is not None
+                        self._command_scope != message.scope
+                        or self._command_revision != message.memory_revision
                     ):
-                        self._last_event_id = max(self._last_event_id, one.ingested.event_id)
-                note = attachments_note(results)
-                if note:
-                    # solicited — the user just shared something, so it never
-                    # waits out quiet hours
-                    with use_scope(message.scope, lambda m=message: self._current(m)):
-                        await self._surfaces.send_to_user(note, only={message.surface})
-            if self._transcript is not None:
-                try:
-                    with use_scope(message.scope, lambda m=message: self._current(m)):
-                        await require_access()
-                        await self._transcript.append(
-                            message.surface, "in", message.text, exchange=message.message_id
+                        self._wizard = self._apps_walk = self._profile_confirm = None
+                        self._command_scope = message.scope
+                        self._command_revision = message.memory_revision
+                    with (
+                        use_origin(command_origin),
+                        use_scope(message.scope, lambda m=message: self._current(m)),
+                    ):
+                        if await self._try_chat_command(message) or await self._try_explain_reply(
+                            message
+                        ):
+                            await self._inbound_states.mark_answered(record.id)
+                            continue
+                if message.surface == "whatsapp":
+                    records.append(record)
+                    messages.append(message)
+                    continue
+                with use_scope(message.scope, lambda m=message: self._current(m)):
+                    result = await self._events.ingest(
+                        source=message.surface,
+                        kind="chat_message",
+                        payload={"text": message.text, "chat_ref": message.chat_ref},
+                        sender=sender,
+                        owner_chat=command_origin is not None,
+                        meta={"scope": message.scope.key if message.scope else "contact"},
+                        dedup_key=inbound_key(
+                            message.surface, message.chat_ref, message.message_id, ""
                         )
-                except Exception:
-                    log.exception("transcript write failed for inbound %s", message.surface)
-            messages.append(message)
+                        or None,
+                    )
+                if not command_origin or result.reason == "filtered:contacts":
+                    await self._inbound_states.mark_expired(record.id)
+                    continue
+                if result.stored and result.event_id is not None:
+                    with use_scope(message.scope, lambda m=message: self._current(m)):
+                        self._spawn_scoring(result.event_id)
+                    self._last_event_id = max(self._last_event_id, result.event_id)
+                records.append(record)
+                # (b2) files the user shared: described (images) or extracted
+                # (documents) into memory here — past the allowlist, before the
+                # observation list is built, so they reach this same tick's turn
+                if self._attachments is not None and message.attachments:
+                    try:
+                        with use_scope(message.scope, lambda m=message: self._current(m)):
+                            await require_access()
+                            results = await self._attachments.process(message)
+                    except Exception:
+                        log.exception("attachment processing failed — continuing")
+                        results = []
+                    for one in results:
+                        if (
+                            one.ingested is not None
+                            and one.ingested.stored
+                            and one.ingested.event_id is not None
+                        ):
+                            self._last_event_id = max(self._last_event_id, one.ingested.event_id)
+                    note = attachments_note(results)
+                    if note:
+                        # solicited — the user just shared something, so it never
+                        # waits out quiet hours
+                        with use_scope(message.scope, lambda m=message: self._current(m)):
+                            await self._surfaces.send_to_user(note, only={message.surface})
+                if self._transcript is not None:
+                    try:
+                        with use_scope(message.scope, lambda m=message: self._current(m)):
+                            await require_access()
+                            await self._transcript.append(
+                                message.surface,
+                                "in",
+                                message.text,
+                                exchange=message.message_id.strip(),
+                            )
+                    except Exception:
+                        log.exception("transcript write failed for inbound %s", message.surface)
+                messages.append(message)
 
         # (b3) a failed reply is a code concern: the fanout already sealed it
         # in the delivery record, `_redeliver_failed` retries it here with no
@@ -1888,6 +1980,10 @@ class AgentLoop:
                     and (event.meta.get("imported") or event.meta.get("coalesced"))
                 )
             ]
+        if observations and self.memory_access:
+            _, controls = await self.memory_access.read()
+            if controls.restricted:
+                observations = []
         if messages:
             # a reply is waiting — the scoring spawns beside the turn; the
             # verdicts land moments later and the next reader (recall,
@@ -2388,6 +2484,11 @@ class AgentLoop:
                 await self._entities.mark_owner_address(app_key, identity.strip())
             except Exception:
                 log.warning("%s connected but its own address could not be claimed", app_key)
+        if self.memory_access:
+            rev, preferences = await self.memory_access.read()
+            if preferences.restricted or self._command_scope and self._command_revision != rev:
+                return
+            self._command_revision = rev
         if not self._command_scope:
             targets = [self._surfaces.endpoint(c) for c in self._surfaces.ready_connectors]
             if len(targets) != 1 or not targets[0]:
@@ -2397,7 +2498,12 @@ class AgentLoop:
         if walk is None or not walk.alive:
             walk = self._new_apps_wizard()
             self._apps_walk = walk
-        with use_scope(self._command_scope):
+        expected = self._command_revision
+
+        async def valid():
+            return not self.memory_access or await self.memory_access.current(expected)
+
+        with at_revision(expected), use_scope(self._command_scope, valid):
             await self._surfaces.send_to_user(
                 walk.enter_permissions(app_key, identity, prefix=f"{app_key}__")
             )
@@ -2427,7 +2533,11 @@ class AgentLoop:
             return None
         for trace in await self._traces.recent(50):
             if (
-                eligible((trace.payload or {}).get("scope"))
+                (
+                    memory_revision() is None
+                    or (trace.payload or {}).get("memory_revision", 0) == memory_revision()
+                )
+                and eligible((trace.payload or {}).get("scope"))
                 and (trace.payload or {}).get("chat_refs", {}).get(surface) == ref
             ):
                 return trace
@@ -2467,6 +2577,11 @@ class AgentLoop:
         for key, (server, poll) in list(self._poll_targets.items()):
             if now < self._next_poll.get(key, now):
                 continue
+            rev = None
+            if self.memory_access:
+                rev, controls = await self.memory_access.read()
+                if not controls.connected:
+                    return
             qualified = f"{server}__{poll.tool}"
             try:
                 tool = self._tools.resolve(qualified)
@@ -2474,6 +2589,8 @@ class AgentLoop:
                     raise UnknownToolError(qualified)
                 ready = await self._tools.prepare(tool, poll.args)
                 poll_result = await self._host.call_outcome(qualified, ready.arguments)
+                if self.memory_access and not await self.memory_access.current(rev):
+                    continue
                 if poll_result.status == "uncertain":
                     raise ConnectorUnavailableError("The server did not provide a usable response.")
                 if poll_result.status != "ok":
@@ -2523,11 +2640,12 @@ class AgentLoop:
                 params=poll.args,
                 outcome="source poll",
             )
-            ingest = await self._events.ingest(
-                source=server,
-                kind=f"poll:{poll.tool}",
-                payload={"args": poll.args, "result": result[:4000]},
-            )
+            with at_revision(rev):
+                ingest = await self._events.ingest(
+                    source=server,
+                    kind=f"poll:{poll.tool}",
+                    payload={"args": poll.args, "result": result[:4000]},
+                )
             if ingest.stored:
                 self._events_pending = True
                 self.notify()
@@ -2548,14 +2666,24 @@ class AgentLoop:
         """
         if self._provider_runtime is None:
             return
+        rev = None
+        if self.memory_access:
+            rev, prefs = await self.memory_access.read()
+            if not prefs.connected:
+                return
         try:
             results = await self._provider_runtime.poll_due()
         except Exception:
             log.exception("provider polling failed — continuing")
             return
+        if not results:
+            return
         for result in results:
+            if self.memory_access and not await self.memory_access.current(rev):
+                return
             try:
-                await self._consume_poll_result(result)
+                with at_revision(rev):
+                    await self._consume_poll_result(result)
             except Exception:
                 # the cursor stays put, so the next poll re-reads this window;
                 # ingest dedups by the provider's own id, so a repeat is
@@ -2786,14 +2914,24 @@ class AgentLoop:
             for record in (resume.records if resume else records) or []:
                 await self._inbound_states.mark_expired(record.id)
             return False
+        rev = bound.memory_revision if bound else None
+        if self.memory_access:
+            latest, preferences = await self.memory_access.read()
+            if bound and (preferences.restricted or rev != latest):
+                return False
+            if not bound and preferences.restricted:
+                return False
+            rev = latest
         targets = None if bound else self._bound_destinations()
 
         async def valid():
             if bound:
                 return await self._current(bound)
-            return targets == self._bound_destinations()
+            return targets == self._bound_destinations() and (
+                not self.memory_access or await self.memory_access.current(rev)
+            )
 
-        with use_scope(bound.scope if bound else None, valid):
+        with at_revision(rev), use_scope(bound.scope if bound else None, valid):
             allowed = [event for event in observations if visible_event(event)]
             if not bound and not allowed:
                 return False
@@ -4381,6 +4519,16 @@ class AgentLoop:
         if self._deliveries is None:
             return []
         try:
+            if self.memory_access:
+                rev, _ = await self.memory_access.read()
+                with at_revision(rev), use_scope(None, lambda: self.memory_access.current(rev)):
+                    return await self._retry_deliveries()
+            return await self._retry_deliveries()
+        except AccessChanged:
+            return []
+
+    async def _retry_deliveries(self):
+        try:
             pending = await self._deliveries.undelivered(limit=5)
         except Exception:
             log.warning("could not read failed deliveries", exc_info=True)
@@ -5236,6 +5384,7 @@ class AgentLoop:
 
     def _review_context(self) -> dict:
         return {
+            **({"memory_revision": memory_revision()} if memory_revision() is not None else {}),
             **({"scope": scope_key()} if scope_key() else {}),
             "owners": self._config.messaging.model_dump(exclude={"whatsapp"}),
             "destinations": {
@@ -5439,8 +5588,11 @@ class AgentLoop:
     async def _carry_out(self, approval: Approval) -> None:
         review = approval.review or {}
         scope = self.review_scope(review)
+        rev = review.get("memory_revision", 0) if self.memory_access else None
 
         async def valid():
+            if self.memory_access and not await self.memory_access.current(rev):
+                return False
             if not scope:
                 return not review.get("scope")
             if scope.surface == "whatsapp":
@@ -5452,7 +5604,7 @@ class AgentLoop:
             return self.review_scope(review) == scope
 
         if await valid():
-            with use_scope(scope, valid):
+            with at_revision(rev), use_scope(scope, valid):
                 await self._run_approval(approval)
         elif approval.status == APPROVED:
             await self._approvals.claim(approval, None)
@@ -5775,6 +5927,10 @@ class AgentLoop:
         records has already happened and stays untouched."""
         if self._traces is None:
             return
+        if memory_revision() is not None:
+            if not await self.memory_access.current(memory_revision()):
+                return
+            payload = {**payload, "memory_revision": memory_revision()}
         try:
             if scope_key():
                 payload = {**payload, "scope": scope_key()}

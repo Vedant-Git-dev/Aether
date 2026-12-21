@@ -558,7 +558,7 @@ async def _retoken_chat(conn: asyncpg.Connection, cipher: Cipher, row: asyncpg.R
     except CryptoError:
         return False
     await conn.execute(
-        "UPDATE chat_messages SET surface_token = $1, scope_token=$3, exchange_token=$4 WHERE id = $2",
+        "UPDATE chat_messages SET surface_token = $1, scope_token=CASE WHEN scope_token IS NULL THEN NULL ELSE $3::bytea END, exchange_token=$4 WHERE id = $2",
         cipher.blind_token("source", str(payload.get("surface", ""))),
         row["id"],
         cipher.blind_token("chat.scope", payload["scope"]) if payload.get("scope") else None,

@@ -194,6 +194,16 @@ def test_plain_renderings_against_the_fixture(page, live_server, token) -> None:
     assert "you — favourite tea: masala chai" in text
     assert "search by meaning is on" in text
 
+    private = page.get_by_role("checkbox", name="Private chat", exact=False)
+    private.click()
+    page.get_by_text("Memory choices saved.").wait_for()
+    page.reload()
+    page.locator('[data-testid="memory-item-3"]').wait_for()
+    assert private.is_checked()
+    private.click()
+    page.get_by_text("Memory choices saved.").wait_for()
+    assert not private.is_checked()
+
     # search narrows the list directly below it
     page.fill('[data-testid="memory-search"]', "plumber")
     page.wait_for_timeout(500)
@@ -206,6 +216,7 @@ def test_plain_renderings_against_the_fixture(page, live_server, token) -> None:
     assert page.locator('[data-testid="memory-item-3"]').count() == 1
     row = page.locator('[data-testid="memory-item-3"]')
     row.get_by_role("button", name="Forget").click()
+    row.get_by_text("Affected claims:", exact=False).wait_for()
     row.get_by_role("button", name="Forget it").click()
     page.wait_for_timeout(500)
     assert page.locator('[data-testid="memory-item-3"]').count() == 0

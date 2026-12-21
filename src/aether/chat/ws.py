@@ -7,6 +7,7 @@ from typing import Any
 import asyncpg
 
 from ..memory.crypto import Cipher
+from ..memory.storage import guard_write
 from ..scope import current_scope, eligible, scope_key
 
 
@@ -24,6 +25,7 @@ class ChatHistory:
         key = scope_key()
         exchange = exchange if key else ""
         async with self._pool.acquire() as conn, conn.transaction():
+            await guard_write(conn)
             row = await conn.fetchrow(
                 "INSERT INTO chat_messages (direction, payload_enc,"
                 " surface_token, key_version, scope_token, exchange_token)"

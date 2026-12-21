@@ -22,6 +22,7 @@ from datetime import datetime
 import asyncpg
 
 from ..memory.crypto import Cipher
+from ..memory.storage import guard_write
 from .spec import Alert, AlertEvent, dedupe_key
 
 log = logging.getLogger("aether.alerts")
@@ -71,6 +72,7 @@ class AlertNotifications:
             raise ValueError("Notification target changed")
         key = key or dedupe_key(event.alert_id, event.event_id)
         async with self._pool.acquire() as conn, conn.transaction():
+            await guard_write(conn)
             if not await conn.fetchval(
                 "SELECT id FROM alerts WHERE id=$1 AND revision::text=$2 AND status='active'"
                 " AND ($3::bigint=0 OR ($3>last_event_id AND NOT evaluated @> $3)) FOR UPDATE",
@@ -110,6 +112,7 @@ class AlertNotifications:
 
     async def claim_delivery(self, alert: Alert, ids: list[int]) -> bool:
         async with self._pool.acquire() as conn, conn.transaction():
+            await guard_write(conn)
             if not await conn.fetchval(
                 "SELECT id FROM alerts WHERE id=$1 AND revision::text=$2 AND status='active' FOR UPDATE",
                 alert.id,

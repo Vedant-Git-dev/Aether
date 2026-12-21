@@ -13,6 +13,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import cached_property
 
+from .memory.access import revision
+
 
 @dataclass(frozen=True, repr=False)
 class RecallScope:
@@ -106,6 +108,8 @@ def owner_source(source, kind=""):
 
 
 def visible_record(record: dict) -> bool:
+    if revision() is not None and record.get("memory_revision", 0) != revision():
+        return False
     return eligible(record.get("scope"), owner_wide=not in_model_context())
 
 

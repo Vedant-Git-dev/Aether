@@ -234,6 +234,45 @@ authz:
 | `max_searches_per_day` | `25` | Shared by chat and background work |
 | `quiet_hours` | empty | `"23:00-08:00"`, local time, wraps midnight |
 
+### Owner memory choices
+
+Use **Memory & Context** in the signed-in panel. Wait for “Memory choices
+saved” before you send a message. The choices are installation-wide, apply
+immediately and survive restart. If another session changed them, refresh
+before trying again. If the store cannot be read, Aether stops processing
+new chat rather than assuming permission. The top-level deployment setting
+`continuity_ceiling` accepts only `"off"` in this build. It grants no permission
+and does not turn off the existing memory system.
+
+- **Private chat** sends just your current text to the reasoning model on
+  Telegram or Discord. Commands are treated as text. There are no tools,
+  file analysis, profile updates, automatic history, answer traces or retries.
+  The connector can still receive attachment bytes. Aether keeps receipt and
+  deduplication information, including delivery status, not a copy of your
+  question or answer. The transport and model service can retain their own
+  copies. Do not use this setting to protect WhatsApp imports: those have
+  separate chat access and deletion controls. Turn private chat off to resume.
+- **Recent conversation**, **Search history**, **Personalization** and
+  **Connected sources** start on for existing capabilities. Pausing any
+  one limits replies to text without tools or new chat history, summaries
+  or optional background research. Unless private chat is on, recent
+  messages from the verified chat can still be used if Recent conversation
+  is on. During this conservative fallback, older search and personalization
+  cannot be used separately. Pausing personalization also stops saving
+  connected events. Disconnecting a direct provider pauses connected sources
+  together. Review your links before resuming. Pausing is not erasure and
+  does not cancel existing schedules, explicit reminders or external actions.
+- **Forget** previews linked claims, summaries and promises for an event.
+  Forgetting removes the source from local search, removes dependent summaries,
+  ends linked claims and cancels open promises. Forgetting a summary alone
+  suppresses its period, not the sources. Forgetting a claim or promise
+  leaves an inactive record. Changes clear temporary focus, held notes and
+  cached conclusions, stop pending reply retries and retire previous answers
+  from automatic conversation history. Review pending actions again. Old
+  records can remain in activity, execution receipts, approvals, audit history,
+  attachments, manually saved workspace files, backups and other services.
+  Review those separately. Nothing already transmitted can be recalled.
+
 ### `memory`
 
 | Key | Default | Notes |

@@ -23,6 +23,7 @@ from typing import Any
 import asyncpg
 
 from ..authz.audit import AuditLog
+from ..memory.storage import guard_write
 from .crypto import Cipher
 
 log = logging.getLogger("aether.memory.deliveries")
@@ -84,6 +85,7 @@ class Deliveries:
         if not body:
             return None
         async with self._pool.acquire() as conn, conn.transaction():
+            await guard_write(conn)
             row = await conn.fetchrow(
                 "INSERT INTO deliveries (surface_token, status, body_enc, key_version)"
                 " VALUES ($1, $2, $3, $4) RETURNING id, created_at",
@@ -155,8 +157,11 @@ class Deliveries:
                 hashlib.sha256(error.encode("utf-8")).hexdigest()[:12],
             )
         values.append(delivery_id)
+        # Do not revive invalidated attempts. A successful receipt, unlike
+        # a late failure, still records what happened on the wire.
+        guard = " AND status NOT IN ('abandoned','sent')" if status != SENT else ""
         await self._pool.execute(
-            f"UPDATE deliveries SET {', '.join(assignments)} WHERE id = ${len(values)}",
+            f"UPDATE deliveries SET {', '.join(assignments)} WHERE id = ${len(values)}{guard}",
             *values,
         )
         if status in (QUEUED, FAILED):

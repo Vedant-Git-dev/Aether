@@ -18,7 +18,7 @@ import secrets
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
@@ -28,10 +28,12 @@ from ..agent.traces import panel_payload
 from ..apps_catalog import CATALOG, recipe_for
 from ..config import is_legacy_composio_server
 from ..connectors.whatsapp.pairing import PairError
+from ..memory.access import MemoryPreferences
 from ..memory.crypto import CryptoError
 from ..origin import panel_action
 from ..proactive import DONE
 from ..providers.types import ProviderError
+from ..scope import AccessChanged
 from ..settings_catalog import ALL_FIELD_PATHS, credential_for, settings_feed
 from ..whatsapp_identity import contact, phone
 from ..workspace import SecretRejected, WorkspaceEntry, WorkspaceWriteError, parse_entries
@@ -39,7 +41,15 @@ from ..workspace.transfer import export_bundle, import_bundle
 
 log = logging.getLogger("aether.api")
 
-router = APIRouter()
+
+async def _no_memory_cache(request: Request, response: Response):
+    if request.url.path.startswith(
+        ("/api/memory", "/api/traces", "/api/profile", "/api/workspace")
+    ):
+        response.headers["Cache-Control"] = "no-store"
+
+
+router = APIRouter(dependencies=[Depends(_no_memory_cache)])
 
 # a full-screen PNG is a few MB; anything past this is not a screenshot
 MAX_CAPTURE_BYTES = 20 * 1024 * 1024
@@ -523,6 +533,7 @@ async def whatsapp_delete_history(token: str, request: Request):
     wa = _whatsapp(request)
     if not wa.sync or len(token) != 64:
         raise HTTPException(404, "That history is unavailable.")
+    await _invalidate_memory(request)
     deleted = await _wa_result(wa.sync.delete(token))
     if not deleted:
         raise HTTPException(404, "That history is unavailable.")
@@ -577,6 +588,7 @@ async def whatsapp_cancel(attempt: str, request: Request, response: Response):
 @router.delete("/api/whatsapp")
 async def whatsapp_disconnect(request: Request):
     wa = _whatsapp(request)
+    await _invalidate_memory(request)
     confirmed = await _wa_result(wa.disconnect())
     await _panel_config_write(request, op="set", path="messaging.whatsapp.enabled", value=False)
     return {"logged_out": confirmed}
@@ -1006,6 +1018,7 @@ async def set_personality(
     agent_settings = getattr(request.app.state, "agent_settings", None)
     if agent_settings is None:
         raise HTTPException(status_code=503, detail="agent settings store is not wired")
+    await _invalidate_memory(request)
     saved = await agent_settings.set_personality(body.text)
     return {"ok": True, "text": saved}
 
@@ -1224,6 +1237,56 @@ def _memory_control(request: Request):
     if control is None:
         raise HTTPException(status_code=503, detail="memory control is not wired")
     return control
+
+
+async def _invalidate_memory(request, *, disconnect=False):
+    control = getattr(request.app.state, "memory_control", None)
+    if control and hasattr(control, "access"):
+        if disconnect:
+            await control.access.pause_sources()
+        else:
+            await control.access.invalidate()
+
+
+class MemoryUpdate(BaseModel):
+    revision: int = Field(ge=0, strict=True)
+    preferences: MemoryPreferences
+
+
+@router.get("/api/memory/controls")
+async def memory_controls(request: Request):
+    if not _authorized(request, None):
+        raise HTTPException(401, "Sign in to review memory.")
+    try:
+        revision, preferences = await _memory_control(request).access.read()
+    except Exception as exc:
+        raise HTTPException(
+            503, "Memory preferences are unavailable. Nothing was enabled."
+        ) from exc
+    return {"revision": revision, "preferences": preferences.model_dump()}
+
+
+@router.put("/api/memory/controls")
+async def update_memory_controls(request: Request, body: MemoryUpdate):
+    if not _authorized(request, None):
+        raise HTTPException(401, "Sign in to change memory.")
+    try:
+        async with _memory_control(request).access.change(body.preferences, expected=body.revision):
+            pass
+    except AccessChanged as exc:
+        raise HTTPException(409, "Memory changed. Refresh and review your choices.") from exc
+    except Exception as exc:
+        raise HTTPException(
+            503, "Could not confirm the change. Refresh before continuing."
+        ) from exc
+    return await memory_controls(request)
+
+
+@router.post("/api/memory/preview")
+async def memory_preview(request: Request, body: MemoryForgetBody):
+    if not _authorized(request, None):
+        raise HTTPException(401, "Sign in to review memory.")
+    return {"plain": await _memory_control(request).preview(body.kind, body.id)}
 
 
 @router.get("/api/memory/overview")
@@ -1529,6 +1592,7 @@ async def confirm_profile_entries(
     workspace = getattr(request.app.state, "workspace", None)
     if workspace is None:
         raise HTTPException(status_code=503, detail="workspace is not enabled")
+    await _invalidate_memory(request)
     confirmed = await workspace.confirm_profile(body.ids)
     return {"ok": True, "confirmed": confirmed}
 
@@ -1580,6 +1644,7 @@ async def workspace_write(
     if workspace is None:
         raise HTTPException(status_code=503, detail="workspace is not enabled")
     try:
+        await _invalidate_memory(request)
         await workspace.write_raw(file, body.text)
     except SecretRejected as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -1668,6 +1733,7 @@ async def workspace_import(
         files = await asyncio.to_thread(_open_bundle, body.bundle, body.passphrase)
         # the owner restoring their own passphrase-protected bundle: the
         # secret scan guards agent writes, not a restore
+        await _invalidate_memory(request)
         written = await workspace.import_files(files, trusted=True)
     except (CryptoError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1906,6 +1972,7 @@ async def provider_disconnect(app: str, request: Request, token: str | None = No
     if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
     try:
+        await _invalidate_memory(request, disconnect=True)
         await _provider_runtime(request).disconnect(app)
     except ProviderError as exc:
         raise HTTPException(status_code=400, detail=exc.plain) from exc

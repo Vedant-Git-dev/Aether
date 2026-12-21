@@ -47,9 +47,11 @@ from ..scope import (
     scope_key,
     visible_chunk,
 )
+from .access import at_revision
 from .budget import DailyBudget
 from .crypto import Cipher
 from .mail import MAIL_KIND, parse_addresses, strip_quoted
+from .storage import guard_write
 
 log = logging.getLogger("aether.memory.vectors")
 
@@ -472,6 +474,9 @@ class VectorMemory:
         await self._index_chunks(event_id, source, kind, "", [("", summary.strip())], when)
         await self._mark_indexed(event_id)
 
+    def evict(self, event_id: int) -> None:
+        self._notify({"action": "remove", "event_id": event_id})
+
     async def remove_event(self, event_id: int) -> int:
         """Forget one event's chunks: delete the sealed rows and tell every
         in-memory index half, so search loses them in the same breath.
@@ -512,6 +517,7 @@ class VectorMemory:
         token = self._cipher.blind_token("chunk.scope", key) if key != "legacy" else None
         committed: list[dict[str, Any]] = []
         async with self._pool.acquire() as conn, conn.transaction():
+            await guard_write(conn)
             for ordinal, ((location, text), vector) in enumerate(zip(parts, vectors, strict=True)):
                 row = await conn.fetchrow(
                     "INSERT INTO memory_chunks (event_id, text_enc, embed_model_token,"
@@ -588,7 +594,18 @@ class VectorMemory:
 
     # -- backfill -----------------------------------------------------------------
 
+    access = None
+
     async def backfill(self, batch: int = 50) -> int | None:
+        if self.access and self.enabled:
+            rev, preferences = await self.access.read()
+            if preferences.restricted:
+                return None
+            with at_revision(rev):
+                return await self._backfill(batch)
+        return await self._backfill(batch)
+
+    async def _backfill(self, batch):
         """Index the oldest events that have never been attempted — a
         feature-preexisting event, or one whose realtime embed was refused
         by a rate limit. `shared_doc` rows get their payload preview chunked:

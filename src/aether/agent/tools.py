@@ -1486,6 +1486,8 @@ def register_native_tools(
         return "\n".join(f"[{h.file}#{h.id or '-'}] {h.text}" for h in hits)
 
     async def workspace_remember(params: dict[str, Any]) -> ToolOutcome:
+        if in_model_context() and not current_origin().may_mutate:
+            return ToolOutcome.refused("Only you can ask me to change your workspace.")
         text = str(params.get("text", "")).strip()
         kind = str(params.get("kind", "")).strip().lower()
         if not text or kind not in ("preference", "fact", "daily", "profile"):
@@ -1505,11 +1507,15 @@ def register_native_tools(
             return ToolOutcome.refused(f"not saved: {exc}")
         except WorkspaceWriteError as exc:
             return ToolOutcome.error(f"not saved — {exc}")
+        if params.get("supersedes") and getattr(memory_control, "access", None):
+            await memory_control.access.invalidate()
         return ToolOutcome.confirmed(
             f"Saved to the workspace as entry {entry_id}.", entry_id=entry_id
         )
 
     async def workspace_promote(params: dict[str, Any]) -> ToolOutcome:
+        if in_model_context() and not current_origin().may_mutate:
+            return ToolOutcome.refused("Only you can ask me to change your workspace.")
         date_str = str(params.get("date", "")).strip()
         entry_id = str(params.get("entry_id", "")).strip()
         if not date_str or not entry_id:
@@ -1531,6 +1537,8 @@ def register_native_tools(
         )
 
     async def workspace_rewrite(params: dict[str, Any]) -> ToolOutcome:
+        if in_model_context() and not current_origin().may_mutate:
+            return ToolOutcome.refused("Only you can ask me to change your workspace.")
         file = str(params.get("file", "")).strip().lower()
         text = str(params.get("text", "")).strip()
         if file not in ("identity", "soul"):
@@ -1547,6 +1555,8 @@ def register_native_tools(
             return ToolOutcome.refused(f"not saved: {exc}")
         except WorkspaceWriteError as exc:
             return ToolOutcome.error(f"not saved — {exc}")
+        if getattr(memory_control, "access", None):
+            await memory_control.access.invalidate()
         return ToolOutcome.confirmed(f"{file}.md replaced.", file=file)
 
     async def workspace_finish_bootstrap(params: dict[str, Any]) -> ToolOutcome:

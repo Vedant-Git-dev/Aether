@@ -33,6 +33,7 @@ from ..authz.audit import AuditLog
 from ..config import ContactsConfig
 from ..scope import in_model_context, require_access, scope_key, visible_event
 from ..whatsapp_identity import contact, phone
+from .access import at_revision, revision
 from .commitments import Commitments
 from .crypto import Cipher
 from .enrich import Enricher, ExtractedFact, enrichment_text, heuristic_floor, is_reminder_request
@@ -40,6 +41,7 @@ from .entities import Entities, Sender, normalize_handle
 from .facts import Facts
 from .indexes import IndexedEvent, MemoryIndex, decode_event_row, decode_extra
 from .mail import MAIL_KIND, parse_addresses
+from .storage import guard_write
 
 if TYPE_CHECKING:
     from .vectors import VectorMemory
@@ -272,6 +274,8 @@ class EventStore:
 
     # -- ingestion ----------------------------------------------------------
 
+    access = None
+
     async def ingest(
         self,
         *,
@@ -285,6 +289,20 @@ class EventStore:
         owner_chat: bool = False,
         whatsapp=None,
     ) -> IngestResult:
+        if self.access is not None:
+            rev, preferences = await self.access.read()
+            if revision() is not None and revision() != rev:
+                return IngestResult(False, "stale")
+            if (
+                source not in {"whatsapp", "delivery"}
+                and not owner_chat
+                and (not preferences.connected or not preferences.personalization)
+            ):
+                return IngestResult(False, "paused")
+            if owner_chat and preferences.restricted:
+                return IngestResult(False, "paused")
+        else:
+            rev = None
         if source == "whatsapp" or (sender and sender.platform == "whatsapp"):
             if source != "whatsapp" or not self.whatsapp or whatsapp is None or owner_chat:
                 return IngestResult(False, "filtered:contacts")
@@ -345,15 +363,18 @@ class EventStore:
             # that changed the body is still the same message, and the poll
             # and the tool path agree on it. The key is hashed into the tag
             # and never stored; only the HMAC reaches the column.
-            dedup_tag = self._cipher.dedup_mac(b"dedup:" + dedup_key.encode("utf-8"))
+            dedup_tags = self._cipher.dedup_tags(b"dedup:" + dedup_key.encode("utf-8"))
         else:
-            dedup_tag = self._cipher.dedup_mac(canonical_payload(kind, stored_payload))
+            dedup_tags = self._cipher.dedup_tags(canonical_payload(kind, stored_payload))
 
         async with self._pool.acquire() as conn, conn.transaction():
+            with at_revision(rev):
+                await guard_write(conn)
+            dedup_tag = dedup_tags[0]
             # a forgotten item stays forgotten: the poller re-fetches the same
             # message, and the tombstone is the only thing that can refuse it
             if await conn.fetchval(
-                "SELECT 1 FROM forgotten_events WHERE dedup_mac = $1", dedup_tag
+                "SELECT 1 FROM forgotten_events WHERE dedup_mac = ANY($1::bytea[])", dedup_tags
             ):
                 return IngestResult(stored=False, reason="forgotten")
             row = await conn.fetchrow(
@@ -408,13 +429,14 @@ class EventStore:
             return IngestResult(stored=True, reason="new", event_id=event_id)
         if self._indexer is not None:
             try:
-                await self._indexer.index_event(
-                    event_id,
-                    source,
-                    kind,
-                    stored_payload,
-                    when,
-                )
+                with at_revision(rev):
+                    await self._indexer.index_event(
+                        event_id,
+                        source,
+                        kind,
+                        stored_payload,
+                        when,
+                    )
             except Exception:
                 log.warning(
                     "indexing failed for event %s — backfill will retry", event_id, exc_info=True
@@ -424,7 +446,8 @@ class EventStore:
             or (self._enricher is not None and self._enrichment)
             or self._proactive is not None
         ):
-            self._spawn_enrichment(event_id, kind, stored_payload, when)
+            with at_revision(rev):
+                self._spawn_enrichment(event_id, kind, stored_payload, when)
         return IngestResult(stored=True, reason="new", event_id=event_id)
 
     # -- write-time enrichment -----------------------------------------------
@@ -456,6 +479,8 @@ class EventStore:
     async def _enrich(
         self, event_id: int, kind: str, payload: dict[str, Any], occurred_at: datetime
     ) -> None:
+        if self.access and not await self.access.current(revision()):
+            return
         extra: dict[str, Any] = {}
         trusted = True
         if self._entities is not None:
@@ -478,6 +503,8 @@ class EventStore:
             except Exception:
                 log.warning("enrichment failed for event %s", event_id, exc_info=True)
                 result = None
+            if self.access and not await self.access.current(revision()):
+                return
             if result is not None:
                 extra.update(result.to_extra())
                 reminder = kind == "chat_message" and is_reminder_request(
@@ -511,6 +538,8 @@ class EventStore:
                         )
                     except Exception:
                         log.warning("could not collapse noise event %s", event_id, exc_info=True)
+        if self.access and not await self.access.current(revision()):
+            return
         if extra:
             await self.merge_meta(event_id, extra)
         if self._proactive is not None:

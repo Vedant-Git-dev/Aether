@@ -23,6 +23,7 @@ from typing import Any
 import asyncpg
 
 from .crypto import Cipher
+from .storage import guard_write
 
 log = logging.getLogger("aether.memory.conclusions")
 
@@ -91,16 +92,18 @@ class Conclusions:
             "valid_until": valid_until.isoformat(),
             "source": source,
         }
-        await self._pool.execute(
-            "INSERT INTO conclusions (key_token, value_enc, key_version, created_at)"
-            " VALUES ($1, $2, $3, now())"
-            " ON CONFLICT (key_token) DO UPDATE SET"
-            " value_enc = EXCLUDED.value_enc, key_version = EXCLUDED.key_version,"
-            " created_at = now()",
-            token,
-            self._cipher.encrypt_json(body, aad=self._aad(token)),
-            self._cipher.key_id,
-        )
+        async with self._pool.acquire() as conn, conn.transaction():
+            await guard_write(conn)
+            await conn.execute(
+                "INSERT INTO conclusions (key_token, value_enc, key_version, created_at)"
+                " VALUES ($1, $2, $3, now())"
+                " ON CONFLICT (key_token) DO UPDATE SET"
+                " value_enc = EXCLUDED.value_enc, key_version = EXCLUDED.key_version,"
+                " created_at = now()",
+                token,
+                self._cipher.encrypt_json(body, aad=self._aad(token)),
+                self._cipher.key_id,
+            )
         return Conclusion(key=key, value=value, as_of=now, valid_until=valid_until, source=source)
 
     async def get(self, key: str) -> Conclusion | None:

@@ -120,6 +120,7 @@ class InboundMessage:
     actor_id: int | None = None
     whatsapp: WhatsAppOrigin | None = None
     forwarded: bool = False
+    memory_revision: int | None = field(default=None, repr=False, compare=False)
     scope: RecallScope | None = field(default=None, repr=False, compare=False)
     connector: MessagingConnector | None = field(default=None, repr=False, compare=False)
 

@@ -640,6 +640,9 @@ class ProvidersConfig(BaseModel):
 
 
 class AppConfig(BaseModel):
+    # The deployment ceiling never constitutes owner consent. Reject higher
+    # levels until their collection and revocation paths are shipped.
+    continuity_ceiling: Literal["off"] = "off"
     llm: LLMConfig = Field(default_factory=LLMConfig)
     db: DatabaseConfig = Field(default_factory=DatabaseConfig)
     agent: AgentConfig = Field(default_factory=AgentConfig)

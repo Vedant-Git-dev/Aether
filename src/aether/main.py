@@ -642,6 +642,9 @@ def create_app(
             embedding_model=config.llm.embedding_model or "",
         )
         app.state.memory_control = memory_control
+        events.access = memory_control.access
+        vectors.access = events.access
+        await events.access.read()
         # the proactive worker's task rows — the same audit chain as
         # everything else; the worker and its skills land later in boot
         proactive_store = ProactiveStore(pool, cipher, audit)
@@ -762,6 +765,7 @@ def create_app(
             wording_provider = providers.for_role("reasoning")
             if wording_provider is not None:
                 alert_engine.attach_wording(AlertWording(wording_provider))
+        alert_engine.access = memory_control.access
         agent.attach_alerts(alert_engine)
         events.attach_proactive(alert_engine)
         try:

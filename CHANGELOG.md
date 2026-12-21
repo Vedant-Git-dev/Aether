@@ -8,6 +8,10 @@ Notable changes to Aether are grouped by release. This project follows
 
 ### Upgrade notes
 
+- Startup adds encrypted owner memory choices. Existing settings still apply;
+  no new collection is enabled. Keep the encryption keys and use a compatible
+  reader when restoring a backup. Older versions cannot enforce these choices.
+
 - Older chat history remains available for owner inspection, but Aether no
   longer uses it automatically when the original private chat cannot be
   verified. Restate any context you need after upgrading or changing bot
@@ -22,6 +26,11 @@ Notable changes to Aether are grouped by release. This project follows
   No new environment variables are required.
 
 ### Added
+
+- In Memory & Context, choose private text chat before sending a Telegram
+  or Discord message, pause optional context, and preview what forgetting
+  affects. A change stops old retries and clears temporary context. Forgetting
+  an event also removes its summaries and blocks reimport of that item.
 
 - Connect WhatsApp beside Telegram in Apps & Permissions. Scan the QR code
   and confirm your account. Only a separate number needs a verification message.

@@ -295,6 +295,7 @@ async def test_forgetting_a_promise_and_a_summary(db) -> None:
     stored = await world.commitments.get(commitment.id)
     assert stored is not None and stored.status == CANCELLED
     assert await world.summaries.by_id(summary.id) is None
+    assert await world.summaries.upsert(DAILY, "2026-11-03", "Regenerated", [event_id]) is None
 
 
 # ---------------------------------------------------------------------------
@@ -328,3 +329,14 @@ async def test_items_read_as_sentences_and_search_finds_them(db) -> None:
     found = await world.control.items(query="invoice")
     assert [item["id"] for item in found] == [event_id]
     assert await world.control.items(query="quantum computing") == []
+
+
+async def test_forget_invalidates_derived_summaries_but_keeps_unrelated_ones(db):
+    world = await _world(db)
+    source = await _ingest(world)
+    other = await _ingest(world, "other")
+    first = await world.summaries.upsert(DAILY, "first", "dependent-marker", [source])
+    second = await world.summaries.upsert(DAILY, "second", "unrelated-marker", [other])
+    await world.control.forget_event(source)
+    assert not await world.summaries.by_id(first.id)
+    assert await world.summaries.by_id(second.id)

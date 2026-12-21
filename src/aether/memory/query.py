@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from ..scope import scope_key
+from .access import revision
 from .focus import FocusState
 from .views import wants_attention
 
@@ -528,14 +529,14 @@ class RewriteCache:
         return hash(bits)
 
     def get(self, text: str, focus: FocusState | None) -> tuple[str, ...] | None:
-        key = (scope_key(), _normalize(text), self.focus_hash(focus))
+        key = (f"{revision()}:{scope_key()}", _normalize(text), self.focus_hash(focus))
         found = self._rows.get(key)
         if found is not None:
             self._rows.move_to_end(key)
         return found
 
     def put(self, text: str, focus: FocusState | None, queries: tuple[str, ...]) -> None:
-        key = (scope_key(), _normalize(text), self.focus_hash(focus))
+        key = (f"{revision()}:{scope_key()}", _normalize(text), self.focus_hash(focus))
         self._rows[key] = queries
         self._rows.move_to_end(key)
         while len(self._rows) > self._capacity:

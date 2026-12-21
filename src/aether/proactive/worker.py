@@ -41,8 +41,9 @@ from ..config import AppConfig
 from ..connectors.base import TASK_VERDICTS, Attachment
 from ..counters import today
 from ..llm.types import ToolCall, ToolResult
+from ..memory.access import at_revision, revision
 from ..origin import OriginKind, TurnOrigin, use_origin
-from ..scope import use_scope
+from ..scope import require_access, use_scope
 from .budget import Budget
 from .store import Opportunity, ProactiveStore, ProactiveTask
 
@@ -238,6 +239,14 @@ class ProactiveWorker:
         """One detect → score → select → run pass. Returns how many tasks
         ran. Every gate is read live, so a chat-made change applies from
         the next cycle without a restart."""
+        if not self._config.proactive.enabled:
+            return 0
+        if access := getattr(self._events, "access", None):
+            rev, preferences = await access.read()
+            if preferences.restricted:
+                return 0
+            with at_revision(rev), use_scope(None, lambda: access.current(rev)):
+                return await self._cycle()
         with use_scope(None):
             return await self._cycle()
 
@@ -250,6 +259,9 @@ class ProactiveWorker:
         # crash recovery first: pending rows run before new detection —
         # their keys are taken, so nothing else can ever pick them up
         for task in await self._store.pending():
+            if revision() is not None and task.memory_revision != revision():
+                await self._store.fail(task.id, "Access changed before this task could resume.")
+                continue
             if await self._budget.room(day) <= 0:
                 log.info("proactive cycle skipped: %s", await self._budget.exhausted(day))
                 return ran
@@ -270,6 +282,7 @@ class ProactiveWorker:
         for opp in found:
             if await self._budget.room(day) <= 0:
                 break
+            await require_access()
             task = await self._store.claim(
                 skill=opp.skill,
                 key=opp.key,
@@ -319,9 +332,12 @@ class ProactiveWorker:
             detail=task.opportunity,
         )
         try:
+            await require_access()
             plan = await skill.plan(opportunity, self._workspace, self._read_executor)
+            await require_access()
             await self._store.set_plan(task.id, plan)
             with use_origin(TurnOrigin(OriginKind.UNPROMPTED, {"task_id": task.id})):
+                await require_access()
                 outcome = await skill.run(task, self._workbench, self._executor, self._notify)
         except Exception as exc:
             log.exception("proactive task %d failed", task.id)
@@ -391,6 +407,7 @@ class ProactiveWorker:
                 attachment = Attachment.from_record(record)
         media = {"attachment": attachment} if attachment is not None else {}
         try:
+            await require_access()
             if outcome.informational:
                 await self._notify(text)
             else:
@@ -476,6 +493,9 @@ class ProactiveWorker:
             return None  # an odd tap — the store's vocabulary is the worker's own
         linked = (task.plan or {}).get("approval_id")
 
+        access = getattr(self._events, "access", None)
+        if verdict == "approved" and access and not await access.current(task.memory_revision):
+            return "Access changed. Please request a new review. Nothing was sent."
         if verdict == "approved" and linked is not None:
             skill = next((s for s in self._skills if s.name == task.skill), None)
             if skill is None or skill.name not in self._config.proactive.skills:
@@ -504,6 +524,8 @@ class ProactiveWorker:
             await self._store.record_feedback(task_id, "approved")
             if self._carry_out is None:
                 return "that approval could not be carried out here."
+            if access and not await access.current(task.memory_revision):
+                return "Access changed. Nothing was sent."
             carried = await self._carry_out(linked, "approve")
             if carried is None:
                 # fresh by revalidation but no longer decidable — the

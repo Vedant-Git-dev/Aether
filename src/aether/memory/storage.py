@@ -21,6 +21,8 @@ from typing import Any
 
 import asyncpg
 
+from ..scope import AccessChanged
+from .access import LEGACY, MemoryPreferences, revision
 from .allowlist import (
     IDENTIFIER_RE,
     KEY_VERSION,
@@ -158,6 +160,8 @@ class SealedStore:
             f" VALUES ({placeholders}) RETURNING {returning}"
         )
         async with self._pool.acquire() as conn, conn.transaction():
+            if table == "held_notes":
+                await guard_write(conn)
             row = await conn.fetchrow(sql, *values)
             if row is None:
                 raise StorageGuardError(f"insert into {table} returned no row")
@@ -273,6 +277,7 @@ async def upsert_workspace_file(
     """Insert the row first so the AAD can bind to its id, then seal both
     the display name and the content."""
     async with pool.acquire() if conn is None else nullcontext(conn) as conn, conn.transaction():
+        await guard_write(conn)
         row = await conn.fetchrow("SELECT id FROM workspace_files WHERE name_token = $1", token)
         if row is None:
             row = await conn.fetchrow(
@@ -646,3 +651,84 @@ async def take_whatsapp_task(conn, task_id, token):
         task_id,
         token,
     )
+
+
+async def guard_write(conn):
+    expected = revision()
+    if expected is not None and expected != await conn.fetchval(
+        "SELECT revision FROM memory_access WHERE id=1 FOR SHARE"
+    ):
+        raise AccessChanged
+
+
+class MemoryAccess:
+    def __init__(self, pool, cipher):
+        self.pool = pool
+        self.cipher = cipher
+
+    async def read(self, conn=None):
+        row = await (conn or self.pool).fetchrow(
+            "SELECT revision, controls_enc FROM memory_access WHERE id=1"
+            + (" FOR UPDATE" if conn else "")
+        )
+        if not row:
+            raise AccessChanged
+        rev = row["revision"]
+        if rev == 0:
+            return rev, LEGACY
+        body = self.cipher.decrypt_json(
+            row["controls_enc"], aad=f"memory_access:controls_enc:1:{rev}"
+        )
+        return rev, MemoryPreferences.model_validate(body)
+
+    async def current(self, expected):
+        try:
+            return expected is not None and expected == await self.pool.fetchval(
+                "SELECT revision FROM memory_access WHERE id=1"
+            )
+        except Exception:
+            return False
+
+    @asynccontextmanager
+    async def change(self, preferences=None, *, expected=None, invalidate=False):
+        """Publish the revision and the whole cleanup in one transaction.
+
+        No retry queue to drain after a crash. Unattributed derived caches
+        cannot safely be split, so retire them rather than replaying them.
+        """
+        async with self.pool.acquire() as conn, conn.transaction():
+            rev, old = await self.read(conn)
+            if expected is not None and rev != expected:
+                raise AccessChanged
+            if revision() is not None and revision() != rev:
+                raise AccessChanged
+            new = preferences or old
+            blob = self.cipher.encrypt_json(
+                new.model_dump(), aad=f"memory_access:controls_enc:1:{rev + 1}"
+            )
+            await conn.execute(
+                "UPDATE memory_access SET revision=revision+1, controls_enc=$1,key_version=$2 WHERE id=1",
+                blob,
+                self.cipher.key_id,
+            )
+            await conn.execute(
+                "DELETE FROM focus; DELETE FROM conclusions; DELETE FROM held_notes; UPDATE deliveries SET status='abandoned' WHERE status IN ('failed','queued')"
+            )
+            if invalidate or new != old:
+                # Outbound history may quote any selected source. Retain it
+                # for explicit inspection, but never assemble it again.
+                await conn.execute(
+                    "UPDATE chat_messages SET scope_token=NULL WHERE direction='out' AND scope_token IS NOT NULL"
+                )
+            yield conn
+
+    async def pause_sources(self):
+        rev, controls = await self.read()
+        async with self.change(
+            controls.model_copy(update={"connected": False}), expected=rev, invalidate=True
+        ):
+            pass
+
+    async def invalidate(self):
+        async with self.change(invalidate=True):
+            pass

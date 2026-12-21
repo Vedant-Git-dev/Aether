@@ -23,6 +23,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from ..config import AppConfig
+from ..memory.access import at_revision
 from ..memory.timewindow import (
     in_quiet_window,
     local_stamp,
@@ -32,6 +33,7 @@ from ..memory.timewindow import (
 from ..message_catalog import catalog
 from ..origin import TurnOrigin
 from ..outbound import is_deliverable
+from ..scope import require_access, use_scope
 from ..tools.result import ToolOutcome
 from .notifications import FAILED, HELD, QUEUED, AlertNotifications, Notification
 from .sources import manifest, nearest_alternative
@@ -226,7 +228,16 @@ class AlertEngine:
                 key=f"reminder:{alert.id}:{alert.spec.remind_at}",
             )
 
+    access = None
+
     async def _deliver_pending(self, now: datetime) -> int:
+        if self.access:
+            rev, preferences = await self.access.read()
+            with at_revision(rev), use_scope(None, lambda: self.access.current(rev)):
+                return await self._deliver_current(now, preferences.connected)
+        return await self._deliver_current(now, True)
+
+    async def _deliver_current(self, now: datetime, connected: bool) -> int:
         if self._notify is None:
             return 0
         rows = await self._notifications.pending(now)
@@ -276,10 +287,17 @@ class AlertEngine:
             digest = alert.spec.style == DIGEST or len(group) > 1
             text = self._render(alert, group, digest=digest)
             if not alert.spec.is_reminder:
+                if not connected:
+                    await self._notifications.mark_suppressed(
+                        [row.id for row in group], "alert_gone"
+                    )
+                    continue
+                await require_access()
                 text = await self._words(self._facts(alert, group, digest=digest)) or text
             ids = [row.id for row in group]
             if not await self._notifications.claim_delivery(alert, ids):
                 continue
+            await require_access()
             refs = await self._notify(text, urgent=salience, channel=alert.spec.channel)
             if refs and any(refs.get(name) for name in ("telegram", "discord")):
                 await self._store.finish_delivery(alert, ids)

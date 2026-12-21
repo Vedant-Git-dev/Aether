@@ -31,6 +31,7 @@ from typing import Any
 import asyncpg
 
 from ..memory.crypto import Cipher
+from ..memory.storage import guard_write
 from ..message_catalog import render
 from ..tools.result import STATUSES, is_queued
 
@@ -73,6 +74,7 @@ class Traces:
         store: insert a placeholder, then write ciphertext bound to the
         row id via AAD, in the same transaction."""
         async with self._pool.acquire() as conn, conn.transaction():
+            await guard_write(conn)
             row = await conn.fetchrow(
                 "INSERT INTO decision_traces (kind, trace_enc, key_version)"
                 " VALUES ($1, $2, $3) RETURNING id, created_at",

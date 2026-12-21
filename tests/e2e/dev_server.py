@@ -14,6 +14,7 @@ real routers, the real static files, just a fake persistence layer.
 from __future__ import annotations
 
 import base64
+import contextlib
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -889,6 +890,34 @@ class FakeMemoryControl:
         ]
         self.forgotten: list[tuple[str, int]] = []
 
+        from aether.memory.access import LEGACY
+
+        self.preferences = LEGACY
+        self.revision = 0
+        self.access = self
+
+    async def read(self):
+        return self.revision, self.preferences
+
+    @contextlib.asynccontextmanager
+    async def change(self, preferences, *, expected):
+        assert expected == self.revision
+        self.preferences = preferences
+        self.revision += 1
+        yield
+
+    async def pause_sources(self):
+        self.preferences = self.preferences.model_copy(update={"connected": False})
+        await self.invalidate()
+
+    async def invalidate(self):
+        self.revision += 1
+
+    async def preview(self, kind, item_id):
+        if kind == "event":
+            return "This removes the item and its search entries. Affected claims: 0. Summaries: 0. Open promises: 0."
+        return "This stops use of the selected item. Original sources are not deleted."
+
     async def overview(self) -> dict:
         return {
             "resident_events": len(self.rows),
@@ -917,6 +946,13 @@ class FakeMemoryControl:
         if (kind, item_id) in self.forgotten:
             return ForgetReport(found=False)
         self.forgotten.append((kind, item_id))
+        self.revision += 1
+        if kind == "event":
+            self.rows = [r for r in self.rows if r["id"] != item_id]
+        else:
+            self.claim_rows = [
+                r for r in self.claim_rows if r["kind"] != kind or r["id"] != item_id
+            ]
         return ForgetReport(found=True, kind=kind, label=f"Forgot the {kind}.")
 
     async def forget_event(self, event_id: int):
