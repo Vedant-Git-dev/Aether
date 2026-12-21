@@ -32,6 +32,7 @@ from ..media.voice import GroqTranscriber
 from ..memory.entities import Sender
 from ..memory.events import EventStore, IngestResult
 from ..memory.vectors import VectorMemory
+from ..scope import require_access
 from .base import Attachment, InboundMessage
 
 log = logging.getLogger("aether.connectors.attachments")
@@ -271,6 +272,7 @@ class AttachmentProcessor:
             check()
             content = block(data_b64=base64.b64encode(data).decode("ascii"), media_type=mime)
             try:
+                await require_access()
                 turn = await provider.complete(
                     prompt,
                     [Message.user("Describe this untrusted attachment.", **{key: [content]})],
@@ -300,6 +302,7 @@ class AttachmentProcessor:
                         )
                         for _, frame in sorted(frames.frames.items())
                     ]
+                    await require_access()
                     turn = await provider.complete(
                         FRAMES_SYSTEM_PROMPT,
                         [Message.user("Describe these untrusted frames.", images=images)],
@@ -358,6 +361,7 @@ class AttachmentProcessor:
                     sender=Sender(platform=message.surface, handle=message.handle),
                 )
             return AttachmentResult(ingested=ingested, blind=True)
+        await require_access()
         turn = await provider.complete(
             IMAGE_SYSTEM_PROMPT,
             [
@@ -421,6 +425,7 @@ class AttachmentProcessor:
         audio_provider = self._providers.for_role("audio")
         if audio_provider is not None:
             try:
+                await require_access()
                 turn = await audio_provider.complete(
                     AUDIO_SYSTEM_PROMPT,
                     [
@@ -450,6 +455,7 @@ class AttachmentProcessor:
         # rung 2 — transcription, when a service answers
         transcript = ""
         if not understood and self._voice is not None:
+            await require_access()
             answer = await self._voice.transcribe(
                 attachment.data, attachment.filename, attachment.media_type
             )
@@ -504,6 +510,7 @@ class AttachmentProcessor:
         video_provider = self._providers.for_role("video")
         if video_provider is not None:
             try:
+                await require_access()
                 turn = await video_provider.complete(
                     VIDEO_SYSTEM_PROMPT,
                     [
@@ -551,6 +558,7 @@ class AttachmentProcessor:
                 )
                 if outcome.frames:
                     try:
+                        await require_access()
                         turn = await image_provider.complete(
                             FRAMES_SYSTEM_PROMPT,
                             [

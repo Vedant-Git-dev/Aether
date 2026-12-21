@@ -228,7 +228,9 @@ class Cipher:
                 tags.append(hmac.new(key, data, hashlib.sha256).digest())
         return tags
 
-    def media_tag(self, data: bytes, origin: str) -> bytes:
+    def media_tag(self, data: bytes, origin: str, scope: str = "") -> bytes:
+        if scope:
+            return self.blind_token("chat.media", scope.encode() + self.dedup_mac(data))
         tag = self.dedup_mac(data)
         return self.blind_token("whatsapp.media", tag) if origin == "whatsapp" else tag
 

@@ -38,6 +38,7 @@ import asyncpg
 
 from ..config import Settings
 from ..llm.embeddings import pack_vector, unpack_vector
+from ..scope import chunk_scope
 from .crypto import Cipher, CryptoError
 from .db import create_pool
 from .entities import normalize_handle
@@ -521,7 +522,8 @@ async def _retoken_event(conn: asyncpg.Connection, cipher: Cipher, row: asyncpg.
         "UPDATE events SET source_token = $1, dedup_mac = $2 WHERE id = $3",
         cipher.blind_token("source", source),
         cipher.dedup_mac(b"dedup:" + meta["extra"]["identity"].encode())
-        if source == "whatsapp" and meta.get("extra", {}).get("identity")
+        if (source == "whatsapp" or meta.get("extra", {}).get("scope"))
+        and meta.get("extra", {}).get("identity")
         else cipher.dedup_mac(canonical_payload(kind, payload)),
         row["id"],
     )
@@ -556,9 +558,13 @@ async def _retoken_chat(conn: asyncpg.Connection, cipher: Cipher, row: asyncpg.R
     except CryptoError:
         return False
     await conn.execute(
-        "UPDATE chat_messages SET surface_token = $1 WHERE id = $2",
+        "UPDATE chat_messages SET surface_token = $1, scope_token=$3, exchange_token=$4 WHERE id = $2",
         cipher.blind_token("source", str(payload.get("surface", ""))),
         row["id"],
+        cipher.blind_token("chat.scope", payload["scope"]) if payload.get("scope") else None,
+        cipher.blind_token("chat.exchange", payload["scope"] + payload["exchange"])
+        if payload.get("scope") and payload.get("exchange")
+        else None,
     )
     return True
 
@@ -574,9 +580,12 @@ async def _retoken_chunk(conn: asyncpg.Connection, cipher: Cipher, row: asyncpg.
         # recover it, so count it rather than attach a guessed model
         return False
     await conn.execute(
-        "UPDATE memory_chunks SET embed_model_token = $1 WHERE id = $2",
+        "UPDATE memory_chunks SET embed_model_token = $1,scope_token=$3 WHERE id = $2",
         cipher.blind_token("embed_model", model),
         row["id"],
+        cipher.blind_token("chunk.scope", chunk_scope(meta))
+        if chunk_scope(meta) != "legacy"
+        else None,
     )
     return True
 
@@ -607,7 +616,7 @@ async def _retoken_media(conn: asyncpg.Connection, cipher: Cipher, row: asyncpg.
         "UPDATE media_blobs SET dedup_mac = $1, origin_token = $2 WHERE id = $3",
         # the content tag is keyed too: without rewriting it, the same bytes
         # re-uploaded after rotation would insert a second row
-        cipher.media_tag(data, meta.get("origin", "")),
+        cipher.media_tag(data, meta.get("origin", ""), meta.get("scope", "")),
         cipher.blind_token("source", str(meta.get("origin", ""))),
         row["id"],
     )

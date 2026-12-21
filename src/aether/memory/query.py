@@ -35,6 +35,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
+from ..scope import scope_key
 from .focus import FocusState
 from .views import wants_attention
 
@@ -511,7 +512,7 @@ class RewriteCache:
 
     def __init__(self, capacity: int = 128) -> None:
         self._capacity = max(16, capacity)
-        self._rows: OrderedDict[tuple[str, int], tuple[str, ...]] = OrderedDict()
+        self._rows: OrderedDict[tuple[str, str, int], tuple[str, ...]] = OrderedDict()
 
     @staticmethod
     def focus_hash(focus: FocusState | None) -> int:
@@ -527,14 +528,14 @@ class RewriteCache:
         return hash(bits)
 
     def get(self, text: str, focus: FocusState | None) -> tuple[str, ...] | None:
-        key = (_normalize(text), self.focus_hash(focus))
+        key = (scope_key(), _normalize(text), self.focus_hash(focus))
         found = self._rows.get(key)
         if found is not None:
             self._rows.move_to_end(key)
         return found
 
     def put(self, text: str, focus: FocusState | None, queries: tuple[str, ...]) -> None:
-        key = (_normalize(text), self.focus_hash(focus))
+        key = (scope_key(), _normalize(text), self.focus_hash(focus))
         self._rows[key] = queries
         self._rows.move_to_end(key)
         while len(self._rows) > self._capacity:

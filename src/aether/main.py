@@ -387,6 +387,7 @@ def create_app(
                 location=str(chunk.get("location", "")),
                 occurred_at=chunk.get("occurred_at") or datetime.now(UTC),
                 text=str(chunk.get("text", "")),
+                scope=chunk.get("scope", ""),
             )
 
         vectors.add_chunk_listener(_chunk_listener)

@@ -25,6 +25,7 @@ from typing import Any, Protocol
 import asyncpg
 
 from ..llm.types import Message
+from ..scope import owner_source
 from .crypto import Cipher
 
 log = logging.getLogger("aether.memory.summaries")
@@ -237,7 +238,11 @@ class SummaryJob:
             return 0
         now = now or self._clock()
         try:
-            recent = await self._events.recent(limit=400)
+            recent = [
+                e
+                for e in await self._events.recent(limit=400)
+                if owner_source(e.source, e.kind) and not e.meta.get("scope")
+            ]
         except Exception:
             log.warning("could not read events for a summary", exc_info=True)
             return 0

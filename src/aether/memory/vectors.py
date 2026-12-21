@@ -39,6 +39,14 @@ import asyncpg
 import numpy as np
 
 from ..llm.embeddings import Embedder, pack_vector, unpack_vector
+from ..scope import (
+    chunk_scope,
+    in_model_context,
+    owner_source,
+    require_access,
+    scope_key,
+    visible_chunk,
+)
 from .budget import DailyBudget
 from .crypto import Cipher
 from .mail import MAIL_KIND, parse_addresses, strip_quoted
@@ -158,6 +166,7 @@ class VectorMemory:
         # the resident vector matrix: ids, event ids and float32 rows, loaded
         # once in bounded batches and kept current by the one chunk writer.
         # Recall then ranks in process without reading memory_chunks at all.
+        self._restricted: dict[int, bytes | None] = {}
         self._cache_ids: list[int] = []
         self._cache_events: list[int] = []
         self._cache_vectors: list[np.ndarray] = []
@@ -202,7 +211,7 @@ class VectorMemory:
     async def load_cache(self, *, batch: int = CACHE_BATCH, max_chunks: int = 8_000) -> None:
         """Load the resident vector matrix, newest first, in bounded batches.
 
-        Only ids and sealed vectors are read; text and metadata stay on the
+        Only ids, scope tokens and sealed vectors are read; text and metadata stay on the
         database until a hit is actually cited. The newest `max_chunks` are
         kept when the table is larger, and recall simply cannot cite chunks
         older than it.
@@ -212,6 +221,8 @@ class VectorMemory:
         self._cache_batch = max(1, int(batch))
         self._cache_max_chunks = max(1, int(max_chunks))
         token = self._cipher.blind_token("embed_model", self._embedder.model)
+        owner_token = self._cipher.blind_token("chunk.scope", "")
+        restricted = {}
         ids: list[int] = []
         events: list[int] = []
         vectors: list[np.ndarray] = []
@@ -221,7 +232,7 @@ class VectorMemory:
             limit = min(self._cache_batch, self._cache_max_chunks - len(ids))
             if before is None:
                 rows = await self._pool.fetch(
-                    "SELECT id, event_id, embedding_enc FROM memory_chunks"
+                    "SELECT id, event_id, embedding_enc, scope_token FROM memory_chunks"
                     " WHERE embed_model_token = $1 AND embedding_enc IS NOT NULL"
                     " ORDER BY id DESC LIMIT $2",
                     token,
@@ -229,7 +240,7 @@ class VectorMemory:
                 )
             else:
                 rows = await self._pool.fetch(
-                    "SELECT id, event_id, embedding_enc FROM memory_chunks"
+                    "SELECT id, event_id, embedding_enc, scope_token FROM memory_chunks"
                     " WHERE embed_model_token = $1 AND embedding_enc IS NOT NULL"
                     " AND id < $2 ORDER BY id DESC LIMIT $3",
                     token,
@@ -251,6 +262,9 @@ class VectorMemory:
                     )
                     continue
                 self._cache_dims = len(vector)
+                key = row.get("scope_token")
+                if key != owner_token:
+                    restricted[int(row["id"])] = key
                 ids.append(int(row["id"]))
                 events.append(int(row["event_id"]))
                 vectors.append(vector)
@@ -265,6 +279,7 @@ class VectorMemory:
         ids.reverse()
         events.reverse()
         vectors.reverse()
+        self._restricted = restricted
         self._cache_ids = ids
         self._cache_events = events
         self._cache_vectors = vectors
@@ -304,6 +319,10 @@ class VectorMemory:
         chunk_id = event.get("chunk_id")
         if vector is None or chunk_id is None:
             return
+        if key := chunk_scope(event):
+            self._restricted[int(chunk_id)] = (
+                self._cipher.blind_token("chunk.scope", key) if key != "legacy" else None
+            )
         self._cache_add(int(chunk_id), int(event["event_id"]), np.asarray(vector, dtype=np.float32))
 
     def _cache_add(self, chunk_id: int, event_id: int, vector: np.ndarray) -> None:
@@ -314,6 +333,7 @@ class VectorMemory:
         self._cache_dims = int(vector.shape[0])
         if len(self._cache_ids) >= self._cache_max_chunks:
             # keep the newest: drop the oldest row rather than grow forever
+            self._restricted.pop(self._cache_ids[0], None)
             self._cache_id_set.discard(self._cache_ids[0])
             del self._cache_ids[0]
             del self._cache_events[0]
@@ -330,6 +350,9 @@ class VectorMemory:
         keep = [index for index, value in enumerate(self._cache_events) if value != event_id]
         if len(keep) == len(self._cache_ids):
             return
+        for i, value in enumerate(self._cache_events):
+            if value == event_id:
+                self._restricted.pop(self._cache_ids[i], None)
         self._cache_ids = [self._cache_ids[index] for index in keep]
         self._cache_events = [self._cache_events[index] for index in keep]
         self._cache_vectors = [self._cache_vectors[index] for index in keep]
@@ -482,20 +505,25 @@ class VectorMemory:
         assert self._embedder is not None
         if not parts:
             return
+        await require_access()
         vectors = await self._embedder.embed([text for _, text in parts], task="document")
+        await require_access()
+        key = chunk_scope({"source": source, "kind": kind, "scope": scope_key()})
+        token = self._cipher.blind_token("chunk.scope", key) if key != "legacy" else None
         committed: list[dict[str, Any]] = []
         async with self._pool.acquire() as conn, conn.transaction():
             for ordinal, ((location, text), vector) in enumerate(zip(parts, vectors, strict=True)):
                 row = await conn.fetchrow(
                     "INSERT INTO memory_chunks (event_id, text_enc, embed_model_token,"
-                    " dims, ordinal, key_version)"
-                    " VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+                    " dims, ordinal, key_version,scope_token)"
+                    " VALUES ($1, $2, $3, $4, $5, $6,$7) RETURNING id",
                     event_id,
                     b"",
                     self._cipher.blind_token("embed_model", self._embedder.model),
                     len(vector),
                     ordinal,
                     self._cipher.key_id,
+                    token,
                 )
                 if row is None:
                     raise RuntimeError(f"chunk insert for event {event_id} returned no id")
@@ -506,6 +534,7 @@ class VectorMemory:
                 )
                 meta_blob = self._cipher.encrypt_json(
                     {
+                        "scope": scope_key(),
                         "source": source,
                         "kind": kind,
                         "filename": filename,
@@ -541,6 +570,7 @@ class VectorMemory:
             self._notify(
                 {
                     "action": "add",
+                    "scope": scope_key(),
                     "event_id": event_id,
                     **chunk,
                     "source": source,
@@ -580,14 +610,23 @@ class VectorMemory:
 
         for row in rows:
             try:
+                meta = self._cipher.decrypt_json(
+                    row["meta_enc"], aad=f"events:meta_enc:{row['id']}"
+                )
+                source, kind = meta["source"], meta["kind"]
+                occurred_at = _meta_time(meta.get("occurred_at"), row.get("created_at"))
+            except Exception:
+                log.warning("Skipping unreadable event metadata for %s", row["id"])
+                continue
+            if meta.get("extra", {}).get("scope") or not owner_source(source, kind):
+                await self._mark_indexed(row["id"])
+                continue
+            try:
                 payload = self._cipher.decrypt_json(
                     row["payload_enc"], aad=f"events:payload_enc:{row['id']}"
                 )
             except Exception:
                 payload = {}
-            source, kind, occurred_at = self._event_meta(row)
-            if source == "whatsapp":
-                continue
             if kind in _RICH_INDEX_KINDS:
                 # an old shared document: the attachment processor indexed
                 # new ones at ingest; here the preview is all that exists
@@ -629,6 +668,7 @@ class VectorMemory:
             return None
         assert self._embedder is not None
         try:
+            await require_access()
             vectors = await self._embedder.embed([query], task="query")
         except Exception:
             log.warning("query embedding failed — no semantic recall this turn", exc_info=True)
@@ -663,7 +703,22 @@ class VectorMemory:
             )
             return []
         qnorm = float(np.linalg.norm(q_arr)) or 1.0
-        scores = (self._cache_matrix @ q_arr) / (self._cache_norms * np.float32(qnorm))
+        matrix, norms = self._cache_matrix, self._cache_norms
+        allowed = None
+        if self._restricted:
+            permitted = {self._cipher.blind_token("chunk.scope", scope_key())}
+            if not in_model_context():
+                permitted.add(None)
+            allowed = np.array(
+                [
+                    i
+                    for i, c in enumerate(self._cache_ids)
+                    if c not in self._restricted or self._restricted[c] in permitted
+                ],
+                dtype=np.intp,
+            )
+            matrix, norms = matrix[allowed], norms[allowed]
+        scores = (matrix @ q_arr) / (norms * np.float32(qnorm))
         candidates = np.flatnonzero(scores >= min_similarity)
         if candidates.size == 0:
             return []
@@ -672,19 +727,26 @@ class VectorMemory:
             candidates = candidates[part]
         order = candidates[np.argsort(-scores[candidates])]
         top = order[:limit]
+        selected = [
+            (self._cache_ids[i], self._cache_events[i], float(scores[j]))
+            for j in top
+            for i in [j if allowed is None else allowed[j]]
+        ]
         details: dict[int, asyncpg.Record] = {}
         if top.size:
             detail_rows = await self._pool.fetch(
                 "SELECT id, text_enc, meta_enc FROM memory_chunks WHERE id = ANY($1::bigint[])",
-                [int(self._cache_ids[int(index)]) for index in top],
+                [item[0] for item in selected],
             )
             details = {row["id"]: row for row in detail_rows}
         hits: list[MemoryHit] = []
-        for index in top:
-            chunk_id = int(self._cache_ids[int(index)])
+        for chunk_id, event_id, score in selected:
             detail = details.get(chunk_id)
             if detail is None:
                 log.warning("chunk %s disappeared before its text could be read", chunk_id)
+                continue
+            meta = self._chunk_meta(detail)
+            if not visible_chunk(chunk_scope(meta)):
                 continue
             try:
                 text = self._cipher.decrypt_text(
@@ -693,17 +755,16 @@ class VectorMemory:
             except Exception:
                 log.warning("chunk %s undecryptable — skipped", chunk_id)
                 continue
-            meta = self._chunk_meta(detail)
             hits.append(
                 MemoryHit(
-                    event_id=int(self._cache_events[int(index)]),
+                    event_id=event_id,
                     chunk_id=chunk_id,
                     source=str(meta.get("source", "")),
                     kind=str(meta.get("kind", "")),
                     filename=str(meta.get("filename", "")),
                     location=str(meta.get("location", "")),
                     text=text,
-                    score=float(scores[int(index)]),
+                    score=score,
                     occurred_at=_meta_time(meta.get("occurred_at")),
                 )
             )
@@ -759,13 +820,16 @@ class VectorMemory:
         )
         parts: list[str] = []
         for row in rows:
+            meta = self._chunk_meta(row)
+            if not visible_chunk(chunk_scope(meta)):
+                return ""
             try:
                 text = self._cipher.decrypt_text(
                     row["text_enc"], aad=f"chunks:text_enc:{row['id']}"
                 )
             except Exception:
                 continue
-            location = str(self._chunk_meta(row).get("location", ""))
+            location = str(meta.get("location", ""))
             if location and not text.startswith("["):
                 text = f"{location}: {text}"
             parts.append(text)

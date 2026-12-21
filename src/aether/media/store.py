@@ -33,6 +33,7 @@ from typing import Any
 from ..config import MediaConfig
 from ..memory.crypto import Cipher, CryptoError
 from ..memory.storage import PROTECTED_MEDIA
+from ..scope import eligible, in_model_context, owner_source, require_access, scope_key
 
 log = logging.getLogger("aether.media")
 
@@ -142,7 +143,10 @@ class MediaStore:
         evictable left."""
         if not data:
             raise ValueError("the media store refuses empty bytes")
-        mac = self._cipher.media_tag(data, origin)
+        if transaction is None:
+            await require_access()
+        key = scope_key() if origin != "whatsapp" else ""
+        mac = self._cipher.media_tag(data, origin, key)
         media_type = sniff_media_type(data)
         async with (
             nullcontext(transaction) if transaction else self._pool.acquire() as conn,
@@ -192,6 +196,7 @@ class MediaStore:
                     "height": height,
                     "duration_s": duration_s,
                     "origin": origin,
+                    "scope": key,
                 },
                 aad=f"media_blobs:meta_enc:{media_id}",
             )
@@ -217,12 +222,16 @@ class MediaStore:
         if row is None:
             return None
         meta = self._meta(row, media_id)
-        if not meta or (
-            meta.get("origin") == "whatsapp"
-            and (
-                not event_id
-                or not self.whatsapp
-                or not await self.whatsapp.file_allowed(event_id, media_id)
+        if (
+            not meta
+            or not self._visible(meta)
+            or (
+                meta.get("origin") == "whatsapp"
+                and (
+                    not event_id
+                    or not self.whatsapp
+                    or not await self.whatsapp.file_allowed(event_id, media_id)
+                )
             )
         ):
             return None
@@ -265,7 +274,7 @@ class MediaStore:
         for row in rows:
             media_id = int(row["id"])
             meta = self._meta(row, media_id)
-            if not meta or meta.get("origin") == "whatsapp":
+            if not meta or not self._visible(meta) or meta.get("origin") == "whatsapp":
                 continue
             summaries.append(
                 MediaSummary(
@@ -278,6 +287,13 @@ class MediaStore:
                 )
             )
         return summaries
+
+    @staticmethod
+    def _visible(meta):
+        return eligible(
+            meta.get("scope"),
+            owner_wide=not in_model_context() or owner_source(meta.get("origin") or "local"),
+        )
 
     def _meta(self, row: Any, media_id: int) -> dict[str, Any]:
         """Sealed media metadata."""

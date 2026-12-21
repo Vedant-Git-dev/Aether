@@ -42,6 +42,7 @@ from ..connectors.base import TASK_VERDICTS, Attachment
 from ..counters import today
 from ..llm.types import ToolCall, ToolResult
 from ..origin import OriginKind, TurnOrigin, use_origin
+from ..scope import use_scope
 from .budget import Budget
 from .store import Opportunity, ProactiveStore, ProactiveTask
 
@@ -237,6 +238,10 @@ class ProactiveWorker:
         """One detect → score → select → run pass. Returns how many tasks
         ran. Every gate is read live, so a chat-made change applies from
         the next cycle without a restart."""
+        with use_scope(None):
+            return await self._cycle()
+
+    async def _cycle(self):
         if not self._config.proactive.enabled:
             return 0
         day = today()

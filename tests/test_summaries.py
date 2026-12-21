@@ -60,6 +60,9 @@ def _event(
 ) -> SimpleNamespace:
     return SimpleNamespace(
         id=event_id,
+        source="mail",
+        kind="email",
+        meta={},
         occurred_at=when,
         noise=noise,
         summary=summary,

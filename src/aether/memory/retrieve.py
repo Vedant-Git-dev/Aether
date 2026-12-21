@@ -35,6 +35,7 @@ from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from ..scope import require_access
 from .indexes import IndexedEvent, MemoryIndex
 from .lexical import LexicalHit, LexicalIndex
 from .mail import parse_addresses
@@ -205,6 +206,7 @@ class Retriever:
                 ]
             )
 
+        await require_access()
         vector_list: list[Candidate] = []
         if self._vectors is None or not getattr(self._vectors, "enabled", False):
             notes.append("semantic search is unavailable — results are keyword-based")
@@ -392,6 +394,7 @@ class Retriever:
         if (top - second) / top >= self._cfg.rerank_margin:
             return candidates
         try:
+            await require_access()
             order = await self._reranker(routing.text, [candidate.text for candidate in candidates])
         except Exception:
             log.warning("listwise rerank failed — keeping the fused order", exc_info=True)
@@ -669,7 +672,11 @@ class Retriever:
             return []
         out: list[tuple[str, list[int]]] = []
         for summary in found:
-            if not summary.text or not summary.source_event_ids:
+            if (
+                not summary.text
+                or not summary.source_event_ids
+                or not self._index.visible_sources(summary.source_event_ids)
+            ):
                 continue
             ids = ", ".join(f"E{event_id}" for event_id in summary.source_event_ids[:8])
             line = (

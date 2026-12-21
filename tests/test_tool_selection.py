@@ -95,7 +95,19 @@ async def test_catalog_selection(monkeypatch):
 
 
 @pytest.mark.parametrize("change", ["none", "owner", "revoked", "arguments"])
-async def test_document_continues_only_on_original_read(change):
+async def test_document_continues_only_on_original_read(change, monkeypatch):
+    from aether.llm import agent
+
+    dispatch = agent._dispatch
+    results = []
+
+    async def capture(*args, **kwargs):
+        batch = await dispatch(*args, **kwargs)
+        results.extend(batch)
+        return batch
+
+    monkeypatch.setattr(agent, "_dispatch", capture)
+
     class Script(FakeProvider):
         async def complete(self, system, messages, tools):
             if len(self.calls) == 1:
@@ -137,7 +149,10 @@ async def test_document_continues_only_on_original_read(change):
     )
     kit.loop.submit_message(_msg("Read"))
     await kit.loop._tick()
-    results = [messages[-1].blocks[0] for _, messages, _ in provider.calls[1:]]
+    if change == "owner":
+        assert len(provider.calls) == 2 and not kit.connector.sent
+    else:
+        assert results == [messages[-1].blocks[0] for _, messages, _ in provider.calls[1:]]
     assert len(results) == 2 and results[0].outcome.cursor
     assert all(len(r.model_content().encode()) <= 600 for r in results)
     if change == "none":

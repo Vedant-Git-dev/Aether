@@ -16,6 +16,7 @@ import discord
 from ..authz.approvals import APPROVED, DENIED
 from ..origin import chat_origin
 from ..outbound import is_deliverable
+from ..scope import require_access
 from .attachments import MAX_ATTACHMENT_BYTES, actual_size_exceeds_cap, reported_size_exceeds_cap
 from .base import (
     TASK_VERDICT_LABELS,
@@ -398,6 +399,7 @@ class DiscordConnector(MessagingConnector):
         every send builds its own). A file Discord cannot take is refused
         honestly: the words still land, with a plain note in place of
         the file."""
+        await require_access()
         if attachment is None:
             return await self._channel.send(content=text, view=view)
         if len(attachment.data) > UPLOAD_CAP_BYTES:

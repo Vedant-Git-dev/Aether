@@ -149,8 +149,29 @@ once, at load. `views.py` reads the structured views off that index:
 - open commitments, ordered by due time
 - an entity timeline, using the index's `by_entity` map
 
-`focus.py` persists one sealed working set per chat. `conclusions.py` caches
-state-of-now answers, and a conclusion past its TTL is never served.
+#### Private conversation boundaries
+
+`scope.py` separates who can see a conversation from who may authorize an
+operation (`origin.py`). The receiving connector verifies the owner and private
+conversation. A display name, message text, quoted instruction or saved
+approval cannot establish that identity. Telegram and Discord use the configured
+owner, private destination and bot credential binding. WhatsApp additionally
+checks its account, linked device, live generation and permission revision.
+
+| Input or destination | Visibility |
+| --- | --- |
+| Transcript, recent attachment, focus, query rewrite, state answer and retry history | Same verified owner conversation only. Legacy rows without a binding are not assigned to a chat. |
+| Chat events, files, search chunks, activity details and pending requests | Filter before model use, including direct lookups and the vector-only fallback. Shared summary and enrichment jobs skip private chat input. |
+| Workspace, approved profile and connected owner sources | Existing owner-wide inputs, not a copy of other chats. Anonymous jobs do not inherit an owner message or a chat transcript. |
+| WhatsApp private recall | Native authorized conversation path only. No generic transcript, focus, search index or provider retry history. |
+| Replies, approval cards, delayed sends and quiet-hour notes | Check the original destination again before sending. Owner-wide notifications can still go to verified owner endpoints. |
+
+The automatic upgrade adds nullable keyed tokens to `chat_messages` and
+`memory_chunks`. Payloads stay encrypted. Older private rows remain available
+for owner inspection where supported; credentials rotated to a different
+binding start with fresh conversation context. Do not downgrade to an older
+reader that ignores these boundaries. Isolation does not erase stored records,
+undo completed actions or retract data already sent to a provider.
 
 #### Query-time retrieval
 

@@ -23,6 +23,7 @@ from typing import Any
 
 import asyncpg
 
+from ..scope import in_model_context, visible_event
 from .crypto import Cipher, CryptoError
 
 log = logging.getLogger("aether.memory.indexes")
@@ -172,6 +173,11 @@ class MemoryIndex:
     def get(self, event_id: int) -> IndexedEvent | None:
         return self._events.get(event_id)
 
+    def visible_sources(self, ids) -> bool:
+        return not in_model_context() or all(
+            (event := self.get(i)) and visible_event(event) for i in ids
+        )
+
     def covers(self, since: datetime) -> bool:
         return self._covers_from is not None and self._covers_from <= since
 
@@ -182,7 +188,7 @@ class MemoryIndex:
         out: list[IndexedEvent] = []
         for _, event_id in reversed(self._order):
             event = self._events[event_id]
-            if event.memorable:
+            if event.memorable and (not in_model_context() or visible_event(event)):
                 out.append(event)
                 if len(out) >= limit:
                     break
@@ -212,7 +218,11 @@ class MemoryIndex:
 
     def count_memorable_since(self, since: datetime) -> int:
         return sum(
-            1 for event in self._events.values() if event.memorable and event.occurred_at >= since
+            1
+            for event in self._events.values()
+            if event.memorable
+            and event.occurred_at >= since
+            and (not in_model_context() or visible_event(event))
         )
 
     # -- maintenance --------------------------------------------------------

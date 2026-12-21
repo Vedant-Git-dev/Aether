@@ -762,6 +762,7 @@ async def test_telegram_redelivery_can_recover_before_loop_processing():
     update = _tg_update("hello", update_id=5001)
     for _ in range(2):
         connector, _ = await _started_telegram(inbound=kit.loop.handle_inbound)
+        kit.loop._surfaces.connectors[:] = [connector]
         await connector._on_message(update, None)
     await kit.loop._tick()
     assert len(provider.calls) == 1

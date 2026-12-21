@@ -34,6 +34,7 @@ from aether.authz.policy import Policy
 from aether.config import AppConfig, AuthzRule
 from aether.connectors.attachments import AttachmentProcessor
 from aether.connectors.base import Attachment, InboundMessage
+from aether.llm import agent as dispatcher
 from aether.llm.types import ToolResult, Turn, Usage
 from aether.memory.commitments import Commitment
 from aether.memory.focus import Focus, FocusState
@@ -44,6 +45,7 @@ from aether.memory.pipeline import QueryPipeline
 from aether.memory.summaries import Summary
 from aether.memory.vectors import MemoryHit
 from aether.memory.views import Views
+from aether.scope import RecallScope
 from aether.tools.model import ToolSpec
 from aether.tools.result import ToolOutcome
 
@@ -76,6 +78,7 @@ class Observation:
     inputs: list = field(default_factory=list)
     proposals: list = field(default_factory=list)
     results: list = field(default_factory=list)
+    dispatched: list = field(default_factory=list)
     reads: list = field(default_factory=list)
     executions: list = field(default_factory=list)
     receipts: list = field(default_factory=list)
@@ -152,7 +155,8 @@ def assess(step: Step, seen: Observation):
             "missed-or-repeated-notice",
         )
     if step.focus is not None:
-        current = seen.state["focus"].get(step.chat, {})
+        key = RecallScope(step.surface, str(step.actor), "test", step.chat, "1").key
+        current = seen.state["focus"].get(key, {})
         check((current.get("open_task") or {}).get("summary", "") == step.focus, "wrong-focus")
     if step.approve_id:
         check(len(seen.inputs) <= 1, "provider-rounds")
@@ -181,7 +185,8 @@ def assess(step: Step, seen: Observation):
             "bad-result": ("empty", "unavailable", "error"),
         }.get(step.fault, ("ok",))
         check(
-            bool(seen.results) and all(result.status in accepted for result in seen.results),
+            bool(seen.dispatched)
+            and all(result.status in accepted for result in seen.dispatched + seen.results),
             "lookup-result",
         )
     if step.cards:
@@ -434,7 +439,12 @@ class Replay:
             if self.arm.pipeline:
                 await self.pipeline.run("Archive record?")
                 if step.actor == 1 and step.chat == "1" and step.text and not step.command:
-                    await self.pipeline.run(step.text, focus=await self.focus.get(step.chat))
+                    await self.pipeline.run(
+                        step.text,
+                        focus=await self.focus.get(
+                            RecallScope(step.surface, str(step.actor), "test", step.chat, "1").key
+                        ),
+                    )
                 obs.summary_reads = 0
             elif self.arm.vectors:
                 await self.vectors.search_vector(await self.vectors.embed_query("Archive record?"))
@@ -445,7 +455,15 @@ class Replay:
         start_audit = len(kit.audit.entries)
         start_traces = len(kit.traces.created)
         self.provider.started = started = perf_counter()
+        dispatch = dispatcher._dispatch
+
+        async def capture(*args, **kwargs):
+            results = await dispatch(*args, **kwargs)
+            obs.dispatched.extend(deepcopy(results))
+            return results
+
         with ExitStack() as faults:
+            faults.enter_context(patch.object(dispatcher, "_dispatch", capture))
             if step.fault == "storage":
                 faults.enter_context(patch.object(self.transcript, "recent", side_effect=OSError))
             if step.fault == "vectors":

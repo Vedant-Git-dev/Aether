@@ -19,6 +19,7 @@ from aether.proactive.store import DONE, FAILED, RUNNING, ProactiveTask
 from aether.proactive.store import PENDING as TASK_PENDING
 from aether.scheduler.jobs import PENDING as JOB_PENDING
 from aether.scheduler.jobs import ScheduledAction
+from aether.scope import RecallScope, eligible, scope_key
 from aether.tools.result import ToolOutcome
 
 
@@ -442,15 +443,26 @@ class FakeTranscript:
     the shape the loop reads back as conversation memory."""
 
     def __init__(self, rows: list[dict] | None = None) -> None:
-        self.rows: list[dict] = list(rows or [])
+        self.rows: list[dict] = [
+            dict(row, scope=RecallScope(row["surface"], "1", "test", "1", "1").key)
+            for row in rows or []
+        ]
         self.appended: list[tuple[str, str, str]] = []
 
-    async def append(self, surface: str, direction: str, text: str) -> None:
+    async def append(self, surface: str, direction: str, text: str, *, exchange="") -> None:
         self.appended.append((surface, direction, text))
-        self.rows.append({"surface": surface, "direction": direction, "text": text, "at": ""})
+        self.rows.append(
+            {
+                "surface": surface,
+                "direction": direction,
+                "text": text,
+                "at": "",
+                "scope": scope_key(),
+            }
+        )
 
-    async def recent(self, limit: int = 50) -> list[dict]:
-        return self.rows[-limit:]
+    async def recent(self, limit: int = 50, *, scoped=False) -> list[dict]:
+        return [r for r in self.rows if not scoped or eligible(r.get("scope"))][-limit:]
 
 
 class FakeEntities:
@@ -474,6 +486,7 @@ class FakeEntities:
 
 
 class FakeSurfaceConnector:
+    account_binding = ("test", "1")
     """MessagingConnector double: records sends, approval presentations, and
     start/stop cycles (the config manager's messaging diff stops and starts
     connectors live). send_to_user answers with a fresh platform message id,

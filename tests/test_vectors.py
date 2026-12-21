@@ -171,10 +171,10 @@ async def test_backfill_indexes_unindexed_events_once(db) -> None:
     # events stored before the vector layer existed: no indexed_at
     plain = EventStore(db, cipher, AuditLog(db), ContactsConfig())
     first = await plain.ingest(
-        source="telegram", kind="chat_message", payload={"text": "zeta eta theta reminder"}
+        source="mail", kind="message", payload={"text": "zeta eta theta reminder"}
     )
     second = await plain.ingest(
-        source="telegram", kind="chat_message", payload={"text": "iota kappa lambda memo"}
+        source="mail", kind="message", payload={"text": "iota kappa lambda memo"}
     )
     assert first.stored and second.stored
 

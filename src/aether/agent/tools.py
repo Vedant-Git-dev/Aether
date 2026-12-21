@@ -32,6 +32,7 @@ from ..connectors.registry import RegisteredTool, ToolRegistry
 from ..llm.types import ImageBlock, Message, WireSpec, with_plain_param
 from ..message_catalog import render as render_message
 from ..origin import OriginKind, current_origin
+from ..scope import in_model_context, require_access, visible_event, visible_record
 from ..tools.manifest import manifest_for, manifests
 from ..tools.model import MAX_SUMMARY, FieldError, PreparedCall, ToolSpec
 from ..tools.result import ToolOutcome, is_queued
@@ -1044,6 +1045,7 @@ def register_native_tools(
                 "one with /config (llm.image_model) and I'll look."
             )
         try:
+            await require_access()
             turn = await provider.complete(
                 LOOK_MEDIA_PROMPT,
                 [
@@ -1147,7 +1149,11 @@ def register_native_tools(
                 if text:
                     return text
             event = await events.get(event_id)
-            if event is None or event.source == "whatsapp":
+            if (
+                event is None
+                or event.source == "whatsapp"
+                or (in_model_context() and not visible_event(event))
+            ):
                 return ToolOutcome.empty(f"No stored memory with id {event_id}.")
             p = event.payload or {}
             if p.get("text") and p.get("filename"):
@@ -1284,7 +1290,7 @@ def register_native_tools(
         )
 
     async def get_pending_approvals(params: dict[str, Any]) -> str | ToolOutcome:
-        pending = await approvals.list_pending()
+        pending = [a for a in await approvals.list_pending() if visible_record(a.review or {})]
         if not pending:
             return ToolOutcome.empty("No pending approvals.")
         return json.dumps(
@@ -1692,7 +1698,7 @@ def register_native_tools(
             except ValueError:
                 return f"trace_id {raw_trace!r} is not a number."
             trace = await traces.get(trace_id)
-            if trace is None:
+            if trace is None or not visible_record(trace.payload or {}):
                 return ToolOutcome.empty(f"No recorded trace {trace_id}.")
             return format_trace(trace)
 
@@ -1705,6 +1711,8 @@ def register_native_tools(
             carries: list[Any] = []  # the approved call running
             for t in await traces.recent(50):
                 p = t.payload or {}
+                if not visible_record(p):
+                    continue
                 if p.get("approval_id") == approval_id:
                     carries.append(t)
                 elif any(c.get("approval_id") == approval_id for c in p.get("calls") or []):
@@ -1718,7 +1726,8 @@ def register_native_tools(
             found = [
                 t
                 for t in await traces.recent(50)
-                if needle
+                if visible_record(t.payload or {})
+                and needle
                 in " ".join(
                     [
                         t.kind,
@@ -1731,7 +1740,7 @@ def register_native_tools(
                 return ToolOutcome.empty(f"No recorded trace mentioning {about!r}.")
             return "\n\n".join(format_trace(t) for t in found[:limit])
 
-        rows = await traces.recent(limit)
+        rows = [t for t in await traces.recent(limit) if visible_record(t.payload or {})]
         if not rows:
             return ToolOutcome.empty("No decision traces recorded yet.")
         return "\n\n".join(format_trace(t) for t in rows)

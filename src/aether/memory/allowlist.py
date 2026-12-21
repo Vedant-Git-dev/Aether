@@ -55,7 +55,17 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
         {"id", "identity_id", "platform_token", "normalized_token", "created_at", "key_version"}
     ),
     "entity_notes": frozenset({"id", "identity_id", "created_at", "key_version"}),
-    "chat_messages": frozenset({"id", "direction", "surface_token", "created_at", "key_version"}),
+    "chat_messages": frozenset(
+        {
+            "id",
+            "direction",
+            "surface_token",
+            "scope_token",
+            "exchange_token",
+            "created_at",
+            "key_version",
+        }
+    ),
     "write_operations": frozenset(
         {
             "id",
@@ -168,6 +178,7 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
             "event_id",
             "key_version",
             "embed_model_token",
+            "scope_token",
             "dims",
             # position inside its own event — retrieval needs the chunk
             # before and after a hit, and row ids interleave across events

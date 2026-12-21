@@ -16,6 +16,7 @@ from aether.chat.ws import ChatHistory
 from aether.llm.types import Turn
 from aether.memory.crypto import Cipher, generate_key_b64
 from aether.memory.focus import Focus
+from aether.scope import RecallScope
 
 CASES = {case.name: case for case in DEVELOPMENT + HELD_OUT}
 
@@ -163,7 +164,7 @@ async def test_another_loop_recovers_sealed_conversation_and_focus(db):
     rows = await db.fetch("SELECT payload_enc FROM chat_messages")
     assert len(rows) == 2 and all(b"LANTERN58" not in row["payload_enc"] for row in rows)
     fresh, provider = rebuild("Continuing.")
-    focus = await fresh.loop._focus.get("1")
+    focus = await fresh.loop._focus.get(RecallScope("telegram", "1", "test", "1", "1").key)
     assert focus.last_offer["text"] == first.connector.sent[0]
     fresh.loop.submit_message(_msg("What was the label?"))
     await fresh.loop._tick()

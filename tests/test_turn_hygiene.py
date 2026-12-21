@@ -86,6 +86,7 @@ class TypingSurface:
 
     def __init__(self) -> None:
         self.name = "telegram"
+        self.account_binding = ("test", "1")
         self.typing: int = 0
         self.sent: list[str] = []
 
@@ -339,3 +340,16 @@ async def test_an_unprompted_provider_failure_stays_quiet(caplog) -> None:
     assert kit.connector.sent == []
     assert kit.loop._resumes == []
     assert "failed on the provider" in " ".join(r.getMessage() for r in caplog.records)
+
+
+async def test_resumed_history_cannot_follow_an_account_change():
+    provider = FlakyProvider([Turn(text="private answer")], [_rate_limited()])
+    kit = LoopKit(provider)
+    kit.loop.submit_message(_msg("private history"))
+    await kit.loop._tick()
+    _due_now(kit)
+    original = list(kit.connector.sent)
+    kit.connector.account_binding = ("replacement", "2")
+    await kit.loop._tick()
+    assert not kit.loop._resumes and kit.connector.sent == original
+    assert not provider.calls

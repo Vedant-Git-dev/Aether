@@ -8,6 +8,12 @@ Notable changes to Aether are grouped by release. This project follows
 
 ### Upgrade notes
 
+- Older chat history remains available for owner inspection, but Aether no
+  longer uses it automatically when the original private chat cannot be
+  verified. Restate any context you need after upgrading or changing bot
+  credentials. Review undelivered requests in the panel rather than relying
+  on an old reply being forwarded to a new account.
+
 - Aether creates encrypted storage for WhatsApp sessions and private approval
   prompts on startup. The automatic database upgrade also preserves queued
   WhatsApp messages across restarts. Saved attachments stay linked to their conversations.
@@ -36,6 +42,10 @@ Notable changes to Aether are grouped by release. This project follows
   WhatsApp messages from confirmed delivery.
 
 ### Fixed
+
+- Replies, follow-ups, attachments and approval prompts stay in the verified
+  owner chat that requested them. If the account changes while Aether works,
+  it stops instead of sending the answer to a replacement chat.
 
 - Aether no longer asks whether to repeat an action when it reads the same
   web page or repeats a web search while answering a question.

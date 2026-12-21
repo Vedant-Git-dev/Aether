@@ -22,6 +22,7 @@ from telegram.ext import Application, CallbackQueryHandler, MessageHandler, filt
 from ..authz.approvals import APPROVED, DENIED
 from ..origin import chat_origin
 from ..outbound import is_deliverable
+from ..scope import require_access
 from .attachments import MAX_ATTACHMENT_BYTES, actual_size_exceeds_cap, reported_size_exceeds_cap
 from .base import (
     TASK_VERDICT_LABELS,
@@ -564,6 +565,7 @@ class TelegramConnector(MessagingConnector):
         use_tap = reply_to is None and self._quote_next and self._reply_message_id is not None
         target = reply_to if reply_to is not None else (self._reply_message_id if use_tap else None)
         for attempt in range(1, SEND_ATTEMPTS + 1):
+            await require_access()
             try:
                 kwargs: dict[str, Any] = {}
                 if target is not None:

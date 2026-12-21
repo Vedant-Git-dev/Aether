@@ -31,6 +31,7 @@ import asyncpg
 
 from ..authz.audit import AuditLog
 from ..config import ContactsConfig
+from ..scope import in_model_context, require_access, scope_key, visible_event
 from ..whatsapp_identity import contact, phone
 from .commitments import Commitments
 from .crypto import Cipher
@@ -313,6 +314,14 @@ class EventStore:
             }
         when = occurred_at or datetime.now(tz=UTC)
         extra = dict(meta or {})
+        if scope_key():
+            await require_access()
+            extra["scope"] = scope_key()
+        if extra.get("scope"):
+            extra["identity"] = json.dumps(
+                [extra["scope"], dedup_key or content_hash(kind, stored_payload)]
+            )
+            dedup_key = extra["identity"]
         # The deterministic floor runs here, synchronously, before anything
         # is written: whatever else is late — the classifier, the
         # embedder, the network — an event whose own words say "urgent" is
@@ -395,6 +404,8 @@ class EventStore:
         # returns at once — the embed+insert runs on a background task, so
         # ingest never waits on the embedding API; a failure leaves
         # indexed_at unset for the loop's backfill to retry.
+        if extra.get("scope") == "contact" or source == "delivery":
+            return IngestResult(stored=True, reason="new", event_id=event_id)
         if self._indexer is not None:
             try:
                 await self._indexer.index_event(
@@ -408,7 +419,7 @@ class EventStore:
                 log.warning(
                     "indexing failed for event %s — backfill will retry", event_id, exc_info=True
                 )
-        if (
+        if not extra.get("scope") and (
             self._entities is not None
             or (self._enricher is not None and self._enrichment)
             or self._proactive is not None
@@ -648,7 +659,11 @@ class EventStore:
         if self._index is not None:
             indexed = self._index.get(event_id)
             if indexed is not None:
-                return self._from_index(indexed)
+                return (
+                    self._from_index(indexed)
+                    if not in_model_context() or visible_event(indexed)
+                    else None
+                )
         row = await self._pool.fetchrow(
             "SELECT id, payload_enc, meta_enc, created_at FROM events WHERE id = $1",
             event_id,
@@ -656,9 +671,16 @@ class EventStore:
         if row is None:
             return None
         event = self._to_event(row)
+        if in_model_context() and not visible_event(event):
+            return None
         if event.source == "whatsapp":
             return await self.whatsapp.read(event_id) if self.whatsapp else None
         return event
+
+    def visible_sources(self, ids):
+        if not ids or not in_model_context():
+            return True
+        return bool(self._index and self._index.visible_sources(ids))
 
     async def recent_memorable(self, limit: int = 50, hours: float | None = None) -> list[Event]:
         if self._index is not None:
@@ -670,14 +692,14 @@ class EventStore:
             events = self._index.recent_memorable(limit * 4)
             if since is not None:
                 events = [event for event in events if event.occurred_at >= since]
-            return [self._from_index(event) for event in events[:limit]]
+            return [self._from_index(event) for event in events if visible_event(event)][:limit]
         rows = await self._pool.fetch(
             "SELECT id, payload_enc, meta_enc, created_at FROM events WHERE NOT EXISTS (SELECT 1 FROM whatsapp_messages WHERE event_id=events.id) ORDER BY id DESC LIMIT $1",
             limit * 8,
         )
         since = datetime.now(UTC) - timedelta(hours=hours) if hours is not None else None
         events = [self._to_event(row) for row in rows]
-        events = [event for event in events if event.memorable]
+        events = [event for event in events if event.memorable and visible_event(event)]
         if since is not None:
             events = [event for event in events if event.occurred_at >= since]
         events.sort(key=lambda event: event.occurred_at, reverse=True)
@@ -764,7 +786,7 @@ class EventStore:
         count = 0
         for row in rows:
             event = self._to_event(row)
-            if event.memorable and event.occurred_at >= since:
+            if event.memorable and event.occurred_at >= since and visible_event(event):
                 count += 1
         return count
 

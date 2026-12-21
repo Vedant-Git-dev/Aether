@@ -16,6 +16,7 @@ from test_agent_loop import LoopKit
 
 from aether.agent.loop import SurfaceFanout
 from aether.llm.types import ToolCall
+from aether.scope import use_scope
 
 _MP4 = b"\x00\x00\x00\x18ftypisom" + b"laptop-tour"
 
@@ -25,7 +26,8 @@ class MediaSurface:
     so the tests can see exactly when a file rode along."""
 
     def __init__(self) -> None:
-        self.name = "media"
+        self.name = "telegram"
+        self.account_binding = ("test", "1")
         self.approvals: list[dict] = []
 
     async def present_approval(self, approval_id: int, text: str, **kwargs) -> None:
@@ -177,11 +179,15 @@ async def test_reviewed_file_only_goes_to_original_chat():
     kit = LoopKit(None)
     destination = RecordingSurfaces()
     destination.name = "telegram"
-    native = NativeKit(media=store, connector=destination)
+    destination.account_binding = kit.connector.account_binding
+    fanout = SurfaceFanout([destination])
+    fanout.messaging = kit.loop._config.messaging
+    native = NativeKit(media=store, surfaces=fanout)
     kit.loop._tools = native.registry
     kit.loop._media = store
     call = ToolCall("s", "media__share", {"media_id": file.media_id, "text": "caption"})
-    with use_origin(owner_message({"surface": "telegram"})):
+    scope = kit.loop._surfaces.endpoint(kit.connector)
+    with use_scope(scope), use_origin(owner_message({"surface": "telegram"})):
         result = await kit.loop.execute_tool(call)
     assert result.status == "pending"
     assert not destination.sends

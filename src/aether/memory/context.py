@@ -17,6 +17,7 @@ from typing import Any
 
 from ..authz.approvals import Approval, Approvals
 from ..config import AgentConfig
+from ..scope import visible_event, visible_record
 from .entities import Entities, EntityNote, Sender
 from .events import Event, EventStore, start_of_today
 
@@ -107,7 +108,9 @@ class ContextBuilder:
         user by itself, and this is a question, not an alert.
         """
         events = await self._store.recent_memorable(limit=50)
-        events = apply_daily_cap(events, self._config.daily_surface_cap)
+        events = apply_daily_cap(
+            [e for e in events if visible_event(e)], self._config.daily_surface_cap
+        )
         events = bound_events(events, _CONTEXT_BUDGET_CHARS)
 
         notes: list[EntityNote] = []
@@ -122,7 +125,9 @@ class ContextBuilder:
         notes = notes[:10]
 
         questions = await self._questions() if with_questions else []
-        pending = await self._approvals.list_pending()
+        pending = [
+            a for a in await self._approvals.list_pending() if visible_record(a.review or {})
+        ]
         today_memorable = await self._store.count_memorable_since(start_of_today())
 
         return AgentContext(
@@ -160,6 +165,8 @@ class ContextBuilder:
         except Exception:
             log.warning("could not read the disputed facts", exc_info=True)
             return []
+        if disputed and isinstance(self._store, EventStore):
+            disputed = [fact for fact in disputed if self._store.visible_sources(fact.provenance)]
         if not disputed:
             return []
         questions = [self._facts.question_text(fact) for fact in disputed]

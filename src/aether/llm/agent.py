@@ -19,6 +19,7 @@ from dataclasses import dataclass, field, replace
 
 from ..config import AgentConfig
 from ..outbound import is_deliverable
+from ..scope import require_access
 from ..tools.model import FieldError, digest, validate_arguments
 from ..tools.pages import fit_history
 from .base import Provider, ProviderError
@@ -183,6 +184,7 @@ async def run_tool_loop(
         schemas = (
             {spec.name: deepcopy(spec.input_schema) for spec in offered} if not preflight else {}
         )
+        await require_access()
         turn = await provider.complete(system, history, offered)
         total = total + turn.usage
         _check_turn(turn)
@@ -269,6 +271,7 @@ async def run_tool_loop(
         state.rounds,
         state.stalled,
     )
+    await require_access()
     turn = await provider.complete(system, history, tools=[])
     total = total + turn.usage
     _check_turn(turn)
