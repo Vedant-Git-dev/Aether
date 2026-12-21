@@ -3,8 +3,10 @@ executor's re-check, and the policy's view of the new names."""
 
 from __future__ import annotations
 
+import pytest
 from fakes import FakeProvider
 from test_agent_loop import LoopKit, _msg
+from test_native_tools import FakeWebTools
 
 from aether.agent.tools import register_native_tools
 from aether.authz.policy import Decision, Policy
@@ -92,6 +94,44 @@ async def test_a_deferred_tool_is_named_but_not_offered_until_loaded() -> None:
     loader = next(call for call in calls if call["name"] == "tools__load")
     assert loader["decision"] == "allow"
     assert "mail__read" in loader["result"]
+
+
+@pytest.mark.parametrize(
+    ("name", "params"),
+    [
+        ("web__fetch", {"url": "https://example.com/README.md"}),
+        ("web__search", {"query": "setup commands"}),
+    ],
+)
+async def test_repeated_web_read_reuses_result_and_allows_answer(name, params) -> None:
+    provider = FakeProvider(
+        [
+            Turn(tool_calls=[ToolCall("load", "tools__load", {"ids": [name]})]),
+            Turn(
+                tool_calls=[ToolCall("first", name, {**params, "_plain": "Read the setup guide"})]
+            ),
+            Turn(tool_calls=[ToolCall("again", name, params)]),
+            Turn(text="Run npm install."),
+        ]
+    )
+    kit = LoopKit(provider)
+    web = FakeWebTools(fetch_reply="npm install", search_reply="npm install")
+    register_native_tools(
+        registry=kit.tools,
+        events=kit.events,
+        entities=None,
+        approvals=kit.approvals,
+        scheduler=kit.scheduler,
+        surfaces=None,
+        capture_box=kit.capture_box,
+        web=web,
+    )
+    kit.loop.submit_message(_msg("tell setup commands"))
+    await kit.loop._tick()
+
+    assert kit.connector.sent == ["Run npm install."]
+    assert len(web.calls) == 1
+    assert provider.calls[-1][1][-1].blocks[0].content == "npm install"
 
 
 async def test_a_deferred_tool_called_without_loading_is_refused_not_run() -> None:

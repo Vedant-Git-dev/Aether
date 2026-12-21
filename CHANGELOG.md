@@ -35,6 +35,10 @@ Notable changes to Aether are grouped by release. This project follows
   The panel distinguishes queued, canceled, expired, refused and unconfirmed
   WhatsApp messages from confirmed delivery.
 
+### Fixed
+
+- Aether no longer asks whether to repeat an action when it reads the same
+  web page or repeats a web search while answering a question.
 
 ## [0.2.1] - 2026-12-20
 
