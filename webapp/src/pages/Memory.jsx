@@ -10,19 +10,65 @@ import PersonCard from "../components/PersonCard.jsx";
 import { useData } from "../store.jsx";
 import { api, hasToken } from "../lib/api.js";
 import { fmtTime } from "../lib/format.js";
-import { describeClaimKind, describeMemoryItem } from "../lib/describe.js";
+import { describeClaimKind, describeMemoryItem, plainText } from "../lib/describe.js";
 
-function ForgetControl({ id, busy, onForget }) {
+const choices = [
+  ["private", "Private chat", "Use only your current text. No saved chat, attachments, tools or automatic retries."],
+  ["recent", "Recent conversation", "Use recent messages from the same verified chat."],
+  ["history", "Search history", "Look up older messages and events."],
+  ["personalization", "Personalization", "Use your profile and learn from connected events."],
+  ["connected", "Connected sources", "Accept and use events from linked feeds. WhatsApp history has separate controls."],
+];
+
+function MemoryChoices({ state, onChange, busy }) {
+  if (!state) return null;
+  return (
+    <Card className="mb-4 p-5 text-[13px]">
+      <h2 className="font-medium">What Aether can use</h2>
+      <p className="my-2 text-ink-3">Wait for confirmation before sending a message. Private chat is for Telegram and Discord. Your messaging service and model provider may keep copies.</p>
+      {choices.map(([key, title, detail]) => (
+        <label key={key} className="flex items-start gap-3 py-2">
+          <input type="checkbox" className="mt-1" checked={state.preferences[key]} disabled={busy}
+            onChange={(event) => onChange(key, event.target.checked)} />
+          <span>{title}<span className="block text-ink-3">{detail}</span></span>
+        </label>
+      ))}
+      <p className="mt-2 text-ink-3">Pausing a source limits chat to text without tools. Private chat overrides all other choices. Pausing does not erase records or stop schedules. Changes and forgetting clear temporary context and held replies, stop pending retries and require fresh reviews.</p>
+      <p className="mt-2 text-ink-3">Receipts, past approvals, audit records, inactive claims, cancelled promises and activity history can remain. Forgetting does not undo actions or delete external copies.</p>
+    </Card>
+  );
+}
+
+function ForgetControl({ kind, id, busy, onForget }) {
+  const [preview, setPreview] = useState("");
+  const [error, setError] = useState("");
+  async function review() {
+    setError("");
+    try {
+      const result = await api("/api/memory/preview", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ kind, id }),
+      });
+      setPreview(plainText(result.plain));
+      setConfirming(true);
+    } catch {
+      setError("Could not check what would change. Try again.");
+    }
+  }
   const [confirming, setConfirming] = useState(false);
   if (!busy && !confirming) {
     return (
-      <Button kind="neutral" className="px-2.5 py-1 text-[12px]" onClick={() => setConfirming(true)}>
+      <span>
+      {error && <span role="alert">{error}</span>}
+      <Button kind="neutral" className="px-2.5 py-1 text-[12px]" onClick={review}>
         Forget
       </Button>
+      </span>
     );
   }
   return (
-    <span className="inline-flex items-center gap-2">
+    <span className="inline-flex flex-wrap items-center gap-2">
+      <span role="status" className="text-[12px]">{preview}</span>
       <Button
         kind="deny"
         className="px-2.5 py-1 text-[12px]"
@@ -78,6 +124,27 @@ export default function MemoryPage() {
   const [items, setItems] = useState([]);
   const [claims, setClaims] = useState([]);
   const [busy, setBusy] = useState("");
+  const [controls, setControls] = useState(null);
+  const [status, setStatus] = useState("");
+
+  async function change(key, value) {
+    setBusy("controls");
+    setError("");
+    setStatus("");
+    try {
+      const result = await api("/api/memory/controls", {
+        method: "PUT", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ...controls, preferences: { ...controls.preferences, [key]: value } }),
+      });
+      setControls(result);
+      setClaims((await api("/api/memory/claims")).claims);
+      setStatus(result.preferences[key] === value ? "Memory choices saved." : "Memory changed. Review your choices.");
+    } catch {
+      setError("Could not confirm your memory choices. Refresh and check before chatting.");
+    } finally {
+      setBusy("");
+    }
+  }
 
   useEffect(() => {
     if (!hasToken() || loaded) return;
@@ -98,8 +165,10 @@ export default function MemoryPage() {
       api("/api/memory/overview"),
       api("/api/memory/items"),
       api("/api/memory/claims"),
+      api("/api/memory/controls"),
     ])
-      .then(([o, i, c]) => {
+      .then(([o, i, c, choices]) => {
+        if (alive) setControls(choices);
         if (!alive) return;
         setOverview(o);
         setItems(i.items || []);
@@ -135,6 +204,9 @@ export default function MemoryPage() {
         body: JSON.stringify({ kind, id }),
       });
       if (result.overview) setOverview(result.overview);
+      setStatus("Forgot the selected item.");
+      setControls(await api("/api/memory/controls"));
+      if (kind === "event") setClaims((await api("/api/memory/claims")).claims);
       if (kind === "event") setItems((rows) => rows.filter((row) => row.id !== id));
       else setClaims((rows) => rows.filter((row) => !(row.id === id && row.kind === kind)));
     } catch (e) {
@@ -155,7 +227,7 @@ export default function MemoryPage() {
       <PageHead
         eyebrow="Context graph"
         title="Memory & Context"
-        sub="What Aether remembers, and the people it has resolved across platforms. Forgetting something here removes it for good."
+        sub="What Aether remembers, and the people it has resolved across platforms."
       />
       {!hasToken() ? (
         <Card><NoToken /></Card>
@@ -164,9 +236,11 @@ export default function MemoryPage() {
       ) : (
         <>
           <StatusLine overview={overview} />
+          <MemoryChoices state={controls} onChange={change} busy={Boolean(busy)} />
+          <p role="status" className="mb-3 text-[13px]">{status}</p>
           {error && (
             <Card className="mb-4 px-4 py-3">
-              <p className="text-[13px] text-danger">{error}</p>
+              <p className="text-[13px] text-danger">{plainText(error)}</p>
             </Card>
           )}
 
@@ -204,6 +278,7 @@ export default function MemoryPage() {
                       <p className="text-[11.5px] text-ink-3">{fmtTime(item.at)}</p>
                     </div>
                     <ForgetControl
+                      kind="event"
                       id={item.id}
                       busy={busy === `event:${item.id}`}
                       onForget={(id) => forget("event", id)}
@@ -228,9 +303,11 @@ export default function MemoryPage() {
                       <p className="text-[11px] uppercase tracking-wide text-ink-3">
                         {describeClaimKind(claim.kind)}
                       </p>
-                      <p className="truncate text-[13px] text-ink">{claim.plain}</p>
+                      <p className="whitespace-pre-wrap break-words text-[13px] text-ink">{plainText(claim.plain)}</p>
+                      {claim.kind === "evidence" && <p className="text-[12px] text-ink-3">Expires within a day. Forgetting removes all links to this copy, not the original.</p>}
                     </div>
                     <ForgetControl
+                      kind={claim.kind}
                       id={claim.id}
                       busy={busy === `${claim.kind}:${claim.id}`}
                       onForget={(id) => forget(claim.kind, id)}

@@ -25,6 +25,7 @@ from ..llm.json_utils import extract_json
 from ..llm.types import Message
 from ..whatsapp_identity import contact
 from .crypto import Cipher
+from .storage import guard_write
 
 log = logging.getLogger("aether.memory.entities")
 
@@ -329,6 +330,7 @@ class Entities:
         note and mean nothing until some later pass noticed it.
         """
         async with self._pool.acquire() as conn, conn.transaction():
+            await guard_write(conn)
             note_id = await conn.fetchval(
                 "INSERT INTO entity_notes (identity_id, payload_enc) VALUES ($1, $2) RETURNING id",
                 identity_id,
@@ -432,6 +434,7 @@ class Entities:
     async def merge(self, primary_id: int, duplicate_id: int) -> None:
         """Fold a duplicate identity into a primary one; recorded, never silent."""
         async with self._pool.acquire() as conn, conn.transaction():
+            await guard_write(conn)
             await conn.execute(
                 "UPDATE identity_handles SET identity_id = $1 WHERE identity_id = $2",
                 primary_id,
@@ -481,6 +484,7 @@ class Entities:
         self, identity_id: int, platform: str, handle: str, normalized: str, *, how: str
     ) -> None:
         async with self._pool.acquire() as conn, conn.transaction():
+            await guard_write(conn)
             row = await conn.fetchrow(
                 "INSERT INTO identity_handles (identity_id, platform_token,"
                 " normalized_token, handle_enc, key_version)"
@@ -516,6 +520,7 @@ class Entities:
         self, platform: str, handle: str, normalized: str, display_name: str
     ) -> Entity:
         async with self._pool.acquire() as conn, conn.transaction():
+            await guard_write(conn)
             identity_id = await conn.fetchval(
                 "INSERT INTO identities (profile_enc) VALUES ($1) RETURNING id",
                 b"",  # placeholder until the id exists; replaced below, same transaction

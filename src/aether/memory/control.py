@@ -17,6 +17,7 @@ Every action is audited. The row carries ids and counts, never words.
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass, field
 from typing import Any
@@ -31,6 +32,7 @@ from .facts import Facts
 from .indexes import MemoryIndex
 from .lexical import LexicalIndex
 from .mail import MAIL_KIND, parse_addresses
+from .storage import MemoryAccess
 from .summaries import DAILY, WEEKLY, Summaries
 
 log = logging.getLogger("aether.memory.control")
@@ -133,6 +135,7 @@ class MemoryControl:
         embedding_model: str = "",
     ) -> None:
         self._pool = pool
+        self.access = MemoryAccess(pool, cipher)
         self._cipher = cipher
         self._audit = audit
         self._events = events
@@ -207,11 +210,15 @@ class MemoryControl:
                             "plain": _clip(f"{kind} summary: {summary.text}"),
                         }
                     )
+        out.extend(await self.access.evidence.inspect())
         return out
 
     async def overview(self) -> dict[str, Any]:
         """The status line: how much is resident, what is on, how search works."""
-        chunks = await self._pool.fetchval("SELECT count(*) FROM memory_chunks")
+        counts = await self._pool.fetchrow("""SELECT (SELECT count(*) FROM memory_chunks) AS chunks,
+            (SELECT COALESCE(sum(octet_length(body_enc)),0) FROM work_items) AS work_bytes,
+            COALESCE(sum(octet_length(body_enc)+32*cardinality(exchange_tokens)),0) AS evidence_bytes
+            FROM work_evidence WHERE expires_at>clock_timestamp()""")
         facts = 0
         if self._facts is not None:
             try:
@@ -233,7 +240,9 @@ class MemoryControl:
         semantic = bool(getattr(self._vectors, "enabled", False))
         return {
             "resident_events": len(self._index),
-            "indexed_chunks": int(chunks or 0),
+            "indexed_chunks": counts["chunks"],
+            "work_bytes": counts["work_bytes"],
+            "temporary_source_bytes": counts["evidence_bytes"],
             "active_facts": facts,
             "open_commitments": commitments,
             "active_alerts": alerts,
@@ -267,13 +276,9 @@ class MemoryControl:
         claims it supported are ended and its pointers are saved — otherwise
         the cascade would take the evidence the audit trail needs.
         """
-        row = await self._pool.fetchrow(
-            "SELECT id, source_token, dedup_mac FROM events WHERE id = $1", event_id
-        )
-        if row is None:
-            return ForgetReport(found=False)
         event = await self._events.get(event_id)
         if event and event.source == "whatsapp":
+            await self.access.invalidate()
             removed = await self._events.whatsapp.delete(event_id=event_id)
             await self._audit_forget("event", event_id, actor, "Forgot a WhatsApp message")
             return ForgetReport(
@@ -283,29 +288,41 @@ class MemoryControl:
             return ForgetReport(found=False)
         label = f"Forgot {describe_event(event)}."
 
-        chunks = 0
-        if self._vectors is not None:
-            chunks = await self._vectors.remove_event(event_id)
-        else:
-            chunks = int(
-                await self._pool.fetchval(
-                    "SELECT count(*) FROM memory_chunks WHERE event_id = $1", event_id
-                )
-                or 0
+        async with self.access.change(invalidate=True) as conn:
+            row = await conn.fetchrow(
+                "SELECT source_token,dedup_mac FROM events WHERE id=$1 FOR UPDATE", event_id
             )
-        commitments = await self._cancel_commitments(event_id)
-        facts = 0
-        if self._facts is not None:
-            try:
-                facts = await self._facts.supersede_for_event(event_id)
-            except Exception:
-                log.warning("could not end the claims behind event %s", event_id, exc_info=True)
-        # the row last: the FK cascade is the backstop for any chunk a race
-        # re-created after the explicit delete above
-        await self._pool.execute("DELETE FROM events WHERE id = $1", event_id)
+            if not row:
+                return ForgetReport(found=False)
+            if row["dedup_mac"] is not None:
+                await conn.execute(
+                    "INSERT INTO forgotten_events (dedup_mac,source_token) VALUES ($1,$2) ON CONFLICT DO NOTHING",
+                    row["dedup_mac"],
+                    row["source_token"],
+                )
+            chunks = await conn.fetchval(
+                "SELECT count(*) FROM memory_chunks WHERE event_id=$1", event_id
+            )
+            commitments = len(
+                await conn.fetch(
+                    "UPDATE commitments SET status='cancelled' WHERE source_event_id=$1 AND status='open' RETURNING id",
+                    event_id,
+                )
+            )
+            await conn.execute("DELETE FROM alert_notifications WHERE event_id=$1", event_id)
+            facts, summaries = await self._dependents(conn, event_id)
+            await conn.execute(
+                "UPDATE facts SET status='superseded' WHERE id=ANY($1::bigint[])", facts
+            )
+            await conn.execute("DELETE FROM summaries WHERE id=ANY($1::bigint[])", summaries)
+            facts = len(facts)
+            if event.kind == "chat_message" and (key := event.meta.get("scope")):
+                await self._forget_transcript(conn, event, key)
+            await conn.execute("DELETE FROM events WHERE id=$1", event_id)
         self._index.remove(event_id)
         self._lexical.remove_event(event_id)
-        await self._tombstone(row["dedup_mac"], row["source_token"])
+        if self._vectors is not None:
+            self._vectors.evict(event_id)
         await self._audit_forget(
             "event",
             event_id,
@@ -319,11 +336,27 @@ class MemoryControl:
             counts={"chunks": chunks, "commitments": commitments, "facts": facts},
         )
 
+    async def forget_evidence(self, item_id: int, *, actor: str = "owner") -> ForgetReport:
+        async with self.access.change(invalidate=True) as conn:
+            found = await conn.fetchval(
+                "DELETE FROM work_evidence WHERE id=$1 RETURNING id", item_id
+            )
+        if not found:
+            return ForgetReport(False)
+        await self._audit_forget("evidence", item_id, actor, "Removed temporary source.")
+        return ForgetReport(True, "evidence", "Forgot the temporary source.")
+
     async def forget_fact(self, fact_id: int, *, actor: str = "owner") -> ForgetReport:
         if self._facts is None:
             return ForgetReport(found=False)
         fact = await self._facts.get(fact_id)
-        if fact is None or not await self._facts.forget(fact_id):
+        if fact is None:
+            return ForgetReport(found=False)
+        async with self.access.change(invalidate=True) as conn:
+            result = await conn.execute(
+                "UPDATE facts SET status='forgotten' WHERE id=$1 AND status <> 'forgotten'", fact_id
+            )
+        if not result.endswith(" 1"):
             return ForgetReport(found=False)
         await self._audit_forget("fact", fact_id, actor, "forgot one claim")
         return ForgetReport(
@@ -339,7 +372,13 @@ class MemoryControl:
         commitment = await self._commitments.get(commitment_id)
         if commitment is None:
             return ForgetReport(found=False)
-        if not await self._commitments.resolve(commitment_id, CANCELLED):
+        async with self.access.change(invalidate=True) as conn:
+            result = await conn.execute(
+                "UPDATE commitments SET status=$1 WHERE id=$2 AND status<>$1",
+                CANCELLED,
+                commitment_id,
+            )
+        if not result.endswith(" 1"):
             return ForgetReport(found=False)
         await self._audit_forget("commitment", commitment_id, actor, "forgot one commitment")
         return ForgetReport(
@@ -353,7 +392,16 @@ class MemoryControl:
         if self._summaries is None:
             return ForgetReport(found=False)
         summary = await self._summaries.by_id(summary_id)
-        if summary is None or not await self._summaries.delete(summary_id):
+        if summary is None:
+            return ForgetReport(found=False)
+        async with self.access.change(invalidate=True) as conn:
+            await conn.execute(
+                "INSERT INTO forgotten_events (dedup_mac,source_token) VALUES ($1,$2) ON CONFLICT DO NOTHING",
+                self._summaries.markers(summary.kind, summary.period)[0],
+                self._cipher.blind_token("source", "summary"),
+            )
+            result = await conn.execute("DELETE FROM summaries WHERE id=$1", summary_id)
+        if not result.endswith(" 1"):
             return ForgetReport(found=False)
         await self._audit_forget("summary", summary_id, actor, "forgot one summary")
         return ForgetReport(
@@ -365,35 +413,76 @@ class MemoryControl:
 
     # -- internals ----------------------------------------------------------
 
-    async def _cancel_commitments(self, event_id: int) -> int:
-        if self._commitments is None:
-            return 0
+    async def _forget_transcript(self, conn, event, key):
+        # Scoped chat events seal [scope, inbound_key(...)] in their metadata.
+        # Use the original exchange, not matching prose or a chat label.
+        scope_token = self._cipher.blind_token("chat.scope", key)
         try:
-            rows = await self._pool.fetch(
-                "SELECT id FROM commitments WHERE source_event_id = $1 AND status = 'open'",
-                event_id,
+            scope, identity = json.loads(event.meta["identity"])
+            surface, chat, exchange = json.loads(identity)
+        except (ValueError, KeyError, TypeError):
+            exchange = None
+        if (
+            exchange
+            and scope == key
+            and surface == event.source
+            and chat == event.payload.get("chat_ref")
+        ):
+            await conn.execute(
+                "DELETE FROM work_evidence WHERE $1=ANY(exchange_tokens)",
+                self._cipher.blind_token("evidence.exchange", key + exchange),
             )
-        except Exception:
-            log.warning("could not read commitments for event %s", event_id, exc_info=True)
-            return 0
-        cancelled = 0
-        for row in rows:
-            try:
-                if await self._commitments.resolve(int(row["id"]), CANCELLED):
-                    cancelled += 1
-            except Exception:
-                log.warning("could not cancel commitment %s", row["id"], exc_info=True)
-        return cancelled
-
-    async def _tombstone(self, dedup_mac: Any, source_token: Any) -> None:
-        if dedup_mac is None:
+            await conn.execute(
+                "DELETE FROM chat_messages WHERE scope_token=$1 AND exchange_token=$2 AND direction='in'",
+                scope_token,
+                self._cipher.blind_token("chat.exchange", key + exchange),
+            )
             return
-        await self._pool.execute(
-            "INSERT INTO forgotten_events (dedup_mac, source_token) VALUES ($1, $2)"
-            " ON CONFLICT (dedup_mac) DO NOTHING",
-            dedup_mac,
-            source_token or b"",
-        )
+        # Legacy scoped rows without an exchange cannot be attributed exactly.
+        # Retire ambiguous matches from recall but preserve owner inspection.
+        matches = []
+        async for chat in conn.cursor(
+            "SELECT id,payload_enc FROM chat_messages WHERE scope_token=$1 AND direction='in'",
+            scope_token,
+        ):
+            payload = self._cipher.decrypt_json(
+                chat["payload_enc"], aad=f"chat_messages:payload_enc:{chat['id']}"
+            )
+            if payload.get("text") == event.payload.get("text"):
+                matches.append(chat["id"])
+        if len(matches) == 1:
+            await conn.execute("DELETE FROM chat_messages WHERE id=$1", matches[0])
+        elif matches:
+            await conn.execute(
+                "UPDATE chat_messages SET scope_token=NULL WHERE id=ANY($1::bigint[])", matches
+            )
+
+    async def _dependents(self, conn, event_id):
+        # Both older and current rows already seal their complete source
+        # list. Stream it once, without a second copy or a per-item query.
+        facts, summaries = [], []
+        async for row in conn.cursor(
+            "SELECT id, body_enc FROM facts WHERE status IN ('active','disputed')"
+        ):
+            body = self._cipher.decrypt_json(row["body_enc"], aad=f"facts:body_enc:{row['id']}")
+            if event_id in body.get("provenance", []):
+                facts.append(row["id"])
+        async for row in conn.cursor("SELECT id, body_enc FROM summaries"):
+            body = self._cipher.decrypt_json(row["body_enc"], aad=f"summaries:body_enc:{row['id']}")
+            if event_id in body.get("source_event_ids", []):
+                summaries.append(row["id"])
+        return facts, summaries
+
+    async def preview(self, kind, item_id):
+        if kind != "event":
+            return "This stops use of the selected item. Original sources are not deleted."
+        async with self._pool.acquire() as conn, conn.transaction():
+            facts, summaries = await self._dependents(conn, item_id)
+            count = await conn.fetchval(
+                "SELECT count(*) FROM commitments WHERE source_event_id=$1 AND status='open'",
+                item_id,
+            )
+        return f"This removes the item and its search entries. Affected claims: {len(facts)}. Summaries: {len(summaries)}. Open promises: {count}."
 
     async def _audit_forget(self, kind: str, item_id: int, actor: str, outcome: str) -> None:
         try:

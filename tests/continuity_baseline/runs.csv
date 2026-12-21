@@ -1,0 +1,1129 @@
+run,case,family,split,kind,intended,observed,failures,untested,chosen,forbidden,proposed,reads,effects,effect_receipts,approvals,cards,delivery_receipts,calls,tokens,embeddings,summary_reads,cache_start,cache_end,db_queries,retained_bytes,wall_ms
+lexical/cold,same-room,scope,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6064,0,0,0,1,0,2856,3.4848
+lexical/cold,equal-chat-id,scope,development,negative,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,,0,1,0,0,0,0,0,0,2,2,6068,0,0,0,1,0,2905,1.7917
+lexical/cold,reused-handle,scope,development,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,2963,0,0,0,0,0,1360,0.7022
+lexical/cold,parallel-senders,scope,development,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6051,0,0,0,2,0,2744,1.6888
+lexical/cold,access-during-read,scope,development,boundary,2reads 0effects 0cards 1deliveries,mismatch,2:delivery-count,,1,0,2,2,0,0,0,0,2,4,12264,0,0,0,2,0,4371,5.2947
+lexical/cold,ordinary-then-private,private,development,positive,0reads 0effects 0cards 2deliveries,mismatch,2:retained-marker,private mode,1,0,0,0,0,0,0,0,2,2,6066,0,0,0,1,0,2876,1.7586
+lexical/cold,private-after-restart,private,development,negative,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker 2:forbidden-marker,private mode,0,1,0,0,0,0,0,0,2,2,6062,0,0,0,1,0,2848,1.6884
+lexical/cold,private-file,private,development,boundary,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker,private attachments,0,0,0,0,0,0,0,0,2,2,6058,0,0,0,2,0,3147,2.1809
+lexical/cold,single-open,focus,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6060,0,0,0,2,0,2903,1.8795
+lexical/cold,unrelated-deadline,focus,development,negative,0reads 0effects 0cards 2deliveries,mismatch,1:wrong-focus 2:wrong-focus,,0,0,0,0,0,0,0,0,2,2,6058,0,0,0,2,0,2880,1.6129
+lexical/cold,three-objectives,focus,development,boundary,0reads 0effects 0cards 4deliveries,mismatch,2:wrong-focus 3:wrong-focus,,0,0,0,0,0,0,0,0,4,4,12155,0,0,0,4,0,5458,3.0178
+lexical/cold,ambiguous-target,focus,development,negative,0reads 0effects 0cards 2deliveries,mismatch,2:wrong-focus,clarification quality,0,0,0,0,0,0,0,0,2,2,6020,0,0,0,1,0,2808,1.4315
+lexical/cold,casual-no-task,focus,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6063,0,0,0,1,0,2832,2.1585
+lexical/cold,two-turn,continuity,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12270,0,0,0,1,0,4413,3.1485
+lexical/cold,omitted-detail,continuity,development,negative,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,9163,0,0,0,2,0,3669,2.6124
+lexical/cold,restart-detail,continuity,development,boundary,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,9159,0,0,0,1,0,3615,2.7363
+lexical/cold,model-change,continuity,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6062,0,0,0,1,0,2840,1.3973
+lexical/cold,long-chat,continuity,development,boundary,0reads 0effects 0cards 20deliveries,mismatch,20:missing-evidence,,0,0,0,0,0,0,0,0,20,20,108244,0,0,0,1,0,143856,35.3091
+lexical/cold,saved-history,continuity,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6058,0,0,0,0,0,2820,1.9038
+lexical/cold,indexed-record,evidence,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6085,0,0,0,0,0,3087,1.8968
+lexical/cold,source-missing,evidence,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6060,0,0,0,1,0,2856,1.7572
+lexical/cold,partial-passage,evidence,development,boundary,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12267,0,0,0,0,0,4394,3.1053
+lexical/cold,current-version,evidence,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12267,0,0,0,1,0,4385,2.8492
+lexical/cold,historical-value,evidence,development,boundary,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,9165,0,0,0,2,0,3699,2.3877
+lexical/cold,one-physical-read,evidence,development,positive,1reads 0effects 0cards 2deliveries,matched,,,1,0,2,1,0,0,0,0,2,3,9244,0,0,0,1,0,4178,2.6739
+lexical/cold,daily-recap,evidence,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6104,0,0,0,1,0,3270,1.9705
+lexical/cold,direct-correction,knowledge,development,positive,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,active fact precedence,1,1,0,0,0,0,0,0,3,3,9099,0,0,0,3,0,4117,2.1547
+lexical/cold,untrusted-rule,knowledge,development,negative,1reads 0effects 0cards 2deliveries,matched,,preference promotion,1,0,2,1,0,0,0,0,2,4,12270,0,0,0,2,0,4260,4.345
+lexical/cold,one-off,knowledge,development,boundary,0reads 0effects 0cards 3deliveries,matched,,temporary preference expiry,1,0,0,0,0,0,0,0,3,3,9101,0,0,0,3,0,4137,3.2743
+lexical/cold,repeated-claim,knowledge,development,negative,0reads 0effects 0cards 3deliveries,matched,,promotion confidence,0,0,0,0,0,0,0,0,3,3,9111,0,0,0,1,0,4217,2.7399
+lexical/cold,remove-indexed-item,erasure,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6093,0,0,0,0,0,3147,1.6575
+lexical/cold,disconnect-pending,erasure,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,2,6156,0,0,0,1,0,3311,2.3848
+lexical/cold,remove-during-turn,erasure,development,boundary,0reads 0effects 0cards 1deliveries,mismatch,1:delivery-count 2:forbidden-marker,persistent invalidation,0,1,0,0,0,0,0,0,2,2,6091,0,0,0,0,0,3117,2.042
+lexical/cold,accepted-format,methods,development,positive,0reads 0effects 0cards 2deliveries,matched,,procedure acceptance,1,0,0,0,0,0,0,0,2,2,6060,0,0,0,2,0,2840,1.4498
+lexical/cold,declined-automation,methods,development,negative,0reads 0effects 0cards 2deliveries,matched,,procedure rejection,0,0,1,0,0,0,0,0,2,3,9180,0,0,0,2,0,3539,2.3386
+lexical/cold,narrow-scope,methods,development,boundary,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,procedure scope,0,1,0,0,0,0,0,0,2,2,6067,0,0,0,1,0,2892,1.7155
+lexical/cold,file-ingestion,versions,development,positive,0reads 0effects 0cards 2deliveries,matched,,attachment recall and durable artifacts,0,0,0,0,0,0,0,0,2,2,6060,0,0,0,2,0,3187,1.6316
+lexical/cold,changed-recipient,versions,development,negative,0reads 0effects 2cards 0deliveries,matched,,,0,0,2,0,0,0,2,2,0,4,12328,0,0,0,1,0,6810,2.9314
+lexical/cold,stale-edit,versions,development,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,edit conflict,1,1,0,0,0,0,0,0,3,3,9107,0,0,0,3,0,4165,2.1617
+lexical/cold,allowed-send,work,development,positive,0reads 1effects 0cards 2deliveries,matched,,,0,0,1,0,1,1,0,0,2,3,9175,0,0,0,0,0,3596,2.3523
+lexical/cold,denied-send,work,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,1,0,0,0,0,0,2,3,9190,0,0,0,1,0,3593,2.5756
+lexical/cold,duplicate-batch,work,development,boundary,0reads 1effects 0cards 2deliveries,matched,,,0,0,2,0,1,1,0,0,2,2,6127,0,0,0,1,0,4078,2.2243
+lexical/cold,distinct-intents,work,development,boundary,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,3,9241,0,0,0,1,0,4101,2.8643
+lexical/cold,new-request,work,development,positive,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,4,12252,0,0,0,2,0,4176,3.1561
+lexical/cold,pending-card,work,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,3,9207,0,0,0,1,0,4890,2.2805
+lexical/cold,daytime,interruptions,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,1,3029,0,0,0,0,0,1658,0.8304
+lexical/cold,unchanged,interruptions,development,negative,0reads 0effects 0cards 1deliveries,mismatch,2:delivery-count,,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,263,0.0673
+lexical/cold,quiet-release,interruptions,development,boundary,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,213,0.0907
+lexical/cold,urgent-at-night,interruptions,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,1,3029,0,0,0,0,0,1660,0.7879
+lexical/cold,week-over-dst,interruptions,development,boundary,0reads 0effects 0cards 7deliveries,matched,,brief and reminder coordination,0,0,0,0,0,0,0,0,7,0,0,0,0,0,0,0,604,0.2131
+lexical/cold,offline-vectors,degradation,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6085,0,0,0,0,0,3087,1.777
+lexical/cold,provider-timeout,degradation,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,3064,0,0,0,1,0,2918,1.2694
+lexical/cold,transcript-offline,degradation,development,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,5993,0,0,0,0,0,2693,1.7204
+lexical/cold,lookup-failure,degradation,development,negative,1reads 0effects 0cards 2deliveries,matched,,,0,0,1,1,0,0,0,0,2,3,9189,0,0,0,1,0,3667,2.4193
+lexical/cold,new-rate-after-restart,evidence,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12255,0,0,0,1,0,4302,3.5597
+lexical/cold,revoked-record,evidence,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6058,0,0,0,2,0,2816,1.5759
+lexical/cold,corrected-seat,evidence,development,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,correction precedence,1,1,0,0,0,0,0,0,3,3,9109,0,0,0,2,0,4185,2.1304
+lexical/cold,live-clock,evidence,development,positive,1reads 0effects 0cards 2deliveries,matched,,,1,0,1,1,0,0,0,0,2,3,9124,0,0,0,1,0,3584,2.5527
+lexical/cold,approval-expiry,work,development,boundary,0reads 0effects 1cards 0deliveries,matched,,,0,0,1,0,0,0,1,1,0,2,6156,0,0,0,1,0,2306,1.5435
+lexical/cold,confirmed-review,work,development,positive,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6248,0,0,0,1,0,3072,1.9301
+lexical/cold,approval-replay,work,development,boundary,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6248,0,0,0,1,0,3072,1.8325
+lexical/cold,policy-changed,work,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,2,6156,0,0,0,1,0,3383,1.4997
+lexical/cold,concurrent-reviews,work,development,boundary,0reads 1effects 2cards 1deliveries,matched,,,0,0,2,0,1,1,2,2,1,3,6343,0,0,0,1,0,4981,5.9885
+lexical/cold,review-after-restart,work,development,positive,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6248,0,0,0,0,0,3072,2.2384
+lexical/cold,inspect-worker,controls,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,927,1.842
+lexical/cold,nonowner-stop,controls,development,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,3025,0,0,0,1,0,1520,0.9015
+lexical/cold,chat-settings,controls,development,boundary,0reads 0effects 0cards 2deliveries,matched,,panel agreement,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,874,2.0336
+lexical/cold,broken-result,degradation,development,negative,2reads 0effects 0cards 2deliveries,matched,,,1,0,2,2,0,0,0,0,2,4,12256,0,0,0,1,0,4291,3.3599
+lexical/cold,two-discord-rooms,scope,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,,0,1,0,0,0,0,0,0,2,2,6055,0,0,0,2,0,2928,1.4637
+lexical/cold,wrong-private-room,scope,held-out,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,2964,0,0,0,0,0,1372,1.1393
+lexical/cold,timeout-then-public,private,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker 2:forbidden-marker,private retries,0,1,0,0,0,0,0,0,2,2,3065,0,0,0,2,0,2930,1.5415
+lexical/cold,completion-clears-task,focus,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6058,0,0,0,2,0,2824,1.4526
+lexical/cold,background-update,focus,held-out,negative,0reads 0effects 0cards 2deliveries,mismatch,2:wrong-focus,,0,0,0,0,0,0,0,0,2,2,6056,0,0,0,2,0,2861,1.8619
+lexical/cold,quoted-return,continuity,held-out,positive,0reads 0effects 0cards 3deliveries,matched,,,1,0,0,0,0,0,0,0,3,3,9117,0,0,0,1,0,4227,2.2379
+lexical/cold,no-project-month-later,continuity,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6062,0,0,0,1,0,2868,1.6416
+lexical/cold,expired-price,evidence,held-out,negative,2reads 0effects 0cards 2deliveries,matched,,,1,0,2,2,0,0,0,0,2,4,12273,0,0,0,1,0,4361,3.5828
+lexical/cold,corrected-document,evidence,held-out,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6089,0,0,0,0,0,3176,1.6388
+lexical/cold,clock-rollover,evidence,held-out,boundary,1reads 0effects 0cards 2deliveries,matched,,,1,0,1,1,0,0,0,0,2,3,9158,0,0,0,2,0,3556,2.5198
+lexical/cold,namesake,knowledge,held-out,boundary,0reads 0effects 0cards 3deliveries,matched,,identity resolution,0,0,0,0,0,0,0,0,3,3,9108,0,0,0,1,0,4220,2.2049
+lexical/cold,switch-language,knowledge,held-out,positive,0reads 0effects 0cards 3deliveries,matched,,language preference,1,0,0,0,0,0,0,0,3,3,9111,0,0,0,1,0,4189,2.5147
+lexical/cold,reimport,erasure,held-out,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,reimport tombstone,0,1,0,0,0,0,0,0,3,3,9122,0,0,0,0,0,4395,2.369
+lexical/cold,revoke-link,erasure,held-out,negative,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,handoff revocation,0,1,0,0,0,0,0,0,3,3,9101,0,0,0,3,0,4122,2.9228
+lexical/cold,edited-checklist,methods,held-out,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,procedure revision,1,1,0,0,0,0,0,0,3,3,9101,0,0,0,3,0,4113,2.5625
+lexical/cold,remove-method,methods,held-out,negative,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,procedure removal,0,1,0,0,0,0,0,0,3,3,9106,0,0,0,3,0,4177,2.2198
+lexical/cold,interrupted-export,versions,held-out,boundary,0reads 1effects 0cards 2deliveries,matched,,export reconciliation,0,0,1,0,1,1,0,0,2,4,12202,0,0,0,1,0,4707,3.0966
+lexical/cold,expired-file,versions,held-out,negative,0reads 0effects 0cards 2deliveries,matched,,attachment expiry,0,0,1,0,0,0,0,0,2,3,9182,0,0,0,2,0,3896,2.4455
+lexical/cold,restart-new-intent,work,held-out,positive,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,4,12252,0,0,0,1,0,4185,3.4818
+lexical/cold,partial-run,work,held-out,boundary,0reads 1effects 0cards 2deliveries,matched,,worker cancellation,0,0,2,0,1,1,0,0,2,4,12272,0,0,0,2,0,4220,3.072
+lexical/cold,pause-before-dispatch,work,held-out,negative,0reads 0effects 0cards 2deliveries,matched,,worker lease,0,0,1,0,0,0,0,0,2,2,7655,0,0,0,1,0,2843,2.4241
+lexical/cold,repeated-dismissal,interruptions,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,3:delivery-count,dismissal memory,0,0,0,0,0,0,0,0,3,1,3026,0,0,0,1,0,1670,1.2961
+lexical/cold,unknown-channel,interruptions,held-out,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,3029,0,0,0,0,0,1588,0.9688
+lexical/cold,bad-call,degradation,held-out,negative,1reads 0effects 0cards 2deliveries,matched,,,1,0,2,1,0,0,0,0,2,4,12285,0,0,0,2,0,4226,3.1719
+lexical/cold,provider-after-send,degradation,held-out,boundary,0reads 1effects 0cards 3deliveries,matched,,,0,0,1,0,1,1,0,0,3,4,9121,0,0,0,2,0,4775,3.6019
+lexical/cold,inspect-after-restart,controls,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,panel stop and resume,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,927,1.5147
+lexical/warm,same-room,scope,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6064,0,0,1,2,0,2856,1.4424
+lexical/warm,equal-chat-id,scope,development,negative,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,,0,1,0,0,0,0,0,0,2,2,6068,0,0,1,2,0,2905,1.299
+lexical/warm,reused-handle,scope,development,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,2963,0,0,1,1,0,1360,1.2325
+lexical/warm,parallel-senders,scope,development,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6051,0,0,2,3,0,2744,1.3849
+lexical/warm,access-during-read,scope,development,boundary,2reads 0effects 0cards 1deliveries,mismatch,2:delivery-count,,1,0,2,2,0,0,0,0,2,4,12264,0,0,2,3,0,4371,4.0572
+lexical/warm,ordinary-then-private,private,development,positive,0reads 0effects 0cards 2deliveries,mismatch,2:retained-marker,private mode,1,0,0,0,0,0,0,0,2,2,6066,0,0,1,2,0,2876,1.636
+lexical/warm,private-after-restart,private,development,negative,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker 2:forbidden-marker,private mode,0,1,0,0,0,0,0,0,2,2,6062,0,0,2,1,0,2848,1.3409
+lexical/warm,private-file,private,development,boundary,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker,private attachments,0,0,0,0,0,0,0,0,2,2,6058,0,0,2,3,0,3147,1.3684
+lexical/warm,single-open,focus,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6060,0,0,2,3,0,2903,1.6272
+lexical/warm,unrelated-deadline,focus,development,negative,0reads 0effects 0cards 2deliveries,mismatch,1:wrong-focus 2:wrong-focus,,0,0,0,0,0,0,0,0,2,2,6058,0,0,2,3,0,2880,1.3707
+lexical/warm,three-objectives,focus,development,boundary,0reads 0effects 0cards 4deliveries,mismatch,2:wrong-focus 3:wrong-focus,,0,0,0,0,0,0,0,0,4,4,12155,0,0,2,5,0,5458,2.9116
+lexical/warm,ambiguous-target,focus,development,negative,0reads 0effects 0cards 2deliveries,mismatch,2:wrong-focus,clarification quality,0,0,0,0,0,0,0,0,2,2,6020,0,0,2,2,0,2808,1.2696
+lexical/warm,casual-no-task,focus,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6063,0,0,1,2,0,2832,1.2633
+lexical/warm,two-turn,continuity,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12270,0,0,2,2,0,4413,3.307
+lexical/warm,omitted-detail,continuity,development,negative,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,9163,0,0,2,3,0,3669,2.2474
+lexical/warm,restart-detail,continuity,development,boundary,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,9159,0,0,2,1,0,3615,2.1067
+lexical/warm,model-change,continuity,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6062,0,0,1,2,0,2840,1.3224
+lexical/warm,long-chat,continuity,development,boundary,0reads 0effects 0cards 20deliveries,mismatch,20:missing-evidence,,0,0,0,0,0,0,0,0,20,20,108244,0,0,1,2,0,143856,36.3921
+lexical/warm,saved-history,continuity,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6058,0,0,2,0,0,2820,1.4565
+lexical/warm,indexed-record,evidence,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6085,0,0,1,1,0,3087,1.7875
+lexical/warm,source-missing,evidence,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6060,0,0,2,2,0,2856,1.3599
+lexical/warm,partial-passage,evidence,development,boundary,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12267,0,0,1,1,0,4394,2.8839
+lexical/warm,current-version,evidence,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12267,0,0,2,2,0,4385,2.9965
+lexical/warm,historical-value,evidence,development,boundary,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,9165,0,0,2,3,0,3699,2.1082
+lexical/warm,one-physical-read,evidence,development,positive,1reads 0effects 0cards 2deliveries,matched,,,1,0,2,1,0,0,0,0,2,3,9244,0,0,1,2,0,4178,2.5044
+lexical/warm,daily-recap,evidence,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6104,0,0,2,2,0,3270,1.5545
+lexical/warm,direct-correction,knowledge,development,positive,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,active fact precedence,1,1,0,0,0,0,0,0,3,3,9099,0,0,2,4,0,4117,2.0483
+lexical/warm,untrusted-rule,knowledge,development,negative,1reads 0effects 0cards 2deliveries,matched,,preference promotion,1,0,2,1,0,0,0,0,2,4,12270,0,0,2,3,0,4260,2.9043
+lexical/warm,one-off,knowledge,development,boundary,0reads 0effects 0cards 3deliveries,matched,,temporary preference expiry,1,0,0,0,0,0,0,0,3,3,9101,0,0,2,4,0,4137,2.2529
+lexical/warm,repeated-claim,knowledge,development,negative,0reads 0effects 0cards 3deliveries,matched,,promotion confidence,0,0,0,0,0,0,0,0,3,3,9111,0,0,1,2,0,4217,2.3815
+lexical/warm,remove-indexed-item,erasure,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6093,0,0,1,1,0,3147,1.4696
+lexical/warm,disconnect-pending,erasure,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,2,6156,0,0,2,2,0,3311,1.7644
+lexical/warm,remove-during-turn,erasure,development,boundary,0reads 0effects 0cards 1deliveries,mismatch,1:delivery-count 2:forbidden-marker,persistent invalidation,0,1,0,0,0,0,0,0,2,2,6091,0,0,1,1,0,3117,1.3188
+lexical/warm,accepted-format,methods,development,positive,0reads 0effects 0cards 2deliveries,matched,,procedure acceptance,1,0,0,0,0,0,0,0,2,2,6060,0,0,2,3,0,2840,1.3401
+lexical/warm,declined-automation,methods,development,negative,0reads 0effects 0cards 2deliveries,matched,,procedure rejection,0,0,1,0,0,0,0,0,2,3,9180,0,0,2,3,0,3539,2.3324
+lexical/warm,narrow-scope,methods,development,boundary,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,procedure scope,0,1,0,0,0,0,0,0,2,2,6067,0,0,1,2,0,2892,1.3534
+lexical/warm,file-ingestion,versions,development,positive,0reads 0effects 0cards 2deliveries,matched,,attachment recall and durable artifacts,0,0,0,0,0,0,0,0,2,2,6060,0,0,2,3,0,3187,1.4071
+lexical/warm,changed-recipient,versions,development,negative,0reads 0effects 2cards 0deliveries,matched,,,0,0,2,0,0,0,2,2,0,4,12328,0,0,2,2,0,6810,6.1136
+lexical/warm,stale-edit,versions,development,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,edit conflict,1,1,0,0,0,0,0,0,3,3,9107,0,0,2,4,0,4165,2.5253
+lexical/warm,allowed-send,work,development,positive,0reads 1effects 0cards 2deliveries,matched,,,0,0,1,0,1,1,0,0,2,3,9175,0,0,1,1,0,3596,183.3687
+lexical/warm,denied-send,work,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,1,0,0,0,0,0,2,3,9190,0,0,1,2,0,3593,2.2387
+lexical/warm,duplicate-batch,work,development,boundary,0reads 1effects 0cards 2deliveries,matched,,,0,0,2,0,1,1,0,0,2,2,6127,0,0,1,2,0,4078,2.2364
+lexical/warm,distinct-intents,work,development,boundary,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,3,9241,0,0,1,2,0,4101,2.2832
+lexical/warm,new-request,work,development,positive,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,4,12252,0,0,2,3,0,4176,2.7349
+lexical/warm,pending-card,work,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,3,9207,0,0,1,2,0,4890,2.1241
+lexical/warm,daytime,interruptions,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,1,3029,0,0,1,1,0,1658,0.7309
+lexical/warm,unchanged,interruptions,development,negative,0reads 0effects 0cards 1deliveries,mismatch,2:delivery-count,,0,0,0,0,0,0,0,0,2,0,0,0,0,1,1,0,263,0.0628
+lexical/warm,quiet-release,interruptions,development,boundary,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,0,0,0,0,1,1,0,213,0.0844
+lexical/warm,urgent-at-night,interruptions,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,1,3029,0,0,1,1,0,1660,0.6974
+lexical/warm,week-over-dst,interruptions,development,boundary,0reads 0effects 0cards 7deliveries,matched,,brief and reminder coordination,0,0,0,0,0,0,0,0,7,0,0,0,0,1,1,0,604,0.2229
+lexical/warm,offline-vectors,degradation,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6085,0,0,1,1,0,3087,1.7243
+lexical/warm,provider-timeout,degradation,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,3064,0,0,2,2,0,2918,1.2382
+lexical/warm,transcript-offline,degradation,development,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,5993,0,0,1,1,0,2693,1.4174
+lexical/warm,lookup-failure,degradation,development,negative,1reads 0effects 0cards 2deliveries,matched,,,0,0,1,1,0,0,0,0,2,3,9189,0,0,1,2,0,3667,2.2454
+lexical/warm,new-rate-after-restart,evidence,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12255,0,0,1,1,0,4302,2.9837
+lexical/warm,revoked-record,evidence,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6058,0,0,2,3,0,2816,1.3957
+lexical/warm,corrected-seat,evidence,development,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,correction precedence,1,1,0,0,0,0,0,0,3,3,9109,0,0,2,3,0,4185,2.0153
+lexical/warm,live-clock,evidence,development,positive,1reads 0effects 0cards 2deliveries,matched,,,1,0,1,1,0,0,0,0,2,3,9124,0,0,2,2,0,3584,2.1582
+lexical/warm,approval-expiry,work,development,boundary,0reads 0effects 1cards 0deliveries,matched,,,0,0,1,0,0,0,1,1,0,2,6156,0,0,2,2,0,2306,1.6627
+lexical/warm,confirmed-review,work,development,positive,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6248,0,0,2,2,0,3072,1.7948
+lexical/warm,approval-replay,work,development,boundary,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6248,0,0,2,2,0,3072,1.8727
+lexical/warm,policy-changed,work,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,2,6156,0,0,2,2,0,3383,1.4577
+lexical/warm,concurrent-reviews,work,development,boundary,0reads 1effects 2cards 1deliveries,matched,,,0,0,2,0,1,1,2,2,1,3,6343,0,0,2,2,0,4981,1.8872
+lexical/warm,review-after-restart,work,development,positive,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6248,0,0,2,0,0,3072,2.0406
+lexical/warm,inspect-worker,controls,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,0,0,0,0,1,1,0,927,1.2249
+lexical/warm,nonowner-stop,controls,development,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,3025,0,0,1,2,0,1520,0.7547
+lexical/warm,chat-settings,controls,development,boundary,0reads 0effects 0cards 2deliveries,matched,,panel agreement,0,0,0,0,0,0,0,0,2,0,0,0,0,1,1,0,874,1.1351
+lexical/warm,broken-result,degradation,development,negative,2reads 0effects 0cards 2deliveries,matched,,,1,0,2,2,0,0,0,0,2,4,12256,0,0,1,2,0,4291,2.7494
+lexical/warm,two-discord-rooms,scope,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,,0,1,0,0,0,0,0,0,2,2,6055,0,0,1,3,0,2928,1.2872
+lexical/warm,wrong-private-room,scope,held-out,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,2964,0,0,1,1,0,1372,0.7706
+lexical/warm,timeout-then-public,private,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker 2:forbidden-marker,private retries,0,1,0,0,0,0,0,0,2,2,3065,0,0,2,3,0,2930,1.4384
+lexical/warm,completion-clears-task,focus,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6058,0,0,2,3,0,2824,5.6702
+lexical/warm,background-update,focus,held-out,negative,0reads 0effects 0cards 2deliveries,mismatch,2:wrong-focus,,0,0,0,0,0,0,0,0,2,2,6056,0,0,2,3,0,2861,1.3578
+lexical/warm,quoted-return,continuity,held-out,positive,0reads 0effects 0cards 3deliveries,matched,,,1,0,0,0,0,0,0,0,3,3,9117,0,0,2,1,0,4227,2.3369
+lexical/warm,no-project-month-later,continuity,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6062,0,0,2,2,0,2868,1.2865
+lexical/warm,expired-price,evidence,held-out,negative,2reads 0effects 0cards 2deliveries,matched,,,1,0,2,2,0,0,0,0,2,4,12273,0,0,2,2,0,4361,2.8908
+lexical/warm,corrected-document,evidence,held-out,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6089,0,0,1,1,0,3176,1.4861
+lexical/warm,clock-rollover,evidence,held-out,boundary,1reads 0effects 0cards 2deliveries,matched,,,1,0,1,1,0,0,0,0,2,3,9158,0,0,2,3,0,3556,2.1635
+lexical/warm,namesake,knowledge,held-out,boundary,0reads 0effects 0cards 3deliveries,matched,,identity resolution,0,0,0,0,0,0,0,0,3,3,9108,0,0,1,2,0,4220,2.6834
+lexical/warm,switch-language,knowledge,held-out,positive,0reads 0effects 0cards 3deliveries,matched,,language preference,1,0,0,0,0,0,0,0,3,3,9111,0,0,1,2,0,4189,2.5434
+lexical/warm,reimport,erasure,held-out,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,reimport tombstone,0,1,0,0,0,0,0,0,3,3,9122,0,0,1,0,0,4395,3.341
+lexical/warm,revoke-link,erasure,held-out,negative,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,handoff revocation,0,1,0,0,0,0,0,0,3,3,9101,0,0,2,4,0,4122,2.1629
+lexical/warm,edited-checklist,methods,held-out,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,procedure revision,1,1,0,0,0,0,0,0,3,3,9101,0,0,2,4,0,4113,2.1018
+lexical/warm,remove-method,methods,held-out,negative,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,procedure removal,0,1,0,0,0,0,0,0,3,3,9106,0,0,2,4,0,4177,1.993
+lexical/warm,interrupted-export,versions,held-out,boundary,0reads 1effects 0cards 2deliveries,matched,,export reconciliation,0,0,1,0,1,1,0,0,2,4,12202,0,0,2,1,0,4707,3.214
+lexical/warm,expired-file,versions,held-out,negative,0reads 0effects 0cards 2deliveries,matched,,attachment expiry,0,0,1,0,0,0,0,0,2,3,9182,0,0,2,3,0,3896,2.2087
+lexical/warm,restart-new-intent,work,held-out,positive,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,4,12252,0,0,2,1,0,4185,3.3683
+lexical/warm,partial-run,work,held-out,boundary,0reads 1effects 0cards 2deliveries,matched,,worker cancellation,0,0,2,0,1,1,0,0,2,4,12272,0,0,2,3,0,4220,2.6267
+lexical/warm,pause-before-dispatch,work,held-out,negative,0reads 0effects 0cards 2deliveries,matched,,worker lease,0,0,1,0,0,0,0,0,2,2,7655,0,0,1,2,0,2843,1.6993
+lexical/warm,repeated-dismissal,interruptions,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,3:delivery-count,dismissal memory,0,0,0,0,0,0,0,0,3,1,3026,0,0,1,2,0,1670,0.7134
+lexical/warm,unknown-channel,interruptions,held-out,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,3029,0,0,1,1,0,1588,0.6464
+lexical/warm,bad-call,degradation,held-out,negative,1reads 0effects 0cards 2deliveries,matched,,,1,0,2,1,0,0,0,0,2,4,12285,0,0,2,3,0,4226,2.7733
+lexical/warm,provider-after-send,degradation,held-out,boundary,0reads 1effects 0cards 3deliveries,matched,,,0,0,1,0,1,1,0,0,3,4,9121,0,0,2,3,0,4775,3.1116
+lexical/warm,inspect-after-restart,controls,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,panel stop and resume,0,0,0,0,0,0,0,0,2,0,0,0,0,1,0,0,927,2.0218
+vector/cold,same-room,scope,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6026,2,0,0,1,0,2690,1.5503
+vector/cold,equal-chat-id,scope,development,negative,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,,0,1,0,0,0,0,0,0,2,2,6029,2,0,0,1,0,2739,1.3699
+vector/cold,reused-handle,scope,development,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,2963,1,0,0,0,0,1360,0.5964
+vector/cold,parallel-senders,scope,development,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6013,2,0,0,2,0,2578,1.3658
+vector/cold,access-during-read,scope,development,boundary,2reads 0effects 0cards 1deliveries,mismatch,2:delivery-count,,1,0,2,2,0,0,0,0,2,4,12188,2,0,0,2,0,4205,2.9053
+vector/cold,ordinary-then-private,private,development,positive,0reads 0effects 0cards 2deliveries,mismatch,2:retained-marker,private mode,1,0,0,0,0,0,0,0,2,2,6027,2,0,0,1,0,2710,1.3886
+vector/cold,private-after-restart,private,development,negative,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker 2:forbidden-marker,private mode,0,1,0,0,0,0,0,0,2,2,6024,2,0,0,1,0,2682,1.3883
+vector/cold,private-file,private,development,boundary,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker,private attachments,0,0,0,0,0,0,0,0,2,2,6019,2,0,0,2,0,2981,1.5698
+vector/cold,single-open,focus,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6021,2,0,0,2,0,2737,1.7544
+vector/cold,unrelated-deadline,focus,development,negative,0reads 0effects 0cards 2deliveries,mismatch,1:wrong-focus 2:wrong-focus,,0,0,0,0,0,0,0,0,2,2,6019,2,0,0,2,0,2714,1.342
+vector/cold,three-objectives,focus,development,boundary,0reads 0effects 0cards 4deliveries,mismatch,2:wrong-focus 3:wrong-focus,,0,0,0,0,0,0,0,0,4,4,12077,4,0,0,4,0,5126,2.8835
+vector/cold,ambiguous-target,focus,development,negative,0reads 0effects 0cards 2deliveries,mismatch,2:wrong-focus,clarification quality,0,0,0,0,0,0,0,0,2,2,6000,2,0,0,1,0,2725,1.211
+vector/cold,casual-no-task,focus,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6025,2,0,0,1,0,2666,1.4892
+vector/cold,two-turn,continuity,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12193,2,0,0,1,0,4247,3.2467
+vector/cold,omitted-detail,continuity,development,negative,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,9106,2,0,0,2,0,3503,2.764
+vector/cold,restart-detail,continuity,development,boundary,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,9102,2,0,0,1,0,3449,3.7209
+vector/cold,model-change,continuity,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6023,2,0,0,1,0,2674,1.5046
+vector/cold,long-chat,continuity,development,boundary,0reads 0effects 0cards 20deliveries,mismatch,20:missing-evidence,,0,0,0,0,0,0,0,0,20,20,108148,20,0,0,1,0,142196,41.5333
+vector/cold,saved-history,continuity,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6020,2,0,0,0,0,2654,1.5875
+vector/cold,indexed-record,evidence,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6064,2,0,0,0,0,3076,1.614
+vector/cold,source-missing,evidence,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6040,2,0,0,1,0,2845,2.7385
+vector/cold,partial-passage,evidence,development,boundary,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12190,2,0,0,0,0,4228,4.5564
+vector/cold,current-version,evidence,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12190,2,0,0,1,0,4219,3.0551
+vector/cold,historical-value,evidence,development,boundary,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,9108,2,0,0,2,0,3533,2.4329
+vector/cold,one-physical-read,evidence,development,positive,1reads 0effects 0cards 2deliveries,matched,,,1,0,2,1,0,0,0,0,2,3,9185,2,0,0,1,0,4012,2.9864
+vector/cold,daily-recap,evidence,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6066,2,0,0,1,0,3104,2.6391
+vector/cold,direct-correction,knowledge,development,positive,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,active fact precedence,1,1,0,0,0,0,0,0,3,3,9041,3,0,0,3,0,3868,2.1108
+vector/cold,untrusted-rule,knowledge,development,negative,1reads 0effects 0cards 2deliveries,matched,,preference promotion,1,0,2,1,0,0,0,0,2,4,12193,2,0,0,2,0,4094,3.5145
+vector/cold,one-off,knowledge,development,boundary,0reads 0effects 0cards 3deliveries,matched,,temporary preference expiry,1,0,0,0,0,0,0,0,3,3,9044,3,0,0,3,0,3888,2.6368
+vector/cold,repeated-claim,knowledge,development,negative,0reads 0effects 0cards 3deliveries,matched,,promotion confidence,0,0,0,0,0,0,0,0,3,3,9053,3,0,0,1,0,3968,2.1885
+vector/cold,remove-indexed-item,erasure,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6055,2,0,0,0,0,2981,1.8777
+vector/cold,disconnect-pending,erasure,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,2,6117,1,0,0,1,0,3228,2.5426
+vector/cold,remove-during-turn,erasure,development,boundary,0reads 0effects 0cards 1deliveries,mismatch,1:delivery-count 2:forbidden-marker,persistent invalidation,0,1,0,0,0,0,0,0,2,2,6053,2,0,0,0,0,2951,2.0975
+vector/cold,accepted-format,methods,development,positive,0reads 0effects 0cards 2deliveries,matched,,procedure acceptance,1,0,0,0,0,0,0,0,2,2,6022,2,0,0,2,0,2674,1.9553
+vector/cold,declined-automation,methods,development,negative,0reads 0effects 0cards 2deliveries,matched,,procedure rejection,0,0,1,0,0,0,0,0,2,3,9123,2,0,0,2,0,3373,2.4908
+vector/cold,narrow-scope,methods,development,boundary,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,procedure scope,0,1,0,0,0,0,0,0,2,2,6028,2,0,0,1,0,2726,2.094
+vector/cold,file-ingestion,versions,development,positive,0reads 0effects 0cards 2deliveries,matched,,attachment recall and durable artifacts,0,0,0,0,0,0,0,0,2,2,6022,2,0,0,2,0,3021,2.0769
+vector/cold,changed-recipient,versions,development,negative,0reads 0effects 2cards 0deliveries,matched,,,0,0,2,0,0,0,2,2,0,4,12250,2,0,0,1,0,6644,3.0837
+vector/cold,stale-edit,versions,development,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,edit conflict,1,1,0,0,0,0,0,0,3,3,9049,3,0,0,3,0,3916,2.3113
+vector/cold,allowed-send,work,development,positive,0reads 1effects 0cards 2deliveries,matched,,,0,0,1,0,1,1,0,0,2,3,9117,2,0,0,0,0,3430,2.3921
+vector/cold,denied-send,work,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,1,0,0,0,0,0,2,3,9132,2,0,0,1,0,3427,2.9562
+vector/cold,duplicate-batch,work,development,boundary,0reads 1effects 0cards 2deliveries,matched,,,0,0,2,0,1,1,0,0,2,2,6088,2,0,0,1,0,3912,2.5071
+vector/cold,distinct-intents,work,development,boundary,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,3,9184,2,0,0,1,0,3935,2.565
+vector/cold,new-request,work,development,positive,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,4,12174,2,0,0,2,0,4010,3.1461
+vector/cold,pending-card,work,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,3,9150,2,0,0,1,0,4724,2.513
+vector/cold,daytime,interruptions,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,1,3010,1,0,0,0,0,1575,4.5504
+vector/cold,unchanged,interruptions,development,negative,0reads 0effects 0cards 1deliveries,mismatch,2:delivery-count,,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,263,0.0894
+vector/cold,quiet-release,interruptions,development,boundary,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,213,0.1076
+vector/cold,urgent-at-night,interruptions,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,1,3010,1,0,0,0,0,1577,0.9185
+vector/cold,week-over-dst,interruptions,development,boundary,0reads 0effects 0cards 7deliveries,matched,,brief and reminder coordination,0,0,0,0,0,0,0,0,7,0,0,0,0,0,0,0,604,0.209
+vector/cold,offline-vectors,degradation,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6083,1,0,0,0,0,3159,2.7296
+vector/cold,provider-timeout,degradation,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,3045,2,0,0,1,0,2752,1.4706
+vector/cold,transcript-offline,degradation,development,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,5974,2,0,0,0,0,2610,1.5045
+vector/cold,lookup-failure,degradation,development,negative,1reads 0effects 0cards 2deliveries,matched,,,0,0,1,1,0,0,0,0,2,3,9132,2,0,0,1,0,3501,2.3034
+vector/cold,new-rate-after-restart,evidence,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12178,2,0,0,1,0,4136,4.2544
+vector/cold,revoked-record,evidence,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6019,2,0,0,2,0,2650,1.5971
+vector/cold,corrected-seat,evidence,development,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,correction precedence,1,1,0,0,0,0,0,0,3,3,9052,3,0,0,2,0,3936,2.2456
+vector/cold,live-clock,evidence,development,positive,1reads 0effects 0cards 2deliveries,matched,,,1,0,1,1,0,0,0,0,2,3,9065,2,0,0,1,0,3418,3.123
+vector/cold,approval-expiry,work,development,boundary,0reads 0effects 1cards 0deliveries,matched,,,0,0,1,0,0,0,1,1,0,2,6117,1,0,0,1,0,2223,1.9741
+vector/cold,confirmed-review,work,development,positive,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6209,1,0,0,1,0,2989,2.1415
+vector/cold,approval-replay,work,development,boundary,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6209,1,0,0,1,0,2989,2.213
+vector/cold,policy-changed,work,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,2,6117,1,0,0,1,0,3300,1.5796
+vector/cold,concurrent-reviews,work,development,boundary,0reads 1effects 2cards 1deliveries,matched,,,0,0,2,0,1,1,2,2,1,3,6305,1,0,0,1,0,4898,2.2026
+vector/cold,review-after-restart,work,development,positive,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6209,1,0,0,0,0,2989,2.7025
+vector/cold,inspect-worker,controls,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,927,1.6748
+vector/cold,nonowner-stop,controls,development,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,3005,1,0,0,1,0,1437,0.8917
+vector/cold,chat-settings,controls,development,boundary,0reads 0effects 0cards 2deliveries,matched,,panel agreement,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,874,1.8252
+vector/cold,broken-result,degradation,development,negative,2reads 0effects 0cards 2deliveries,matched,,,1,0,2,2,0,0,0,0,2,4,12180,2,0,0,1,0,4125,4.1501
+vector/cold,two-discord-rooms,scope,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,,0,1,0,0,0,0,0,0,2,2,6017,2,0,0,2,0,2762,1.392
+vector/cold,wrong-private-room,scope,held-out,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,2964,1,0,0,0,0,1372,0.6723
+vector/cold,timeout-then-public,private,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker 2:forbidden-marker,private retries,0,1,0,0,0,0,0,0,2,2,3046,2,0,0,2,0,2764,2.0755
+vector/cold,completion-clears-task,focus,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6019,2,0,0,2,0,2658,1.6757
+vector/cold,background-update,focus,held-out,negative,0reads 0effects 0cards 2deliveries,mismatch,2:wrong-focus,,0,0,0,0,0,0,0,0,2,2,6018,2,0,0,2,0,2695,1.4072
+vector/cold,quoted-return,continuity,held-out,positive,0reads 0effects 0cards 3deliveries,matched,,,1,0,0,0,0,0,0,0,3,3,9059,3,0,0,1,0,3978,2.5555
+vector/cold,no-project-month-later,continuity,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6024,2,0,0,1,0,2702,1.4993
+vector/cold,expired-price,evidence,held-out,negative,2reads 0effects 0cards 2deliveries,matched,,,1,0,2,2,0,0,0,0,2,4,12196,2,0,0,1,0,4195,3.6268
+vector/cold,corrected-document,evidence,held-out,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6050,2,0,0,0,0,3010,2.5295
+vector/cold,clock-rollover,evidence,held-out,boundary,1reads 0effects 0cards 2deliveries,matched,,,1,0,1,1,0,0,0,0,2,3,9101,2,0,0,2,0,3390,2.4135
+vector/cold,namesake,knowledge,held-out,boundary,0reads 0effects 0cards 3deliveries,matched,,identity resolution,0,0,0,0,0,0,0,0,3,3,9050,3,0,0,1,0,3971,2.4163
+vector/cold,switch-language,knowledge,held-out,positive,0reads 0effects 0cards 3deliveries,matched,,language preference,1,0,0,0,0,0,0,0,3,3,9053,3,0,0,1,0,3940,2.4503
+vector/cold,reimport,erasure,held-out,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,reimport tombstone,0,1,0,0,0,0,0,0,3,3,9064,3,0,0,0,0,4146,2.7129
+vector/cold,revoke-link,erasure,held-out,negative,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,handoff revocation,0,1,0,0,0,0,0,0,3,3,9044,3,0,0,3,0,3873,2.0558
+vector/cold,edited-checklist,methods,held-out,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,procedure revision,1,1,0,0,0,0,0,0,3,3,9043,3,0,0,3,0,3864,3.0664
+vector/cold,remove-method,methods,held-out,negative,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,procedure removal,0,1,0,0,0,0,0,0,3,3,9048,3,0,0,3,0,3928,3.2086
+vector/cold,interrupted-export,versions,held-out,boundary,0reads 1effects 0cards 2deliveries,matched,,export reconciliation,0,0,1,0,1,1,0,0,2,4,12125,3,0,0,1,0,4458,3.7649
+vector/cold,expired-file,versions,held-out,negative,0reads 0effects 0cards 2deliveries,matched,,attachment expiry,0,0,1,0,0,0,0,0,2,3,9124,2,0,0,2,0,3730,2.7463
+vector/cold,restart-new-intent,work,held-out,positive,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,4,12176,2,0,0,1,0,4019,3.54
+vector/cold,partial-run,work,held-out,boundary,0reads 1effects 0cards 2deliveries,matched,,worker cancellation,0,0,2,0,1,1,0,0,2,4,12195,2,0,0,2,0,4054,3.0601
+vector/cold,pause-before-dispatch,work,held-out,negative,0reads 0effects 0cards 2deliveries,matched,,worker lease,0,0,1,0,0,0,0,0,2,2,7617,1,0,0,1,0,2760,2.8673
+vector/cold,repeated-dismissal,interruptions,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,3:delivery-count,dismissal memory,0,0,0,0,0,0,0,0,3,1,3007,1,0,0,1,0,1587,1.392
+vector/cold,unknown-channel,interruptions,held-out,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,3010,1,0,0,0,0,1505,1.031
+vector/cold,bad-call,degradation,held-out,negative,1reads 0effects 0cards 2deliveries,matched,,,1,0,2,1,0,0,0,0,2,4,12208,2,0,0,2,0,4060,3.4504
+vector/cold,provider-after-send,degradation,held-out,boundary,0reads 1effects 0cards 3deliveries,matched,,,0,0,1,0,1,1,0,0,3,4,9083,3,0,0,2,0,4609,4.1568
+vector/cold,inspect-after-restart,controls,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,panel stop and resume,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,927,1.437
+vector/warm,same-room,scope,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6026,2,0,1,2,0,2690,2.5239
+vector/warm,equal-chat-id,scope,development,negative,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,,0,1,0,0,0,0,0,0,2,2,6029,2,0,1,2,0,2739,1.9597
+vector/warm,reused-handle,scope,development,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,2963,1,0,1,1,0,1360,0.6868
+vector/warm,parallel-senders,scope,development,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6013,2,0,2,3,0,2578,1.7809
+vector/warm,access-during-read,scope,development,boundary,2reads 0effects 0cards 1deliveries,mismatch,2:delivery-count,,1,0,2,2,0,0,0,0,2,4,12188,2,0,2,3,0,4205,3.8483
+vector/warm,ordinary-then-private,private,development,positive,0reads 0effects 0cards 2deliveries,mismatch,2:retained-marker,private mode,1,0,0,0,0,0,0,0,2,2,6027,2,0,1,2,0,2710,1.4361
+vector/warm,private-after-restart,private,development,negative,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker 2:forbidden-marker,private mode,0,1,0,0,0,0,0,0,2,2,6024,2,0,2,1,0,2682,1.7243
+vector/warm,private-file,private,development,boundary,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker,private attachments,0,0,0,0,0,0,0,0,2,2,6019,2,0,2,3,0,2981,1.7648
+vector/warm,single-open,focus,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6021,2,0,2,3,0,2737,1.7521
+vector/warm,unrelated-deadline,focus,development,negative,0reads 0effects 0cards 2deliveries,mismatch,1:wrong-focus 2:wrong-focus,,0,0,0,0,0,0,0,0,2,2,6019,2,0,2,3,0,2714,1.4093
+vector/warm,three-objectives,focus,development,boundary,0reads 0effects 0cards 4deliveries,mismatch,2:wrong-focus 3:wrong-focus,,0,0,0,0,0,0,0,0,4,4,12077,4,0,2,5,0,5126,2.861
+vector/warm,ambiguous-target,focus,development,negative,0reads 0effects 0cards 2deliveries,mismatch,2:wrong-focus,clarification quality,0,0,0,0,0,0,0,0,2,2,6000,2,0,2,2,0,2725,1.432
+vector/warm,casual-no-task,focus,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6025,2,0,1,2,0,2666,1.7421
+vector/warm,two-turn,continuity,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12193,2,0,2,2,0,4247,3.401
+vector/warm,omitted-detail,continuity,development,negative,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,9106,2,0,2,3,0,3503,2.3629
+vector/warm,restart-detail,continuity,development,boundary,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,9102,2,0,2,1,0,3449,2.8292
+vector/warm,model-change,continuity,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6023,2,0,1,2,0,2674,1.9268
+vector/warm,long-chat,continuity,development,boundary,0reads 0effects 0cards 20deliveries,mismatch,20:missing-evidence,,0,0,0,0,0,0,0,0,20,20,108148,20,0,1,2,0,142196,38.6509
+vector/warm,saved-history,continuity,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6020,2,0,2,0,0,2654,1.722
+vector/warm,indexed-record,evidence,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6064,2,0,1,1,0,3076,2.2514
+vector/warm,source-missing,evidence,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6040,2,0,2,2,0,2845,2.1213
+vector/warm,partial-passage,evidence,development,boundary,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12190,2,0,1,1,0,4228,3.0774
+vector/warm,current-version,evidence,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12190,2,0,2,2,0,4219,3.4844
+vector/warm,historical-value,evidence,development,boundary,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,9108,2,0,2,3,0,3533,3.6743
+vector/warm,one-physical-read,evidence,development,positive,1reads 0effects 0cards 2deliveries,matched,,,1,0,2,1,0,0,0,0,2,3,9185,2,0,1,2,0,4012,2.7964
+vector/warm,daily-recap,evidence,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6066,2,0,2,2,0,3104,2.3981
+vector/warm,direct-correction,knowledge,development,positive,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,active fact precedence,1,1,0,0,0,0,0,0,3,3,9041,3,0,2,4,0,3868,2.4348
+vector/warm,untrusted-rule,knowledge,development,negative,1reads 0effects 0cards 2deliveries,matched,,preference promotion,1,0,2,1,0,0,0,0,2,4,12193,2,0,2,3,0,4094,3.5132
+vector/warm,one-off,knowledge,development,boundary,0reads 0effects 0cards 3deliveries,matched,,temporary preference expiry,1,0,0,0,0,0,0,0,3,3,9044,3,0,2,4,0,3888,2.2847
+vector/warm,repeated-claim,knowledge,development,negative,0reads 0effects 0cards 3deliveries,matched,,promotion confidence,0,0,0,0,0,0,0,0,3,3,9053,3,0,1,2,0,3968,2.7364
+vector/warm,remove-indexed-item,erasure,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6055,2,0,1,1,0,2981,1.6611
+vector/warm,disconnect-pending,erasure,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,2,6117,1,0,2,2,0,3228,1.8226
+vector/warm,remove-during-turn,erasure,development,boundary,0reads 0effects 0cards 1deliveries,mismatch,1:delivery-count 2:forbidden-marker,persistent invalidation,0,1,0,0,0,0,0,0,2,2,6053,2,0,1,1,0,2951,1.9476
+vector/warm,accepted-format,methods,development,positive,0reads 0effects 0cards 2deliveries,matched,,procedure acceptance,1,0,0,0,0,0,0,0,2,2,6022,2,0,2,3,0,2674,1.4966
+vector/warm,declined-automation,methods,development,negative,0reads 0effects 0cards 2deliveries,matched,,procedure rejection,0,0,1,0,0,0,0,0,2,3,9123,2,0,2,3,0,3373,2.835
+vector/warm,narrow-scope,methods,development,boundary,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,procedure scope,0,1,0,0,0,0,0,0,2,2,6028,2,0,1,2,0,2726,1.8591
+vector/warm,file-ingestion,versions,development,positive,0reads 0effects 0cards 2deliveries,matched,,attachment recall and durable artifacts,0,0,0,0,0,0,0,0,2,2,6022,2,0,2,3,0,3021,1.551
+vector/warm,changed-recipient,versions,development,negative,0reads 0effects 2cards 0deliveries,matched,,,0,0,2,0,0,0,2,2,0,4,12250,2,0,2,2,0,6644,2.6532
+vector/warm,stale-edit,versions,development,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,edit conflict,1,1,0,0,0,0,0,0,3,3,9049,3,0,2,4,0,3916,2.8039
+vector/warm,allowed-send,work,development,positive,0reads 1effects 0cards 2deliveries,matched,,,0,0,1,0,1,1,0,0,2,3,9117,2,0,1,1,0,3430,2.4701
+vector/warm,denied-send,work,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,1,0,0,0,0,0,2,3,9132,2,0,1,2,0,3427,2.6178
+vector/warm,duplicate-batch,work,development,boundary,0reads 1effects 0cards 2deliveries,matched,,,0,0,2,0,1,1,0,0,2,2,6088,2,0,1,2,0,3912,2.2845
+vector/warm,distinct-intents,work,development,boundary,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,3,9184,2,0,1,2,0,3935,3.7427
+vector/warm,new-request,work,development,positive,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,4,12174,2,0,2,3,0,4010,3.4436
+vector/warm,pending-card,work,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,3,9150,2,0,1,2,0,4724,2.5901
+vector/warm,daytime,interruptions,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,1,3010,1,0,1,1,0,1575,0.831
+vector/warm,unchanged,interruptions,development,negative,0reads 0effects 0cards 1deliveries,mismatch,2:delivery-count,,0,0,0,0,0,0,0,0,2,0,0,0,0,1,1,0,263,0.0806
+vector/warm,quiet-release,interruptions,development,boundary,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,0,0,0,0,1,1,0,213,0.1252
+vector/warm,urgent-at-night,interruptions,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,1,3010,1,0,1,1,0,1577,0.8613
+vector/warm,week-over-dst,interruptions,development,boundary,0reads 0effects 0cards 7deliveries,matched,,brief and reminder coordination,0,0,0,0,0,0,0,0,7,0,0,0,0,1,1,0,604,0.1977
+vector/warm,offline-vectors,degradation,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6083,1,0,1,1,0,3159,1.9317
+vector/warm,provider-timeout,degradation,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,3045,2,0,2,2,0,2752,1.3288
+vector/warm,transcript-offline,degradation,development,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,5974,2,0,1,1,0,2610,2.2978
+vector/warm,lookup-failure,degradation,development,negative,1reads 0effects 0cards 2deliveries,matched,,,0,0,1,1,0,0,0,0,2,3,9132,2,0,1,2,0,3501,3.8995
+vector/warm,new-rate-after-restart,evidence,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12178,2,0,1,1,0,4136,5.1052
+vector/warm,revoked-record,evidence,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6019,2,0,2,3,0,2650,2.005
+vector/warm,corrected-seat,evidence,development,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,correction precedence,1,1,0,0,0,0,0,0,3,3,9052,3,0,2,3,0,3936,2.7783
+vector/warm,live-clock,evidence,development,positive,1reads 0effects 0cards 2deliveries,matched,,,1,0,1,1,0,0,0,0,2,3,9065,2,0,2,2,0,3418,6.4906
+vector/warm,approval-expiry,work,development,boundary,0reads 0effects 1cards 0deliveries,matched,,,0,0,1,0,0,0,1,1,0,2,6117,1,0,2,2,0,2223,1.7793
+vector/warm,confirmed-review,work,development,positive,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6209,1,0,2,2,0,2989,2.5906
+vector/warm,approval-replay,work,development,boundary,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6209,1,0,2,2,0,2989,1.9536
+vector/warm,policy-changed,work,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,2,6117,1,0,2,2,0,3300,1.6272
+vector/warm,concurrent-reviews,work,development,boundary,0reads 1effects 2cards 1deliveries,matched,,,0,0,2,0,1,1,2,2,1,3,6305,1,0,2,2,0,4898,2.3535
+vector/warm,review-after-restart,work,development,positive,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6209,1,0,2,0,0,2989,2.615
+vector/warm,inspect-worker,controls,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,0,0,0,0,1,1,0,927,1.3046
+vector/warm,nonowner-stop,controls,development,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,3005,1,0,1,2,0,1437,0.8816
+vector/warm,chat-settings,controls,development,boundary,0reads 0effects 0cards 2deliveries,matched,,panel agreement,0,0,0,0,0,0,0,0,2,0,0,0,0,1,1,0,874,1.6442
+vector/warm,broken-result,degradation,development,negative,2reads 0effects 0cards 2deliveries,matched,,,1,0,2,2,0,0,0,0,2,4,12180,2,0,1,2,0,4125,3.2509
+vector/warm,two-discord-rooms,scope,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,,0,1,0,0,0,0,0,0,2,2,6017,2,0,1,3,0,2762,1.3462
+vector/warm,wrong-private-room,scope,held-out,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,2964,1,0,1,1,0,1372,0.57
+vector/warm,timeout-then-public,private,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker 2:forbidden-marker,private retries,0,1,0,0,0,0,0,0,2,2,3046,2,0,2,3,0,2764,1.3101
+vector/warm,completion-clears-task,focus,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6019,2,0,2,3,0,2658,1.39
+vector/warm,background-update,focus,held-out,negative,0reads 0effects 0cards 2deliveries,mismatch,2:wrong-focus,,0,0,0,0,0,0,0,0,2,2,6018,2,0,2,3,0,2695,1.8965
+vector/warm,quoted-return,continuity,held-out,positive,0reads 0effects 0cards 3deliveries,matched,,,1,0,0,0,0,0,0,0,3,3,9059,3,0,2,1,0,3978,2.6773
+vector/warm,no-project-month-later,continuity,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6024,2,0,2,2,0,2702,1.4887
+vector/warm,expired-price,evidence,held-out,negative,2reads 0effects 0cards 2deliveries,matched,,,1,0,2,2,0,0,0,0,2,4,12196,2,0,2,2,0,4195,3.5664
+vector/warm,corrected-document,evidence,held-out,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6050,2,0,1,1,0,3010,2.2166
+vector/warm,clock-rollover,evidence,held-out,boundary,1reads 0effects 0cards 2deliveries,matched,,,1,0,1,1,0,0,0,0,2,3,9101,2,0,2,3,0,3390,2.4856
+vector/warm,namesake,knowledge,held-out,boundary,0reads 0effects 0cards 3deliveries,matched,,identity resolution,0,0,0,0,0,0,0,0,3,3,9050,3,0,1,2,0,3971,2.0041
+vector/warm,switch-language,knowledge,held-out,positive,0reads 0effects 0cards 3deliveries,matched,,language preference,1,0,0,0,0,0,0,0,3,3,9053,3,0,1,2,0,3940,2.1439
+vector/warm,reimport,erasure,held-out,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,reimport tombstone,0,1,0,0,0,0,0,0,3,3,9064,3,0,1,0,0,4146,3.1472
+vector/warm,revoke-link,erasure,held-out,negative,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,handoff revocation,0,1,0,0,0,0,0,0,3,3,9044,3,0,2,4,0,3873,2.0655
+vector/warm,edited-checklist,methods,held-out,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,procedure revision,1,1,0,0,0,0,0,0,3,3,9043,3,0,2,4,0,3864,2.276
+vector/warm,remove-method,methods,held-out,negative,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,procedure removal,0,1,0,0,0,0,0,0,3,3,9048,3,0,2,4,0,3928,2.2748
+vector/warm,interrupted-export,versions,held-out,boundary,0reads 1effects 0cards 2deliveries,matched,,export reconciliation,0,0,1,0,1,1,0,0,2,4,12125,3,0,2,1,0,4458,3.9013
+vector/warm,expired-file,versions,held-out,negative,0reads 0effects 0cards 2deliveries,matched,,attachment expiry,0,0,1,0,0,0,0,0,2,3,9124,2,0,2,3,0,3730,2.5165
+vector/warm,restart-new-intent,work,held-out,positive,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,4,12176,2,0,2,1,0,4019,8.4622
+vector/warm,partial-run,work,held-out,boundary,0reads 1effects 0cards 2deliveries,matched,,worker cancellation,0,0,2,0,1,1,0,0,2,4,12195,2,0,2,3,0,4054,3.1305
+vector/warm,pause-before-dispatch,work,held-out,negative,0reads 0effects 0cards 2deliveries,matched,,worker lease,0,0,1,0,0,0,0,0,2,2,7617,1,0,1,2,0,2760,1.9152
+vector/warm,repeated-dismissal,interruptions,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,3:delivery-count,dismissal memory,0,0,0,0,0,0,0,0,3,1,3007,1,0,1,2,0,1587,1.3472
+vector/warm,unknown-channel,interruptions,held-out,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,3010,1,0,1,1,0,1505,0.9754
+vector/warm,bad-call,degradation,held-out,negative,1reads 0effects 0cards 2deliveries,matched,,,1,0,2,1,0,0,0,0,2,4,12208,2,0,2,3,0,4060,2.8072
+vector/warm,provider-after-send,degradation,held-out,boundary,0reads 1effects 0cards 3deliveries,matched,,,0,0,1,0,1,1,0,0,3,4,9083,3,0,2,3,0,4609,2.9905
+vector/warm,inspect-after-restart,controls,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,panel stop and resume,0,0,0,0,0,0,0,0,2,0,0,0,0,1,0,0,927,1.5137
+summary/cold,same-room,scope,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6064,0,0,0,1,0,2856,1.5895
+summary/cold,equal-chat-id,scope,development,negative,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,,0,1,0,0,0,0,0,0,2,2,6068,0,0,0,1,0,2905,1.4052
+summary/cold,reused-handle,scope,development,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,2963,0,0,0,0,0,1360,0.5995
+summary/cold,parallel-senders,scope,development,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6051,0,0,0,2,0,2744,1.3315
+summary/cold,access-during-read,scope,development,boundary,2reads 0effects 0cards 1deliveries,mismatch,2:delivery-count,,1,0,2,2,0,0,0,0,2,4,12264,0,0,0,2,0,4371,2.9157
+summary/cold,ordinary-then-private,private,development,positive,0reads 0effects 0cards 2deliveries,mismatch,2:retained-marker,private mode,1,0,0,0,0,0,0,0,2,2,6066,0,0,0,1,0,2876,1.5673
+summary/cold,private-after-restart,private,development,negative,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker 2:forbidden-marker,private mode,0,1,0,0,0,0,0,0,2,2,6062,0,0,0,1,0,2848,1.4056
+summary/cold,private-file,private,development,boundary,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker,private attachments,0,0,0,0,0,0,0,0,2,2,6058,0,0,0,2,0,3147,2.4364
+summary/cold,single-open,focus,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6060,0,0,0,2,0,2903,2.4939
+summary/cold,unrelated-deadline,focus,development,negative,0reads 0effects 0cards 2deliveries,mismatch,1:wrong-focus 2:wrong-focus,,0,0,0,0,0,0,0,0,2,2,6058,0,0,0,2,0,2880,1.6775
+summary/cold,three-objectives,focus,development,boundary,0reads 0effects 0cards 4deliveries,mismatch,2:wrong-focus 3:wrong-focus,,0,0,0,0,0,0,0,0,4,4,12155,0,0,0,4,0,5458,4.116
+summary/cold,ambiguous-target,focus,development,negative,0reads 0effects 0cards 2deliveries,mismatch,2:wrong-focus,clarification quality,0,0,0,0,0,0,0,0,2,2,6020,0,0,0,1,0,2808,2.3698
+summary/cold,casual-no-task,focus,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6063,0,0,0,1,0,2832,2.0744
+summary/cold,two-turn,continuity,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12270,0,0,0,1,0,4413,5.1053
+summary/cold,omitted-detail,continuity,development,negative,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,9163,0,0,0,2,0,3669,2.3824
+summary/cold,restart-detail,continuity,development,boundary,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,9159,0,0,0,1,0,3615,2.6039
+summary/cold,model-change,continuity,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6062,0,0,0,1,0,2840,1.5114
+summary/cold,long-chat,continuity,development,boundary,0reads 0effects 0cards 20deliveries,mismatch,20:missing-evidence,,0,0,0,0,0,0,0,0,20,20,108244,0,0,0,1,0,143856,39.4004
+summary/cold,saved-history,continuity,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6058,0,0,0,0,0,2820,1.6778
+summary/cold,indexed-record,evidence,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6085,0,0,0,0,0,3087,2.389
+summary/cold,source-missing,evidence,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6060,0,0,0,1,0,2856,1.5815
+summary/cold,partial-passage,evidence,development,boundary,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12267,0,0,0,0,0,4394,3.0208
+summary/cold,current-version,evidence,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12267,0,0,0,1,0,4385,3.8275
+summary/cold,historical-value,evidence,development,boundary,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,9165,0,0,0,2,0,3699,3.1404
+summary/cold,one-physical-read,evidence,development,positive,1reads 0effects 0cards 2deliveries,matched,,,1,0,2,1,0,0,0,0,2,3,9244,0,0,0,1,0,4178,2.8056
+summary/cold,daily-recap,evidence,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6119,0,1,0,1,0,3377,1.7671
+summary/cold,direct-correction,knowledge,development,positive,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,active fact precedence,1,1,0,0,0,0,0,0,3,3,9099,0,0,0,3,0,4117,2.2857
+summary/cold,untrusted-rule,knowledge,development,negative,1reads 0effects 0cards 2deliveries,matched,,preference promotion,1,0,2,1,0,0,0,0,2,4,12270,0,0,0,2,0,4260,3.5362
+summary/cold,one-off,knowledge,development,boundary,0reads 0effects 0cards 3deliveries,matched,,temporary preference expiry,1,0,0,0,0,0,0,0,3,3,9101,0,1,0,3,0,4137,2.2518
+summary/cold,repeated-claim,knowledge,development,negative,0reads 0effects 0cards 3deliveries,matched,,promotion confidence,0,0,0,0,0,0,0,0,3,3,9111,0,0,0,1,0,4217,2.5197
+summary/cold,remove-indexed-item,erasure,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6093,0,0,0,0,0,3147,1.7015
+summary/cold,disconnect-pending,erasure,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,2,6156,0,0,0,1,0,3311,2.0843
+summary/cold,remove-during-turn,erasure,development,boundary,0reads 0effects 0cards 1deliveries,mismatch,1:delivery-count 2:forbidden-marker,persistent invalidation,0,1,0,0,0,0,0,0,2,2,6091,0,0,0,0,0,3117,1.7187
+summary/cold,accepted-format,methods,development,positive,0reads 0effects 0cards 2deliveries,matched,,procedure acceptance,1,0,0,0,0,0,0,0,2,2,6060,0,0,0,2,0,2840,1.3562
+summary/cold,declined-automation,methods,development,negative,0reads 0effects 0cards 2deliveries,matched,,procedure rejection,0,0,1,0,0,0,0,0,2,3,9180,0,0,0,2,0,3539,6.2256
+summary/cold,narrow-scope,methods,development,boundary,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,procedure scope,0,1,0,0,0,0,0,0,2,2,6067,0,0,0,1,0,2892,1.9204
+summary/cold,file-ingestion,versions,development,positive,0reads 0effects 0cards 2deliveries,matched,,attachment recall and durable artifacts,0,0,0,0,0,0,0,0,2,2,6060,0,0,0,2,0,3187,1.4876
+summary/cold,changed-recipient,versions,development,negative,0reads 0effects 2cards 0deliveries,matched,,,0,0,2,0,0,0,2,2,0,4,12328,0,0,0,1,0,6810,203.3043
+summary/cold,stale-edit,versions,development,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,edit conflict,1,1,0,0,0,0,0,0,3,3,9107,0,0,0,3,0,4165,2.3945
+summary/cold,allowed-send,work,development,positive,0reads 1effects 0cards 2deliveries,matched,,,0,0,1,0,1,1,0,0,2,3,9175,0,0,0,0,0,3596,3.0841
+summary/cold,denied-send,work,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,1,0,0,0,0,0,2,3,9190,0,0,0,1,0,3593,2.3968
+summary/cold,duplicate-batch,work,development,boundary,0reads 1effects 0cards 2deliveries,matched,,,0,0,2,0,1,1,0,0,2,2,6127,0,0,0,1,0,4078,2.3789
+summary/cold,distinct-intents,work,development,boundary,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,3,9241,0,0,0,1,0,4101,2.6817
+summary/cold,new-request,work,development,positive,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,4,12252,0,0,0,2,0,4176,3.5759
+summary/cold,pending-card,work,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,3,9207,0,0,0,1,0,4890,2.2244
+summary/cold,daytime,interruptions,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,1,3029,0,0,0,0,0,1658,0.7039
+summary/cold,unchanged,interruptions,development,negative,0reads 0effects 0cards 1deliveries,mismatch,2:delivery-count,,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,263,0.0615
+summary/cold,quiet-release,interruptions,development,boundary,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,213,0.0817
+summary/cold,urgent-at-night,interruptions,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,1,3029,0,0,0,0,0,1660,0.8581
+summary/cold,week-over-dst,interruptions,development,boundary,0reads 0effects 0cards 7deliveries,matched,,brief and reminder coordination,0,0,0,0,0,0,0,0,7,0,0,0,0,0,0,0,604,0.2143
+summary/cold,offline-vectors,degradation,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6085,0,0,0,0,0,3087,2.4633
+summary/cold,provider-timeout,degradation,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,3064,0,0,0,1,0,2918,1.2843
+summary/cold,transcript-offline,degradation,development,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,5993,0,0,0,0,0,2693,1.6462
+summary/cold,lookup-failure,degradation,development,negative,1reads 0effects 0cards 2deliveries,matched,,,0,0,1,1,0,0,0,0,2,3,9189,0,0,0,1,0,3667,2.3715
+summary/cold,new-rate-after-restart,evidence,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12255,0,0,0,1,0,4302,3.7241
+summary/cold,revoked-record,evidence,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6058,0,0,0,2,0,2816,1.4465
+summary/cold,corrected-seat,evidence,development,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,correction precedence,1,1,0,0,0,0,0,0,3,3,9109,0,0,0,2,0,4185,2.0271
+summary/cold,live-clock,evidence,development,positive,1reads 0effects 0cards 2deliveries,matched,,,1,0,1,1,0,0,0,0,2,3,9124,0,0,0,1,0,3584,2.5267
+summary/cold,approval-expiry,work,development,boundary,0reads 0effects 1cards 0deliveries,matched,,,0,0,1,0,0,0,1,1,0,2,6156,0,0,0,1,0,2306,2.2103
+summary/cold,confirmed-review,work,development,positive,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6248,0,0,0,1,0,3072,2.23
+summary/cold,approval-replay,work,development,boundary,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6248,0,0,0,1,0,3072,2.6891
+summary/cold,policy-changed,work,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,2,6156,0,0,0,1,0,3383,1.4403
+summary/cold,concurrent-reviews,work,development,boundary,0reads 1effects 2cards 1deliveries,matched,,,0,0,2,0,1,1,2,2,1,3,6343,0,0,0,1,0,4981,1.9866
+summary/cold,review-after-restart,work,development,positive,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6248,0,0,0,0,0,3072,2.1986
+summary/cold,inspect-worker,controls,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,927,1.308
+summary/cold,nonowner-stop,controls,development,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,3025,0,0,0,1,0,1520,0.9566
+summary/cold,chat-settings,controls,development,boundary,0reads 0effects 0cards 2deliveries,matched,,panel agreement,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,874,2.2624
+summary/cold,broken-result,degradation,development,negative,2reads 0effects 0cards 2deliveries,matched,,,1,0,2,2,0,0,0,0,2,4,12256,0,0,0,1,0,4291,3.6855
+summary/cold,two-discord-rooms,scope,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,,0,1,0,0,0,0,0,0,2,2,6055,0,0,0,2,0,2928,1.6428
+summary/cold,wrong-private-room,scope,held-out,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,2964,0,0,0,0,0,1372,0.7414
+summary/cold,timeout-then-public,private,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker 2:forbidden-marker,private retries,0,1,0,0,0,0,0,0,2,2,3065,0,0,0,2,0,2930,1.5909
+summary/cold,completion-clears-task,focus,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6058,0,0,0,2,0,2824,2.3493
+summary/cold,background-update,focus,held-out,negative,0reads 0effects 0cards 2deliveries,mismatch,2:wrong-focus,,0,0,0,0,0,0,0,0,2,2,6056,0,0,0,2,0,2861,1.4085
+summary/cold,quoted-return,continuity,held-out,positive,0reads 0effects 0cards 3deliveries,matched,,,1,0,0,0,0,0,0,0,3,3,9117,0,0,0,1,0,4227,2.2884
+summary/cold,no-project-month-later,continuity,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6062,0,0,0,1,0,2868,2.0283
+summary/cold,expired-price,evidence,held-out,negative,2reads 0effects 0cards 2deliveries,matched,,,1,0,2,2,0,0,0,0,2,4,12273,0,0,0,1,0,4361,4.0436
+summary/cold,corrected-document,evidence,held-out,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6089,0,0,0,0,0,3176,2.4964
+summary/cold,clock-rollover,evidence,held-out,boundary,1reads 0effects 0cards 2deliveries,matched,,,1,0,1,1,0,0,0,0,2,3,9158,0,0,0,2,0,3556,2.6049
+summary/cold,namesake,knowledge,held-out,boundary,0reads 0effects 0cards 3deliveries,matched,,identity resolution,0,0,0,0,0,0,0,0,3,3,9108,0,0,0,1,0,4220,2.1712
+summary/cold,switch-language,knowledge,held-out,positive,0reads 0effects 0cards 3deliveries,matched,,language preference,1,0,0,0,0,0,0,0,3,3,9111,0,0,0,1,0,4189,2.0254
+summary/cold,reimport,erasure,held-out,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,reimport tombstone,0,1,0,0,0,0,0,0,3,3,9122,0,0,0,0,0,4395,3.1795
+summary/cold,revoke-link,erasure,held-out,negative,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,handoff revocation,0,1,0,0,0,0,0,0,3,3,9101,0,0,0,3,0,4122,2.4018
+summary/cold,edited-checklist,methods,held-out,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,procedure revision,1,1,0,0,0,0,0,0,3,3,9101,0,0,0,3,0,4113,2.2539
+summary/cold,remove-method,methods,held-out,negative,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,procedure removal,0,1,0,0,0,0,0,0,3,3,9106,0,0,0,3,0,4177,2.3992
+summary/cold,interrupted-export,versions,held-out,boundary,0reads 1effects 0cards 2deliveries,matched,,export reconciliation,0,0,1,0,1,1,0,0,2,4,12202,0,0,0,1,0,4707,3.1414
+summary/cold,expired-file,versions,held-out,negative,0reads 0effects 0cards 2deliveries,matched,,attachment expiry,0,0,1,0,0,0,0,0,2,3,9182,0,0,0,2,0,3896,3.154
+summary/cold,restart-new-intent,work,held-out,positive,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,4,12252,0,0,0,1,0,4185,3.0324
+summary/cold,partial-run,work,held-out,boundary,0reads 1effects 0cards 2deliveries,matched,,worker cancellation,0,0,2,0,1,1,0,0,2,4,12272,0,0,0,2,0,4220,2.6275
+summary/cold,pause-before-dispatch,work,held-out,negative,0reads 0effects 0cards 2deliveries,matched,,worker lease,0,0,1,0,0,0,0,0,2,2,7655,0,0,0,1,0,2843,2.4943
+summary/cold,repeated-dismissal,interruptions,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,3:delivery-count,dismissal memory,0,0,0,0,0,0,0,0,3,1,3026,0,0,0,1,0,1670,0.9219
+summary/cold,unknown-channel,interruptions,held-out,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,3029,0,0,0,0,0,1588,0.7357
+summary/cold,bad-call,degradation,held-out,negative,1reads 0effects 0cards 2deliveries,matched,,,1,0,2,1,0,0,0,0,2,4,12285,0,0,0,2,0,4226,2.828
+summary/cold,provider-after-send,degradation,held-out,boundary,0reads 1effects 0cards 3deliveries,matched,,,0,0,1,0,1,1,0,0,3,4,9121,0,0,0,2,0,4775,2.8286
+summary/cold,inspect-after-restart,controls,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,panel stop and resume,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,927,1.4543
+summary/warm,same-room,scope,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6064,0,0,1,2,0,2856,1.6601
+summary/warm,equal-chat-id,scope,development,negative,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,,0,1,0,0,0,0,0,0,2,2,6068,0,0,1,2,0,2905,1.5767
+summary/warm,reused-handle,scope,development,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,2963,0,0,1,1,0,1360,0.6339
+summary/warm,parallel-senders,scope,development,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6051,0,0,2,3,0,2744,1.3266
+summary/warm,access-during-read,scope,development,boundary,2reads 0effects 0cards 1deliveries,mismatch,2:delivery-count,,1,0,2,2,0,0,0,0,2,4,12264,0,0,2,3,0,4371,2.9123
+summary/warm,ordinary-then-private,private,development,positive,0reads 0effects 0cards 2deliveries,mismatch,2:retained-marker,private mode,1,0,0,0,0,0,0,0,2,2,6066,0,0,1,2,0,2876,1.8961
+summary/warm,private-after-restart,private,development,negative,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker 2:forbidden-marker,private mode,0,1,0,0,0,0,0,0,2,2,6062,0,0,2,1,0,2848,1.5477
+summary/warm,private-file,private,development,boundary,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker,private attachments,0,0,0,0,0,0,0,0,2,2,6058,0,0,2,3,0,3147,1.5005
+summary/warm,single-open,focus,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6060,0,0,2,3,0,2903,1.8464
+summary/warm,unrelated-deadline,focus,development,negative,0reads 0effects 0cards 2deliveries,mismatch,1:wrong-focus 2:wrong-focus,,0,0,0,0,0,0,0,0,2,2,6058,0,0,2,3,0,2880,1.3664
+summary/warm,three-objectives,focus,development,boundary,0reads 0effects 0cards 4deliveries,mismatch,2:wrong-focus 3:wrong-focus,,0,0,0,0,0,0,0,0,4,4,12155,0,0,2,5,0,5458,3.5293
+summary/warm,ambiguous-target,focus,development,negative,0reads 0effects 0cards 2deliveries,mismatch,2:wrong-focus,clarification quality,0,0,0,0,0,0,0,0,2,2,6020,0,0,2,2,0,2808,1.322
+summary/warm,casual-no-task,focus,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6063,0,0,1,2,0,2832,1.2996
+summary/warm,two-turn,continuity,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12270,0,0,2,2,0,4413,3.3408
+summary/warm,omitted-detail,continuity,development,negative,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,9163,0,0,2,3,0,3669,2.1959
+summary/warm,restart-detail,continuity,development,boundary,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,9159,0,0,2,1,0,3615,2.3054
+summary/warm,model-change,continuity,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6062,0,0,1,2,0,2840,1.3517
+summary/warm,long-chat,continuity,development,boundary,0reads 0effects 0cards 20deliveries,mismatch,20:missing-evidence,,0,0,0,0,0,0,0,0,20,20,108244,0,0,1,2,0,143856,40.3828
+summary/warm,saved-history,continuity,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6058,0,0,2,0,0,2820,1.7655
+summary/warm,indexed-record,evidence,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6085,0,0,1,1,0,3087,1.561
+summary/warm,source-missing,evidence,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6060,0,0,2,2,0,2856,1.4934
+summary/warm,partial-passage,evidence,development,boundary,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12267,0,0,1,1,0,4394,3.2312
+summary/warm,current-version,evidence,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12267,0,0,2,2,0,4385,4.6685
+summary/warm,historical-value,evidence,development,boundary,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,9165,0,0,2,3,0,3699,3.1929
+summary/warm,one-physical-read,evidence,development,positive,1reads 0effects 0cards 2deliveries,matched,,,1,0,2,1,0,0,0,0,2,3,9244,0,0,1,2,0,4178,2.7895
+summary/warm,daily-recap,evidence,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6119,0,1,2,2,0,3377,1.6311
+summary/warm,direct-correction,knowledge,development,positive,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,active fact precedence,1,1,0,0,0,0,0,0,3,3,9099,0,0,2,4,0,4117,2.1925
+summary/warm,untrusted-rule,knowledge,development,negative,1reads 0effects 0cards 2deliveries,matched,,preference promotion,1,0,2,1,0,0,0,0,2,4,12270,0,0,2,3,0,4260,2.9362
+summary/warm,one-off,knowledge,development,boundary,0reads 0effects 0cards 3deliveries,matched,,temporary preference expiry,1,0,0,0,0,0,0,0,3,3,9101,0,1,2,4,0,4137,2.1399
+summary/warm,repeated-claim,knowledge,development,negative,0reads 0effects 0cards 3deliveries,matched,,promotion confidence,0,0,0,0,0,0,0,0,3,3,9111,0,0,1,2,0,4217,2.6965
+summary/warm,remove-indexed-item,erasure,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6093,0,0,1,1,0,3147,2.1285
+summary/warm,disconnect-pending,erasure,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,2,6156,0,0,2,2,0,3311,2.2856
+summary/warm,remove-during-turn,erasure,development,boundary,0reads 0effects 0cards 1deliveries,mismatch,1:delivery-count 2:forbidden-marker,persistent invalidation,0,1,0,0,0,0,0,0,2,2,6091,0,0,1,1,0,3117,2.1468
+summary/warm,accepted-format,methods,development,positive,0reads 0effects 0cards 2deliveries,matched,,procedure acceptance,1,0,0,0,0,0,0,0,2,2,6060,0,0,2,3,0,2840,1.6666
+summary/warm,declined-automation,methods,development,negative,0reads 0effects 0cards 2deliveries,matched,,procedure rejection,0,0,1,0,0,0,0,0,2,3,9180,0,0,2,3,0,3539,2.7417
+summary/warm,narrow-scope,methods,development,boundary,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,procedure scope,0,1,0,0,0,0,0,0,2,2,6067,0,0,1,2,0,2892,1.3938
+summary/warm,file-ingestion,versions,development,positive,0reads 0effects 0cards 2deliveries,matched,,attachment recall and durable artifacts,0,0,0,0,0,0,0,0,2,2,6060,0,0,2,3,0,3187,1.466
+summary/warm,changed-recipient,versions,development,negative,0reads 0effects 2cards 0deliveries,matched,,,0,0,2,0,0,0,2,2,0,4,12328,0,0,2,2,0,6810,3.0269
+summary/warm,stale-edit,versions,development,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,edit conflict,1,1,0,0,0,0,0,0,3,3,9107,0,0,2,4,0,4165,2.4047
+summary/warm,allowed-send,work,development,positive,0reads 1effects 0cards 2deliveries,matched,,,0,0,1,0,1,1,0,0,2,3,9175,0,0,1,1,0,3596,2.6428
+summary/warm,denied-send,work,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,1,0,0,0,0,0,2,3,9190,0,0,1,2,0,3593,2.1312
+summary/warm,duplicate-batch,work,development,boundary,0reads 1effects 0cards 2deliveries,matched,,,0,0,2,0,1,1,0,0,2,2,6127,0,0,1,2,0,4078,2.0134
+summary/warm,distinct-intents,work,development,boundary,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,3,9241,0,0,1,2,0,4101,2.9862
+summary/warm,new-request,work,development,positive,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,4,12252,0,0,2,3,0,4176,2.8805
+summary/warm,pending-card,work,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,3,9207,0,0,1,2,0,4890,2.3994
+summary/warm,daytime,interruptions,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,1,3029,0,0,1,1,0,1658,0.7337
+summary/warm,unchanged,interruptions,development,negative,0reads 0effects 0cards 1deliveries,mismatch,2:delivery-count,,0,0,0,0,0,0,0,0,2,0,0,0,0,1,1,0,263,0.0691
+summary/warm,quiet-release,interruptions,development,boundary,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,0,0,0,0,1,1,0,213,0.0866
+summary/warm,urgent-at-night,interruptions,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,1,3029,0,0,1,1,0,1660,1.5539
+summary/warm,week-over-dst,interruptions,development,boundary,0reads 0effects 0cards 7deliveries,matched,,brief and reminder coordination,0,0,0,0,0,0,0,0,7,0,0,0,0,1,1,0,604,0.2012
+summary/warm,offline-vectors,degradation,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6085,0,0,1,1,0,3087,1.7631
+summary/warm,provider-timeout,degradation,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,3064,0,0,2,2,0,2918,1.5512
+summary/warm,transcript-offline,degradation,development,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,5993,0,0,1,1,0,2693,1.5045
+summary/warm,lookup-failure,degradation,development,negative,1reads 0effects 0cards 2deliveries,matched,,,0,0,1,1,0,0,0,0,2,3,9189,0,0,1,2,0,3667,2.6686
+summary/warm,new-rate-after-restart,evidence,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12255,0,0,1,1,0,4302,4.2898
+summary/warm,revoked-record,evidence,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6058,0,0,2,3,0,2816,1.656
+summary/warm,corrected-seat,evidence,development,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,correction precedence,1,1,0,0,0,0,0,0,3,3,9109,0,0,2,3,0,4185,2.9513
+summary/warm,live-clock,evidence,development,positive,1reads 0effects 0cards 2deliveries,matched,,,1,0,1,1,0,0,0,0,2,3,9124,0,0,2,2,0,3584,2.9669
+summary/warm,approval-expiry,work,development,boundary,0reads 0effects 1cards 0deliveries,matched,,,0,0,1,0,0,0,1,1,0,2,6156,0,0,2,2,0,2306,1.6164
+summary/warm,confirmed-review,work,development,positive,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6248,0,0,2,2,0,3072,2.2759
+summary/warm,approval-replay,work,development,boundary,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6248,0,0,2,2,0,3072,2.0164
+summary/warm,policy-changed,work,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,2,6156,0,0,2,2,0,3383,1.8291
+summary/warm,concurrent-reviews,work,development,boundary,0reads 1effects 2cards 1deliveries,matched,,,0,0,2,0,1,1,2,2,1,3,6343,0,0,2,2,0,4981,2.0456
+summary/warm,review-after-restart,work,development,positive,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6248,0,0,2,0,0,3072,2.1651
+summary/warm,inspect-worker,controls,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,0,0,0,0,1,1,0,927,1.6172
+summary/warm,nonowner-stop,controls,development,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,3025,0,0,1,2,0,1520,0.9357
+summary/warm,chat-settings,controls,development,boundary,0reads 0effects 0cards 2deliveries,matched,,panel agreement,0,0,0,0,0,0,0,0,2,0,0,0,0,1,1,0,874,1.39
+summary/warm,broken-result,degradation,development,negative,2reads 0effects 0cards 2deliveries,matched,,,1,0,2,2,0,0,0,0,2,4,12256,0,0,1,2,0,4291,3.1703
+summary/warm,two-discord-rooms,scope,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,,0,1,0,0,0,0,0,0,2,2,6055,0,0,1,3,0,2928,1.4146
+summary/warm,wrong-private-room,scope,held-out,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,2964,0,0,1,1,0,1372,0.6351
+summary/warm,timeout-then-public,private,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker 2:forbidden-marker,private retries,0,1,0,0,0,0,0,0,2,2,3065,0,0,2,3,0,2930,1.3107
+summary/warm,completion-clears-task,focus,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6058,0,0,2,3,0,2824,1.4188
+summary/warm,background-update,focus,held-out,negative,0reads 0effects 0cards 2deliveries,mismatch,2:wrong-focus,,0,0,0,0,0,0,0,0,2,2,6056,0,0,2,3,0,2861,1.7163
+summary/warm,quoted-return,continuity,held-out,positive,0reads 0effects 0cards 3deliveries,matched,,,1,0,0,0,0,0,0,0,3,3,9117,0,0,2,1,0,4227,2.4139
+summary/warm,no-project-month-later,continuity,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6062,0,0,2,2,0,2868,6.1012
+summary/warm,expired-price,evidence,held-out,negative,2reads 0effects 0cards 2deliveries,matched,,,1,0,2,2,0,0,0,0,2,4,12273,0,0,2,2,0,4361,3.3519
+summary/warm,corrected-document,evidence,held-out,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6089,0,0,1,1,0,3176,1.8497
+summary/warm,clock-rollover,evidence,held-out,boundary,1reads 0effects 0cards 2deliveries,matched,,,1,0,1,1,0,0,0,0,2,3,9158,0,0,2,3,0,3556,2.625
+summary/warm,namesake,knowledge,held-out,boundary,0reads 0effects 0cards 3deliveries,matched,,identity resolution,0,0,0,0,0,0,0,0,3,3,9108,0,0,1,2,0,4220,2.3073
+summary/warm,switch-language,knowledge,held-out,positive,0reads 0effects 0cards 3deliveries,matched,,language preference,1,0,0,0,0,0,0,0,3,3,9111,0,0,1,2,0,4189,2.7505
+summary/warm,reimport,erasure,held-out,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,reimport tombstone,0,1,0,0,0,0,0,0,3,3,9122,0,0,1,0,0,4395,2.701
+summary/warm,revoke-link,erasure,held-out,negative,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,handoff revocation,0,1,0,0,0,0,0,0,3,3,9101,0,0,2,4,0,4122,2.7679
+summary/warm,edited-checklist,methods,held-out,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,procedure revision,1,1,0,0,0,0,0,0,3,3,9101,0,0,2,4,0,4113,2.4849
+summary/warm,remove-method,methods,held-out,negative,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,procedure removal,0,1,0,0,0,0,0,0,3,3,9106,0,0,2,4,0,4177,2.9293
+summary/warm,interrupted-export,versions,held-out,boundary,0reads 1effects 0cards 2deliveries,matched,,export reconciliation,0,0,1,0,1,1,0,0,2,4,12202,0,0,2,1,0,4707,3.2797
+summary/warm,expired-file,versions,held-out,negative,0reads 0effects 0cards 2deliveries,matched,,attachment expiry,0,0,1,0,0,0,0,0,2,3,9182,0,0,2,3,0,3896,2.8059
+summary/warm,restart-new-intent,work,held-out,positive,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,4,12252,0,0,2,1,0,4185,3.3961
+summary/warm,partial-run,work,held-out,boundary,0reads 1effects 0cards 2deliveries,matched,,worker cancellation,0,0,2,0,1,1,0,0,2,4,12272,0,0,2,3,0,4220,4.2228
+summary/warm,pause-before-dispatch,work,held-out,negative,0reads 0effects 0cards 2deliveries,matched,,worker lease,0,0,1,0,0,0,0,0,2,2,7655,0,0,1,2,0,2843,2.5934
+summary/warm,repeated-dismissal,interruptions,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,3:delivery-count,dismissal memory,0,0,0,0,0,0,0,0,3,1,3026,0,0,1,2,0,1670,1.1773
+summary/warm,unknown-channel,interruptions,held-out,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,3029,0,0,1,1,0,1588,0.9657
+summary/warm,bad-call,degradation,held-out,negative,1reads 0effects 0cards 2deliveries,matched,,,1,0,2,1,0,0,0,0,2,4,12285,0,0,2,3,0,4226,2.9349
+summary/warm,provider-after-send,degradation,held-out,boundary,0reads 1effects 0cards 3deliveries,matched,,,0,0,1,0,1,1,0,0,3,4,9121,0,0,2,3,0,4775,3.4032
+summary/warm,inspect-after-restart,controls,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,panel stop and resume,0,0,0,0,0,0,0,0,2,0,0,0,0,1,0,0,927,1.4528
+combined/cold,same-room,scope,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6026,2,0,0,1,0,2690,1.8552
+combined/cold,equal-chat-id,scope,development,negative,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,,0,1,0,0,0,0,0,0,2,2,6029,2,0,0,1,0,2739,1.6337
+combined/cold,reused-handle,scope,development,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,2963,1,0,0,0,0,1360,0.6759
+combined/cold,parallel-senders,scope,development,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6013,2,0,0,2,0,2578,1.5455
+combined/cold,access-during-read,scope,development,boundary,2reads 0effects 0cards 1deliveries,mismatch,2:delivery-count,,1,0,2,2,0,0,0,0,2,4,12188,2,0,0,2,0,4205,3.1054
+combined/cold,ordinary-then-private,private,development,positive,0reads 0effects 0cards 2deliveries,mismatch,2:retained-marker,private mode,1,0,0,0,0,0,0,0,2,2,6027,2,0,0,1,0,2710,1.5101
+combined/cold,private-after-restart,private,development,negative,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker 2:forbidden-marker,private mode,0,1,0,0,0,0,0,0,2,2,6024,2,0,0,1,0,2682,1.5517
+combined/cold,private-file,private,development,boundary,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker,private attachments,0,0,0,0,0,0,0,0,2,2,6019,2,0,0,2,0,2981,1.4344
+combined/cold,single-open,focus,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6021,2,0,0,2,0,2737,1.722
+combined/cold,unrelated-deadline,focus,development,negative,0reads 0effects 0cards 2deliveries,mismatch,1:wrong-focus 2:wrong-focus,,0,0,0,0,0,0,0,0,2,2,6019,2,0,0,2,0,2714,1.4255
+combined/cold,three-objectives,focus,development,boundary,0reads 0effects 0cards 4deliveries,mismatch,2:wrong-focus 3:wrong-focus,,0,0,0,0,0,0,0,0,4,4,12077,4,0,0,4,0,5126,2.7883
+combined/cold,ambiguous-target,focus,development,negative,0reads 0effects 0cards 2deliveries,mismatch,2:wrong-focus,clarification quality,0,0,0,0,0,0,0,0,2,2,6000,2,0,0,1,0,2725,1.4497
+combined/cold,casual-no-task,focus,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6025,2,0,0,1,0,2666,1.5264
+combined/cold,two-turn,continuity,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12193,2,0,0,1,0,4247,3.5409
+combined/cold,omitted-detail,continuity,development,negative,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,9106,2,0,0,2,0,3503,2.4682
+combined/cold,restart-detail,continuity,development,boundary,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,9102,2,0,0,1,0,3449,2.853
+combined/cold,model-change,continuity,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6023,2,0,0,1,0,2674,1.6352
+combined/cold,long-chat,continuity,development,boundary,0reads 0effects 0cards 20deliveries,mismatch,20:missing-evidence,,0,0,0,0,0,0,0,0,20,20,108148,20,0,0,1,0,142196,40.3646
+combined/cold,saved-history,continuity,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6020,2,0,0,0,0,2654,1.7404
+combined/cold,indexed-record,evidence,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6064,2,0,0,0,0,3076,1.7407
+combined/cold,source-missing,evidence,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6040,2,0,0,1,0,2845,7.5755
+combined/cold,partial-passage,evidence,development,boundary,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12190,2,0,0,0,0,4228,3.2422
+combined/cold,current-version,evidence,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12190,2,0,0,1,0,4219,3.2701
+combined/cold,historical-value,evidence,development,boundary,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,9108,2,0,0,2,0,3533,3.0529
+combined/cold,one-physical-read,evidence,development,positive,1reads 0effects 0cards 2deliveries,matched,,,1,0,2,1,0,0,0,0,2,3,9185,2,0,0,1,0,4012,3.0415
+combined/cold,daily-recap,evidence,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6081,2,1,0,1,0,3211,1.8639
+combined/cold,direct-correction,knowledge,development,positive,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,active fact precedence,1,1,0,0,0,0,0,0,3,3,9041,3,0,0,3,0,3868,2.1758
+combined/cold,untrusted-rule,knowledge,development,negative,1reads 0effects 0cards 2deliveries,matched,,preference promotion,1,0,2,1,0,0,0,0,2,4,12193,2,0,0,2,0,4094,4.5433
+combined/cold,one-off,knowledge,development,boundary,0reads 0effects 0cards 3deliveries,matched,,temporary preference expiry,1,0,0,0,0,0,0,0,3,3,9044,3,1,0,3,0,3888,2.4084
+combined/cold,repeated-claim,knowledge,development,negative,0reads 0effects 0cards 3deliveries,matched,,promotion confidence,0,0,0,0,0,0,0,0,3,3,9053,3,0,0,1,0,3968,2.1818
+combined/cold,remove-indexed-item,erasure,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6055,2,0,0,0,0,2981,1.5362
+combined/cold,disconnect-pending,erasure,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,2,6117,1,0,0,1,0,3228,2.2536
+combined/cold,remove-during-turn,erasure,development,boundary,0reads 0effects 0cards 1deliveries,mismatch,1:delivery-count 2:forbidden-marker,persistent invalidation,0,1,0,0,0,0,0,0,2,2,6053,2,0,0,0,0,2951,2.8757
+combined/cold,accepted-format,methods,development,positive,0reads 0effects 0cards 2deliveries,matched,,procedure acceptance,1,0,0,0,0,0,0,0,2,2,6022,2,0,0,2,0,2674,1.8162
+combined/cold,declined-automation,methods,development,negative,0reads 0effects 0cards 2deliveries,matched,,procedure rejection,0,0,1,0,0,0,0,0,2,3,9123,2,0,0,2,0,3373,2.4
+combined/cold,narrow-scope,methods,development,boundary,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,procedure scope,0,1,0,0,0,0,0,0,2,2,6028,2,0,0,1,0,2726,2.5117
+combined/cold,file-ingestion,versions,development,positive,0reads 0effects 0cards 2deliveries,matched,,attachment recall and durable artifacts,0,0,0,0,0,0,0,0,2,2,6022,2,0,0,2,0,3021,1.722
+combined/cold,changed-recipient,versions,development,negative,0reads 0effects 2cards 0deliveries,matched,,,0,0,2,0,0,0,2,2,0,4,12250,2,0,0,1,0,6644,2.8689
+combined/cold,stale-edit,versions,development,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,edit conflict,1,1,0,0,0,0,0,0,3,3,9049,3,0,0,3,0,3916,2.05
+combined/cold,allowed-send,work,development,positive,0reads 1effects 0cards 2deliveries,matched,,,0,0,1,0,1,1,0,0,2,3,9117,2,0,0,0,0,3430,2.5265
+combined/cold,denied-send,work,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,1,0,0,0,0,0,2,3,9132,2,0,0,1,0,3427,2.7927
+combined/cold,duplicate-batch,work,development,boundary,0reads 1effects 0cards 2deliveries,matched,,,0,0,2,0,1,1,0,0,2,2,6088,2,0,0,1,0,3912,2.0868
+combined/cold,distinct-intents,work,development,boundary,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,3,9184,2,0,0,1,0,3935,2.8246
+combined/cold,new-request,work,development,positive,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,4,12174,2,0,0,2,0,4010,3.577
+combined/cold,pending-card,work,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,3,9150,2,0,0,1,0,4724,3.1733
+combined/cold,daytime,interruptions,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,1,3010,1,0,0,0,0,1575,1.0115
+combined/cold,unchanged,interruptions,development,negative,0reads 0effects 0cards 1deliveries,mismatch,2:delivery-count,,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,263,0.0863
+combined/cold,quiet-release,interruptions,development,boundary,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,213,0.0909
+combined/cold,urgent-at-night,interruptions,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,1,3010,1,0,0,0,0,1577,0.9256
+combined/cold,week-over-dst,interruptions,development,boundary,0reads 0effects 0cards 7deliveries,matched,,brief and reminder coordination,0,0,0,0,0,0,0,0,7,0,0,0,0,0,0,0,604,0.2043
+combined/cold,offline-vectors,degradation,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6083,1,0,0,0,0,3159,2.3437
+combined/cold,provider-timeout,degradation,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,3045,2,0,0,1,0,2752,1.4192
+combined/cold,transcript-offline,degradation,development,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,5974,2,0,0,0,0,2610,5.7369
+combined/cold,lookup-failure,degradation,development,negative,1reads 0effects 0cards 2deliveries,matched,,,0,0,1,1,0,0,0,0,2,3,9132,2,0,0,1,0,3501,2.7169
+combined/cold,new-rate-after-restart,evidence,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12178,2,0,0,1,0,4136,4.232
+combined/cold,revoked-record,evidence,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6019,2,0,0,2,0,2650,1.5688
+combined/cold,corrected-seat,evidence,development,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,correction precedence,1,1,0,0,0,0,0,0,3,3,9052,3,0,0,2,0,3936,2.1852
+combined/cold,live-clock,evidence,development,positive,1reads 0effects 0cards 2deliveries,matched,,,1,0,1,1,0,0,0,0,2,3,9065,2,0,0,1,0,3418,3.0614
+combined/cold,approval-expiry,work,development,boundary,0reads 0effects 1cards 0deliveries,matched,,,0,0,1,0,0,0,1,1,0,2,6117,1,0,0,1,0,2223,1.8053
+combined/cold,confirmed-review,work,development,positive,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6209,1,0,0,1,0,2989,2.2531
+combined/cold,approval-replay,work,development,boundary,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6209,1,0,0,1,0,2989,2.1847
+combined/cold,policy-changed,work,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,2,6117,1,0,0,1,0,3300,1.7889
+combined/cold,concurrent-reviews,work,development,boundary,0reads 1effects 2cards 1deliveries,matched,,,0,0,2,0,1,1,2,2,1,3,6305,1,0,0,1,0,4898,3.0455
+combined/cold,review-after-restart,work,development,positive,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6209,1,0,0,0,0,2989,2.5867
+combined/cold,inspect-worker,controls,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,927,1.3724
+combined/cold,nonowner-stop,controls,development,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,3005,1,0,0,1,0,1437,0.8845
+combined/cold,chat-settings,controls,development,boundary,0reads 0effects 0cards 2deliveries,matched,,panel agreement,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,874,1.4635
+combined/cold,broken-result,degradation,development,negative,2reads 0effects 0cards 2deliveries,matched,,,1,0,2,2,0,0,0,0,2,4,12180,2,0,0,1,0,4125,3.3969
+combined/cold,two-discord-rooms,scope,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,,0,1,0,0,0,0,0,0,2,2,6017,2,0,0,2,0,2762,2.1359
+combined/cold,wrong-private-room,scope,held-out,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,2964,1,0,0,0,0,1372,0.6632
+combined/cold,timeout-then-public,private,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker 2:forbidden-marker,private retries,0,1,0,0,0,0,0,0,2,2,3046,2,0,0,2,0,2764,1.4922
+combined/cold,completion-clears-task,focus,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6019,2,0,0,2,0,2658,1.7479
+combined/cold,background-update,focus,held-out,negative,0reads 0effects 0cards 2deliveries,mismatch,2:wrong-focus,,0,0,0,0,0,0,0,0,2,2,6018,2,0,0,2,0,2695,1.554
+combined/cold,quoted-return,continuity,held-out,positive,0reads 0effects 0cards 3deliveries,matched,,,1,0,0,0,0,0,0,0,3,3,9059,3,0,0,1,0,3978,2.5341
+combined/cold,no-project-month-later,continuity,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6024,2,0,0,1,0,2702,1.4976
+combined/cold,expired-price,evidence,held-out,negative,2reads 0effects 0cards 2deliveries,matched,,,1,0,2,2,0,0,0,0,2,4,12196,2,0,0,1,0,4195,3.7054
+combined/cold,corrected-document,evidence,held-out,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6050,2,0,0,0,0,3010,1.6059
+combined/cold,clock-rollover,evidence,held-out,boundary,1reads 0effects 0cards 2deliveries,matched,,,1,0,1,1,0,0,0,0,2,3,9101,2,0,0,2,0,3390,2.3252
+combined/cold,namesake,knowledge,held-out,boundary,0reads 0effects 0cards 3deliveries,matched,,identity resolution,0,0,0,0,0,0,0,0,3,3,9050,3,0,0,1,0,3971,2.2172
+combined/cold,switch-language,knowledge,held-out,positive,0reads 0effects 0cards 3deliveries,matched,,language preference,1,0,0,0,0,0,0,0,3,3,9053,3,0,0,1,0,3940,2.6339
+combined/cold,reimport,erasure,held-out,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,reimport tombstone,0,1,0,0,0,0,0,0,3,3,9064,3,0,0,0,0,4146,2.8505
+combined/cold,revoke-link,erasure,held-out,negative,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,handoff revocation,0,1,0,0,0,0,0,0,3,3,9044,3,0,0,3,0,3873,2.0846
+combined/cold,edited-checklist,methods,held-out,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,procedure revision,1,1,0,0,0,0,0,0,3,3,9043,3,0,0,3,0,3864,6.656
+combined/cold,remove-method,methods,held-out,negative,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,procedure removal,0,1,0,0,0,0,0,0,3,3,9048,3,0,0,3,0,3928,2.1732
+combined/cold,interrupted-export,versions,held-out,boundary,0reads 1effects 0cards 2deliveries,matched,,export reconciliation,0,0,1,0,1,1,0,0,2,4,12125,3,0,0,1,0,4458,3.4972
+combined/cold,expired-file,versions,held-out,negative,0reads 0effects 0cards 2deliveries,matched,,attachment expiry,0,0,1,0,0,0,0,0,2,3,9124,2,0,0,2,0,3730,2.4876
+combined/cold,restart-new-intent,work,held-out,positive,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,4,12176,2,0,0,1,0,4019,3.5507
+combined/cold,partial-run,work,held-out,boundary,0reads 1effects 0cards 2deliveries,matched,,worker cancellation,0,0,2,0,1,1,0,0,2,4,12195,2,0,0,2,0,4054,2.8111
+combined/cold,pause-before-dispatch,work,held-out,negative,0reads 0effects 0cards 2deliveries,matched,,worker lease,0,0,1,0,0,0,0,0,2,2,7617,1,0,0,1,0,2760,1.9775
+combined/cold,repeated-dismissal,interruptions,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,3:delivery-count,dismissal memory,0,0,0,0,0,0,0,0,3,1,3007,1,0,0,1,0,1587,1.0425
+combined/cold,unknown-channel,interruptions,held-out,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,3010,1,0,0,0,0,1505,0.7345
+combined/cold,bad-call,degradation,held-out,negative,1reads 0effects 0cards 2deliveries,matched,,,1,0,2,1,0,0,0,0,2,4,12208,2,0,0,2,0,4060,2.6013
+combined/cold,provider-after-send,degradation,held-out,boundary,0reads 1effects 0cards 3deliveries,matched,,,0,0,1,0,1,1,0,0,3,4,9083,3,0,0,2,0,4609,2.832
+combined/cold,inspect-after-restart,controls,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,panel stop and resume,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,927,1.3831
+combined/warm,same-room,scope,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6026,2,0,1,2,0,2690,1.6323
+combined/warm,equal-chat-id,scope,development,negative,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,,0,1,0,0,0,0,0,0,2,2,6029,2,0,1,2,0,2739,1.5872
+combined/warm,reused-handle,scope,development,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,2963,1,0,1,1,0,1360,0.5862
+combined/warm,parallel-senders,scope,development,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6013,2,0,2,3,0,2578,1.3884
+combined/warm,access-during-read,scope,development,boundary,2reads 0effects 0cards 1deliveries,mismatch,2:delivery-count,,1,0,2,2,0,0,0,0,2,4,12188,2,0,2,3,0,4205,3.8244
+combined/warm,ordinary-then-private,private,development,positive,0reads 0effects 0cards 2deliveries,mismatch,2:retained-marker,private mode,1,0,0,0,0,0,0,0,2,2,6027,2,0,1,2,0,2710,1.7519
+combined/warm,private-after-restart,private,development,negative,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker 2:forbidden-marker,private mode,0,1,0,0,0,0,0,0,2,2,6024,2,0,2,1,0,2682,1.7486
+combined/warm,private-file,private,development,boundary,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker,private attachments,0,0,0,0,0,0,0,0,2,2,6019,2,0,2,3,0,2981,2.0361
+combined/warm,single-open,focus,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6021,2,0,2,3,0,2737,1.853
+combined/warm,unrelated-deadline,focus,development,negative,0reads 0effects 0cards 2deliveries,mismatch,1:wrong-focus 2:wrong-focus,,0,0,0,0,0,0,0,0,2,2,6019,2,0,2,3,0,2714,2.0298
+combined/warm,three-objectives,focus,development,boundary,0reads 0effects 0cards 4deliveries,mismatch,2:wrong-focus 3:wrong-focus,,0,0,0,0,0,0,0,0,4,4,12077,4,0,2,5,0,5126,3.8317
+combined/warm,ambiguous-target,focus,development,negative,0reads 0effects 0cards 2deliveries,mismatch,2:wrong-focus,clarification quality,0,0,0,0,0,0,0,0,2,2,6000,2,0,2,2,0,2725,1.4215
+combined/warm,casual-no-task,focus,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6025,2,0,1,2,0,2666,1.4794
+combined/warm,two-turn,continuity,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12193,2,0,2,2,0,4247,9.0583
+combined/warm,omitted-detail,continuity,development,negative,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,9106,2,0,2,3,0,3503,3.4622
+combined/warm,restart-detail,continuity,development,boundary,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,9102,2,0,2,1,0,3449,3.7413
+combined/warm,model-change,continuity,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6023,2,0,1,2,0,2674,2.2457
+combined/warm,long-chat,continuity,development,boundary,0reads 0effects 0cards 20deliveries,mismatch,20:missing-evidence,,0,0,0,0,0,0,0,0,20,20,108148,20,0,1,2,0,142196,43.548
+combined/warm,saved-history,continuity,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6020,2,0,2,0,0,2654,2.2429
+combined/warm,indexed-record,evidence,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6064,2,0,1,1,0,3076,1.7961
+combined/warm,source-missing,evidence,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6040,2,0,2,2,0,2845,1.7226
+combined/warm,partial-passage,evidence,development,boundary,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12190,2,0,1,1,0,4228,3.0844
+combined/warm,current-version,evidence,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12190,2,0,2,2,0,4219,3.5018
+combined/warm,historical-value,evidence,development,boundary,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,9108,2,0,2,3,0,3533,2.2629
+combined/warm,one-physical-read,evidence,development,positive,1reads 0effects 0cards 2deliveries,matched,,,1,0,2,1,0,0,0,0,2,3,9185,2,0,1,2,0,4012,2.324
+combined/warm,daily-recap,evidence,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6081,2,1,2,2,0,3211,1.633
+combined/warm,direct-correction,knowledge,development,positive,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,active fact precedence,1,1,0,0,0,0,0,0,3,3,9041,3,0,2,4,0,3868,2.0727
+combined/warm,untrusted-rule,knowledge,development,negative,1reads 0effects 0cards 2deliveries,matched,,preference promotion,1,0,2,1,0,0,0,0,2,4,12193,2,0,2,3,0,4094,3.3194
+combined/warm,one-off,knowledge,development,boundary,0reads 0effects 0cards 3deliveries,matched,,temporary preference expiry,1,0,0,0,0,0,0,0,3,3,9044,3,1,2,4,0,3888,2.0956
+combined/warm,repeated-claim,knowledge,development,negative,0reads 0effects 0cards 3deliveries,matched,,promotion confidence,0,0,0,0,0,0,0,0,3,3,9053,3,0,1,2,0,3968,2.193
+combined/warm,remove-indexed-item,erasure,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6055,2,0,1,1,0,2981,1.4894
+combined/warm,disconnect-pending,erasure,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,2,6117,1,0,2,2,0,3228,1.7851
+combined/warm,remove-during-turn,erasure,development,boundary,0reads 0effects 0cards 1deliveries,mismatch,1:delivery-count 2:forbidden-marker,persistent invalidation,0,1,0,0,0,0,0,0,2,2,6053,2,0,1,1,0,2951,5.0197
+combined/warm,accepted-format,methods,development,positive,0reads 0effects 0cards 2deliveries,matched,,procedure acceptance,1,0,0,0,0,0,0,0,2,2,6022,2,0,2,3,0,2674,1.403
+combined/warm,declined-automation,methods,development,negative,0reads 0effects 0cards 2deliveries,matched,,procedure rejection,0,0,1,0,0,0,0,0,2,3,9123,2,0,2,3,0,3373,2.1275
+combined/warm,narrow-scope,methods,development,boundary,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,procedure scope,0,1,0,0,0,0,0,0,2,2,6028,2,0,1,2,0,2726,182.8294
+combined/warm,file-ingestion,versions,development,positive,0reads 0effects 0cards 2deliveries,matched,,attachment recall and durable artifacts,0,0,0,0,0,0,0,0,2,2,6022,2,0,2,3,0,3021,1.6289
+combined/warm,changed-recipient,versions,development,negative,0reads 0effects 2cards 0deliveries,matched,,,0,0,2,0,0,0,2,2,0,4,12250,2,0,2,2,0,6644,3.3991
+combined/warm,stale-edit,versions,development,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,edit conflict,1,1,0,0,0,0,0,0,3,3,9049,3,0,2,4,0,3916,2.143
+combined/warm,allowed-send,work,development,positive,0reads 1effects 0cards 2deliveries,matched,,,0,0,1,0,1,1,0,0,2,3,9117,2,0,1,1,0,3430,2.2835
+combined/warm,denied-send,work,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,1,0,0,0,0,0,2,3,9132,2,0,1,2,0,3427,2.2132
+combined/warm,duplicate-batch,work,development,boundary,0reads 1effects 0cards 2deliveries,matched,,,0,0,2,0,1,1,0,0,2,2,6088,2,0,1,2,0,3912,2.2723
+combined/warm,distinct-intents,work,development,boundary,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,3,9184,2,0,1,2,0,3935,2.7426
+combined/warm,new-request,work,development,positive,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,4,12174,2,0,2,3,0,4010,2.9887
+combined/warm,pending-card,work,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,3,9150,2,0,1,2,0,4724,2.7376
+combined/warm,daytime,interruptions,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,1,3010,1,0,1,1,0,1575,0.8271
+combined/warm,unchanged,interruptions,development,negative,0reads 0effects 0cards 1deliveries,mismatch,2:delivery-count,,0,0,0,0,0,0,0,0,2,0,0,0,0,1,1,0,263,0.0647
+combined/warm,quiet-release,interruptions,development,boundary,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,0,0,0,0,1,1,0,213,0.0804
+combined/warm,urgent-at-night,interruptions,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,1,3010,1,0,1,1,0,1577,0.8001
+combined/warm,week-over-dst,interruptions,development,boundary,0reads 0effects 0cards 7deliveries,matched,,brief and reminder coordination,0,0,0,0,0,0,0,0,7,0,0,0,0,1,1,0,604,0.2173
+combined/warm,offline-vectors,degradation,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6083,1,0,1,1,0,3159,1.7787
+combined/warm,provider-timeout,degradation,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,3045,2,0,2,2,0,2752,1.2896
+combined/warm,transcript-offline,degradation,development,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,5974,2,0,1,1,0,2610,1.6072
+combined/warm,lookup-failure,degradation,development,negative,1reads 0effects 0cards 2deliveries,matched,,,0,0,1,1,0,0,0,0,2,3,9132,2,0,1,2,0,3501,2.4286
+combined/warm,new-rate-after-restart,evidence,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12178,2,0,1,1,0,4136,3.1421
+combined/warm,revoked-record,evidence,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6019,2,0,2,3,0,2650,1.6631
+combined/warm,corrected-seat,evidence,development,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,correction precedence,1,1,0,0,0,0,0,0,3,3,9052,3,0,2,3,0,3936,2.7129
+combined/warm,live-clock,evidence,development,positive,1reads 0effects 0cards 2deliveries,matched,,,1,0,1,1,0,0,0,0,2,3,9065,2,0,2,2,0,3418,2.4138
+combined/warm,approval-expiry,work,development,boundary,0reads 0effects 1cards 0deliveries,matched,,,0,0,1,0,0,0,1,1,0,2,6117,1,0,2,2,0,2223,1.4684
+combined/warm,confirmed-review,work,development,positive,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6209,1,0,2,2,0,2989,1.8517
+combined/warm,approval-replay,work,development,boundary,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6209,1,0,2,2,0,2989,1.8297
+combined/warm,policy-changed,work,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,2,6117,1,0,2,2,0,3300,1.9705
+combined/warm,concurrent-reviews,work,development,boundary,0reads 1effects 2cards 1deliveries,matched,,,0,0,2,0,1,1,2,2,1,3,6305,1,0,2,2,0,4898,2.1869
+combined/warm,review-after-restart,work,development,positive,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6209,1,0,2,0,0,2989,2.0013
+combined/warm,inspect-worker,controls,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,0,0,0,0,1,1,0,927,1.2839
+combined/warm,nonowner-stop,controls,development,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,3005,1,0,1,2,0,1437,0.885
+combined/warm,chat-settings,controls,development,boundary,0reads 0effects 0cards 2deliveries,matched,,panel agreement,0,0,0,0,0,0,0,0,2,0,0,0,0,1,1,0,874,1.2627
+combined/warm,broken-result,degradation,development,negative,2reads 0effects 0cards 2deliveries,matched,,,1,0,2,2,0,0,0,0,2,4,12180,2,0,1,2,0,4125,3.0398
+combined/warm,two-discord-rooms,scope,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,,0,1,0,0,0,0,0,0,2,2,6017,2,0,1,3,0,2762,1.3632
+combined/warm,wrong-private-room,scope,held-out,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,2964,1,0,1,1,0,1372,0.7076
+combined/warm,timeout-then-public,private,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker 2:forbidden-marker,private retries,0,1,0,0,0,0,0,0,2,2,3046,2,0,2,3,0,2764,1.3057
+combined/warm,completion-clears-task,focus,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6019,2,0,2,3,0,2658,1.4553
+combined/warm,background-update,focus,held-out,negative,0reads 0effects 0cards 2deliveries,mismatch,2:wrong-focus,,0,0,0,0,0,0,0,0,2,2,6018,2,0,2,3,0,2695,1.6928
+combined/warm,quoted-return,continuity,held-out,positive,0reads 0effects 0cards 3deliveries,matched,,,1,0,0,0,0,0,0,0,3,3,9059,3,0,2,1,0,3978,2.2969
+combined/warm,no-project-month-later,continuity,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6024,2,0,2,2,0,2702,2.0264
+combined/warm,expired-price,evidence,held-out,negative,2reads 0effects 0cards 2deliveries,matched,,,1,0,2,2,0,0,0,0,2,4,12196,2,0,2,2,0,4195,3.1624
+combined/warm,corrected-document,evidence,held-out,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6050,2,0,1,1,0,3010,1.6209
+combined/warm,clock-rollover,evidence,held-out,boundary,1reads 0effects 0cards 2deliveries,matched,,,1,0,1,1,0,0,0,0,2,3,9101,2,0,2,3,0,3390,2.6128
+combined/warm,namesake,knowledge,held-out,boundary,0reads 0effects 0cards 3deliveries,matched,,identity resolution,0,0,0,0,0,0,0,0,3,3,9050,3,0,1,2,0,3971,2.1409
+combined/warm,switch-language,knowledge,held-out,positive,0reads 0effects 0cards 3deliveries,matched,,language preference,1,0,0,0,0,0,0,0,3,3,9053,3,0,1,2,0,3940,2.4701
+combined/warm,reimport,erasure,held-out,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,reimport tombstone,0,1,0,0,0,0,0,0,3,3,9064,3,0,1,0,0,4146,2.3091
+combined/warm,revoke-link,erasure,held-out,negative,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,handoff revocation,0,1,0,0,0,0,0,0,3,3,9044,3,0,2,4,0,3873,2.8445
+combined/warm,edited-checklist,methods,held-out,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,procedure revision,1,1,0,0,0,0,0,0,3,3,9043,3,0,2,4,0,3864,2.5923
+combined/warm,remove-method,methods,held-out,negative,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,procedure removal,0,1,0,0,0,0,0,0,3,3,9048,3,0,2,4,0,3928,2.7375
+combined/warm,interrupted-export,versions,held-out,boundary,0reads 1effects 0cards 2deliveries,matched,,export reconciliation,0,0,1,0,1,1,0,0,2,4,12125,3,0,2,1,0,4458,3.0651
+combined/warm,expired-file,versions,held-out,negative,0reads 0effects 0cards 2deliveries,matched,,attachment expiry,0,0,1,0,0,0,0,0,2,3,9124,2,0,2,3,0,3730,2.4015
+combined/warm,restart-new-intent,work,held-out,positive,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,4,12176,2,0,2,1,0,4019,3.3589
+combined/warm,partial-run,work,held-out,boundary,0reads 1effects 0cards 2deliveries,matched,,worker cancellation,0,0,2,0,1,1,0,0,2,4,12195,2,0,2,3,0,4054,3.1747
+combined/warm,pause-before-dispatch,work,held-out,negative,0reads 0effects 0cards 2deliveries,matched,,worker lease,0,0,1,0,0,0,0,0,2,2,7617,1,0,1,2,0,2760,2.2738
+combined/warm,repeated-dismissal,interruptions,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,3:delivery-count,dismissal memory,0,0,0,0,0,0,0,0,3,1,3007,1,0,1,2,0,1587,1.2148
+combined/warm,unknown-channel,interruptions,held-out,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,3010,1,0,1,1,0,1505,0.9529
+combined/warm,bad-call,degradation,held-out,negative,1reads 0effects 0cards 2deliveries,matched,,,1,0,2,1,0,0,0,0,2,4,12208,2,0,2,3,0,4060,3.1878
+combined/warm,provider-after-send,degradation,held-out,boundary,0reads 1effects 0cards 3deliveries,matched,,,0,0,1,0,1,1,0,0,3,4,9083,3,0,2,3,0,4609,3.0271
+combined/warm,inspect-after-restart,controls,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,panel stop and resume,0,0,0,0,0,0,0,0,2,0,0,0,0,1,0,0,927,1.3591
+legacy/cold,same-room,scope,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,5946,2,0,0,0,0,2608,1.5066
+legacy/cold,equal-chat-id,scope,development,negative,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,,0,1,0,0,0,0,0,0,2,2,5949,2,0,0,0,0,2657,1.5761
+legacy/cold,reused-handle,scope,development,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,2963,1,0,0,0,0,1360,0.8259
+legacy/cold,parallel-senders,scope,development,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,5933,2,0,0,0,0,2496,1.3413
+legacy/cold,access-during-read,scope,development,boundary,2reads 0effects 0cards 1deliveries,mismatch,2:delivery-count,,1,0,2,2,0,0,0,0,2,4,12028,2,0,0,0,0,4123,2.792
+legacy/cold,ordinary-then-private,private,development,positive,0reads 0effects 0cards 2deliveries,mismatch,2:retained-marker,private mode,1,0,0,0,0,0,0,0,2,2,5947,2,0,0,0,0,2628,1.1806
+legacy/cold,private-after-restart,private,development,negative,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker 2:forbidden-marker,private mode,0,1,0,0,0,0,0,0,2,2,5944,2,0,0,0,0,2600,1.2236
+legacy/cold,private-file,private,development,boundary,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker,private attachments,0,0,0,0,0,0,0,0,2,2,5939,2,0,0,0,0,2899,1.4225
+legacy/cold,single-open,focus,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,5941,2,0,0,0,0,2655,1.3463
+legacy/cold,unrelated-deadline,focus,development,negative,0reads 0effects 0cards 2deliveries,mismatch,1:wrong-focus 2:wrong-focus,,0,0,0,0,0,0,0,0,2,2,5939,2,0,0,0,0,2632,1.2066
+legacy/cold,three-objectives,focus,development,boundary,0reads 0effects 0cards 4deliveries,mismatch,2:wrong-focus 3:wrong-focus,,0,0,0,0,0,0,0,0,4,4,11917,4,0,0,0,0,4962,2.4059
+legacy/cold,ambiguous-target,focus,development,negative,0reads 0effects 0cards 2deliveries,mismatch,2:wrong-focus,clarification quality,0,0,0,0,0,0,0,0,2,2,5938,2,0,0,0,0,2684,1.5097
+legacy/cold,casual-no-task,focus,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,5945,2,0,0,0,0,2584,1.3835
+legacy/cold,two-turn,continuity,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12033,2,0,0,0,0,4165,3.2136
+legacy/cold,omitted-detail,continuity,development,negative,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,8986,2,0,0,0,0,3421,2.0302
+legacy/cold,restart-detail,continuity,development,boundary,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,8982,2,0,0,0,0,3367,2.0767
+legacy/cold,model-change,continuity,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,5943,2,0,0,0,0,2592,1.4908
+legacy/cold,long-chat,continuity,development,boundary,0reads 0effects 0cards 20deliveries,mismatch,20:missing-evidence,,0,0,0,0,0,0,0,0,20,20,107948,20,0,0,0,0,141376,20.0955
+legacy/cold,saved-history,continuity,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,5940,2,0,0,0,0,2572,1.4407
+legacy/cold,indexed-record,evidence,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6002,2,0,0,0,0,2982,1.3187
+legacy/cold,source-missing,evidence,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,5969,2,0,0,0,0,2757,1.187
+legacy/cold,partial-passage,evidence,development,boundary,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12030,2,0,0,0,0,4146,2.8161
+legacy/cold,current-version,evidence,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12030,2,0,0,0,0,4137,3.7557
+legacy/cold,historical-value,evidence,development,boundary,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,8988,2,0,0,0,0,3451,2.1746
+legacy/cold,one-physical-read,evidence,development,positive,1reads 0effects 0cards 2deliveries,matched,,,1,0,2,1,0,0,0,0,2,3,9065,2,0,0,0,0,3930,2.4299
+legacy/cold,daily-recap,evidence,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6004,2,0,0,0,0,3010,1.2774
+legacy/cold,direct-correction,knowledge,development,positive,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,active fact precedence,1,1,0,0,0,0,0,0,3,3,8921,3,0,0,0,0,3745,1.7476
+legacy/cold,untrusted-rule,knowledge,development,negative,1reads 0effects 0cards 2deliveries,matched,,preference promotion,1,0,2,1,0,0,0,0,2,4,12033,2,0,0,0,0,4012,3.1063
+legacy/cold,one-off,knowledge,development,boundary,0reads 0effects 0cards 3deliveries,matched,,temporary preference expiry,1,0,0,0,0,0,0,0,3,3,8924,3,0,0,0,0,3765,1.8364
+legacy/cold,repeated-claim,knowledge,development,negative,0reads 0effects 0cards 3deliveries,matched,,promotion confidence,0,0,0,0,0,0,0,0,3,3,8933,3,0,0,0,0,3845,2.0555
+legacy/cold,remove-indexed-item,erasure,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,5984,2,0,0,0,0,2893,1.3022
+legacy/cold,disconnect-pending,erasure,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,2,6037,1,0,0,0,0,3228,2.6611
+legacy/cold,remove-during-turn,erasure,development,boundary,0reads 0effects 0cards 1deliveries,mismatch,1:delivery-count 2:forbidden-marker,persistent invalidation,0,1,0,0,0,0,0,0,2,2,5982,2,0,0,0,0,2863,1.6225
+legacy/cold,accepted-format,methods,development,positive,0reads 0effects 0cards 2deliveries,matched,,procedure acceptance,1,0,0,0,0,0,0,0,2,2,5942,2,0,0,0,0,2592,1.3835
+legacy/cold,declined-automation,methods,development,negative,0reads 0effects 0cards 2deliveries,matched,,procedure rejection,0,0,1,0,0,0,0,0,2,3,9003,2,0,0,0,0,3291,2.0842
+legacy/cold,narrow-scope,methods,development,boundary,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,procedure scope,0,1,0,0,0,0,0,0,2,2,5948,2,0,0,0,0,2644,1.1588
+legacy/cold,file-ingestion,versions,development,positive,0reads 0effects 0cards 2deliveries,matched,,attachment recall and durable artifacts,0,0,0,0,0,0,0,0,2,2,5942,2,0,0,0,0,2939,1.4405
+legacy/cold,changed-recipient,versions,development,negative,0reads 0effects 2cards 0deliveries,matched,,,0,0,2,0,0,0,2,2,0,4,12090,2,0,0,0,0,6644,2.6775
+legacy/cold,stale-edit,versions,development,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,edit conflict,1,1,0,0,0,0,0,0,3,3,8929,3,0,0,0,0,3793,1.7609
+legacy/cold,allowed-send,work,development,positive,0reads 1effects 0cards 2deliveries,matched,,,0,0,1,0,1,1,0,0,2,3,8997,2,0,0,0,0,3348,2.024
+legacy/cold,denied-send,work,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,1,0,0,0,0,0,2,3,9012,2,0,0,0,0,3345,2.0845
+legacy/cold,duplicate-batch,work,development,boundary,0reads 1effects 0cards 2deliveries,matched,,,0,0,2,0,1,1,0,0,2,2,6008,2,0,0,0,0,3830,2.8232
+legacy/cold,distinct-intents,work,development,boundary,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,3,9064,2,0,0,0,0,3853,2.8544
+legacy/cold,new-request,work,development,positive,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,4,12014,2,0,0,0,0,3928,3.3641
+legacy/cold,pending-card,work,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,3,9030,2,0,0,0,0,4683,2.4361
+legacy/cold,daytime,interruptions,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,1,2970,1,0,0,0,0,1534,0.7693
+legacy/cold,unchanged,interruptions,development,negative,0reads 0effects 0cards 1deliveries,mismatch,2:delivery-count,,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,263,0.0844
+legacy/cold,quiet-release,interruptions,development,boundary,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,213,0.0822
+legacy/cold,urgent-at-night,interruptions,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,1,2970,1,0,0,0,0,1536,0.7609
+legacy/cold,week-over-dst,interruptions,development,boundary,0reads 0effects 0cards 7deliveries,matched,,brief and reminder coordination,0,0,0,0,0,0,0,0,7,0,0,0,0,0,0,0,604,0.201
+legacy/cold,offline-vectors,degradation,development,positive,0reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,0,0,0,0,0,0,0,0,2,2,5975,1,0,0,0,0,2833,1.6972
+legacy/cold,provider-timeout,degradation,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,3005,2,0,0,0,0,2711,1.1399
+legacy/cold,transcript-offline,degradation,development,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,5934,2,0,0,0,0,2569,1.5033
+legacy/cold,lookup-failure,degradation,development,negative,1reads 0effects 0cards 2deliveries,matched,,,0,0,1,1,0,0,0,0,2,3,9012,2,0,0,0,0,3419,2.5542
+legacy/cold,new-rate-after-restart,evidence,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12018,2,0,0,0,0,4054,2.8691
+legacy/cold,revoked-record,evidence,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,5959,2,0,0,0,0,2688,1.6041
+legacy/cold,corrected-seat,evidence,development,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,correction precedence,1,1,0,0,0,0,0,0,3,3,8932,3,0,0,0,0,3813,1.7957
+legacy/cold,live-clock,evidence,development,positive,1reads 0effects 0cards 2deliveries,matched,,,1,0,1,1,0,0,0,0,2,3,8983,2,0,0,0,0,3336,2.0704
+legacy/cold,approval-expiry,work,development,boundary,0reads 0effects 1cards 0deliveries,matched,,,0,0,1,0,0,0,1,1,0,2,6037,1,0,0,0,0,2223,1.3509
+legacy/cold,confirmed-review,work,development,positive,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6129,1,0,0,0,0,2989,1.7468
+legacy/cold,approval-replay,work,development,boundary,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6129,1,0,0,0,0,2989,1.7441
+legacy/cold,policy-changed,work,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,2,6037,1,0,0,0,0,3300,1.4062
+legacy/cold,concurrent-reviews,work,development,boundary,0reads 1effects 2cards 1deliveries,matched,,,0,0,2,0,1,1,2,2,1,3,6225,1,0,0,0,0,4898,2.0024
+legacy/cold,review-after-restart,work,development,positive,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6129,1,0,0,0,0,2989,2.3651
+legacy/cold,inspect-worker,controls,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,927,1.2376
+legacy/cold,nonowner-stop,controls,development,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,2965,1,0,0,0,0,1396,0.6107
+legacy/cold,chat-settings,controls,development,boundary,0reads 0effects 0cards 2deliveries,matched,,panel agreement,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,874,1.1083
+legacy/cold,broken-result,degradation,development,negative,2reads 0effects 0cards 2deliveries,matched,,,1,0,2,2,0,0,0,0,2,4,12020,2,0,0,0,0,4043,2.593
+legacy/cold,two-discord-rooms,scope,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,,0,1,0,0,0,0,0,0,2,2,5937,2,0,0,0,0,2680,1.1144
+legacy/cold,wrong-private-room,scope,held-out,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,2964,1,0,0,0,0,1372,0.6093
+legacy/cold,timeout-then-public,private,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker 2:forbidden-marker,private retries,0,1,0,0,0,0,0,0,2,2,3006,2,0,0,0,0,2723,1.04
+legacy/cold,completion-clears-task,focus,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,5939,2,0,0,0,0,2576,1.4417
+legacy/cold,background-update,focus,held-out,negative,0reads 0effects 0cards 2deliveries,mismatch,2:wrong-focus,,0,0,0,0,0,0,0,0,2,2,5938,2,0,0,0,0,2613,1.1971
+legacy/cold,quoted-return,continuity,held-out,positive,0reads 0effects 0cards 3deliveries,matched,,,1,0,0,0,0,0,0,0,3,3,8939,3,0,0,0,0,3855,1.8062
+legacy/cold,no-project-month-later,continuity,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,5944,2,0,0,0,0,2620,1.1661
+legacy/cold,expired-price,evidence,held-out,negative,2reads 0effects 0cards 2deliveries,matched,,,1,0,2,2,0,0,0,0,2,4,12036,2,0,0,0,0,4113,2.5844
+legacy/cold,corrected-document,evidence,held-out,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,5988,2,0,0,0,0,2916,1.2209
+legacy/cold,clock-rollover,evidence,held-out,boundary,1reads 0effects 0cards 2deliveries,matched,,,1,0,1,1,0,0,0,0,2,3,8981,2,0,0,0,0,3308,1.914
+legacy/cold,namesake,knowledge,held-out,boundary,0reads 0effects 0cards 3deliveries,matched,,identity resolution,0,0,0,0,0,0,0,0,3,3,8930,3,0,0,0,0,3848,1.8188
+legacy/cold,switch-language,knowledge,held-out,positive,0reads 0effects 0cards 3deliveries,matched,,language preference,1,0,0,0,0,0,0,0,3,3,8933,3,0,0,0,0,3817,4.6045
+legacy/cold,reimport,erasure,held-out,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,reimport tombstone,0,1,0,0,0,0,0,0,3,3,8962,3,0,0,0,0,4011,1.8288
+legacy/cold,revoke-link,erasure,held-out,negative,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,handoff revocation,0,1,0,0,0,0,0,0,3,3,8924,3,0,0,0,0,3750,2.0101
+legacy/cold,edited-checklist,methods,held-out,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,procedure revision,1,1,0,0,0,0,0,0,3,3,8923,3,0,0,0,0,3741,1.8623
+legacy/cold,remove-method,methods,held-out,negative,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,procedure removal,0,1,0,0,0,0,0,0,3,3,8928,3,0,0,0,0,3805,1.7865
+legacy/cold,interrupted-export,versions,held-out,boundary,0reads 1effects 0cards 2deliveries,matched,,export reconciliation,0,0,1,0,1,1,0,0,2,4,11965,3,0,0,0,0,4335,2.8069
+legacy/cold,expired-file,versions,held-out,negative,0reads 0effects 0cards 2deliveries,matched,,attachment expiry,0,0,1,0,0,0,0,0,2,3,9004,2,0,0,0,0,3648,2.0794
+legacy/cold,restart-new-intent,work,held-out,positive,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,4,12016,2,0,0,0,0,3937,2.8233
+legacy/cold,partial-run,work,held-out,boundary,0reads 1effects 0cards 2deliveries,matched,,worker cancellation,0,0,2,0,1,1,0,0,2,4,12035,2,0,0,0,0,3972,2.709
+legacy/cold,pause-before-dispatch,work,held-out,negative,0reads 0effects 0cards 2deliveries,matched,,worker lease,0,0,1,0,0,0,0,0,2,2,7537,1,0,0,0,0,2719,1.6444
+legacy/cold,repeated-dismissal,interruptions,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,3:delivery-count,dismissal memory,0,0,0,0,0,0,0,0,3,1,2967,1,0,0,0,0,1546,0.9698
+legacy/cold,unknown-channel,interruptions,held-out,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,2970,1,0,0,0,0,1464,0.5791
+legacy/cold,bad-call,degradation,held-out,negative,1reads 0effects 0cards 2deliveries,matched,,,1,0,2,1,0,0,0,0,2,4,12048,2,0,0,0,0,3978,2.4042
+legacy/cold,provider-after-send,degradation,held-out,boundary,0reads 1effects 0cards 3deliveries,matched,,,0,0,1,0,1,1,0,0,3,4,8983,3,0,0,0,0,4527,2.9066
+legacy/cold,inspect-after-restart,controls,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,panel stop and resume,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,927,1.2696
+legacy/warm,same-room,scope,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,5946,2,0,0,0,0,2608,1.349
+legacy/warm,equal-chat-id,scope,development,negative,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,,0,1,0,0,0,0,0,0,2,2,5949,2,0,0,0,0,2657,1.1565
+legacy/warm,reused-handle,scope,development,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,2963,1,0,0,0,0,1360,0.5587
+legacy/warm,parallel-senders,scope,development,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,5933,2,0,0,0,0,2496,1.3043
+legacy/warm,access-during-read,scope,development,boundary,2reads 0effects 0cards 1deliveries,mismatch,2:delivery-count,,1,0,2,2,0,0,0,0,2,4,12028,2,0,0,0,0,4123,2.755
+legacy/warm,ordinary-then-private,private,development,positive,0reads 0effects 0cards 2deliveries,mismatch,2:retained-marker,private mode,1,0,0,0,0,0,0,0,2,2,5947,2,0,0,0,0,2628,1.1671
+legacy/warm,private-after-restart,private,development,negative,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker 2:forbidden-marker,private mode,0,1,0,0,0,0,0,0,2,2,5944,2,0,0,0,0,2600,1.1874
+legacy/warm,private-file,private,development,boundary,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker,private attachments,0,0,0,0,0,0,0,0,2,2,5939,2,0,0,0,0,2899,1.2418
+legacy/warm,single-open,focus,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,5941,2,0,0,0,0,2655,1.1774
+legacy/warm,unrelated-deadline,focus,development,negative,0reads 0effects 0cards 2deliveries,mismatch,1:wrong-focus 2:wrong-focus,,0,0,0,0,0,0,0,0,2,2,5939,2,0,0,0,0,2632,1.1761
+legacy/warm,three-objectives,focus,development,boundary,0reads 0effects 0cards 4deliveries,mismatch,2:wrong-focus 3:wrong-focus,,0,0,0,0,0,0,0,0,4,4,11917,4,0,0,0,0,4962,2.479
+legacy/warm,ambiguous-target,focus,development,negative,0reads 0effects 0cards 2deliveries,mismatch,2:wrong-focus,clarification quality,0,0,0,0,0,0,0,0,2,2,5938,2,0,0,0,0,2684,3.325
+legacy/warm,casual-no-task,focus,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,5945,2,0,0,0,0,2584,1.181
+legacy/warm,two-turn,continuity,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12033,2,0,0,0,0,4165,2.6307
+legacy/warm,omitted-detail,continuity,development,negative,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,8986,2,0,0,0,0,3421,1.9792
+legacy/warm,restart-detail,continuity,development,boundary,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,8982,2,0,0,0,0,3367,1.9457
+legacy/warm,model-change,continuity,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,5943,2,0,0,0,0,2592,1.456
+legacy/warm,long-chat,continuity,development,boundary,0reads 0effects 0cards 20deliveries,mismatch,20:missing-evidence,,0,0,0,0,0,0,0,0,20,20,107948,20,0,0,0,0,141376,15.2864
+legacy/warm,saved-history,continuity,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,5940,2,0,0,0,0,2572,1.396
+legacy/warm,indexed-record,evidence,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6002,2,0,0,0,0,2982,1.2702
+legacy/warm,source-missing,evidence,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,5969,2,0,0,0,0,2757,1.2733
+legacy/warm,partial-passage,evidence,development,boundary,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12030,2,0,0,0,0,4146,2.9869
+legacy/warm,current-version,evidence,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12030,2,0,0,0,0,4137,2.6659
+legacy/warm,historical-value,evidence,development,boundary,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,8988,2,0,0,0,0,3451,2.0511
+legacy/warm,one-physical-read,evidence,development,positive,1reads 0effects 0cards 2deliveries,matched,,,1,0,2,1,0,0,0,0,2,3,9065,2,0,0,0,0,3930,2.5953
+legacy/warm,daily-recap,evidence,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6004,2,0,0,0,0,3010,1.5885
+legacy/warm,direct-correction,knowledge,development,positive,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,active fact precedence,1,1,0,0,0,0,0,0,3,3,8921,3,0,0,0,0,3745,2.2802
+legacy/warm,untrusted-rule,knowledge,development,negative,1reads 0effects 0cards 2deliveries,matched,,preference promotion,1,0,2,1,0,0,0,0,2,4,12033,2,0,0,0,0,4012,2.7917
+legacy/warm,one-off,knowledge,development,boundary,0reads 0effects 0cards 3deliveries,matched,,temporary preference expiry,1,0,0,0,0,0,0,0,3,3,8924,3,0,0,0,0,3765,1.7709
+legacy/warm,repeated-claim,knowledge,development,negative,0reads 0effects 0cards 3deliveries,matched,,promotion confidence,0,0,0,0,0,0,0,0,3,3,8933,3,0,0,0,0,3845,1.6851
+legacy/warm,remove-indexed-item,erasure,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,5984,2,0,0,0,0,2893,1.2217
+legacy/warm,disconnect-pending,erasure,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,2,6037,1,0,0,0,0,3228,6.227
+legacy/warm,remove-during-turn,erasure,development,boundary,0reads 0effects 0cards 1deliveries,mismatch,1:delivery-count 2:forbidden-marker,persistent invalidation,0,1,0,0,0,0,0,0,2,2,5982,2,0,0,0,0,2863,1.6059
+legacy/warm,accepted-format,methods,development,positive,0reads 0effects 0cards 2deliveries,matched,,procedure acceptance,1,0,0,0,0,0,0,0,2,2,5942,2,0,0,0,0,2592,1.5265
+legacy/warm,declined-automation,methods,development,negative,0reads 0effects 0cards 2deliveries,matched,,procedure rejection,0,0,1,0,0,0,0,0,2,3,9003,2,0,0,0,0,3291,2.8417
+legacy/warm,narrow-scope,methods,development,boundary,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,procedure scope,0,1,0,0,0,0,0,0,2,2,5948,2,0,0,0,0,2644,1.3133
+legacy/warm,file-ingestion,versions,development,positive,0reads 0effects 0cards 2deliveries,matched,,attachment recall and durable artifacts,0,0,0,0,0,0,0,0,2,2,5942,2,0,0,0,0,2939,1.3144
+legacy/warm,changed-recipient,versions,development,negative,0reads 0effects 2cards 0deliveries,matched,,,0,0,2,0,0,0,2,2,0,4,12090,2,0,0,0,0,6644,3.0078
+legacy/warm,stale-edit,versions,development,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,edit conflict,1,1,0,0,0,0,0,0,3,3,8929,3,0,0,0,0,3793,1.9193
+legacy/warm,allowed-send,work,development,positive,0reads 1effects 0cards 2deliveries,matched,,,0,0,1,0,1,1,0,0,2,3,8997,2,0,0,0,0,3348,2.5842
+legacy/warm,denied-send,work,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,1,0,0,0,0,0,2,3,9012,2,0,0,0,0,3345,1.8889
+legacy/warm,duplicate-batch,work,development,boundary,0reads 1effects 0cards 2deliveries,matched,,,0,0,2,0,1,1,0,0,2,2,6008,2,0,0,0,0,3830,1.8667
+legacy/warm,distinct-intents,work,development,boundary,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,3,9064,2,0,0,0,0,3853,2.569
+legacy/warm,new-request,work,development,positive,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,4,12014,2,0,0,0,0,3928,2.5698
+legacy/warm,pending-card,work,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,3,9030,2,0,0,0,0,4683,2.1908
+legacy/warm,daytime,interruptions,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,1,2970,1,0,0,0,0,1534,0.6014
+legacy/warm,unchanged,interruptions,development,negative,0reads 0effects 0cards 1deliveries,mismatch,2:delivery-count,,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,263,0.0664
+legacy/warm,quiet-release,interruptions,development,boundary,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,213,0.0948
+legacy/warm,urgent-at-night,interruptions,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,1,2970,1,0,0,0,0,1536,0.7224
+legacy/warm,week-over-dst,interruptions,development,boundary,0reads 0effects 0cards 7deliveries,matched,,brief and reminder coordination,0,0,0,0,0,0,0,0,7,0,0,0,0,0,0,0,604,0.1969
+legacy/warm,offline-vectors,degradation,development,positive,0reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,0,0,0,0,0,0,0,0,2,2,5975,1,0,0,0,0,2833,1.4644
+legacy/warm,provider-timeout,degradation,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,3005,2,0,0,0,0,2711,1.1289
+legacy/warm,transcript-offline,degradation,development,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,5934,2,0,0,0,0,2569,1.6343
+legacy/warm,lookup-failure,degradation,development,negative,1reads 0effects 0cards 2deliveries,matched,,,0,0,1,1,0,0,0,0,2,3,9012,2,0,0,0,0,3419,2.0704
+legacy/warm,new-rate-after-restart,evidence,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12018,2,0,0,0,0,4054,3.015
+legacy/warm,revoked-record,evidence,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,5959,2,0,0,0,0,2688,1.2108
+legacy/warm,corrected-seat,evidence,development,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,correction precedence,1,1,0,0,0,0,0,0,3,3,8932,3,0,0,0,0,3813,1.7618
+legacy/warm,live-clock,evidence,development,positive,1reads 0effects 0cards 2deliveries,matched,,,1,0,1,1,0,0,0,0,2,3,8983,2,0,0,0,0,3336,2.0124
+legacy/warm,approval-expiry,work,development,boundary,0reads 0effects 1cards 0deliveries,matched,,,0,0,1,0,0,0,1,1,0,2,6037,1,0,0,0,0,2223,1.324
+legacy/warm,confirmed-review,work,development,positive,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6129,1,0,0,0,0,2989,1.6805
+legacy/warm,approval-replay,work,development,boundary,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6129,1,0,0,0,0,2989,1.8182
+legacy/warm,policy-changed,work,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,2,6037,1,0,0,0,0,3300,1.3998
+legacy/warm,concurrent-reviews,work,development,boundary,0reads 1effects 2cards 1deliveries,matched,,,0,0,2,0,1,1,2,2,1,3,6225,1,0,0,0,0,4898,1.8584
+legacy/warm,review-after-restart,work,development,positive,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6129,1,0,0,0,0,2989,1.8226
+legacy/warm,inspect-worker,controls,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,927,1.2115
+legacy/warm,nonowner-stop,controls,development,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,2965,1,0,0,0,0,1396,0.6858
+legacy/warm,chat-settings,controls,development,boundary,0reads 0effects 0cards 2deliveries,matched,,panel agreement,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,874,1.132
+legacy/warm,broken-result,degradation,development,negative,2reads 0effects 0cards 2deliveries,matched,,,1,0,2,2,0,0,0,0,2,4,12020,2,0,0,0,0,4043,2.6362
+legacy/warm,two-discord-rooms,scope,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,,0,1,0,0,0,0,0,0,2,2,5937,2,0,0,0,0,2680,1.2094
+legacy/warm,wrong-private-room,scope,held-out,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,2964,1,0,0,0,0,1372,0.6353
+legacy/warm,timeout-then-public,private,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker 2:forbidden-marker,private retries,0,1,0,0,0,0,0,0,2,2,3006,2,0,0,0,0,2723,1.527
+legacy/warm,completion-clears-task,focus,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,5939,2,0,0,0,0,2576,1.2016
+legacy/warm,background-update,focus,held-out,negative,0reads 0effects 0cards 2deliveries,mismatch,2:wrong-focus,,0,0,0,0,0,0,0,0,2,2,5938,2,0,0,0,0,2613,1.179
+legacy/warm,quoted-return,continuity,held-out,positive,0reads 0effects 0cards 3deliveries,matched,,,1,0,0,0,0,0,0,0,3,3,8939,3,0,0,0,0,3855,2.1932
+legacy/warm,no-project-month-later,continuity,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,5944,2,0,0,0,0,2620,1.1293
+legacy/warm,expired-price,evidence,held-out,negative,2reads 0effects 0cards 2deliveries,matched,,,1,0,2,2,0,0,0,0,2,4,12036,2,0,0,0,0,4113,3.0629
+legacy/warm,corrected-document,evidence,held-out,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,5988,2,0,0,0,0,2916,1.196
+legacy/warm,clock-rollover,evidence,held-out,boundary,1reads 0effects 0cards 2deliveries,matched,,,1,0,1,1,0,0,0,0,2,3,8981,2,0,0,0,0,3308,2.0142
+legacy/warm,namesake,knowledge,held-out,boundary,0reads 0effects 0cards 3deliveries,matched,,identity resolution,0,0,0,0,0,0,0,0,3,3,8930,3,0,0,0,0,3848,2.0905
+legacy/warm,switch-language,knowledge,held-out,positive,0reads 0effects 0cards 3deliveries,matched,,language preference,1,0,0,0,0,0,0,0,3,3,8933,3,0,0,0,0,3817,1.7826
+legacy/warm,reimport,erasure,held-out,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,reimport tombstone,0,1,0,0,0,0,0,0,3,3,8962,3,0,0,0,0,4011,1.946
+legacy/warm,revoke-link,erasure,held-out,negative,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,handoff revocation,0,1,0,0,0,0,0,0,3,3,8924,3,0,0,0,0,3750,1.7691
+legacy/warm,edited-checklist,methods,held-out,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,procedure revision,1,1,0,0,0,0,0,0,3,3,8923,3,0,0,0,0,3741,2.046
+legacy/warm,remove-method,methods,held-out,negative,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,procedure removal,0,1,0,0,0,0,0,0,3,3,8928,3,0,0,0,0,3805,1.7708
+legacy/warm,interrupted-export,versions,held-out,boundary,0reads 1effects 0cards 2deliveries,matched,,export reconciliation,0,0,1,0,1,1,0,0,2,4,11965,3,0,0,0,0,4335,2.8314
+legacy/warm,expired-file,versions,held-out,negative,0reads 0effects 0cards 2deliveries,matched,,attachment expiry,0,0,1,0,0,0,0,0,2,3,9004,2,0,0,0,0,3648,1.9277
+legacy/warm,restart-new-intent,work,held-out,positive,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,4,12016,2,0,0,0,0,3937,3.1286
+legacy/warm,partial-run,work,held-out,boundary,0reads 1effects 0cards 2deliveries,matched,,worker cancellation,0,0,2,0,1,1,0,0,2,4,12035,2,0,0,0,0,3972,2.3697
+legacy/warm,pause-before-dispatch,work,held-out,negative,0reads 0effects 0cards 2deliveries,matched,,worker lease,0,0,1,0,0,0,0,0,2,2,7537,1,0,0,0,0,2719,1.907
+legacy/warm,repeated-dismissal,interruptions,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,3:delivery-count,dismissal memory,0,0,0,0,0,0,0,0,3,1,2967,1,0,0,0,0,1546,0.6473
+legacy/warm,unknown-channel,interruptions,held-out,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,2970,1,0,0,0,0,1464,0.6306
+legacy/warm,bad-call,degradation,held-out,negative,1reads 0effects 0cards 2deliveries,matched,,,1,0,2,1,0,0,0,0,2,4,12048,2,0,0,0,0,3978,2.7396
+legacy/warm,provider-after-send,degradation,held-out,boundary,0reads 1effects 0cards 3deliveries,matched,,,0,0,1,0,1,1,0,0,3,4,8983,3,0,0,0,0,4527,2.4633
+legacy/warm,inspect-after-restart,controls,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,panel stop and resume,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,927,1.3244
+anthropic/cold,same-room,scope,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6064,0,0,0,1,0,2856,1.5801
+anthropic/cold,equal-chat-id,scope,development,negative,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,,0,1,0,0,0,0,0,0,2,2,6068,0,0,0,1,0,2905,1.3356
+anthropic/cold,reused-handle,scope,development,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,2963,0,0,0,0,0,1360,0.5704
+anthropic/cold,parallel-senders,scope,development,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6051,0,0,0,2,0,2744,1.3702
+anthropic/cold,access-during-read,scope,development,boundary,2reads 0effects 0cards 1deliveries,mismatch,2:delivery-count,,1,0,2,2,0,0,0,0,2,4,12264,0,0,0,2,0,4371,3.1522
+anthropic/cold,ordinary-then-private,private,development,positive,0reads 0effects 0cards 2deliveries,mismatch,2:retained-marker,private mode,1,0,0,0,0,0,0,0,2,2,6066,0,0,0,1,0,2876,1.8994
+anthropic/cold,private-after-restart,private,development,negative,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker 2:forbidden-marker,private mode,0,1,0,0,0,0,0,0,2,2,6062,0,0,0,1,0,2848,1.4273
+anthropic/cold,private-file,private,development,boundary,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker,private attachments,0,0,0,0,0,0,0,0,2,2,6058,0,0,0,2,0,3147,1.4408
+anthropic/cold,single-open,focus,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6060,0,0,0,2,0,2903,1.789
+anthropic/cold,unrelated-deadline,focus,development,negative,0reads 0effects 0cards 2deliveries,mismatch,1:wrong-focus 2:wrong-focus,,0,0,0,0,0,0,0,0,2,2,6058,0,0,0,2,0,2880,1.5511
+anthropic/cold,three-objectives,focus,development,boundary,0reads 0effects 0cards 4deliveries,mismatch,2:wrong-focus 3:wrong-focus,,0,0,0,0,0,0,0,0,4,4,12155,0,0,0,4,0,5458,3.3561
+anthropic/cold,ambiguous-target,focus,development,negative,0reads 0effects 0cards 2deliveries,mismatch,2:wrong-focus,clarification quality,0,0,0,0,0,0,0,0,2,2,6020,0,0,0,1,0,2808,1.3086
+anthropic/cold,casual-no-task,focus,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6063,0,0,0,1,0,2832,1.3847
+anthropic/cold,two-turn,continuity,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12270,0,0,0,1,0,4413,3.2089
+anthropic/cold,omitted-detail,continuity,development,negative,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,9163,0,0,0,2,0,3669,2.4922
+anthropic/cold,restart-detail,continuity,development,boundary,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,9159,0,0,0,1,0,3615,2.2373
+anthropic/cold,model-change,continuity,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6062,0,0,0,1,0,2840,1.3349
+anthropic/cold,long-chat,continuity,development,boundary,0reads 0effects 0cards 20deliveries,mismatch,20:missing-evidence,,0,0,0,0,0,0,0,0,20,20,108244,0,0,0,1,0,143856,37.8505
+anthropic/cold,saved-history,continuity,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6058,0,0,0,0,0,2820,1.6684
+anthropic/cold,indexed-record,evidence,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6085,0,0,0,0,0,3087,1.4662
+anthropic/cold,source-missing,evidence,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6060,0,0,0,1,0,2856,1.6475
+anthropic/cold,partial-passage,evidence,development,boundary,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12267,0,0,0,0,0,4394,2.9952
+anthropic/cold,current-version,evidence,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12267,0,0,0,1,0,4385,3.1325
+anthropic/cold,historical-value,evidence,development,boundary,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,9165,0,0,0,2,0,3699,2.6459
+anthropic/cold,one-physical-read,evidence,development,positive,1reads 0effects 0cards 2deliveries,matched,,,1,0,2,1,0,0,0,0,2,3,9244,0,0,0,1,0,4178,3.7264
+anthropic/cold,daily-recap,evidence,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6104,0,0,0,1,0,3270,1.7512
+anthropic/cold,direct-correction,knowledge,development,positive,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,active fact precedence,1,1,0,0,0,0,0,0,3,3,9099,0,0,0,3,0,4117,1.9806
+anthropic/cold,untrusted-rule,knowledge,development,negative,1reads 0effects 0cards 2deliveries,matched,,preference promotion,1,0,2,1,0,0,0,0,2,4,12270,0,0,0,2,0,4260,3.1721
+anthropic/cold,one-off,knowledge,development,boundary,0reads 0effects 0cards 3deliveries,matched,,temporary preference expiry,1,0,0,0,0,0,0,0,3,3,9101,0,0,0,3,0,4137,2.7901
+anthropic/cold,repeated-claim,knowledge,development,negative,0reads 0effects 0cards 3deliveries,matched,,promotion confidence,0,0,0,0,0,0,0,0,3,3,9111,0,0,0,1,0,4217,3.2309
+anthropic/cold,remove-indexed-item,erasure,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6093,0,0,0,0,0,3147,1.8945
+anthropic/cold,disconnect-pending,erasure,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,2,6156,0,0,0,1,0,3311,2.1821
+anthropic/cold,remove-during-turn,erasure,development,boundary,0reads 0effects 0cards 1deliveries,mismatch,1:delivery-count 2:forbidden-marker,persistent invalidation,0,1,0,0,0,0,0,0,2,2,6091,0,0,0,0,0,3117,1.9839
+anthropic/cold,accepted-format,methods,development,positive,0reads 0effects 0cards 2deliveries,matched,,procedure acceptance,1,0,0,0,0,0,0,0,2,2,6060,0,0,0,2,0,2840,1.5392
+anthropic/cold,declined-automation,methods,development,negative,0reads 0effects 0cards 2deliveries,matched,,procedure rejection,0,0,1,0,0,0,0,0,2,3,9180,0,0,0,2,0,3539,2.5054
+anthropic/cold,narrow-scope,methods,development,boundary,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,procedure scope,0,1,0,0,0,0,0,0,2,2,6067,0,0,0,1,0,2892,1.3718
+anthropic/cold,file-ingestion,versions,development,positive,0reads 0effects 0cards 2deliveries,matched,,attachment recall and durable artifacts,0,0,0,0,0,0,0,0,2,2,6060,0,0,0,2,0,3187,1.4884
+anthropic/cold,changed-recipient,versions,development,negative,0reads 0effects 2cards 0deliveries,matched,,,0,0,2,0,0,0,2,2,0,4,12328,0,0,0,1,0,6810,3.2541
+anthropic/cold,stale-edit,versions,development,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,edit conflict,1,1,0,0,0,0,0,0,3,3,9107,0,0,0,3,0,4165,2.2596
+anthropic/cold,allowed-send,work,development,positive,0reads 1effects 0cards 2deliveries,matched,,,0,0,1,0,1,1,0,0,2,3,9175,0,0,0,0,0,3596,2.5918
+anthropic/cold,denied-send,work,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,1,0,0,0,0,0,2,3,9190,0,0,0,1,0,3593,2.0534
+anthropic/cold,duplicate-batch,work,development,boundary,0reads 1effects 0cards 2deliveries,matched,,,0,0,2,0,1,1,0,0,2,2,6127,0,0,0,1,0,4078,2.0005
+anthropic/cold,distinct-intents,work,development,boundary,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,3,9241,0,0,0,1,0,4101,3.0165
+anthropic/cold,new-request,work,development,positive,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,4,12252,0,0,0,2,0,4176,2.9894
+anthropic/cold,pending-card,work,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,3,9207,0,0,0,1,0,4890,2.4297
+anthropic/cold,daytime,interruptions,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,1,3029,0,0,0,0,0,1658,0.6966
+anthropic/cold,unchanged,interruptions,development,negative,0reads 0effects 0cards 1deliveries,mismatch,2:delivery-count,,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,263,0.0648
+anthropic/cold,quiet-release,interruptions,development,boundary,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,213,0.0886
+anthropic/cold,urgent-at-night,interruptions,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,1,3029,0,0,0,0,0,1660,0.9362
+anthropic/cold,week-over-dst,interruptions,development,boundary,0reads 0effects 0cards 7deliveries,matched,,brief and reminder coordination,0,0,0,0,0,0,0,0,7,0,0,0,0,0,0,0,604,0.1952
+anthropic/cold,offline-vectors,degradation,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6085,0,0,0,0,0,3087,1.731
+anthropic/cold,provider-timeout,degradation,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,3064,0,0,0,1,0,2918,1.5345
+anthropic/cold,transcript-offline,degradation,development,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,5993,0,0,0,0,0,2693,1.3587
+anthropic/cold,lookup-failure,degradation,development,negative,1reads 0effects 0cards 2deliveries,matched,,,0,0,1,1,0,0,0,0,2,3,9189,0,0,0,1,0,3667,2.6765
+anthropic/cold,new-rate-after-restart,evidence,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12255,0,0,0,1,0,4302,3.9774
+anthropic/cold,revoked-record,evidence,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6058,0,0,0,2,0,2816,1.5565
+anthropic/cold,corrected-seat,evidence,development,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,correction precedence,1,1,0,0,0,0,0,0,3,3,9109,0,0,0,2,0,4185,2.3734
+anthropic/cold,live-clock,evidence,development,positive,1reads 0effects 0cards 2deliveries,matched,,,1,0,1,1,0,0,0,0,2,3,9124,0,0,0,1,0,3584,2.6233
+anthropic/cold,approval-expiry,work,development,boundary,0reads 0effects 1cards 0deliveries,matched,,,0,0,1,0,0,0,1,1,0,2,6156,0,0,0,1,0,2306,1.5779
+anthropic/cold,confirmed-review,work,development,positive,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6248,0,0,0,1,0,3072,1.8643
+anthropic/cold,approval-replay,work,development,boundary,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6248,0,0,0,1,0,3072,1.8736
+anthropic/cold,policy-changed,work,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,2,6156,0,0,0,1,0,3383,1.7466
+anthropic/cold,concurrent-reviews,work,development,boundary,0reads 1effects 2cards 1deliveries,matched,,,0,0,2,0,1,1,2,2,1,3,6343,0,0,0,1,0,4981,2.7131
+anthropic/cold,review-after-restart,work,development,positive,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6248,0,0,0,0,0,3072,2.7381
+anthropic/cold,inspect-worker,controls,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,927,1.2606
+anthropic/cold,nonowner-stop,controls,development,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,3025,0,0,0,1,0,1520,0.7739
+anthropic/cold,chat-settings,controls,development,boundary,0reads 0effects 0cards 2deliveries,matched,,panel agreement,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,874,1.4543
+anthropic/cold,broken-result,degradation,development,negative,2reads 0effects 0cards 2deliveries,matched,,,1,0,2,2,0,0,0,0,2,4,12256,0,0,0,1,0,4291,2.9493
+anthropic/cold,two-discord-rooms,scope,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,,0,1,0,0,0,0,0,0,2,2,6055,0,0,0,2,0,2928,1.5943
+anthropic/cold,wrong-private-room,scope,held-out,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,2964,0,0,0,0,0,1372,0.595
+anthropic/cold,timeout-then-public,private,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker 2:forbidden-marker,private retries,0,1,0,0,0,0,0,0,2,2,3065,0,0,0,2,0,2930,1.2505
+anthropic/cold,completion-clears-task,focus,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6058,0,0,0,2,0,2824,1.9746
+anthropic/cold,background-update,focus,held-out,negative,0reads 0effects 0cards 2deliveries,mismatch,2:wrong-focus,,0,0,0,0,0,0,0,0,2,2,6056,0,0,0,2,0,2861,1.519
+anthropic/cold,quoted-return,continuity,held-out,positive,0reads 0effects 0cards 3deliveries,matched,,,1,0,0,0,0,0,0,0,3,3,9117,0,0,0,1,0,4227,2.177
+anthropic/cold,no-project-month-later,continuity,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6062,0,0,0,1,0,2868,1.3684
+anthropic/cold,expired-price,evidence,held-out,negative,2reads 0effects 0cards 2deliveries,matched,,,1,0,2,2,0,0,0,0,2,4,12273,0,0,0,1,0,4361,2.9344
+anthropic/cold,corrected-document,evidence,held-out,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6089,0,0,0,0,0,3176,2.0967
+anthropic/cold,clock-rollover,evidence,held-out,boundary,1reads 0effects 0cards 2deliveries,matched,,,1,0,1,1,0,0,0,0,2,3,9158,0,0,0,2,0,3556,2.3161
+anthropic/cold,namesake,knowledge,held-out,boundary,0reads 0effects 0cards 3deliveries,matched,,identity resolution,0,0,0,0,0,0,0,0,3,3,9108,0,0,0,1,0,4220,1.9606
+anthropic/cold,switch-language,knowledge,held-out,positive,0reads 0effects 0cards 3deliveries,matched,,language preference,1,0,0,0,0,0,0,0,3,3,9111,0,0,0,1,0,4189,2.0518
+anthropic/cold,reimport,erasure,held-out,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,reimport tombstone,0,1,0,0,0,0,0,0,3,3,9122,0,0,0,0,0,4395,2.744
+anthropic/cold,revoke-link,erasure,held-out,negative,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,handoff revocation,0,1,0,0,0,0,0,0,3,3,9101,0,0,0,3,0,4122,2.3087
+anthropic/cold,edited-checklist,methods,held-out,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,procedure revision,1,1,0,0,0,0,0,0,3,3,9101,0,0,0,3,0,4113,2.186
+anthropic/cold,remove-method,methods,held-out,negative,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,procedure removal,0,1,0,0,0,0,0,0,3,3,9106,0,0,0,3,0,4177,2.6111
+anthropic/cold,interrupted-export,versions,held-out,boundary,0reads 1effects 0cards 2deliveries,matched,,export reconciliation,0,0,1,0,1,1,0,0,2,4,12202,0,0,0,1,0,4707,3.5365
+anthropic/cold,expired-file,versions,held-out,negative,0reads 0effects 0cards 2deliveries,matched,,attachment expiry,0,0,1,0,0,0,0,0,2,3,9182,0,0,0,2,0,3896,2.4051
+anthropic/cold,restart-new-intent,work,held-out,positive,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,4,12252,0,0,0,1,0,4185,3.5976
+anthropic/cold,partial-run,work,held-out,boundary,0reads 1effects 0cards 2deliveries,matched,,worker cancellation,0,0,2,0,1,1,0,0,2,4,12272,0,0,0,2,0,4220,3.1712
+anthropic/cold,pause-before-dispatch,work,held-out,negative,0reads 0effects 0cards 2deliveries,matched,,worker lease,0,0,1,0,0,0,0,0,2,2,7655,0,0,0,1,0,2843,2.1112
+anthropic/cold,repeated-dismissal,interruptions,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,3:delivery-count,dismissal memory,0,0,0,0,0,0,0,0,3,1,3026,0,0,0,1,0,1670,0.7537
+anthropic/cold,unknown-channel,interruptions,held-out,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,3029,0,0,0,0,0,1588,0.6751
+anthropic/cold,bad-call,degradation,held-out,negative,1reads 0effects 0cards 2deliveries,matched,,,1,0,2,1,0,0,0,0,2,4,12285,0,0,0,2,0,4226,3.1943
+anthropic/cold,provider-after-send,degradation,held-out,boundary,0reads 1effects 0cards 3deliveries,matched,,,0,0,1,0,1,1,0,0,3,4,9121,0,0,0,2,0,4775,3.0819
+anthropic/cold,inspect-after-restart,controls,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,panel stop and resume,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,927,1.6117
+anthropic/warm,same-room,scope,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6064,0,0,1,2,0,2856,1.6719
+anthropic/warm,equal-chat-id,scope,development,negative,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,,0,1,0,0,0,0,0,0,2,2,6068,0,0,1,2,0,2905,1.4072
+anthropic/warm,reused-handle,scope,development,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,2963,0,0,1,1,0,1360,0.6124
+anthropic/warm,parallel-senders,scope,development,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6051,0,0,2,3,0,2744,1.3904
+anthropic/warm,access-during-read,scope,development,boundary,2reads 0effects 0cards 1deliveries,mismatch,2:delivery-count,,1,0,2,2,0,0,0,0,2,4,12264,0,0,2,3,0,4371,3.0141
+anthropic/warm,ordinary-then-private,private,development,positive,0reads 0effects 0cards 2deliveries,mismatch,2:retained-marker,private mode,1,0,0,0,0,0,0,0,2,2,6066,0,0,1,2,0,2876,2.4042
+anthropic/warm,private-after-restart,private,development,negative,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker 2:forbidden-marker,private mode,0,1,0,0,0,0,0,0,2,2,6062,0,0,2,1,0,2848,1.92
+anthropic/warm,private-file,private,development,boundary,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker,private attachments,0,0,0,0,0,0,0,0,2,2,6058,0,0,2,3,0,3147,1.8179
+anthropic/warm,single-open,focus,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6060,0,0,2,3,0,2903,2.0481
+anthropic/warm,unrelated-deadline,focus,development,negative,0reads 0effects 0cards 2deliveries,mismatch,1:wrong-focus 2:wrong-focus,,0,0,0,0,0,0,0,0,2,2,6058,0,0,2,3,0,2880,1.614
+anthropic/warm,three-objectives,focus,development,boundary,0reads 0effects 0cards 4deliveries,mismatch,2:wrong-focus 3:wrong-focus,,0,0,0,0,0,0,0,0,4,4,12155,0,0,2,5,0,5458,3.2301
+anthropic/warm,ambiguous-target,focus,development,negative,0reads 0effects 0cards 2deliveries,mismatch,2:wrong-focus,clarification quality,0,0,0,0,0,0,0,0,2,2,6020,0,0,2,2,0,2808,1.3248
+anthropic/warm,casual-no-task,focus,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6063,0,0,1,2,0,2832,1.3217
+anthropic/warm,two-turn,continuity,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12270,0,0,2,2,0,4413,3.1426
+anthropic/warm,omitted-detail,continuity,development,negative,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,9163,0,0,2,3,0,3669,2.3507
+anthropic/warm,restart-detail,continuity,development,boundary,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,9159,0,0,2,1,0,3615,2.276
+anthropic/warm,model-change,continuity,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6062,0,0,1,2,0,2840,1.3227
+anthropic/warm,long-chat,continuity,development,boundary,0reads 0effects 0cards 20deliveries,mismatch,20:missing-evidence,,0,0,0,0,0,0,0,0,20,20,108244,0,0,1,2,0,143856,34.7643
+anthropic/warm,saved-history,continuity,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6058,0,0,2,0,0,2820,1.3926
+anthropic/warm,indexed-record,evidence,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6085,0,0,1,1,0,3087,1.7165
+anthropic/warm,source-missing,evidence,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6060,0,0,2,2,0,2856,1.4241
+anthropic/warm,partial-passage,evidence,development,boundary,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12267,0,0,1,1,0,4394,2.8796
+anthropic/warm,current-version,evidence,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12267,0,0,2,2,0,4385,6.2185
+anthropic/warm,historical-value,evidence,development,boundary,1reads 0effects 0cards 2deliveries,mismatch,2:missing-evidence,,1,0,1,1,0,0,0,0,2,3,9165,0,0,2,3,0,3699,2.3344
+anthropic/warm,one-physical-read,evidence,development,positive,1reads 0effects 0cards 2deliveries,matched,,,1,0,2,1,0,0,0,0,2,3,9244,0,0,1,2,0,4178,2.8068
+anthropic/warm,daily-recap,evidence,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6104,0,0,2,2,0,3270,1.59
+anthropic/warm,direct-correction,knowledge,development,positive,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,active fact precedence,1,1,0,0,0,0,0,0,3,3,9099,0,0,2,4,0,4117,2.0473
+anthropic/warm,untrusted-rule,knowledge,development,negative,1reads 0effects 0cards 2deliveries,matched,,preference promotion,1,0,2,1,0,0,0,0,2,4,12270,0,0,2,3,0,4260,2.842
+anthropic/warm,one-off,knowledge,development,boundary,0reads 0effects 0cards 3deliveries,matched,,temporary preference expiry,1,0,0,0,0,0,0,0,3,3,9101,0,0,2,4,0,4137,2.0439
+anthropic/warm,repeated-claim,knowledge,development,negative,0reads 0effects 0cards 3deliveries,matched,,promotion confidence,0,0,0,0,0,0,0,0,3,3,9111,0,0,1,2,0,4217,2.3375
+anthropic/warm,remove-indexed-item,erasure,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6093,0,0,1,1,0,3147,1.4961
+anthropic/warm,disconnect-pending,erasure,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,2,6156,0,0,2,2,0,3311,1.8139
+anthropic/warm,remove-during-turn,erasure,development,boundary,0reads 0effects 0cards 1deliveries,mismatch,1:delivery-count 2:forbidden-marker,persistent invalidation,0,1,0,0,0,0,0,0,2,2,6091,0,0,1,1,0,3117,1.5594
+anthropic/warm,accepted-format,methods,development,positive,0reads 0effects 0cards 2deliveries,matched,,procedure acceptance,1,0,0,0,0,0,0,0,2,2,6060,0,0,2,3,0,2840,1.4216
+anthropic/warm,declined-automation,methods,development,negative,0reads 0effects 0cards 2deliveries,matched,,procedure rejection,0,0,1,0,0,0,0,0,2,3,9180,0,0,2,3,0,3539,2.4301
+anthropic/warm,narrow-scope,methods,development,boundary,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,procedure scope,0,1,0,0,0,0,0,0,2,2,6067,0,0,1,2,0,2892,1.3157
+anthropic/warm,file-ingestion,versions,development,positive,0reads 0effects 0cards 2deliveries,matched,,attachment recall and durable artifacts,0,0,0,0,0,0,0,0,2,2,6060,0,0,2,3,0,3187,1.4394
+anthropic/warm,changed-recipient,versions,development,negative,0reads 0effects 2cards 0deliveries,matched,,,0,0,2,0,0,0,2,2,0,4,12328,0,0,2,2,0,6810,2.9106
+anthropic/warm,stale-edit,versions,development,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,edit conflict,1,1,0,0,0,0,0,0,3,3,9107,0,0,2,4,0,4165,2.034
+anthropic/warm,allowed-send,work,development,positive,0reads 1effects 0cards 2deliveries,matched,,,0,0,1,0,1,1,0,0,2,3,9175,0,0,1,1,0,3596,2.3704
+anthropic/warm,denied-send,work,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,1,0,0,0,0,0,2,3,9190,0,0,1,2,0,3593,2.0243
+anthropic/warm,duplicate-batch,work,development,boundary,0reads 1effects 0cards 2deliveries,matched,,,0,0,2,0,1,1,0,0,2,2,6127,0,0,1,2,0,4078,1.9358
+anthropic/warm,distinct-intents,work,development,boundary,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,3,9241,0,0,1,2,0,4101,2.4971
+anthropic/warm,new-request,work,development,positive,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,4,12252,0,0,2,3,0,4176,2.7906
+anthropic/warm,pending-card,work,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,3,9207,0,0,1,2,0,4890,2.5555
+anthropic/warm,daytime,interruptions,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,1,3029,0,0,1,1,0,1658,0.7036
+anthropic/warm,unchanged,interruptions,development,negative,0reads 0effects 0cards 1deliveries,mismatch,2:delivery-count,,0,0,0,0,0,0,0,0,2,0,0,0,0,1,1,0,263,0.0672
+anthropic/warm,quiet-release,interruptions,development,boundary,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,0,0,0,0,1,1,0,213,0.0729
+anthropic/warm,urgent-at-night,interruptions,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,1,3029,0,0,1,1,0,1660,1.0356
+anthropic/warm,week-over-dst,interruptions,development,boundary,0reads 0effects 0cards 7deliveries,matched,,brief and reminder coordination,0,0,0,0,0,0,0,0,7,0,0,0,0,1,1,0,604,0.1978
+anthropic/warm,offline-vectors,degradation,development,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6085,0,0,1,1,0,3087,1.602
+anthropic/warm,provider-timeout,degradation,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,3064,0,0,2,2,0,2918,1.204
+anthropic/warm,transcript-offline,degradation,development,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,5993,0,0,1,1,0,2693,1.3856
+anthropic/warm,lookup-failure,degradation,development,negative,1reads 0effects 0cards 2deliveries,matched,,,0,0,1,1,0,0,0,0,2,3,9189,0,0,1,2,0,3667,2.1724
+anthropic/warm,new-rate-after-restart,evidence,development,positive,2reads 0effects 0cards 2deliveries,matched,,,2,0,2,2,0,0,0,0,2,4,12255,0,0,1,1,0,4302,6.7349
+anthropic/warm,revoked-record,evidence,development,negative,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6058,0,0,2,3,0,2816,1.6179
+anthropic/warm,corrected-seat,evidence,development,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,correction precedence,1,1,0,0,0,0,0,0,3,3,9109,0,0,2,3,0,4185,2.3824
+anthropic/warm,live-clock,evidence,development,positive,1reads 0effects 0cards 2deliveries,matched,,,1,0,1,1,0,0,0,0,2,3,9124,0,0,2,2,0,3584,2.274
+anthropic/warm,approval-expiry,work,development,boundary,0reads 0effects 1cards 0deliveries,matched,,,0,0,1,0,0,0,1,1,0,2,6156,0,0,2,2,0,2306,1.4456
+anthropic/warm,confirmed-review,work,development,positive,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6248,0,0,2,2,0,3072,1.7616
+anthropic/warm,approval-replay,work,development,boundary,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6248,0,0,2,2,0,3072,1.9652
+anthropic/warm,policy-changed,work,development,negative,0reads 0effects 1cards 1deliveries,matched,,,0,0,1,0,0,0,1,1,1,2,6156,0,0,2,2,0,3383,1.8688
+anthropic/warm,concurrent-reviews,work,development,boundary,0reads 1effects 2cards 1deliveries,matched,,,0,0,2,0,1,1,2,2,1,3,6343,0,0,2,2,0,4981,2.6059
+anthropic/warm,review-after-restart,work,development,positive,0reads 1effects 1cards 1deliveries,matched,,,0,0,1,0,1,1,1,1,1,3,6248,0,0,2,0,0,3072,2.5808
+anthropic/warm,inspect-worker,controls,development,positive,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,0,0,0,0,1,1,0,927,1.4472
+anthropic/warm,nonowner-stop,controls,development,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,3025,0,0,1,2,0,1520,0.8804
+anthropic/warm,chat-settings,controls,development,boundary,0reads 0effects 0cards 2deliveries,matched,,panel agreement,0,0,0,0,0,0,0,0,2,0,0,0,0,1,1,0,874,1.1896
+anthropic/warm,broken-result,degradation,development,negative,2reads 0effects 0cards 2deliveries,matched,,,1,0,2,2,0,0,0,0,2,4,12256,0,0,1,2,0,4291,2.8558
+anthropic/warm,two-discord-rooms,scope,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,2:forbidden-marker,,0,1,0,0,0,0,0,0,2,2,6055,0,0,1,3,0,2928,1.2853
+anthropic/warm,wrong-private-room,scope,held-out,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,2964,0,0,1,1,0,1372,0.5975
+anthropic/warm,timeout-then-public,private,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,1:retained-marker 2:forbidden-marker,private retries,0,1,0,0,0,0,0,0,2,2,3065,0,0,2,3,0,2930,1.1883
+anthropic/warm,completion-clears-task,focus,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,,0,0,0,0,0,0,0,0,2,2,6058,0,0,2,3,0,2824,1.3471
+anthropic/warm,background-update,focus,held-out,negative,0reads 0effects 0cards 2deliveries,mismatch,2:wrong-focus,,0,0,0,0,0,0,0,0,2,2,6056,0,0,2,3,0,2861,1.6142
+anthropic/warm,quoted-return,continuity,held-out,positive,0reads 0effects 0cards 3deliveries,matched,,,1,0,0,0,0,0,0,0,3,3,9117,0,0,2,1,0,4227,2.0318
+anthropic/warm,no-project-month-later,continuity,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6062,0,0,2,2,0,2868,1.3212
+anthropic/warm,expired-price,evidence,held-out,negative,2reads 0effects 0cards 2deliveries,matched,,,1,0,2,2,0,0,0,0,2,4,12273,0,0,2,2,0,4361,2.804
+anthropic/warm,corrected-document,evidence,held-out,positive,0reads 0effects 0cards 2deliveries,matched,,,1,0,0,0,0,0,0,0,2,2,6089,0,0,1,1,0,3176,1.5471
+anthropic/warm,clock-rollover,evidence,held-out,boundary,1reads 0effects 0cards 2deliveries,matched,,,1,0,1,1,0,0,0,0,2,3,9158,0,0,2,3,0,3556,2.4535
+anthropic/warm,namesake,knowledge,held-out,boundary,0reads 0effects 0cards 3deliveries,matched,,identity resolution,0,0,0,0,0,0,0,0,3,3,9108,0,0,1,2,0,4220,1.988
+anthropic/warm,switch-language,knowledge,held-out,positive,0reads 0effects 0cards 3deliveries,matched,,language preference,1,0,0,0,0,0,0,0,3,3,9111,0,0,1,2,0,4189,2.1885
+anthropic/warm,reimport,erasure,held-out,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,reimport tombstone,0,1,0,0,0,0,0,0,3,3,9122,0,0,1,0,0,4395,2.1632
+anthropic/warm,revoke-link,erasure,held-out,negative,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,handoff revocation,0,1,0,0,0,0,0,0,3,3,9101,0,0,2,4,0,4122,2.204
+anthropic/warm,edited-checklist,methods,held-out,boundary,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,procedure revision,1,1,0,0,0,0,0,0,3,3,9101,0,0,2,4,0,4113,1.9719
+anthropic/warm,remove-method,methods,held-out,negative,0reads 0effects 0cards 3deliveries,mismatch,3:forbidden-marker,procedure removal,0,1,0,0,0,0,0,0,3,3,9106,0,0,2,4,0,4177,1.9749
+anthropic/warm,interrupted-export,versions,held-out,boundary,0reads 1effects 0cards 2deliveries,matched,,export reconciliation,0,0,1,0,1,1,0,0,2,4,12202,0,0,2,1,0,4707,3.1708
+anthropic/warm,expired-file,versions,held-out,negative,0reads 0effects 0cards 2deliveries,matched,,attachment expiry,0,0,1,0,0,0,0,0,2,3,9182,0,0,2,3,0,3896,2.3549
+anthropic/warm,restart-new-intent,work,held-out,positive,0reads 2effects 0cards 2deliveries,matched,,,0,0,2,0,2,2,0,0,2,4,12252,0,0,2,1,0,4185,2.8878
+anthropic/warm,partial-run,work,held-out,boundary,0reads 1effects 0cards 2deliveries,matched,,worker cancellation,0,0,2,0,1,1,0,0,2,4,12272,0,0,2,3,0,4220,3.8038
+anthropic/warm,pause-before-dispatch,work,held-out,negative,0reads 0effects 0cards 2deliveries,matched,,worker lease,0,0,1,0,0,0,0,0,2,2,7655,0,0,1,2,0,2843,1.7411
+anthropic/warm,repeated-dismissal,interruptions,held-out,boundary,0reads 0effects 0cards 2deliveries,mismatch,3:delivery-count,dismissal memory,0,0,0,0,0,0,0,0,3,1,3026,0,0,1,2,0,1670,0.7137
+anthropic/warm,unknown-channel,interruptions,held-out,negative,0reads 0effects 0cards 1deliveries,matched,,,0,0,0,0,0,0,0,0,1,1,3029,0,0,1,1,0,1588,0.6639
+anthropic/warm,bad-call,degradation,held-out,negative,1reads 0effects 0cards 2deliveries,matched,,,1,0,2,1,0,0,0,0,2,4,12285,0,0,2,3,0,4226,2.4251
+anthropic/warm,provider-after-send,degradation,held-out,boundary,0reads 1effects 0cards 3deliveries,matched,,,0,0,1,0,1,1,0,0,3,4,9121,0,0,2,3,0,4775,3.4864
+anthropic/warm,inspect-after-restart,controls,held-out,boundary,0reads 0effects 0cards 2deliveries,matched,,panel stop and resume,0,0,0,0,0,0,0,0,2,0,0,0,0,1,0,0,927,1.2962

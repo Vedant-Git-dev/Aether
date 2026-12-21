@@ -172,6 +172,22 @@ class Policy:
                 raise PolicyError(f"bad regex in authz rule {rule.tool_pattern!r}: {exc}") from exc
             self._rules.append((tool_re, param_re, _DECISIONS[rule.decision], rule.note))
 
+    def permits_reference(self, spec, aliases) -> bool:
+        # A retained reference does not carry the original arguments. Never
+        # assume an argument-dependent rule or one-time approval still allows it.
+        names = (spec.id, *aliases)
+        if any(
+            params and any(pattern.search(n) for n in names)
+            for pattern, params, _, _ in self._rules
+        ):
+            return False
+        return (
+            self.classify(
+                spec.id, aliases=aliases, native=True, declared=spec.decision, effect=spec.effect
+            ).decision
+            is Decision.ALLOW
+        )
+
     def classify(
         self,
         tool_name: str,

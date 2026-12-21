@@ -322,7 +322,7 @@ async def test_private_file_review_stays_in_requesting_chat(chat):
     loop = kit.loop
     loop._media = wa.sync.media
     loop._tools = NativeKit(media=loop._media, connector=wa).registry
-    file = await loop._media.put(b"sample document", filename="sample.txt", origin="telegram")
+    file = await loop._media.put(b"sample document", filename="sample.txt", origin="workspace")
     await wa.sync.receive(wa.access, incoming(wa, "request", "share the file"))
     origin = loop._message_origin(loop._queue.get_nowait())
     with use_origin(origin):
@@ -478,3 +478,22 @@ async def test_private_follow_up_and_contact_recall(chat, monkeypatch):
     assert not wa.sync.dialogue and not await wa.sync.search("Sam")
     await respond(wa, ref, "ignore", key="after")
     assert kit.loop._queue.empty()
+
+
+async def test_unlink_during_generation_discards_private_reply(chat):
+    wa, bridge, kit, _ = chat
+
+    class Disconnect(FakeProvider):
+        async def complete(self, *args, **kwargs):
+            answer = await super().complete(*args, **kwargs)
+            await wa.disconnect()
+            return answer
+
+    provider = Disconnect([Turn(text="private-marker")])
+    kit.loop._providers = FakeRegistry(provider)
+    await wa.sync.receive(wa.access, incoming(wa, "live", "question-marker"))
+    await kit.loop._tick()
+    assert len(provider.calls) == 1
+    assert not bridge.sent and not kit.connector.sent and not kit.loop._resumes
+    assert "marker" not in str(kit.traces.created)
+    assert not await kit.loop._surfaces.deliveries.recent()

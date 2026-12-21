@@ -17,6 +17,7 @@ from typing import Any
 
 from ..authz.approvals import Approval, Approvals
 from ..config import AgentConfig
+from ..scope import visible_event, visible_record
 from .entities import Entities, EntityNote, Sender
 from .events import Event, EventStore, start_of_today
 
@@ -99,15 +100,19 @@ class ContextBuilder:
         self._config = config
         self._facts = facts
 
-    async def build(self, *, with_questions: bool = False) -> AgentContext:
+    async def build(
+        self, *, with_questions: bool = False, include_recent: bool = True
+    ) -> AgentContext:
         """Assemble the turn's working context.
 
         `with_questions` is set only when the user is actually present. An
         unprompted tick must never raise one of these — mail cannot prompt the
         user by itself, and this is a question, not an alert.
         """
-        events = await self._store.recent_memorable(limit=50)
-        events = apply_daily_cap(events, self._config.daily_surface_cap)
+        events = await self._store.recent_memorable(limit=50) if include_recent else []
+        events = apply_daily_cap(
+            [e for e in events if visible_event(e)], self._config.daily_surface_cap
+        )
         events = bound_events(events, _CONTEXT_BUDGET_CHARS)
 
         notes: list[EntityNote] = []
@@ -122,8 +127,12 @@ class ContextBuilder:
         notes = notes[:10]
 
         questions = await self._questions() if with_questions else []
-        pending = await self._approvals.list_pending()
-        today_memorable = await self._store.count_memorable_since(start_of_today())
+        pending = [
+            a for a in await self._approvals.list_pending() if visible_record(a.review or {})
+        ]
+        today_memorable = (
+            await self._store.count_memorable_since(start_of_today()) if include_recent else 0
+        )
 
         return AgentContext(
             events=events,
@@ -160,6 +169,8 @@ class ContextBuilder:
         except Exception:
             log.warning("could not read the disputed facts", exc_info=True)
             return []
+        if disputed and isinstance(self._store, EventStore):
+            disputed = [fact for fact in disputed if self._store.visible_sources(fact.provenance)]
         if not disputed:
             return []
         questions = [self._facts.question_text(fact) for fact in disputed]

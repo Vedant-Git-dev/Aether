@@ -75,6 +75,7 @@ from aether.origin import approved_call, owner_message, scheduled, use_origin
 from aether.proactive.path import DueReminder
 from aether.providers.types import ConnectResult, PollResult
 from aether.scheduler.jobs import ScheduledAction
+from aether.scope import RecallScope
 from aether.secret_env import EnvResolver
 from aether.tools.result import ToolOutcome
 from aether.workspace import Workspace
@@ -1504,6 +1505,7 @@ def _failed_delivery(delivery_id: int = 7, body: str = "the words") -> Any:
         id=delivery_id,
         status="failed",
         body=body,
+        scope=RecallScope("telegram", "1", "test", "1", "1").key,
         surface="telegram",
         created_at=datetime.now(UTC),
     )
@@ -1530,7 +1532,7 @@ async def test_a_failed_reply_is_redelivered_and_marked_sent() -> None:
 
     assert kit.connector.sent == ["the words"]
     assert deliveries.sent == [7]
-    assert "re-delivered" in lines[0]
+    assert "re-delivered" in lines[0][1]
 
 
 async def test_a_failed_redelivery_is_abandoned_not_retried_forever() -> None:
@@ -1547,7 +1549,7 @@ async def test_a_failed_redelivery_is_abandoned_not_retried_forever() -> None:
 
     assert deliveries.sent == []
     assert deliveries.abandoned == [7]
-    assert "do not claim it was delivered" in lines[0]
+    assert "do not claim it was delivered" in lines[0][1]
 
 
 # ---------------------------------------------------------------------------
@@ -1656,13 +1658,11 @@ async def test_a_finished_turn_updates_the_focus_object() -> None:
             self.calls.append({"chat_ref": chat_ref, **kwargs})
 
     focus = _Focus()
-    kit = LoopKit(None)
+    kit = LoopKit(FakeProvider([Turn(text="Which message should I send?")]))
     kit.loop._focus = focus
     kit.loop._views = None
-
-    await kit.loop._update_focus([_msg("send it tomorrow")], [], "Which message should I send?")
-
-    assert focus.calls[0]["chat_ref"] == "1"
+    await kit.loop._turn([_msg("send it tomorrow")], [])
+    assert focus.calls[0]["chat_ref"] == RecallScope("telegram", "1", "test", "1", "1").key
     assert focus.calls[0]["offer"]["text"] == "Which message should I send?"
     assert len(focus.calls[0]["entities"]) <= 8
 
@@ -2561,6 +2561,7 @@ async def test_a_why_reply_is_answered_from_the_record() -> None:
             "calls": [],
             "reply": "on it — sent once you approve",
             "chat_refs": {"telegram": "101"},
+            "scope": RecallScope("telegram", "1", "test", "1", "1").key,
         },
     )
     kit.loop.submit_message(_msg("why?", reply_to_id="101"))
@@ -3694,8 +3695,28 @@ async def test_whatsapp_recall_is_ephemeral():
         ]
     )
     kit = LoopKit(provider, config_manager=FakeConfigManager())
-    kit.events.whatsapp = SimpleNamespace(version=1, recall=AsyncMock(return_value="scoped result"))
-    await kit.loop._turn([_msg("find comet")], [])
+    from aether.origin import WhatsAppOrigin
+
+    identity = WhatsAppOrigin("account", "owner", "owner", 1, 1, 1)
+    sync = SimpleNamespace(
+        version=1,
+        dialogue=[],
+        authorized=AsyncMock(return_value=True),
+        recall=AsyncMock(return_value="scoped result"),
+    )
+    kit.events.whatsapp = sync
+    kit.connector.name = "whatsapp"
+    kit.connector.identity = identity
+    kit.connector.approval_destination = identity.destination
+    kit.connector.sync = sync
+    await kit.loop._turn(
+        [
+            InboundMessage(
+                "whatsapp", "owner", "find comet", "chat", message_id="1", whatsapp=identity
+            )
+        ],
+        [],
+    )
     assert "scoped result" in _held_contents(provider, 1)
     assert "scoped result" not in str(kit.traces.created)
     assert "scoped reply" not in str(kit.traces.created)

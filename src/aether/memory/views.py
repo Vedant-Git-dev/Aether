@@ -29,6 +29,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import asyncpg
 
+from ..scope import in_model_context, visible_event
 from .commitments import Commitment, Commitments
 from .crypto import Cipher
 from .indexes import IndexedEvent, MemoryIndex
@@ -138,7 +139,11 @@ class Views:
         now = now or datetime.now(UTC)
         items: list[AttentionItem] = []
         for event in self._index.all_events():
-            if event.noise or event.urgency < min_urgency:
+            if (
+                (in_model_context() and not visible_event(event))
+                or event.noise
+                or event.urgency < min_urgency
+            ):
                 continue
             items.append(
                 AttentionItem(
@@ -191,7 +196,11 @@ class Views:
         """
         if self._commitments is None:
             return []
-        return await self._commitments.list_open(limit=limit)
+        return [
+            item
+            for item in await self._commitments.list_open(limit=limit)
+            if not item.source_event_id or self._index.visible_sources([item.source_event_id])
+        ]
 
     def render_commitments(
         self, items: list[Commitment], *, now: datetime | None = None, limit: int = 5
@@ -245,6 +254,7 @@ class Views:
         except Exception:
             log.warning("could not read active facts for the brief", exc_info=True)
             return []
+        facts = [fact for fact in facts if self._index.visible_sources(fact.provenance)]
         if not facts:
             return []
         wanted = set(entity_ids)
@@ -288,7 +298,11 @@ class Views:
                 await self._index.ensure_since(
                     self._pool, self._cipher, since, batch=self._cold_batch
                 )
-        found = self._index.events_for_entity(entity_id)
+        found = [
+            e
+            for e in self._index.events_for_entity(entity_id)
+            if not in_model_context() or visible_event(e)
+        ]
         if since is not None:
             found = [event for event in found if event.occurred_at >= since]
         return found[:limit]

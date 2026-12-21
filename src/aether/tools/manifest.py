@@ -23,7 +23,7 @@ from typing import Any, Literal
 
 import yaml
 
-from .model import MAX_SUMMARY, Risk, claim_key
+from .model import MAX_SUMMARY, Risk, ToolBehavior, claim_key
 
 MANIFESTS_DIR = Path(__file__).with_name("manifests")
 
@@ -48,6 +48,7 @@ class ToolManifest:
     provenance: Provenance
     core: bool
     summary: str
+    behavior: ToolBehavior
     revision: str = ""
 
     @property
@@ -96,7 +97,19 @@ def _load(path: Path) -> ToolManifest:
         raise ManifestError(
             f"{path.name}: summary is {len(summary)} chars — the limit is {MAX_SUMMARY}"
         )
+    try:
+        default = {"read": "reuse", "write": "effect"}.get(risk)
+        behavior = ToolBehavior(
+            raw.get("mode", default), raw.get("retention", "none"), raw.get("background", False)
+        )
+        if (risk == "write" and behavior.mode != "effect") or (
+            risk == "read" and behavior.protected
+        ):
+            raise ValueError("Contradictory operation")
+    except ValueError as exc:
+        raise ManifestError(f"{path.name}: {exc}") from exc
     return ToolManifest(
+        behavior=behavior,
         id=tool_id,
         legacy=str(raw.get("legacy") or "").strip(),
         risk=risk,  # type: ignore[arg-type]

@@ -9,11 +9,12 @@ woken for a command."""
 
 from __future__ import annotations
 
-from fakes import FakeConfigManager, FakeProvider
+from fakes import FakeConfigManager, FakeProvider, FakeSurfaceConnector
 from test_agent_loop import LoopKit, _msg
 
 import aether.restart
 from aether.llm.types import ToolCall
+from aether.scope import use_scope
 
 
 async def test_status_names_the_resolved_models() -> None:
@@ -60,9 +61,10 @@ async def test_status_shows_saved_changes_and_waiting_approvals() -> None:
     kit = LoopKit(FakeProvider([]), config_manager=manager)
     kit.add_tool("mail__send_message")
     # one call parked and still waiting — the status must count it
-    await kit.loop._execute(
-        ToolCall(id="t1", name="mail__send_message", arguments={"to": "a@b.c", "body": "hi"})
-    )
+    with use_scope(kit.loop._surfaces.endpoint(kit.connector)):
+        await kit.loop._execute(
+            ToolCall(id="t1", name="mail__send_message", arguments={"to": "a@b.c", "body": "hi"})
+        )
     assert len(kit.approvals.created) == 1
 
     kit.loop.submit_message(_msg("/status"))
@@ -71,6 +73,12 @@ async def test_status_shows_saved_changes_and_waiting_approvals() -> None:
     said = kit.connector.sent[0]
     assert "- changed from config.yaml: llm.image_model" in said
     assert "- 1 approval(s) waiting for you" in said
+    second = FakeSurfaceConnector("discord")
+    kit.loop._config.messaging.discord.owner_id = 1
+    kit.loop._surfaces.add_connectors([second])
+    kit.loop.submit_message(_msg("/status", surface="discord"))
+    await kit.loop._tick()
+    assert "no approvals waiting" in second.sent[0]
 
 
 async def test_status_names_the_restart_window(monkeypatch) -> None:

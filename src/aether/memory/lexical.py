@@ -32,6 +32,7 @@ from typing import Any
 import asyncpg
 from rapidfuzz import process as fuzz_process
 
+from ..scope import chunk_scope, visible_chunk
 from .crypto import Cipher
 from .storage import newest_chunk_rows, older_chunk_rows
 
@@ -196,12 +197,12 @@ def _stem(word: str) -> str:
     return word
 
 
-def tokenize(text: str) -> list[str]:
+def tokenize(text: str, *, stem: bool = True) -> list[str]:
     """Folded, stop-worded, stemmed query tokens — one tokenizer for both
     indexing and asking, so the two sides always mean the same thing."""
     folded = fold_text(text)
     return [
-        _stem(tok)
+        _stem(tok) if stem else tok
         for tok in _QUERY_INFINITE.findall(folded)
         if tok not in _STOP_WORDS and len(tok) >= 2
     ]
@@ -261,6 +262,7 @@ class _Doc:
     """One chunk resident in the index, with its field lengths."""
 
     __slots__ = (
+        "scope",
         "event_id",
         "ordinal",
         "chunk_id",
@@ -291,6 +293,7 @@ class _Doc:
         lengths: dict[str, int],
         phrases: set[str],
     ) -> None:
+        self.scope = ""
         self.chunk_id = chunk_id
         self.event_id = event_id
         self.ordinal = ordinal
@@ -404,6 +407,7 @@ class LexicalIndex:
                 occurred_at=_meta_time(meta.get("occurred_at")),
                 text=text,
                 sender="",
+                scope=chunk_scope(meta),
             )
             loaded += 1
         return loaded
@@ -423,6 +427,7 @@ class LexicalIndex:
         occurred_at: datetime,
         text: str,
         sender: str = "",
+        scope: str = "",
     ) -> None:
         if chunk_id in self._docs or not text.strip():
             return
@@ -453,6 +458,7 @@ class LexicalIndex:
             lengths=lengths,
             phrases=phrases,
         )
+        doc.scope = scope or chunk_scope({"source": source, "kind": kind})
         self._docs[chunk_id] = doc
         self._by_event.setdefault(event_id, set()).add(chunk_id)
         for token, value in packed.items():
@@ -544,6 +550,8 @@ class LexicalIndex:
             idf = math.log(1.0 + (len(self._docs) - len(bucket) + 0.5) / (len(bucket) + 0.5))
             for chunk_id, packed in bucket.items():
                 doc = self._docs[chunk_id]
+                if not visible_chunk(doc.scope):
+                    continue
                 # BM25F: one score per field, boosted, summed — a token hit
                 # in the subject or a filename outranks the same hit in a body
                 score = 0.0
@@ -634,7 +642,11 @@ class LexicalIndex:
         budget, never a surprise cold scan."""
         found: list[LexicalHit] = []
         by_ordinal = sorted(
-            (doc for doc in self._docs.values() if doc.event_id == hit.event_id),
+            (
+                doc
+                for doc in self._docs.values()
+                if doc.event_id == hit.event_id and visible_chunk(doc.scope)
+            ),
             key=lambda doc: (doc.ordinal, doc.chunk_id),
         )
         for doc in by_ordinal:

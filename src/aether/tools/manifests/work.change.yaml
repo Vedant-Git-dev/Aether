@@ -1,0 +1,7 @@
+id: work.change
+legacy: change_work
+risk: write
+decision: approval
+provenance: owner
+core: false
+summary: Start, select or change an ongoing objective after owner review.

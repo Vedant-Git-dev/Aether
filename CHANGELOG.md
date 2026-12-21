@@ -8,6 +8,24 @@ Notable changes to Aether are grouped by release. This project follows
 
 ### Upgrade notes
 
+- Startup adds encrypted storage for ongoing work. No backfill or setup is
+  needed. Saving objectives and new reply references are not enabled in this
+  release. Existing schedules and approvals remain independent.
+
+- Startup prepares encrypted space for temporary sources without enabling
+  collection. Requests waiting for approval may need a fresh review if the
+  tool's behavior changed. Existing receipts remain in place.
+
+- Startup adds encrypted owner memory choices. Existing settings still apply;
+  no new collection is enabled. Keep the encryption keys and use a compatible
+  reader when restoring a backup. Older versions cannot enforce these choices.
+
+- Older chat history remains available for owner inspection, but Aether no
+  longer uses it automatically when the original private chat cannot be
+  verified. Restate any context you need after upgrading or changing bot
+  credentials. Review undelivered requests in the panel rather than relying
+  on an old reply being forwarded to a new account.
+
 - Aether creates encrypted storage for WhatsApp sessions and private approval
   prompts on startup. The automatic database upgrade also preserves queued
   WhatsApp messages across restarts. Saved attachments stay linked to their conversations.
@@ -16,6 +34,11 @@ Notable changes to Aether are grouped by release. This project follows
   No new environment variables are required.
 
 ### Added
+
+- In Memory & Context, choose private text chat before sending a Telegram
+  or Discord message, pause optional context, and preview what forgetting
+  affects. A change stops old retries and clears temporary context. Forgetting
+  an event also removes its summaries and blocks reimport of that item.
 
 - Connect WhatsApp beside Telegram in Apps & Permissions. Scan the QR code
   and confirm your account. Only a separate number needs a verification message.
@@ -36,6 +59,25 @@ Notable changes to Aether are grouped by release. This project follows
   WhatsApp messages from confirmed delivery.
 
 ### Fixed
+
+- Memory citation checks no longer treat text omitted from the answer context
+  as evidence, join separate passages into one quote or accept a number just
+  because it appears inside a larger value. Automatic recall of saved objectives
+  and temporary sources remains disabled.
+
+- Aether no longer treats the earliest open promise as the subject of an
+  unrelated conversation. Ambiguous matches leave the promise unselected.
+  Related English words can supply a local search hint, but not a target
+  for an action.
+
+- Repeating an allowed lookup during one answer no longer depends on the
+  name used to call it. Aether checks access again, refreshes live or
+  incomplete results, and checks current policy before asking whether to
+  repeat a change. Approving a lookup does not approve a later request.
+
+- Replies, follow-ups, attachments and approval prompts stay in the verified
+  owner chat that requested them. If the account changes while Aether works,
+  it stops instead of sending the answer to a replacement chat.
 
 - Aether no longer asks whether to repeat an action when it reads the same
   web page or repeats a web search while answering a question.

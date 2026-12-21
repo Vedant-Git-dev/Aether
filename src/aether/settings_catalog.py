@@ -228,7 +228,7 @@ SETTINGS_GROUPS: tuple[GroupSpec, ...] = (
     GroupSpec(
         key="memory",
         title="Memory",
-        note="What Aether keeps, and which parts of it think.",
+        note="These features also depend on your choices in Memory & Context. Choose private chat there before you send a message.",
         fields=(
             FieldSpec(
                 path="memory.enrichment",

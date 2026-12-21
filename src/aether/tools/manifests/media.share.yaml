@@ -6,3 +6,4 @@ decision: allow
 provenance: none
 core: false
 summary: Ask to send a stored file by ID and kind to the requesting owner chat.
+mode: effect

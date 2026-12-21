@@ -27,7 +27,9 @@ from typing import Any
 import asyncpg
 
 from ..authz.audit import AuditLog
+from ..memory.access import revision
 from ..memory.crypto import Cipher
+from ..memory.storage import guard_write
 
 log = logging.getLogger("aether.proactive")
 
@@ -89,6 +91,7 @@ class ProactiveTask:
     # the stored-media reference a result carries, when the run produced
     # a file worth sending — written by the build that owns the column
     media_id: int | None = None
+    memory_revision: int = 0
 
 
 class ProactiveStore:
@@ -114,6 +117,7 @@ class ProactiveStore:
         the key was already taken — the dedup, enforced by the unique
         index, not by a read-then-write race."""
         async with self._pool.acquire() as conn, conn.transaction():
+            await guard_write(conn)
             row = await conn.fetchrow(
                 "INSERT INTO proactive_tasks"
                 " (skill, status, opportunity_enc, label_enc, meta_enc,"
@@ -139,7 +143,12 @@ class ProactiveStore:
                 blob,
                 self._cipher.encrypt_text(label, aad=_aad("label_enc", row["id"])),
                 self._cipher.encrypt_json(
-                    {"skill": skill, "opportunity_key": key, "day": day},
+                    {
+                        "skill": skill,
+                        "opportunity_key": key,
+                        "day": day,
+                        "memory_revision": revision() or 0,
+                    },
                     aad=_aad("meta_enc", row["id"]),
                 ),
                 row["id"],
@@ -157,6 +166,7 @@ class ProactiveStore:
             label=label,
             status=PENDING,
             opportunity_key=key,
+            memory_revision=revision() or 0,
             opportunity=dict(opportunity),
             plan=None,
             result=None,
@@ -193,11 +203,13 @@ class ProactiveStore:
     async def set_plan(self, task_id: int, plan: dict[str, Any]) -> None:
         """Store what the skill decided to do — encrypted, on the row,
         before the run starts, so a crash mid-run leaves the plan readable."""
-        await self._pool.execute(
-            "UPDATE proactive_tasks SET plan_enc = $1, updated_at = now() WHERE id = $2",
-            self._cipher.encrypt_json(plan, aad=_aad("plan_enc", task_id)),
-            task_id,
-        )
+        async with self._pool.acquire() as conn, conn.transaction():
+            await guard_write(conn)
+            await conn.execute(
+                "UPDATE proactive_tasks SET plan_enc = $1, updated_at = now() WHERE id = $2",
+                self._cipher.encrypt_json(plan, aad=_aad("plan_enc", task_id)),
+                task_id,
+            )
 
     async def finish(
         self,
@@ -210,14 +222,16 @@ class ProactiveStore:
     ) -> None:
         if status not in (DONE, "waiting", "partial", "uncertain"):
             raise ValueError("invalid task outcome")
-        await self._pool.execute(
-            "UPDATE proactive_tasks SET status = $4, result_enc = $1,"
-            " provider = $2, updated_at = now() WHERE id = $3",
-            self._cipher.encrypt_text(result, aad=_aad("result_enc", task_id)),
-            provider or None,
-            task_id,
-            status,
-        )
+        async with self._pool.acquire() as conn, conn.transaction():
+            await guard_write(conn)
+            await conn.execute(
+                "UPDATE proactive_tasks SET status = $4, result_enc = $1,"
+                " provider = $2, updated_at = now() WHERE id = $3",
+                self._cipher.encrypt_text(result, aad=_aad("result_enc", task_id)),
+                provider or None,
+                task_id,
+                status,
+            )
         await self._audit.append(
             actor=actor,
             tool_name="proactive_task",
@@ -258,11 +272,13 @@ class ProactiveStore:
         if row["plan_enc"]:
             plan = self._cipher.decrypt_json(row["plan_enc"], aad=_aad("plan_enc", task_id))
         plan["approval_id"] = approval_id
-        await self._pool.execute(
-            "UPDATE proactive_tasks SET plan_enc = $1, updated_at = now() WHERE id = $2",
-            self._cipher.encrypt_json(plan, aad=_aad("plan_enc", task_id)),
-            task_id,
-        )
+        async with self._pool.acquire() as conn, conn.transaction():
+            await guard_write(conn)
+            await conn.execute(
+                "UPDATE proactive_tasks SET plan_enc = $1, updated_at = now() WHERE id = $2",
+                self._cipher.encrypt_json(plan, aad=_aad("plan_enc", task_id)),
+                task_id,
+            )
 
     async def record_feedback(
         self, task_id: int, feedback: str, note: str = "", actor: str = "owner"
@@ -371,6 +387,7 @@ class ProactiveStore:
             label=label,
             status=row["status"],
             opportunity_key=str(meta.get("opportunity_key", "")),
+            memory_revision=meta.get("memory_revision", 0),
             opportunity=dec("opportunity_enc", json=True),
             plan=dec("plan_enc", json=True),
             result=dec("result_enc"),

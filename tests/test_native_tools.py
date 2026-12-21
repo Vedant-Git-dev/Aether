@@ -51,6 +51,7 @@ class NativeKit:
         editor: object | None = None,
         generator: object | None = None,
         connector: object | None = None,
+        surfaces: SurfaceFanout | None = None,
     ) -> None:
         self.registry = ToolRegistry()
         self.events = events or FakeEventStore()
@@ -69,7 +70,7 @@ class NativeKit:
             entities=self.entities,
             approvals=self.approvals,
             scheduler=self.scheduler,
-            surfaces=SurfaceFanout([self.connector]),  # type: ignore[arg-type] — the fake speaks the same shape
+            surfaces=surfaces or SurfaceFanout([self.connector]),  # type: ignore[arg-type] — the fake speaks the same shape
             capture_box=self.box,
             alerts=alerts,  # None keeps the alert tools unregistered
             traces=traces,  # same for the decision-replay tool

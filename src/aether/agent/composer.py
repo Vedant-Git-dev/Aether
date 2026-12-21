@@ -18,6 +18,7 @@ from typing import Any
 from ..llm.base import Provider
 from ..llm.types import Message, ToolCall, Turn, WireSpec
 from ..message_catalog import render
+from ..scope import require_access
 from ..tools.model import FieldError, validate_arguments
 from .leaks import strip_values
 
@@ -135,6 +136,7 @@ async def compose_answer(
 ) -> Composed | None:
     """One composer call. Returns None when the model did not use the
     structured tool, so the caller can apply its deterministic fallback."""
+    await require_access()
     turn = await provider.complete(
         system,
         [*history, Message.user(_prompt(findings, candidate, safe_only=safe_only))],

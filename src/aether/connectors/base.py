@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
 from ..authz.approvals import EXPIRED, PENDING
 from ..origin import WhatsAppOrigin
+from ..scope import RecallScope
 
 
 class UnknownToolError(LookupError):
@@ -118,6 +120,9 @@ class InboundMessage:
     actor_id: int | None = None
     whatsapp: WhatsAppOrigin | None = None
     forwarded: bool = False
+    memory_revision: int | None = field(default=None, repr=False, compare=False)
+    scope: RecallScope | None = field(default=None, repr=False, compare=False)
+    connector: MessagingConnector | None = field(default=None, repr=False, compare=False)
 
 
 InboundHandler = Callable[[InboundMessage], Awaitable[None]]
@@ -191,6 +196,21 @@ class MessagingConnector:
         """The shutdown counterpart — a surface that never started is a
         no-op, so the fanout can stop everything unconditionally."""
 
+    def _review_visible(self, approval):
+        key = (getattr(approval, "review", None) or {}).get("scope")
+        if not key or self.name == "whatsapp":
+            return True
+        destination = getattr(self, "approval_destination", None)
+        binding = self.account_binding
+        if not destination or not destination[1] or not binding:
+            return False
+        return (
+            RecallScope(
+                self.name, str(destination[0]), binding[0], str(destination[1]), binding[1]
+            ).key
+            == key
+        )
+
     async def _decide(
         self,
         approval_id: int,
@@ -202,6 +222,10 @@ class MessagingConnector:
         """The one shared path behind every platform's approve/deny buttons."""
         result = None
         if self._approvals is not None:
+            if self.name != "whatsapp" and not self._review_visible(
+                await self._approvals.get(approval_id)
+            ):
+                return None
             result = await self._approvals.decide(
                 approval_id,
                 decision,
@@ -247,7 +271,7 @@ class MessagingConnector:
         if self._approvals is None or self._render_full is None:
             return None
         approval = await self._approvals.get(approval_id)
-        if approval is None:
+        if approval is None or not self._review_visible(approval):
             return None
         return getattr(approval, "preview", "") or self._render_full(
             approval.tool_name, approval.params, approval.note
@@ -269,6 +293,14 @@ class MessagingConnector:
         here — the words still reach its chat through the result's plain
         text, and the decision rides any other surface or the panel."""
 
+    @property
+    def account_binding(self) -> tuple[str, str] | None:
+        token = getattr(self, "_token", "")
+        if not self.enabled or not token:
+            return None
+        revision = hashlib.sha256(token.encode()).hexdigest()
+        return revision, revision
+
     async def _emit_inbound(self, message: InboundMessage) -> None:
         if self._on_inbound is not None:
-            await self._on_inbound(message)
+            await self._on_inbound(replace(message, connector=self))

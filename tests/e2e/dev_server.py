@@ -14,6 +14,7 @@ real routers, the real static files, just a fake persistence layer.
 from __future__ import annotations
 
 import base64
+import contextlib
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -58,9 +59,11 @@ from aether.connectors.whatsapp.protocol import (
 from aether.connectors.whatsapp.store import DEVICE, Lease
 from aether.memory.entities import Entity, EntityNote
 from aether.memory.events import Event
+from aether.memory.work import describe_work
 from aether.proactive import ProactiveTask
 from aether.providers.types import ConnectResult, ProviderConnection
 from aether.scheduler.jobs import ScheduledAction
+from aether.scope import AccessChanged
 from aether.workspace import WorkspaceEntry
 
 WEB_DIR = Path(__file__).resolve().parents[2] / "src" / "aether" / "web"
@@ -862,6 +865,30 @@ class FakeAlertStore:
         return self.engine.rows[offset : offset + limit]
 
 
+class FakeWork:
+    async def inspect(self, **options):
+        body = {
+            "home": "chat",
+            "title": "Review the floor plan",
+            "objective": "Approve a layout",
+            "progress": "Measured the rooms",
+            "next_step": "Send the selected layout",
+            "blocker": "Choose the entrance",
+            "links": [],
+        }
+        item = describe_work("a743ee42-c610-41d7-89a7-9c14ecaf413e", 2, "waiting", body, {}, True)
+        return {
+            "items": [dict(item, selected=False)],
+            "enabled": True,
+            "access_revision": 1,
+            "cursor": None,
+        }
+
+    async def change(self, key, edit):
+        # Another tab edited the work before this request arrived.
+        raise AccessChanged
+
+
 class FakeMemoryControl:
     """The inspection/forget surface for the Memory page — the real route's
     response shapes, with plain sentences the panel can render."""
@@ -884,10 +911,39 @@ class FakeMemoryControl:
             },
         ]
         self.claim_rows = [
+            {"id": 3, "kind": "evidence", "plain": "Partial web excerpt: Service starts at noon."},
             {"id": 1, "kind": "fact", "plain": "you — favourite tea: masala chai"},
             {"id": 2, "kind": "commitment", "plain": "promise: send Sam the deck"},
         ]
         self.forgotten: list[tuple[str, int]] = []
+
+        from aether.memory.access import LEGACY
+
+        self.preferences = LEGACY
+        self.revision = 0
+        self.access = self
+
+    async def read(self):
+        return self.revision, self.preferences
+
+    @contextlib.asynccontextmanager
+    async def change(self, preferences, *, expected):
+        assert expected == self.revision
+        self.preferences = preferences
+        self.revision += 1
+        yield
+
+    async def pause_sources(self):
+        self.preferences = self.preferences.model_copy(update={"connected": False})
+        await self.invalidate()
+
+    async def invalidate(self):
+        self.revision += 1
+
+    async def preview(self, kind, item_id):
+        if kind == "event":
+            return "This removes the item and its search entries. Affected claims: 0. Summaries: 0. Open promises: 0."
+        return "This stops use of the selected item. Original sources are not deleted."
 
     async def overview(self) -> dict:
         return {
@@ -917,7 +973,17 @@ class FakeMemoryControl:
         if (kind, item_id) in self.forgotten:
             return ForgetReport(found=False)
         self.forgotten.append((kind, item_id))
+        self.revision += 1
+        if kind == "event":
+            self.rows = [r for r in self.rows if r["id"] != item_id]
+        else:
+            self.claim_rows = [
+                r for r in self.claim_rows if r["kind"] != kind or r["id"] != item_id
+            ]
         return ForgetReport(found=True, kind=kind, label=f"Forgot the {kind}.")
+
+    async def forget_evidence(self, item_id):
+        return await self._drop("evidence", item_id)
 
     async def forget_event(self, event_id: int):
         return await self._drop("event", event_id)
@@ -2048,6 +2114,7 @@ def build_app() -> FastAPI:
     app.state.agent_settings = FakeAgentSettings()
     app.state.entities = FakeEntities(now)
     app.state.memory_control = FakeMemoryControl(now)
+    app.state.work = FakeWork()
     alert_engine = FakeAlertEngine(now)
     app.state.alerts = alert_engine
     app.state.alerts_store = FakeAlertStore(alert_engine)

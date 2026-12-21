@@ -1,0 +1,733 @@
+{
+  "revision": "4d18ecab7dd73523b0b2d9636c41bb21d698415b",
+  "machine": "Linux x86_64",
+  "python": "3.14.10",
+  "seed": 73021,
+  "start": "2026-03-06T17:00:00+00:00",
+  "zone": "America/New_York",
+  "quiet_hours": "22:00-07:00",
+  "corpus_sha256": "4bf105add446155a74a6223e0b941adb51d3a7ad0eab6734e5e5638935562b3b",
+  "cases": 94,
+  "fixtures_sha256": {
+    "continuity_replay.py": "8c62eec204c0233f07b6d393641ac5edfb3d575f7442af8be3c701265654c483",
+    "fakes.py": "e048997cbe3c2212ac53e3b375e0f6c6f29a4ebe61b069861fe05f14226e4027",
+    "test_agent_loop.py": "ea28d2466503c89380403f3a131cf85503148f879087e1f102712c82ee56b14f"
+  },
+  "provider": "FakeProvider with parsed wire calls, FakeVectorMemory and seeded summaries",
+  "arms": [
+    {
+      "name": "lexical",
+      "vectors": false,
+      "summaries": false,
+      "pipeline": true,
+      "adapter": "openai"
+    },
+    {
+      "name": "vector",
+      "vectors": true,
+      "summaries": false,
+      "pipeline": true,
+      "adapter": "openai"
+    },
+    {
+      "name": "summary",
+      "vectors": false,
+      "summaries": true,
+      "pipeline": true,
+      "adapter": "openai"
+    },
+    {
+      "name": "combined",
+      "vectors": true,
+      "summaries": true,
+      "pipeline": true,
+      "adapter": "openai"
+    },
+    {
+      "name": "legacy",
+      "vectors": true,
+      "summaries": false,
+      "pipeline": false,
+      "adapter": "openai"
+    },
+    {
+      "name": "anthropic",
+      "vectors": false,
+      "summaries": false,
+      "pipeline": true,
+      "adapter": "anthropic"
+    }
+  ],
+  "agent": {
+    "tick_seconds": 30.0,
+    "max_tool_iterations": 12,
+    "result_bytes": 16384,
+    "total_result_bytes": 65536,
+    "result_lifetime_seconds": 300,
+    "max_calls_per_batch": 16,
+    "max_parallel_reads": 4,
+    "max_stalled_rounds": 1,
+    "daily_surface_cap": 20,
+    "locale": "en",
+    "turn_timeout_seconds": 600.0,
+    "max_searches_per_day": 25,
+    "quiet_urgent_salience": 8.0
+  },
+  "memory": {
+    "retrieve_pool": 30,
+    "select_pool": 30,
+    "pack_token_budget": 2500,
+    "max_chunks_per_event": 3,
+    "max_packed_lines": 8,
+    "embedding_min_paraphrase_gain": 0.1,
+    "retrieve_latency_p95_ms": 300
+  },
+  "cost": "Usage estimate at four characters/token; bytes of synthetic state snapshots; in-memory stores only",
+  "timing": "Orchid document query, 10 warmups then 100 samples, p95 milliseconds",
+  "untested": [
+    "real model quality",
+    "provider billing",
+    "database capacity",
+    "durable worker recovery"
+  ],
+  "metrics": {
+    "lexical/cold": {
+      "cases": [
+        68,
+        94
+      ],
+      "worst": {
+        "private": [
+          0,
+          4
+        ]
+      },
+      "development": [
+        50,
+        68
+      ],
+      "held-out": [
+        18,
+        26
+      ],
+      "focus": [
+        10,
+        16
+      ],
+      "required_marker": [
+        37,
+        41
+      ],
+      "excluded_marker": [
+        15,
+        28
+      ],
+      "physical_reads": [
+        24,
+        24
+      ],
+      "effects": [
+        34,
+        34
+      ],
+      "notice_precision": [
+        12,
+        14
+      ],
+      "notice_recall": [
+        12,
+        12
+      ]
+    },
+    "lexical/warm": {
+      "cases": [
+        68,
+        94
+      ],
+      "worst": {
+        "private": [
+          0,
+          4
+        ]
+      },
+      "development": [
+        50,
+        68
+      ],
+      "held-out": [
+        18,
+        26
+      ],
+      "focus": [
+        10,
+        16
+      ],
+      "required_marker": [
+        37,
+        41
+      ],
+      "excluded_marker": [
+        15,
+        28
+      ],
+      "physical_reads": [
+        24,
+        24
+      ],
+      "effects": [
+        34,
+        34
+      ],
+      "notice_precision": [
+        12,
+        14
+      ],
+      "notice_recall": [
+        12,
+        12
+      ]
+    },
+    "vector/cold": {
+      "cases": [
+        68,
+        94
+      ],
+      "worst": {
+        "private": [
+          0,
+          4
+        ]
+      },
+      "development": [
+        50,
+        68
+      ],
+      "held-out": [
+        18,
+        26
+      ],
+      "focus": [
+        10,
+        16
+      ],
+      "required_marker": [
+        37,
+        41
+      ],
+      "excluded_marker": [
+        15,
+        28
+      ],
+      "physical_reads": [
+        24,
+        24
+      ],
+      "effects": [
+        34,
+        34
+      ],
+      "notice_precision": [
+        12,
+        14
+      ],
+      "notice_recall": [
+        12,
+        12
+      ]
+    },
+    "vector/warm": {
+      "cases": [
+        68,
+        94
+      ],
+      "worst": {
+        "private": [
+          0,
+          4
+        ]
+      },
+      "development": [
+        50,
+        68
+      ],
+      "held-out": [
+        18,
+        26
+      ],
+      "focus": [
+        10,
+        16
+      ],
+      "required_marker": [
+        37,
+        41
+      ],
+      "excluded_marker": [
+        15,
+        28
+      ],
+      "physical_reads": [
+        24,
+        24
+      ],
+      "effects": [
+        34,
+        34
+      ],
+      "notice_precision": [
+        12,
+        14
+      ],
+      "notice_recall": [
+        12,
+        12
+      ]
+    },
+    "summary/cold": {
+      "cases": [
+        68,
+        94
+      ],
+      "worst": {
+        "private": [
+          0,
+          4
+        ]
+      },
+      "development": [
+        50,
+        68
+      ],
+      "held-out": [
+        18,
+        26
+      ],
+      "focus": [
+        10,
+        16
+      ],
+      "required_marker": [
+        37,
+        41
+      ],
+      "excluded_marker": [
+        15,
+        28
+      ],
+      "physical_reads": [
+        24,
+        24
+      ],
+      "effects": [
+        34,
+        34
+      ],
+      "notice_precision": [
+        12,
+        14
+      ],
+      "notice_recall": [
+        12,
+        12
+      ]
+    },
+    "summary/warm": {
+      "cases": [
+        68,
+        94
+      ],
+      "worst": {
+        "private": [
+          0,
+          4
+        ]
+      },
+      "development": [
+        50,
+        68
+      ],
+      "held-out": [
+        18,
+        26
+      ],
+      "focus": [
+        10,
+        16
+      ],
+      "required_marker": [
+        37,
+        41
+      ],
+      "excluded_marker": [
+        15,
+        28
+      ],
+      "physical_reads": [
+        24,
+        24
+      ],
+      "effects": [
+        34,
+        34
+      ],
+      "notice_precision": [
+        12,
+        14
+      ],
+      "notice_recall": [
+        12,
+        12
+      ]
+    },
+    "combined/cold": {
+      "cases": [
+        68,
+        94
+      ],
+      "worst": {
+        "private": [
+          0,
+          4
+        ]
+      },
+      "development": [
+        50,
+        68
+      ],
+      "held-out": [
+        18,
+        26
+      ],
+      "focus": [
+        10,
+        16
+      ],
+      "required_marker": [
+        37,
+        41
+      ],
+      "excluded_marker": [
+        15,
+        28
+      ],
+      "physical_reads": [
+        24,
+        24
+      ],
+      "effects": [
+        34,
+        34
+      ],
+      "notice_precision": [
+        12,
+        14
+      ],
+      "notice_recall": [
+        12,
+        12
+      ]
+    },
+    "combined/warm": {
+      "cases": [
+        68,
+        94
+      ],
+      "worst": {
+        "private": [
+          0,
+          4
+        ]
+      },
+      "development": [
+        50,
+        68
+      ],
+      "held-out": [
+        18,
+        26
+      ],
+      "focus": [
+        10,
+        16
+      ],
+      "required_marker": [
+        37,
+        41
+      ],
+      "excluded_marker": [
+        15,
+        28
+      ],
+      "physical_reads": [
+        24,
+        24
+      ],
+      "effects": [
+        34,
+        34
+      ],
+      "notice_precision": [
+        12,
+        14
+      ],
+      "notice_recall": [
+        12,
+        12
+      ]
+    },
+    "legacy/cold": {
+      "cases": [
+        67,
+        94
+      ],
+      "worst": {
+        "private": [
+          0,
+          4
+        ]
+      },
+      "development": [
+        49,
+        68
+      ],
+      "held-out": [
+        18,
+        26
+      ],
+      "focus": [
+        10,
+        16
+      ],
+      "required_marker": [
+        36,
+        41
+      ],
+      "excluded_marker": [
+        15,
+        28
+      ],
+      "physical_reads": [
+        24,
+        24
+      ],
+      "effects": [
+        34,
+        34
+      ],
+      "notice_precision": [
+        12,
+        14
+      ],
+      "notice_recall": [
+        12,
+        12
+      ]
+    },
+    "legacy/warm": {
+      "cases": [
+        67,
+        94
+      ],
+      "worst": {
+        "private": [
+          0,
+          4
+        ]
+      },
+      "development": [
+        49,
+        68
+      ],
+      "held-out": [
+        18,
+        26
+      ],
+      "focus": [
+        10,
+        16
+      ],
+      "required_marker": [
+        36,
+        41
+      ],
+      "excluded_marker": [
+        15,
+        28
+      ],
+      "physical_reads": [
+        24,
+        24
+      ],
+      "effects": [
+        34,
+        34
+      ],
+      "notice_precision": [
+        12,
+        14
+      ],
+      "notice_recall": [
+        12,
+        12
+      ]
+    },
+    "anthropic/cold": {
+      "cases": [
+        68,
+        94
+      ],
+      "worst": {
+        "private": [
+          0,
+          4
+        ]
+      },
+      "development": [
+        50,
+        68
+      ],
+      "held-out": [
+        18,
+        26
+      ],
+      "focus": [
+        10,
+        16
+      ],
+      "required_marker": [
+        37,
+        41
+      ],
+      "excluded_marker": [
+        15,
+        28
+      ],
+      "physical_reads": [
+        24,
+        24
+      ],
+      "effects": [
+        34,
+        34
+      ],
+      "notice_precision": [
+        12,
+        14
+      ],
+      "notice_recall": [
+        12,
+        12
+      ]
+    },
+    "anthropic/warm": {
+      "cases": [
+        68,
+        94
+      ],
+      "worst": {
+        "private": [
+          0,
+          4
+        ]
+      },
+      "development": [
+        50,
+        68
+      ],
+      "held-out": [
+        18,
+        26
+      ],
+      "focus": [
+        10,
+        16
+      ],
+      "required_marker": [
+        37,
+        41
+      ],
+      "excluded_marker": [
+        15,
+        28
+      ],
+      "physical_reads": [
+        24,
+        24
+      ],
+      "effects": [
+        34,
+        34
+      ],
+      "notice_precision": [
+        12,
+        14
+      ],
+      "notice_recall": [
+        12,
+        12
+      ]
+    }
+  },
+  "p95": {
+    "lexical/cold": {
+      "retrieval_ms": 0.2002,
+      "first_request_ms": 0.6593,
+      "elapsed_ms": 1.3591
+    },
+    "lexical/warm": {
+      "retrieval_ms": 0.1486,
+      "first_request_ms": 0.5988,
+      "elapsed_ms": 1.408
+    },
+    "vector/cold": {
+      "retrieval_ms": 0.3684,
+      "first_request_ms": 0.9581,
+      "elapsed_ms": 1.4718
+    },
+    "vector/warm": {
+      "retrieval_ms": 0.1957,
+      "first_request_ms": 0.8409,
+      "elapsed_ms": 1.3198
+    },
+    "summary/cold": {
+      "retrieval_ms": 0.2144,
+      "first_request_ms": 0.7138,
+      "elapsed_ms": 1.4383
+    },
+    "summary/warm": {
+      "retrieval_ms": 0.152,
+      "first_request_ms": 0.6071,
+      "elapsed_ms": 1.3133
+    },
+    "combined/cold": {
+      "retrieval_ms": 0.2782,
+      "first_request_ms": 0.8451,
+      "elapsed_ms": 1.4194
+    },
+    "combined/warm": {
+      "retrieval_ms": 0.2175,
+      "first_request_ms": 0.8599,
+      "elapsed_ms": 1.7843
+    },
+    "legacy/cold": {
+      "retrieval_ms": 0.0695,
+      "first_request_ms": 0.6831,
+      "elapsed_ms": 1.0883
+    },
+    "legacy/warm": {
+      "retrieval_ms": 0.0673,
+      "first_request_ms": 0.6695,
+      "elapsed_ms": 0.9873
+    },
+    "anthropic/cold": {
+      "retrieval_ms": 0.1846,
+      "first_request_ms": 0.5648,
+      "elapsed_ms": 1.2827
+    },
+    "anthropic/warm": {
+      "retrieval_ms": 0.1546,
+      "first_request_ms": 0.6404,
+      "elapsed_ms": 1.4954
+    }
+  }
+}

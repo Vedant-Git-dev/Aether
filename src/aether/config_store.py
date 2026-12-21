@@ -472,6 +472,10 @@ class ConfigManager:
                     note = await self._set(op, path.strip(), value, source, evidence)
             else:
                 note = await self._set(op, path.strip(), value, source, evidence)
+            if path.startswith(
+                ("contacts.", "memory.", "messaging.", "providers.", "mcp_servers")
+            ) and (access := getattr(self._loop, "memory_access", None)):
+                await access.invalidate()
             return True, note
         except ConfigError as exc:
             return False, str(exc)

@@ -80,6 +80,34 @@ AETHER_DEV_API=http://127.0.0.1:8731 npm run dev:test
 `dev:test` skips unless `AETHER_DEV_API` is set, so a test run never silently targets the
 real backend.
 
+### Offline conversation replay
+
+Run `python -m pytest tests/test_eval_continuity.py -q` for regression checks.
+To compare a checkout with `tests/continuity_baseline/`, write to a **new** directory:
+
+```bash
+python tests/measure_continuity.py /tmp/aether-replay
+```
+
+Use the development cases for tuning. Add `--held-out` in a separate run only for
+comparison. Match the corpus digest, settings, interpreter and machine class.
+`report.json` identifies the build, fixture versions, clock, budgets and timing samples.
+Scores are `[matched, eligible]`; zero eligible means unmeasured. Join `runs.csv`
+by run and case. Failure labels include the step position. Check individual disclosure,
+recipient and duplicate failures even when aggregate scores improve.
+
+Cold runs start a fresh loop and indexes. Warm runs prime retrieval before ingress;
+the legacy vector double has no rewrite cache. Restart events rebuild the loop with
+surviving synthetic stores. The separate integration test requires disposable Postgres.
+Timing excludes startup and priming. First-request time includes ingress through
+context assembly. Tokens and retained bytes are estimates, not bills or disk usage.
+
+The harness uses scripted providers and synthetic tools only. A match describes the
+observed checks, not capabilities listed as untested. Neither a scripted answer nor
+a marker in history proves model quality or an active preference. Keep human review
+separate: randomize and blind comparisons, use synthetic inputs and no live actions.
+Real provider review requires explicit approval and a hard spend limit.
+
 ## Quickstart check
 
 ```bash

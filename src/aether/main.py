@@ -83,6 +83,7 @@ from .memory.storage import StorageGuardError, enforce_schema
 from .memory.summaries import LLMSummarizer, Summaries, SummaryJob
 from .memory.vectors import VectorMemory
 from .memory.views import Views
+from .memory.work import WorkStore
 from .proactive import (
     Budget,
     CommitmentReminders,
@@ -387,6 +388,7 @@ def create_app(
                 location=str(chunk.get("location", "")),
                 occurred_at=chunk.get("occurred_at") or datetime.now(UTC),
                 text=str(chunk.get("text", "")),
+                scope=chunk.get("scope", ""),
             )
 
         vectors.add_chunk_listener(_chunk_listener)
@@ -641,6 +643,13 @@ def create_app(
             embedding_model=config.llm.embedding_model or "",
         )
         app.state.memory_control = memory_control
+        app.state.work = WorkStore(
+            memory_control.access, enabled=config.continuity_ceiling == "local"
+        )
+        events.access = memory_control.access
+        vectors.access = events.access
+        await events.access.read()
+        await events.access.evidence.cleanup()
         # the proactive worker's task rows — the same audit chain as
         # everything else; the worker and its skills land later in boot
         proactive_store = ProactiveStore(pool, cipher, audit)
@@ -716,6 +725,7 @@ def create_app(
             entities=entities,
             views=views,
             focus=focus,
+            work=app.state.work,
             conclusions=conclusions,
             deliveries=deliveries,
             inbound_states=inbound_states,
@@ -761,6 +771,7 @@ def create_app(
             wording_provider = providers.for_role("reasoning")
             if wording_provider is not None:
                 alert_engine.attach_wording(AlertWording(wording_provider))
+        alert_engine.access = memory_control.access
         agent.attach_alerts(alert_engine)
         events.attach_proactive(alert_engine)
         try:
@@ -813,6 +824,7 @@ def create_app(
             generator=image_generator,
             alerts=alert_engine,
             memory_control=memory_control,
+            work=app.state.work,
         )
         await tools.refresh_connections()
         log.info("native tools registered: %d", native)
@@ -851,6 +863,7 @@ def create_app(
             workspace=workspace,
             workbench=_run_job,
             executor=agent.execute_tool,
+            registry=tools,
             notify=_notify_proactive,
             pause=_pause_proactive,
             approvals=approvals,

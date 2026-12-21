@@ -23,6 +23,7 @@ from typing import Any
 import asyncpg
 
 from ..authz.audit import AuditLog
+from ..memory.storage import guard_write
 from .crypto import Cipher
 
 log = logging.getLogger("aether.memory.deliveries")
@@ -47,6 +48,7 @@ class Delivery:
     created_at: datetime
     destination: list | None = None
     attachment: bool = False
+    scope: str = ""
 
 
 def _aad(column: str, delivery_id: int) -> str:
@@ -75,7 +77,7 @@ class Deliveries:
                 log.warning("delivery change listener failed", exc_info=True)
 
     async def record_queued(
-        self, surface: str, text: str, *, destination=None, attachment=False
+        self, surface: str, text: str, *, destination=None, attachment=False, scope=""
     ) -> Delivery | None:
         """Open one attempt. An empty body is refused, never stored — the
         same rule the fanout enforces before it calls this."""
@@ -83,6 +85,7 @@ class Deliveries:
         if not body:
             return None
         async with self._pool.acquire() as conn, conn.transaction():
+            await guard_write(conn)
             row = await conn.fetchrow(
                 "INSERT INTO deliveries (surface_token, status, body_enc, key_version)"
                 " VALUES ($1, $2, $3, $4) RETURNING id, created_at",
@@ -99,6 +102,7 @@ class Deliveries:
                         "text": body,
                         "surface": surface,
                         "destination": destination,
+                        "scope": scope,
                         "attachment": attachment,
                     },
                     aad=_aad("body_enc", delivery_id),
@@ -153,8 +157,11 @@ class Deliveries:
                 hashlib.sha256(error.encode("utf-8")).hexdigest()[:12],
             )
         values.append(delivery_id)
+        # Do not revive invalidated attempts. A successful receipt, unlike
+        # a late failure, still records what happened on the wire.
+        guard = " AND status NOT IN ('abandoned','sent')" if status != SENT else ""
         await self._pool.execute(
-            f"UPDATE deliveries SET {', '.join(assignments)} WHERE id = ${len(values)}",
+            f"UPDATE deliveries SET {', '.join(assignments)} WHERE id = ${len(values)}{guard}",
             *values,
         )
         if status in (QUEUED, FAILED):
@@ -199,6 +206,7 @@ class Deliveries:
             status=row["status"],
             body=body,
             destination=body_data.get("destination"),
+            scope=body_data.get("scope", ""),
             attachment=bool(body_data.get("attachment")),
             message_id=message_id,
             error=error,

@@ -6,3 +6,4 @@ decision: allow
 provenance: none
 core: false
 summary: Ask for a fresh screenshot.
+mode: effect

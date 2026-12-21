@@ -1,0 +1,8 @@
+id: work.inspect
+legacy: inspect_work
+risk: read
+mode: live
+decision: allow
+provenance: owner
+core: false
+summary: Inspect saved objectives and decisions in this conversation.

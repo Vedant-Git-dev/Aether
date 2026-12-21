@@ -428,3 +428,21 @@ async def test_chat_fetch_authorization(public_dns, requested, rule, expected):
     assert kit.traces.created[-1]["payload"]["calls"][-1]["status"] == expected
     assert requests == ([requested] if expected == "ok" else [])
     assert len(kit.approvals.created) == int(expected == "pending")
+
+
+@pytest.mark.parametrize(
+    "headers,eligible",
+    [
+        ({}, False),
+        ({"cache-control": "public"}, True),
+        ({"cache-control": "public, no-store"}, False),
+        ({"cache-control": "public", "set-cookie": "key=value"}, False),
+        ({"cache-control": "public", "content-type": "application/json"}, False),
+    ],
+)
+async def test_public_plain_text_response_boundary(public_dns, headers, eligible):
+    async with mock_client(
+        lambda request: httpx.Response(200, text="Exact: 01.20", headers=headers)
+    ) as client:
+        page = await fetch_page("https://example.org/report", client=client)
+    assert page.public is eligible

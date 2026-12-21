@@ -31,7 +31,9 @@ import asyncpg
 
 from ..authz.audit import AuditLog
 from ..config import ContactsConfig
+from ..scope import in_model_context, require_access, scope_key, visible_event
 from ..whatsapp_identity import contact, phone
+from .access import at_revision, revision
 from .commitments import Commitments
 from .crypto import Cipher
 from .enrich import Enricher, ExtractedFact, enrichment_text, heuristic_floor, is_reminder_request
@@ -39,6 +41,7 @@ from .entities import Entities, Sender, normalize_handle
 from .facts import Facts
 from .indexes import IndexedEvent, MemoryIndex, decode_event_row, decode_extra
 from .mail import MAIL_KIND, parse_addresses
+from .storage import guard_write
 
 if TYPE_CHECKING:
     from .vectors import VectorMemory
@@ -271,6 +274,8 @@ class EventStore:
 
     # -- ingestion ----------------------------------------------------------
 
+    access = None
+
     async def ingest(
         self,
         *,
@@ -284,6 +289,20 @@ class EventStore:
         owner_chat: bool = False,
         whatsapp=None,
     ) -> IngestResult:
+        if self.access is not None:
+            rev, preferences = await self.access.read()
+            if revision() is not None and revision() != rev:
+                return IngestResult(False, "stale")
+            if (
+                source not in {"whatsapp", "delivery"}
+                and not owner_chat
+                and (not preferences.connected or not preferences.personalization)
+            ):
+                return IngestResult(False, "paused")
+            if owner_chat and preferences.restricted:
+                return IngestResult(False, "paused")
+        else:
+            rev = None
         if source == "whatsapp" or (sender and sender.platform == "whatsapp"):
             if source != "whatsapp" or not self.whatsapp or whatsapp is None or owner_chat:
                 return IngestResult(False, "filtered:contacts")
@@ -313,6 +332,14 @@ class EventStore:
             }
         when = occurred_at or datetime.now(tz=UTC)
         extra = dict(meta or {})
+        if scope_key():
+            await require_access()
+            extra["scope"] = scope_key()
+        if extra.get("scope"):
+            extra["identity"] = json.dumps(
+                [extra["scope"], dedup_key or content_hash(kind, stored_payload)]
+            )
+            dedup_key = extra["identity"]
         # The deterministic floor runs here, synchronously, before anything
         # is written: whatever else is late — the classifier, the
         # embedder, the network — an event whose own words say "urgent" is
@@ -336,15 +363,18 @@ class EventStore:
             # that changed the body is still the same message, and the poll
             # and the tool path agree on it. The key is hashed into the tag
             # and never stored; only the HMAC reaches the column.
-            dedup_tag = self._cipher.dedup_mac(b"dedup:" + dedup_key.encode("utf-8"))
+            dedup_tags = self._cipher.dedup_tags(b"dedup:" + dedup_key.encode("utf-8"))
         else:
-            dedup_tag = self._cipher.dedup_mac(canonical_payload(kind, stored_payload))
+            dedup_tags = self._cipher.dedup_tags(canonical_payload(kind, stored_payload))
 
         async with self._pool.acquire() as conn, conn.transaction():
+            with at_revision(rev):
+                await guard_write(conn)
+            dedup_tag = dedup_tags[0]
             # a forgotten item stays forgotten: the poller re-fetches the same
             # message, and the tombstone is the only thing that can refuse it
             if await conn.fetchval(
-                "SELECT 1 FROM forgotten_events WHERE dedup_mac = $1", dedup_tag
+                "SELECT 1 FROM forgotten_events WHERE dedup_mac = ANY($1::bytea[])", dedup_tags
             ):
                 return IngestResult(stored=False, reason="forgotten")
             row = await conn.fetchrow(
@@ -395,25 +425,29 @@ class EventStore:
         # returns at once — the embed+insert runs on a background task, so
         # ingest never waits on the embedding API; a failure leaves
         # indexed_at unset for the loop's backfill to retry.
+        if extra.get("scope") == "contact" or source == "delivery":
+            return IngestResult(stored=True, reason="new", event_id=event_id)
         if self._indexer is not None:
             try:
-                await self._indexer.index_event(
-                    event_id,
-                    source,
-                    kind,
-                    stored_payload,
-                    when,
-                )
+                with at_revision(rev):
+                    await self._indexer.index_event(
+                        event_id,
+                        source,
+                        kind,
+                        stored_payload,
+                        when,
+                    )
             except Exception:
                 log.warning(
                     "indexing failed for event %s — backfill will retry", event_id, exc_info=True
                 )
-        if (
+        if not extra.get("scope") and (
             self._entities is not None
             or (self._enricher is not None and self._enrichment)
             or self._proactive is not None
         ):
-            self._spawn_enrichment(event_id, kind, stored_payload, when)
+            with at_revision(rev):
+                self._spawn_enrichment(event_id, kind, stored_payload, when)
         return IngestResult(stored=True, reason="new", event_id=event_id)
 
     # -- write-time enrichment -----------------------------------------------
@@ -445,6 +479,8 @@ class EventStore:
     async def _enrich(
         self, event_id: int, kind: str, payload: dict[str, Any], occurred_at: datetime
     ) -> None:
+        if self.access and not await self.access.current(revision()):
+            return
         extra: dict[str, Any] = {}
         trusted = True
         if self._entities is not None:
@@ -467,6 +503,8 @@ class EventStore:
             except Exception:
                 log.warning("enrichment failed for event %s", event_id, exc_info=True)
                 result = None
+            if self.access and not await self.access.current(revision()):
+                return
             if result is not None:
                 extra.update(result.to_extra())
                 reminder = kind == "chat_message" and is_reminder_request(
@@ -500,6 +538,8 @@ class EventStore:
                         )
                     except Exception:
                         log.warning("could not collapse noise event %s", event_id, exc_info=True)
+        if self.access and not await self.access.current(revision()):
+            return
         if extra:
             await self.merge_meta(event_id, extra)
         if self._proactive is not None:
@@ -648,7 +688,11 @@ class EventStore:
         if self._index is not None:
             indexed = self._index.get(event_id)
             if indexed is not None:
-                return self._from_index(indexed)
+                return (
+                    self._from_index(indexed)
+                    if not in_model_context() or visible_event(indexed)
+                    else None
+                )
         row = await self._pool.fetchrow(
             "SELECT id, payload_enc, meta_enc, created_at FROM events WHERE id = $1",
             event_id,
@@ -656,9 +700,16 @@ class EventStore:
         if row is None:
             return None
         event = self._to_event(row)
+        if in_model_context() and not visible_event(event):
+            return None
         if event.source == "whatsapp":
             return await self.whatsapp.read(event_id) if self.whatsapp else None
         return event
+
+    def visible_sources(self, ids):
+        if not ids or not in_model_context():
+            return True
+        return bool(self._index and self._index.visible_sources(ids))
 
     async def recent_memorable(self, limit: int = 50, hours: float | None = None) -> list[Event]:
         if self._index is not None:
@@ -670,14 +721,14 @@ class EventStore:
             events = self._index.recent_memorable(limit * 4)
             if since is not None:
                 events = [event for event in events if event.occurred_at >= since]
-            return [self._from_index(event) for event in events[:limit]]
+            return [self._from_index(event) for event in events if visible_event(event)][:limit]
         rows = await self._pool.fetch(
             "SELECT id, payload_enc, meta_enc, created_at FROM events WHERE NOT EXISTS (SELECT 1 FROM whatsapp_messages WHERE event_id=events.id) ORDER BY id DESC LIMIT $1",
             limit * 8,
         )
         since = datetime.now(UTC) - timedelta(hours=hours) if hours is not None else None
         events = [self._to_event(row) for row in rows]
-        events = [event for event in events if event.memorable]
+        events = [event for event in events if event.memorable and visible_event(event)]
         if since is not None:
             events = [event for event in events if event.occurred_at >= since]
         events.sort(key=lambda event: event.occurred_at, reverse=True)
@@ -764,7 +815,7 @@ class EventStore:
         count = 0
         for row in rows:
             event = self._to_event(row)
-            if event.memorable and event.occurred_at >= since:
+            if event.memorable and event.occurred_at >= since and visible_event(event):
                 count += 1
         return count
 

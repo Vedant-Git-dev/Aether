@@ -12,6 +12,7 @@ from math import ceil
 from ...authz.approvals import APPROVED, queued_message
 from ...authz.policy import Decision
 from ...memory import storage
+from ...scope import scope_key, use_scope
 from ...tools.model import digest
 from ...tools.result import ToolOutcome
 from .protocol import Conversation, Delivery, Receipt
@@ -150,6 +151,11 @@ class DeliveryWorker:
             await self.ledger.finish_delivery(row, outcome)
             return outcome
         job = binding["delivery"]
+        with use_scope(self.agent.review_scope(job["review"])):
+            return await self._process_bound(row, binding, job)
+
+    async def _process_bound(self, row, binding, job):
+        op = row["id"]
         review = job["review"]
         target = review["whatsapp_send"]
         ref = row["approval_id"]
@@ -164,6 +170,8 @@ class DeliveryWorker:
         def valid():
             return (
                 access is self.link.access
+                and review.get("scope", "") == scope_key()
+                and (not scope_key() or self.agent.review_scope(review) is not None)
                 and self.link.chat_ready
                 and self.clock() < expires
                 and self.agent._tools.get(name) is tool
@@ -265,12 +273,17 @@ class DeliveryWorker:
         if seq is False:
             return
         notify = outcome.is_error or bool(flags.get("reconcile"))
-        if approval:
-            await self.agent._delivery_result(approval, outcome, seq, notify=notify)
-        elif job["paced"] or flags.get("reconcile"):
-            await self.agent._send_write_result(
-                job["review"], outcome.message, quiet_whatsapp=not notify
-            )
+        review = job["review"]
+        scope = self.agent.review_scope(review)
+        if review.get("scope") and not scope:
+            return
+        with use_scope(scope):
+            if approval:
+                await self.agent._delivery_result(approval, outcome, seq, notify=notify)
+            elif job["paced"] or flags.get("reconcile"):
+                await self.agent._send_write_result(
+                    review, outcome.message, quiet_whatsapp=not notify
+                )
 
     async def reconcile(self):
         after = 0

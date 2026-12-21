@@ -34,7 +34,7 @@ from ..tools.grants import (
     BackendHealth,
     CapabilityGrants,
 )
-from ..tools.model import MAX_SUMMARY, FieldError, PreparedCall, ToolSpec, claim_key
+from ..tools.model import MAX_SUMMARY, FieldError, PreparedCall, ToolBehavior, ToolSpec, claim_key
 from ..tools.result import ToolOutcome
 from .base import UnknownToolError
 from .mail_allowlist import MailAllowlist
@@ -257,6 +257,7 @@ class ToolRegistry:
         revision: str = "",
         prepare: Preparation | None = None,
         review: Review | None = None,
+        behavior: ToolBehavior | None = None,
     ) -> None:
         """Register one direct-provider action.
 
@@ -264,6 +265,10 @@ class ToolRegistry:
         ``app.action``. The provider's declared effect maps to the risk
         vocabulary; the policy still checks the effect itself.
         """
+        if effect not in ("read", "write", "destructive") or (
+            behavior and (effect == "read") == behavior.protected
+        ):
+            raise ValueError("Invalid provider operation")
         legacy = spec.name
         action = intent or legacy.split("__", 1)[-1]
         capability = provider_capability(source)
@@ -281,6 +286,7 @@ class ToolRegistry:
             backends=(source,),
             aliases=(legacy,),
             effect=effect,
+            behavior=behavior,
             auth_mode=auth_mode,
             required_scopes=required_scopes,
             account=account,
@@ -473,14 +479,15 @@ class ToolRegistry:
                     "type": "string",
                     "description": "Plain activity sentence without secrets or identifiers.",
                 }
-            if (
-                spec.risk == "read"
-                and spec.id not in ("tools.load", "tools.search")
-                and "result_cursor" not in props
-            ):
+            if spec.pageable and "result_cursor" not in props:
                 props["result_cursor"] = {
                     "type": "string",
                     "description": "For a truncated page, repeat the same read with its cursor.",
+                }
+            if spec.behavior.mode == "reuse" and spec.pageable and "result_refresh" not in props:
+                props["result_refresh"] = {
+                    "type": "boolean",
+                    "description": "Request a fresh observation.",
                 }
             example = _DISCOVERY.get(spec.id, {}).get("example")
             if example is not None and not spec.core:
@@ -743,6 +750,8 @@ class ToolRegistry:
             params = (await self.prepare(tool, params)).arguments
         except FieldError as exc:
             return ToolOutcome.refused(str(exc), field=exc.field)
+        if self.resolve(name) is not tool or not self.available(name):
+            raise UnknownToolError(name)
         wire_name = tool.spec.wire_name
         if tool.kind in ("native", "provider"):
             assert tool.handler is not None
@@ -750,7 +759,7 @@ class ToolRegistry:
             outcome = ToolOutcome.coerce(raw)
             if (
                 tool.kind == "provider"
-                and tool.effect != "read"
+                and tool.spec.behavior.protected
                 and outcome.status in ("ok", "empty")
                 and not outcome.receipt
             ):

@@ -67,6 +67,9 @@ from ..llm.projection import offer_size
 from ..llm.registry import ProviderRegistry
 from ..llm.types import PLAIN_PARAM, Message, ToolCall, ToolResult, WireSpec
 from ..logging_setup import log_trace_counts
+from ..memory.access import at_revision
+from ..memory.access import revision as memory_revision
+from ..memory.commitment_focus import commitment_focus
 from ..memory.conclusions import Conclusions
 from ..memory.context import ContextBuilder
 from ..memory.deliveries import FAILED, Deliveries
@@ -77,6 +80,8 @@ from ..memory.held_notes import HeldNotes, MemoryHeldNotes
 from ..memory.inbound import MemoryInboundStates, inbound_key
 from ..memory.mail import MAIL_KIND, MAIL_SOURCE, render_mail_event, split_mail
 from ..memory.pipeline import QueryPipeline
+from ..memory.query import refers_back
+from ..memory.recall import ScopedRead, current_read, use_read
 from ..memory.salience import Salience
 from ..memory.timewindow import in_quiet_window as _in_quiet_window
 from ..memory.timewindow import local_clock as _local_clock
@@ -85,6 +90,7 @@ from ..memory.timewindow import parse_quiet_hours as _parse_quiet_hours
 from ..memory.vectors import MemoryHit, VectorMemory
 from ..memory.verify import find_findings, unsupported
 from ..memory.views import Views, wants_attention
+from ..memory.work import WorkStore
 from ..message_catalog import render as render_message
 from ..origin import (
     OriginKind,
@@ -106,8 +112,22 @@ from ..providers.runtime import ProviderRuntime
 from ..providers.types import ConnectResult, ProviderError, ProviderNotConfigured
 from ..restart import pending as restart_pending
 from ..scheduler.jobs import ScheduledAction, Scheduler
+from ..scope import (
+    AccessChanged,
+    RecallScope,
+    current_scope,
+    eligible,
+    in_model_context,
+    owner_source,
+    require_access,
+    scope_key,
+    use_scope,
+    visible_event,
+    visible_record,
+)
 from ..secret_env import EnvResolver
 from ..secret_store import SecretStore
+from ..tools.manifest import manifests
 from ..tools.model import FieldError, PreparedCall, digest, validate_arguments
 from ..tools.pages import ResultPages
 from ..tools.result import ToolOutcome, is_queued
@@ -149,6 +169,15 @@ from .tools import (
 from .traces import ALERT, CARRY_OUT, SCHEDULED, TURN, Traces
 from .triage import TriageDecision, triage_unprompted
 
+# The approval has the reviewed fields. Never turn a work edit into a
+# second searchable copy, or make the diagnostics another work store.
+_WORK_TOOLS = frozenset(
+    name
+    for spec in manifests().values()
+    if spec.id in ("work.change", "work.inspect")
+    for name in (spec.id, spec.legacy, spec.wire_name)
+)
+
 log = logging.getLogger("aether.agent")
 
 _MAX_OBSERVATIONS = 20
@@ -171,7 +200,7 @@ _MAX_HISTORY_MESSAGES = 12
 # ~4 chars/token; 12k chars ≈ 3k tokens of trigger text per call
 _MAX_HISTORY_CHARS = 12_000
 
-# how much of the cross-surface transcript (chat_messages, both directions)
+# how much of the scoped transcript (chat_messages, both directions)
 # is offered to each turn as conversation memory. The window above trims it
 # oldest-first under pressure — events and the fresh inbound always survive.
 _TRANSCRIPT_MESSAGES = 20
@@ -449,6 +478,7 @@ class SurfaceFanout:
         deliveries: Deliveries | None = None,
     ) -> None:
         self.connectors = list(connectors or [])
+        self.messaging = None
         self.history = history
         self.deliveries = deliveries
 
@@ -473,6 +503,57 @@ class SurfaceFanout:
                 del self.connectors[i]
                 return connector
         return None
+
+    def endpoint(self, connector, chat_ref: str = "") -> RecallScope | None:
+        name = connector.name
+        if name == "whatsapp":
+            proof = getattr(connector, "identity", None)
+            if not proof or proof.destination != connector.approval_destination:
+                return None
+            return RecallScope(
+                name,
+                proof.owner,
+                proof.account,
+                proof.chat,
+                str(proof.generation),
+                proof.link_id,
+                proof.permission,
+            )
+        platform = getattr(self.messaging, name, None)
+        owner = getattr(platform, "owner_id", None)
+        target = getattr(connector, "approval_destination", None)
+        binding = getattr(connector, "account_binding", None)
+        if not owner or not binding:
+            return None
+        if target is not None:
+            if not target[1] or target[0] != owner or (chat_ref and str(target[1]) != chat_ref):
+                return None
+            chat_ref = str(target[1])
+        if not chat_ref:
+            chat_ref = str(owner)
+        if name == "telegram" and chat_ref != str(owner):
+            return None
+        return RecallScope(name, str(owner), binding[0], chat_ref, binding[1])
+
+    def _targets(self):
+        chat = current_scope().conversation if current_scope() else ""
+        return [(c, self.endpoint(c, chat)) for c in self.ready_connectors]
+
+    async def allows(self, connector, expected: RecallScope | None) -> bool:
+        if self.messaging is None and not in_model_context():
+            return True
+        if not expected or (current_scope() and current_scope() != expected):
+            return False
+        try:
+            if connector.name == "whatsapp" and not await connector.sync.authorized():
+                return False
+            await require_access()
+            return (
+                connector in self.ready_connectors
+                and self.endpoint(connector, expected.conversation) == expected
+            )
+        except Exception:
+            return False
 
     async def send_to_user(
         self,
@@ -506,8 +587,10 @@ class SurfaceFanout:
         refs: dict[str, str] = {}
         landed: list[str] = []
         media = {"attachment": attachment} if attachment is not None else {}
-        for connector in self.ready_connectors:
+        for connector, endpoint in self._targets():
             if only is not None and connector.name not in only:
+                continue
+            if not await self.allows(connector, endpoint):
                 continue
             target = getattr(connector, "approval_destination", None)
             if connector.name == "whatsapp" and not _same_whatsapp_link(
@@ -520,9 +603,7 @@ class SurfaceFanout:
                 else None
             )
             try:
-                if connector.name == "whatsapp" and (
-                    not target or target != connector.approval_destination
-                ):
+                if not await self.allows(connector, endpoint):
                     await self._mark_delivery(
                         record_row, error="The linked account changed.", abandon=True
                     )
@@ -556,7 +637,10 @@ class SurfaceFanout:
                 if name == "whatsapp":
                     continue
                 try:
-                    await self.history.append(name, "out", text)
+                    exchange = next(iter(current_origin().reference.get("message_ids", [])), "")
+                    await self.history.append(
+                        name, "out", text, **({"exchange": exchange} if exchange else {})
+                    )
                 except Exception:
                     log.exception("transcript write failed for %s — continuing", name)
         return refs
@@ -569,6 +653,7 @@ class SurfaceFanout:
                 connector.name,
                 text,
                 destination=getattr(connector, "approval_destination", None),
+                scope=(scope.key if (scope := self.endpoint(connector)) else ""),
                 attachment=attachment,
             )
         except Exception:
@@ -602,13 +687,15 @@ class SurfaceFanout:
             return
         media = {"attachment": attachment} if attachment is not None else {}
         only = _reply_surfaces(current_origin().payload()) if shared is None else set(shared)
-        for connector in self.ready_connectors:
+        for connector, endpoint in self._targets():
             if only is not None and connector.name not in only:
                 continue
             try:
                 if shared is not None and shared[connector.name] != getattr(
                     connector, "approval_destination", None
                 ):
+                    continue
+                if not await self.allows(connector, endpoint):
                     continue
                 await connector.present_approval(approval_id, text, **media)
             except Exception:
@@ -630,10 +717,12 @@ class SurfaceFanout:
         if not is_deliverable(text):
             return
         media = {"attachment": attachment} if attachment is not None else {}
-        for connector in self.ready_connectors:
+        for connector, endpoint in self._targets():
             if only is not None and connector.name not in only:
                 continue
             try:
+                if not await self.allows(connector, endpoint):
+                    continue
                 await connector.present_result(task_id, text, options, **media)
             except Exception:
                 log.warning("%s result presentation failed", connector.name)
@@ -646,6 +735,8 @@ class SurfaceFanout:
         Cosmetic: a surface without the method is skipped, a failing one is
         a warning, and nothing here is allowed to cost the turn."""
         for connector in self.ready_connectors:
+            if current_scope() and not await self.allows(connector, current_scope()):
+                continue
             show = getattr(connector, "show_typing", None)
             if show is None:
                 continue
@@ -721,6 +812,7 @@ class _Resume:
     attempts: int
     due_at: datetime
     records: list[Any] | None = None
+    read: ScopedRead | None = None
 
 
 # the value sentinel: "not on the line" — distinct from None, which is an
@@ -799,6 +891,7 @@ class AgentLoop:
         entities: Entities | None = None,
         views: Views | None = None,
         focus: Focus | None = None,
+        work: WorkStore | None = None,
         conclusions: Conclusions | None = None,
         deliveries: Deliveries | None = None,
         inbound_states: Any = None,
@@ -818,12 +911,16 @@ class AgentLoop:
         self._approvals = approvals
         self._audit = audit
         self._events = events
+        self.memory_access = getattr(events, "access", None)
         self._salience = salience
         self._context = context
         self._scheduler = scheduler
         self._surfaces = surfaces
         self._capture_box = capture_box
         self._config = config
+        self._surfaces.messaging = config.messaging
+        self._command_scope = None
+        self._command_revision = None
         self._host = host
         self._traces = traces
         self._agent_settings = agent_settings
@@ -857,6 +954,7 @@ class AgentLoop:
         # object and the live-state conclusions
         self._views = views
         self._focus = focus
+        self._work = work
         self._conclusions = conclusions
         # the routed query pipeline (routing, lexical + vector fusion, gate,
         # packing). Behind memory.query_pipeline; without it the old vector
@@ -889,7 +987,7 @@ class AgentLoop:
         self._inbound_states = inbound_states or MemoryInboundStates()
         # the code-only re-delivery lines for the turn ahead (never a model
         # observation) — collected by the tick, read by the turn
-        self._delivery_lines: list[str] = []
+        self._delivery_lines: list[tuple[str, str]] = []
         # the owner's own addresses, refreshed once per turn so mail renders
         # "(your other address)" without an async lookup per event line
         self._owner_addresses: set[str] = set()
@@ -1020,25 +1118,61 @@ class AgentLoop:
         self._delivery_pending = True
         self._woken.set()
 
+    def _bind(self, message: InboundMessage) -> InboundMessage | None:
+        self._surfaces.messaging = self._config.messaging
+        connector = next(
+            (c for c in self._surfaces.ready_connectors if c.name == message.surface), None
+        )
+        if not connector or (message.connector is not None and message.connector is not connector):
+            return None
+        if message.whatsapp and message.surface != "whatsapp":
+            return None
+        if not self._message_origin(message):
+            if self._listed_sender(message) and not message.scope:
+                return replace(message, connector=connector)
+            return None
+        scope = self._surfaces.endpoint(connector, message.chat_ref)
+        if not scope or message.scope and message.scope != scope:
+            return None
+        return replace(message, scope=scope, connector=connector)
+
+    async def _current(self, message):
+        try:
+            if self.memory_access and not await self.memory_access.current(message.memory_revision):
+                return False
+            if message.whatsapp and not await message.connector.sync.authorized():
+                return False
+            bound = self._bind(message)
+            return bool(bound and bound.scope == message.scope)
+        except Exception:
+            return False
+
     def submit_message(self, message: InboundMessage) -> None:
-        """Queue a connected app message for the next tick."""
-        self._queue.put_nowait(message)
-        self._woken.set()
+        if bound := self._bind(message):
+            self._queue.put_nowait(bound)
+            self._woken.set()
 
     async def handle_inbound(self, message: InboundMessage) -> None:
-        """Persist receipt before queueing so redelivery can resume an unstarted turn."""
-        if not message.message_id:
+        """Bind before the first await, including durable receipt creation."""
+        if not message.message_id or not (bound := self._bind(message)):
             return
-        if self._message_origin(message):
+        if self.memory_access:
             try:
-                await self._inbound_states.record(
-                    message.surface, message.chat_ref, message.message_id
-                )
+                rev, _ = await self.memory_access.read()
+            except Exception:
+                log.warning("Could not verify memory preferences. Message not processed.")
+                return
+            bound = replace(bound, memory_revision=rev)
+        if bound.scope and await self._current(bound):
+            try:
+                await self._inbound_states.record(bound.surface, bound.scope.key, bound.message_id)
             except Exception:
                 log.warning("Receipt deferred until the next tick", exc_info=True)
-        elif not self._listed_sender(message):
-            return
-        self.submit_message(message)
+        if bound.memory_revision and bound.reply_to_text and not bound.whatsapp:
+            # Never import an old or private quote from the transport after
+            # a change of access. The scoped transcript is authoritative.
+            bound = replace(bound, reply_to_text="")
+        self.submit_message(bound)
 
     def _listed_sender(self, message: InboundMessage) -> bool:
         return bool(
@@ -1074,12 +1208,6 @@ class AgentLoop:
             message.message_id,
             getattr(platform, "owner_id", None),
         )
-
-    async def _current_whatsapp(self, message):
-        for connector in self._surfaces.ready_connectors:
-            if connector.name == "whatsapp" and await connector.sync.authorized():
-                return self._message_origin(message) is not None
-        return False
 
     # -- the interruption budget ------------------------------------------------
 
@@ -1154,19 +1282,37 @@ class AgentLoop:
             return None
         return await self._surfaces.send_to_user(text, only=set(self._owner_destinations(channel)))
 
+    def _bound_destinations(self, channel=""):
+        self._surfaces.messaging = self._config.messaging
+        return {
+            c.name: endpoint.key
+            for c in self._surfaces.ready_connectors
+            if (not channel or channel == c.name)
+            and (endpoint := self._surfaces.endpoint(c))
+            and (not current_scope() or current_scope() == endpoint)
+        }
+
     async def hold_note(self, text: str, *, channel: str = "") -> None:
-        destinations = self._owner_destinations(channel)
+        destinations = self._bound_destinations(channel)
         log.info("held for quiet hours (%d chars)", len(text))
         self._held_waiting = True
         try:
             await self._held_notes.hold(text, destinations)
         except Exception:
-            log.warning("could not store a held note, keeping it in memory", exc_info=True)
-            await self._held_spill.hold(text, destinations)
+            log.warning("could not store a held note", exc_info=True)
+            if not self.memory_access:
+                await self._held_spill.hold(text, destinations)
 
     async def flush_held(self) -> None:
         if not self._held_waiting or self._quiet_now():
             return
+        if self.memory_access:
+            rev, _ = await self.memory_access.read()
+            with at_revision(rev), use_scope(None, lambda: self.memory_access.current(rev)):
+                return await self._flush_pending()
+        await self._flush_pending()
+
+    async def _flush_pending(self):
         self._held_waiting = False
         batches = []
         for store in (self._held_notes, self._held_spill):
@@ -1180,7 +1326,7 @@ class AgentLoop:
                 batches.append((store, notes))
         if not batches:
             return
-        for name, destination in self._owner_destinations().items():
+        for name, destination in self._bound_destinations().items():
             texts = [
                 note.text
                 for _, notes in batches
@@ -1260,7 +1406,7 @@ class AgentLoop:
             )
         elif getattr(alert, "grant", None):
             origin.reference["grant"] = alert.grant
-        with use_origin(origin):
+        with use_origin(origin), use_scope(None):
             try:
                 result = await self._execute(call, trace=calls)
             except Exception as exc:
@@ -1414,7 +1560,15 @@ class AgentLoop:
             return
         observations = [self._reminder_event(item) for item in due]
         try:
-            delivered = await self._turn([], observations)
+            if self.memory_access and (await self.memory_access.read())[1].restricted:
+                # Keep requested reminders independent of optional recall.
+                delivered = bool(
+                    await self._surfaces.send_to_user(
+                        "You have a reminder due. Open Tasks to review it.", record=False
+                    )
+                )
+            else:
+                delivered = await self._turn([], observations)
         except Exception:
             log.exception("reminder turn failed")
             delivered = False
@@ -1551,6 +1705,7 @@ class AgentLoop:
                 attempts=attempt,
                 due_at=datetime.now(UTC) + timedelta(seconds=max(0.05, delay)),
                 records=list(records or []),
+                read=current_read(),
             )
         )
 
@@ -1586,7 +1741,43 @@ class AgentLoop:
 
         self._summary_task = asyncio.create_task(_summarize(), name="memory-summary")
 
+    async def _restricted_reply(self, message, record, preferences):
+        """A single transient text exchange, outside command and tool dispatch."""
+        text = "This chat is text only. I did not open or save the attachment."
+        if message.surface == "whatsapp":
+            text = "Use another linked chat for private questions. WhatsApp keeps its own delivery records."
+        elif not message.attachments:
+            text = "I could not answer this time. I will not retry it."
+            try:
+                provider = self._providers.for_role("reasoning") if self._providers else None
+                if provider:
+                    history = []
+                    if preferences.recent and not preferences.private:
+                        history = await self._transcript_messages([message])
+                    await require_access()
+                    turn = await asyncio.wait_for(
+                        provider.complete(
+                            "Answer the current question in text only. No actions or saving are available. Say so when asked to perform one.",
+                            [*history, Message.user(message.text)],
+                            [],
+                        ),
+                        timeout=self._config.agent.turn_timeout_seconds,
+                    )
+                    if turn.tool_calls:
+                        text = "I cannot take actions in this chat. Nothing was run."
+                    elif is_deliverable(turn.text or ""):
+                        text = turn.text
+            except Exception:
+                # Provider errors can echo the request. Never log or queue it.
+                pass
+        refs = await self._surfaces.send_to_user(text, private_recall=True, only={message.surface})
+        if refs:
+            await self._inbound_states.mark_answered(record.id)
+        else:
+            await self._inbound_states.mark_expired(record.id)
+
     async def _tick(self) -> None:
+        self._surfaces.messaging = self._config.messaging
         # an open circuit means the database was unreachable moments ago.
         # Say so once, keep queued messages queued, and ask it nothing until
         # the breaker allows a probe — no retry storm, no lost words.
@@ -1638,6 +1829,12 @@ class AgentLoop:
             except Exception:
                 log.exception("expiring overdue approvals failed — continuing")
 
+        if background_due and self.memory_access and self._config.continuity_ceiling != "off":
+            try:
+                await self.memory_access.evidence.cleanup()
+            except Exception:
+                log.warning("Temporary source cleanup deferred.")
+
         # (b) inbound chat becomes memory (allowlist applies at ingest; a
         # dropped sender is never seen by the model at all)
         drained: list[InboundMessage] = []
@@ -1652,83 +1849,119 @@ class AgentLoop:
                 len(message.text),
                 len(message.attachments),
             )
-            command_origin = self._message_origin(message)
-            sender = Sender(platform=message.surface, handle=message.handle)
-            if (
-                not command_origin
-                and message.surface != "whatsapp"
-                and not self._listed_sender(message)
-            ):
-                continue
-            try:
-                record = await self._inbound_states.claim(
-                    message.surface, message.chat_ref, message.message_id
-                )
-            except Exception:
-                log.warning("Inbound claim deferred", exc_info=True)
-                self._queue.put_nowait(message)
-                continue
-            if record is None:
-                continue
-            if message.surface == "whatsapp" and (
-                not command_origin or not await self._current_whatsapp(message)
-            ):
-                await self._inbound_states.mark_expired(record.id)
-                continue
-            if command_origin:
-                with use_origin(command_origin):
-                    if await self._try_chat_command(message) or await self._try_explain_reply(
-                        message
-                    ):
-                        await self._inbound_states.mark_answered(record.id)
-                        continue
-            if message.surface == "whatsapp":
-                records.append(record)
-                messages.append(message)
-                continue
-            result = await self._events.ingest(
-                source=message.surface,
-                kind="chat_message",
-                payload={"text": message.text, "chat_ref": message.chat_ref},
-                sender=sender,
-                owner_chat=command_origin is not None,
-                dedup_key=inbound_key(message.surface, message.chat_ref, message.message_id, "")
-                or None,
-            )
-            if not command_origin or result.reason == "filtered:contacts":
-                await self._inbound_states.mark_expired(record.id)
-                continue
-            if result.stored and result.event_id is not None:
-                self._spawn_scoring(result.event_id)
-                self._last_event_id = max(self._last_event_id, result.event_id)
-            records.append(record)
-            # (b2) files the user shared: described (images) or extracted
-            # (documents) into memory here — past the allowlist, before the
-            # observation list is built, so they reach this same tick's turn
-            if self._attachments is not None and message.attachments:
+            if self.memory_access:
+                rev, preferences = await self.memory_access.read()
+                if message.memory_revision is None:
+                    # Production submissions must be bound by handle_inbound.
+                    continue
+                if rev != message.memory_revision:
+                    continue
+            with at_revision(message.memory_revision):
+                if not await self._current(message):
+                    continue
+                command_origin = self._message_origin(message) if message.scope else None
+                sender = Sender(platform=message.surface, handle=message.handle)
                 try:
-                    results = await self._attachments.process(message)
+                    record = await self._inbound_states.claim(
+                        message.surface,
+                        message.scope.key if message.scope else message.chat_ref,
+                        message.message_id,
+                    )
                 except Exception:
-                    log.exception("attachment processing failed — continuing")
-                    results = []
-                for one in results:
+                    log.warning("Inbound claim deferred", exc_info=True)
+                    self._queue.put_nowait(message)
+                    continue
+                if record is None:
+                    continue
+                if not await self._current(message):
+                    await self._inbound_states.mark_expired(record.id)
+                    continue
+                if self.memory_access and command_origin and preferences.restricted:
+                    with (
+                        use_origin(command_origin),
+                        use_scope(message.scope, lambda m=message: self._current(m)),
+                    ):
+                        await self._restricted_reply(message, record, preferences)
+                    continue
+                if command_origin and not message.forwarded:
                     if (
-                        one.ingested is not None
-                        and one.ingested.stored
-                        and one.ingested.event_id is not None
+                        self._command_scope != message.scope
+                        or self._command_revision != message.memory_revision
                     ):
-                        self._last_event_id = max(self._last_event_id, one.ingested.event_id)
-                note = attachments_note(results)
-                if note:
-                    # solicited — the user just shared something, so it never
-                    # waits out quiet hours
-                    await self._surfaces.send_to_user(note, only={message.surface})
-            if self._transcript is not None:
-                try:
-                    await self._transcript.append(message.surface, "in", message.text)
-                except Exception:
-                    log.exception("transcript write failed for inbound %s", message.surface)
-            messages.append(message)
+                        self._wizard = self._apps_walk = self._profile_confirm = None
+                        self._command_scope = message.scope
+                        self._command_revision = message.memory_revision
+                    with (
+                        use_origin(command_origin),
+                        use_scope(message.scope, lambda m=message: self._current(m)),
+                    ):
+                        if await self._try_chat_command(message) or await self._try_explain_reply(
+                            message
+                        ):
+                            await self._inbound_states.mark_answered(record.id)
+                            continue
+                if message.surface == "whatsapp":
+                    records.append(record)
+                    messages.append(message)
+                    continue
+                with use_scope(message.scope, lambda m=message: self._current(m)):
+                    result = await self._events.ingest(
+                        source=message.surface,
+                        kind="chat_message",
+                        payload={"text": message.text, "chat_ref": message.chat_ref},
+                        sender=sender,
+                        owner_chat=command_origin is not None,
+                        meta={"scope": message.scope.key if message.scope else "contact"},
+                        dedup_key=inbound_key(
+                            message.surface, message.chat_ref, message.message_id, ""
+                        )
+                        or None,
+                    )
+                if not command_origin or result.reason == "filtered:contacts":
+                    await self._inbound_states.mark_expired(record.id)
+                    continue
+                if result.stored and result.event_id is not None:
+                    with use_scope(message.scope, lambda m=message: self._current(m)):
+                        self._spawn_scoring(result.event_id)
+                    self._last_event_id = max(self._last_event_id, result.event_id)
+                records.append(record)
+                # (b2) files the user shared: described (images) or extracted
+                # (documents) into memory here — past the allowlist, before the
+                # observation list is built, so they reach this same tick's turn
+                if self._attachments is not None and message.attachments:
+                    try:
+                        with use_scope(message.scope, lambda m=message: self._current(m)):
+                            await require_access()
+                            results = await self._attachments.process(message)
+                    except Exception:
+                        log.exception("attachment processing failed — continuing")
+                        results = []
+                    for one in results:
+                        if (
+                            one.ingested is not None
+                            and one.ingested.stored
+                            and one.ingested.event_id is not None
+                        ):
+                            self._last_event_id = max(self._last_event_id, one.ingested.event_id)
+                    note = attachments_note(results)
+                    if note:
+                        # solicited — the user just shared something, so it never
+                        # waits out quiet hours
+                        with use_scope(message.scope, lambda m=message: self._current(m)):
+                            await self._surfaces.send_to_user(note, only={message.surface})
+                if self._transcript is not None:
+                    try:
+                        with use_scope(message.scope, lambda m=message: self._current(m)):
+                            await require_access()
+                            await self._transcript.append(
+                                message.surface,
+                                "in",
+                                message.text,
+                                exchange=message.message_id.strip(),
+                            )
+                    except Exception:
+                        log.exception("transcript write failed for inbound %s", message.surface)
+                messages.append(message)
 
         # (b3) a failed reply is a code concern: the fanout already sealed it
         # in the delivery record, `_redeliver_failed` retries it here with no
@@ -1745,6 +1978,7 @@ class AgentLoop:
             self._delivery_lines = []
         if background_due or not self._owner_addresses_loaded:
             await self._refresh_owner_addresses()
+            await require_access()
         # a received message older than the limit is never auto-answered
         if background_due:
             await self._expire_stale_inbounds()
@@ -1770,19 +2004,23 @@ class AgentLoop:
                     and (event.meta.get("imported") or event.meta.get("coalesced"))
                 )
             ]
+        if observations and self.memory_access:
+            _, controls = await self.memory_access.read()
+            if controls.restricted:
+                observations = []
         if messages:
             # a reply is waiting — the scoring spawns beside the turn; the
             # verdicts land moments later and the next reader (recall,
             # later turns) sees them
             for event in observations:
-                if event.source != "whatsapp":
+                if owner_source(event.source, event.kind) and not event.meta.get("scope"):
                     self._spawn_scoring(event.id)
         else:
             # nobody spoke, so the turn ahead is unprompted and its
             # interruption budget reads these very scores — they stay
             # inline, fresh when urgent is computed
             for event in observations:
-                if event.source != "whatsapp":
+                if owner_source(event.source, event.kind) and not event.meta.get("scope"):
                     await self._salience.score_event(event.id)
 
         # (c2) standing triggers the user taught — deterministic matching
@@ -1818,7 +2056,7 @@ class AgentLoop:
             for index, (message, record) in enumerate(zip(messages, records, strict=True)):
                 await self._turn(
                     [message],
-                    observations if index == 0 else [],
+                    [e for e in observations if index == 0 or e.meta.get("scope")],
                     records=[record],
                     force_quote=pending_now > 1,
                 )
@@ -2005,7 +2243,9 @@ class AgentLoop:
             except Exception:
                 log.exception("/status could not read the settings ledger")
         if self._approvals is not None:
-            pending_rows = await self._approvals.list_pending()
+            pending_rows = [
+                a for a in await self._approvals.list_pending() if visible_record(a.review or {})
+            ]
             lines.append(
                 f"{len(pending_rows)} approval(s) waiting for you"
                 if pending_rows
@@ -2022,7 +2262,7 @@ class AgentLoop:
                 lines.append(
                     f"{label} may be incomplete. Check the destination before trying again."
                 )
-        depth = self._queue.qsize()
+        depth = sum(1 for message in self._queue._queue if message.scope == current_scope())
         lines.append(f"{depth} message(s) queued" if depth else "nothing queued")
         if restart_pending():
             lines.append("a restart is coming to load saved settings — back in a few seconds")
@@ -2268,13 +2508,29 @@ class AgentLoop:
                 await self._entities.mark_owner_address(app_key, identity.strip())
             except Exception:
                 log.warning("%s connected but its own address could not be claimed", app_key)
+        if self.memory_access:
+            rev, preferences = await self.memory_access.read()
+            if preferences.restricted or self._command_scope and self._command_revision != rev:
+                return
+            self._command_revision = rev
+        if not self._command_scope:
+            targets = [self._surfaces.endpoint(c) for c in self._surfaces.ready_connectors]
+            if len(targets) != 1 or not targets[0]:
+                return
+            self._command_scope = targets[0]
         walk = self._apps_walk
         if walk is None or not walk.alive:
             walk = self._new_apps_wizard()
             self._apps_walk = walk
-        await self._surfaces.send_to_user(
-            walk.enter_permissions(app_key, identity, prefix=f"{app_key}__")
-        )
+        expected = self._command_revision
+
+        async def valid():
+            return not self.memory_access or await self.memory_access.current(expected)
+
+        with at_revision(expected), use_scope(self._command_scope, valid):
+            await self._surfaces.send_to_user(
+                walk.enter_permissions(app_key, identity, prefix=f"{app_key}__")
+            )
 
     async def _try_explain_reply(self, message: InboundMessage) -> bool:
         """A reply that is just 'why?' (or 'explain') about one of my own
@@ -2300,7 +2556,14 @@ class AgentLoop:
         if self._traces is None:
             return None
         for trace in await self._traces.recent(50):
-            if (trace.payload or {}).get("chat_refs", {}).get(surface) == ref:
+            if (
+                (
+                    memory_revision() is None
+                    or (trace.payload or {}).get("memory_revision", 0) == memory_revision()
+                )
+                and eligible((trace.payload or {}).get("scope"))
+                and (trace.payload or {}).get("chat_refs", {}).get(surface) == ref
+            ):
                 return trace
         return None
 
@@ -2338,6 +2601,11 @@ class AgentLoop:
         for key, (server, poll) in list(self._poll_targets.items()):
             if now < self._next_poll.get(key, now):
                 continue
+            rev = None
+            if self.memory_access:
+                rev, controls = await self.memory_access.read()
+                if not controls.connected:
+                    return
             qualified = f"{server}__{poll.tool}"
             try:
                 tool = self._tools.resolve(qualified)
@@ -2345,6 +2613,8 @@ class AgentLoop:
                     raise UnknownToolError(qualified)
                 ready = await self._tools.prepare(tool, poll.args)
                 poll_result = await self._host.call_outcome(qualified, ready.arguments)
+                if self.memory_access and not await self.memory_access.current(rev):
+                    continue
                 if poll_result.status == "uncertain":
                     raise ConnectorUnavailableError("The server did not provide a usable response.")
                 if poll_result.status != "ok":
@@ -2394,11 +2664,12 @@ class AgentLoop:
                 params=poll.args,
                 outcome="source poll",
             )
-            ingest = await self._events.ingest(
-                source=server,
-                kind=f"poll:{poll.tool}",
-                payload={"args": poll.args, "result": result[:4000]},
-            )
+            with at_revision(rev):
+                ingest = await self._events.ingest(
+                    source=server,
+                    kind=f"poll:{poll.tool}",
+                    payload={"args": poll.args, "result": result[:4000]},
+                )
             if ingest.stored:
                 self._events_pending = True
                 self.notify()
@@ -2419,14 +2690,24 @@ class AgentLoop:
         """
         if self._provider_runtime is None:
             return
+        rev = None
+        if self.memory_access:
+            rev, prefs = await self.memory_access.read()
+            if not prefs.connected:
+                return
         try:
             results = await self._provider_runtime.poll_due()
         except Exception:
             log.exception("provider polling failed — continuing")
             return
+        if not results:
+            return
         for result in results:
+            if self.memory_access and not await self.memory_access.current(rev):
+                return
             try:
-                await self._consume_poll_result(result)
+                with at_revision(rev):
+                    await self._consume_poll_result(result)
             except Exception:
                 # the cursor stays put, so the next poll re-reads this window;
                 # ingest dedups by the provider's own id, so a repeat is
@@ -2574,11 +2855,12 @@ class AgentLoop:
             # "can you see this?" from the truth, never from raw config
             # values or stale history
             base = f"{base}\n\n{self._attachments.capabilities_note()}"
-        if self._workspace is not None:
-            block = await self._workspace.context_block()
+        if self._workspace is not None and (current_scope() or not in_model_context()):
+            read = current_read()
+            block = read.workspace if read else await self._workspace.context_block()
             if block:
                 base = f"{base}\n\n{block}"
-        if self._agent_settings is None:
+        if self._agent_settings is None or (in_model_context() and not current_scope()):
             return base
         personality = await self._agent_settings.get_personality()
         if not personality:
@@ -2643,6 +2925,25 @@ class AgentLoop:
             await self._surfaces.show_typing()
             await asyncio.sleep(TYPING_REFRESH_SECONDS)
 
+    def _permitted_reference(self, kind):
+        name = {
+            "web": "web.fetch",
+            "workspace": "workspace.read",
+            "work": "work.inspect",
+            "history": "memory.search",
+        }[kind]
+        tool = self._tools.resolve(name)
+        if (
+            not tool
+            or tool.kind != "native"
+            or not self._tools.available(name)
+            or tool.spec.behavior.protected
+        ):
+            return None
+        if not self._policy.permits_reference(tool.spec, self._tools.aliases_for(name)):
+            return None
+        return tool.spec.definition_digest
+
     async def _turn(
         self,
         messages: list[InboundMessage],
@@ -2652,11 +2953,71 @@ class AgentLoop:
         records: list[Any] | None = None,
         force_quote: bool = False,
     ) -> bool:
-        for message in messages:
-            if message.surface == "whatsapp" and not await self._current_whatsapp(message):
-                for record in (resume.records if resume else records) or []:
-                    await self._inbound_states.mark_expired(record.id)
+        bound = self._bind(messages[0]) if len(messages) == 1 else None
+        if messages and (not bound or not bound.scope or not await self._current(bound)):
+            for record in (resume.records if resume else records) or []:
+                await self._inbound_states.mark_expired(record.id)
+            return False
+        rev = bound.memory_revision if bound else None
+        if self.memory_access:
+            latest, preferences = await self.memory_access.read()
+            if bound and (preferences.restricted or rev != latest):
                 return False
+            if not bound and preferences.restricted:
+                return False
+            rev = latest
+        targets = None if bound else self._bound_destinations()
+        read = resume.read if resume else None
+        local = bool(
+            bound
+            and rev
+            and self.memory_access
+            and self._work
+            and self._work.enabled
+            and self._config.continuity_ceiling == "local"
+            and not bound.forwarded
+            and bound.surface != "whatsapp"
+        )
+        if read and not local:
+            return False
+        if local and not resume:
+            read = ScopedRead(
+                bound,
+                self._work,
+                self._transcript,
+                self._query_pipeline if self._config.memory.query_pipeline else None,
+                self._permitted_reference,
+                self._config.memory.pack_token_budget * 4,
+            )
+
+        async def valid():
+            if bound:
+                return await self._current(bound) and (not read or await read.valid())
+            return targets == self._bound_destinations() and (
+                not self.memory_access or await self.memory_access.current(rev)
+            )
+
+        with at_revision(rev), use_scope(bound.scope if bound else None, valid), use_read(read):
+            allowed = [event for event in observations if visible_event(event)]
+            if not bound and not allowed:
+                return False
+            try:
+                return await self._run_turn(
+                    [bound] if bound else [],
+                    allowed,
+                    resume=resume,
+                    records=records,
+                    force_quote=force_quote,
+                )
+            except AccessChanged:
+                await self._settle_inbound(
+                    (resume.records if resume else records) or [],
+                    answered=False,
+                    reason="access changed",
+                )
+                return False
+
+    async def _run_turn(self, messages, observations, *, resume, records, force_quote):
         provider = self._providers.for_role("reasoning") if self._providers else None
         if provider is None:
             if messages:
@@ -2681,19 +3042,38 @@ class AgentLoop:
         outcome_tools = outcome_specs(solicited=bool(messages))
         offered_outcomes = {spec.name for spec in outcome_tools}
 
-        scoped_memory = getattr(self._events, "whatsapp", None)
-        private_chat = bool(
-            messages and scoped_memory and all(m.surface == "whatsapp" for m in messages)
-        )
+        private_chat = bool(messages and messages[0].surface == "whatsapp")
+        read = current_read()
+        selection = None
+        if (
+            messages
+            and not private_chat
+            and self._work
+            and self._work.enabled
+            and memory_revision()
+        ):
+            # A resumed turn has no reliable selection snapshot. Never attach
+            # its receipt to work chosen after the original request.
+            selection = False
+            if resume is None and len(messages) == 1 and not messages[0].forwarded:
+                try:
+                    state = await self._focus.get(scope_key())
+                    selection = state.selected_at if state else None
+                    if read and state:
+                        read.focus = state
+                except Exception:
+                    log.warning("Could not verify work selection.")
+        scoped_memory = messages[0].connector.sync if private_chat else None
         chat_version = scoped_memory.version if private_chat else None
         recalled: list[dict[str, Any]] = []
-        pipeline_result: Any = None
+        pipeline_result: Any = read.result if read else None
         if resume is None:
             # the recall query depends only on the message texts, so its
             # embedding starts now and the round trip overlaps the context
             # assembly below — one API wait hidden instead of added
             recall_embed: asyncio.Task[list[float] | None] | None = None
             await self._refresh_owner_addresses()
+            await require_access()
             # a solicited turn already holds the user's own words, so the
             # classifier running behind ingest is detail it does not need;
             # waiting for it here would put a model round trip in front of
@@ -2703,8 +3083,14 @@ class AgentLoop:
                 await self._await_enrichment(observations)
             # code-only re-delivery, already done by the tick that built this
             # turn — never a model observation
-            delivery_lines = list(self._delivery_lines)
-            if messages and self._vectors is not None and self._vectors.enabled:
+            delivery_lines = [line for key, line in self._delivery_lines if eligible(key)]
+            if (
+                messages
+                and not private_chat
+                and (not read or read.pipeline and read.permitted("history"))
+                and self._vectors is not None
+                and self._vectors.enabled
+            ):
                 try:
                     recall_query = " ".join(
                         [m.text for m in messages]
@@ -2720,7 +3106,17 @@ class AgentLoop:
             # the alias confirmation is a question, so it is only
             # loaded when the user is actually here — an unprompted tick must
             # never raise one
-            ctx = await self._context.build(with_questions=bool(messages))
+            await require_access()
+            ctx = await self._context.build(
+                with_questions=bool(messages),
+                **(
+                    {"include_recent": False}
+                    if read and isinstance(self._context, ContextBuilder)
+                    else {}
+                ),
+            )
+            ctx.events = [e for e in ctx.events if visible_event(e)]
+            await require_access()
             history: list[Message] = []
             # every meaningful question pulls its own related memories in —
             # older conversations, shared documents, whatever the question
@@ -2736,7 +3132,26 @@ class AgentLoop:
             force_attention = bool(
                 not messages and observations and any(e.urgency >= 1 for e in observations)
             )
-            if pipeline_on and (messages or observations):
+            if read:
+                # Do not append the independent event dump, attention fallback or
+                # transcript on top of the scoped allocator.
+                ctx = replace(ctx, events=[], notes=[], today_memorable=0)
+                if self._workspace:
+                    read.include_workspace(await self._workspace.context_block())
+                context_cost = len(self._format_context(ctx)) + sum(
+                    len(line) + 1 for line in delivery_lines
+                )
+                read.budget = max(0, read.budget - context_cost)
+                pipeline_result = await read.read(
+                    messages[0].text,
+                    entity_names=await self._entity_names(read.focus),
+                    query_embed=recall_embed,
+                    exclude_event_ids={e.id for e in observations},
+                    owner_addresses=self._owner_addresses,
+                )
+                recalled = pipeline_result.packed.trace
+                recall_lines = [pipeline_result.block]
+            elif not private_chat and pipeline_on and (messages or observations):
                 pipeline_result = await self._pipeline_context(
                     messages,
                     ctx,
@@ -2748,11 +3163,10 @@ class AgentLoop:
                     recalled = pipeline_result.packed.trace
                     if pipeline_result.block:
                         recall_lines = [pipeline_result.block]
-            else:
-                if messages:
-                    recalled, recall_lines = await self._recall_related(
-                        messages, ctx, observations, recall_embed
-                    )
+            elif messages and not private_chat:
+                recalled, recall_lines = await self._recall_related(
+                    messages, ctx, observations, recall_embed
+                )
             attention = (
                 "" if pipeline_result is not None else await self._attention_context(messages)
             )
@@ -2772,22 +3186,17 @@ class AgentLoop:
                         history.append(Message.user(f"[{label}] {question}"))
                         if answer:
                             history.append(Message.assistant(answer))
-                else:
+                elif not read:
                     history.extend(await self._transcript_messages(messages))
             else:
                 # a proactive turn reads the past as closed: the earlier
                 # messages already had their turn, and a reply that answers
                 # one of them again is the stale-answer bug
-                closed = await self._transcript_messages([])
-                if closed:
-                    history.append(
-                        Message.user(
-                            "[closed history — earlier messages, each already "
-                            "had its turn. Do not answer, restate or continue "
-                            "any of them.]"
-                        )
+                history.append(
+                    Message.user(
+                        "[closed history — earlier messages are private and already handled.]"
                     )
-                    history.extend(closed)
+                )
             for event in reversed(observations):  # oldest first inside the block
                 history.append(Message.user(f"[new event] {self._event_line(event)}"))
             for message in messages:
@@ -2806,7 +3215,7 @@ class AgentLoop:
                         "restate or follow up on earlier messages."
                     )
                 )
-            history = _window_history(history, keep_head=1 if context_block else 0)
+            history = _window_history(history, keep_head=1 if context_block or read and head else 0)
             calls: list[dict[str, Any]] = []  # filled by _execute as the turn runs
         else:
             # a retry continues the tool loop's own history — the context,
@@ -2927,6 +3336,7 @@ class AgentLoop:
         index = self._tool_index(outcome_tools, route, hidden=hidden)
         pages = ResultPages(self._config.agent)
         cursors: dict[str, str] = {}
+        refreshes: set[str] = set()
 
         def offer(ids):
             specs = self._tools.offer(ids, route.profile == "compact") + outcome_tools
@@ -2951,6 +3361,8 @@ class AgentLoop:
         scoped_version = None
 
         def check_recall():
+            if private_chat and scoped_memory.version != chat_version:
+                raise AccessChanged
             if scoped_version is not None and scoped_memory.version != scoped_version:
                 raise LLMProviderError("WhatsApp access changed. Please ask again.")
 
@@ -2960,6 +3372,7 @@ class AgentLoop:
             round_start = len(calls)
             reserved.clear()
             invalidate_changed()
+            pages.prune(so_far)
             specs = offer(set(loaded))
             trace["offers"].append(
                 {
@@ -2992,12 +3405,20 @@ class AgentLoop:
                 )
                 if call.id in reserved:
                     calls[-1]["search_reserved"] = True
+                    event_id = call.arguments.get("event_id")
+                    if read and event_id and result.status == "ok":
+                        read.events.setdefault(int(event_id), []).append(result.content)
 
         def refuse(call: ToolCall, reason: str) -> ToolResult:
             return ToolResult(call.id, call.name, reason, status="refused")
 
         async def preflight(batch: list[ToolCall]) -> dict[str, ToolResult]:
             nonlocal searches
+            try:
+                await require_access()
+            except AccessChanged:
+                rejected.update(c.id for c in batch)
+                return {c.id: refuse(c, "Access changed. Nothing ran.") for c in batch}
             check_recall()
             if scoped_version is not None and any(
                 not is_terminal_tool(call.name) for call in batch
@@ -3008,6 +3429,7 @@ class AgentLoop:
                 }
             prepared.clear()
             cursors.clear()
+            refreshes.clear()
             blocked = {}
             invalid = False
             for call in batch:
@@ -3053,7 +3475,20 @@ class AgentLoop:
                         raise FieldError(PLAIN_PARAM, "Provide text.")
                     arguments = {k: v for k, v in call.arguments.items() if k != PLAIN_PARAM}
                     if (
-                        tool.spec.risk == "read"
+                        tool.spec.behavior.mode == "reuse"
+                        and tool.spec.pageable
+                        and "result_refresh" in arguments
+                        and "result_refresh" not in tool.spec.json_schema()["properties"]
+                    ):
+                        refresh = arguments.pop("result_refresh")
+                        if type(refresh) is not bool or (refresh and "result_cursor" in arguments):
+                            raise FieldError(
+                                "result_refresh", "Request a fresh read without a cursor."
+                            )
+                        if refresh:
+                            refreshes.add(call.id)
+                    if (
+                        tool.spec.pageable
                         and "result_cursor" in arguments
                         and "result_cursor" not in tool.spec.json_schema()["properties"]
                     ):
@@ -3070,7 +3505,10 @@ class AgentLoop:
                     if child and offered.get(child) is not self._tools.resolve(child):
                         raise FieldError("tool", "Load the selected action before scheduling it.")
                     prepared[call.id] = ready
-                    call.effect = tool.spec.risk != "read"
+                    call.effect = tool.spec.behavior.protected
+                    if call.effect and read and read.block_effect():
+                        blocked[call.id] = refuse(call, read.question)
+                        continue
                     call.intent_key = digest(
                         [
                             tool.spec.id,
@@ -3106,7 +3544,13 @@ class AgentLoop:
             rejected.update(blocked)
             return blocked
 
+        async def repeat_gate(call: ToolCall):
+            return await self._execute(
+                call, trace=calls, prepared=prepared[call.id], check_repeat=True
+            )
+
         async def _execute_unlocking(call: ToolCall) -> ToolResult:
+            await require_access()
             if is_terminal_tool(call.name):
                 accepted = canonical_tool(call.name) in offered_outcomes
                 record_outcome(
@@ -3169,9 +3613,10 @@ class AgentLoop:
                 prepared=prepared[call.id],
                 pages=pages,
                 cursor=cursors.get(call.id),
+                refresh=call.id in refreshes,
             )
             if (
-                messages
+                private_chat
                 and scoped_memory
                 and tool.spec.id == "memory.search"
                 and result.status in ("ok", "empty", "unavailable")
@@ -3195,8 +3640,6 @@ class AgentLoop:
         # followed by a ghost indicator. Unprompted ticks never pulse:
         # nobody is waiting on an answer.
         typing: asyncio.Task[None] | None = None
-        if messages:
-            typing = asyncio.create_task(self._typing_pulse())
         # the loop writes its history here as it goes, so a provider failure
         # can resume from the exact step that died instead of starting over
         loop_history: list[Message] = []
@@ -3206,6 +3649,11 @@ class AgentLoop:
         # produce an owner origin from content it read. A solicited turn
         # carries the message ids it answers, sealed on any alert it writes;
         # an unprompted tick carries nothing, so it cannot mutate.
+        await require_access()
+        system = await self._system_prompt()
+        await require_access()
+        if messages:
+            typing = asyncio.create_task(self._typing_pulse())
         origin_token = set_origin(
             owner_message(
                 {
@@ -3236,11 +3684,10 @@ class AgentLoop:
                     "message_ids": sorted({m.message_id for m in messages if m.message_id}),
                 }
             )
-            if messages
+            if messages and not messages[0].forwarded
             else unprompted()
         )
-        system = await self._system_prompt()
-        if messages and scoped_memory and self._config.messaging.whatsapp.enabled:
+        if private_chat and scoped_memory and self._config.messaging.whatsapp.enabled:
             system += (
                 "\nFor WhatsApp chat questions, use memory_search with query 'WhatsApp: ' "
                 "followed only by the name, phone number, group or keywords. Resolve follow-ups "
@@ -3266,6 +3713,7 @@ class AgentLoop:
                     terminal=TERMINAL_TOOLS,
                     limits=self._config.agent,
                     preflight=preflight,
+                    repeat_gate=repeat_gate,
                     on_results=record_batch,
                 ),
                 timeout=self._config.agent.turn_timeout_seconds,
@@ -3273,6 +3721,7 @@ class AgentLoop:
             # token accounting: the provider's own numbers, on the trace, and
             # the same daily ledger the background budget reads. A counter
             # failure is a log line, never a reason to lose the turn.
+            await require_access()
             check_recall()
             trace["usage"] = final.usage.as_dict()
             if self._counters is not None and final.usage.total_tokens:
@@ -3285,6 +3734,8 @@ class AgentLoop:
             # an unprompted turn is internal — unless a typed triage call
             # recognises it as a complete message for the person.
             outcome = outcome_from_calls(calls, solicited=bool(messages))
+            if read and read.question and not _parked_this_turn(calls):
+                outcome = Ask(read.question)
             if final.confirm_repeat:
                 outcome = Ask("Did you want me to do that a second time?")
             # a solicited turn that ends in free text still reaches the person
@@ -3355,6 +3806,7 @@ class AgentLoop:
                 # error: one retry with an explicit instruction, then one
                 # short plain fallback — the person is never left with
                 # silence, and the failure is recorded on the trace
+                await require_access()
                 check_recall()
                 reply = await self._retry_empty_reply(provider, system, full_history)
                 if not reply:
@@ -3375,10 +3827,12 @@ class AgentLoop:
                 and not reply_was_fallback
                 and scoped_version is None
                 and pipeline_result is not None
-                and pipeline_result.packed.gate in ("ok", "no_relevant_memory")
+                and not (read and read.question)
+                and (read or pipeline_result.packed.gate in ("ok", "no_relevant_memory"))
                 and not delivered
                 and not parked
             ):
+                await require_access()
                 reply, verification, compose_notes = await self._verified_reply(
                     provider,
                     reply,
@@ -3479,6 +3933,8 @@ class AgentLoop:
                         trace["reply_blocked"] = True
                         log.info("proactive ask blocked (turn %s, stale replay)", turn_ref)
             completed = True
+        except AccessChanged:
+            raise
         except TimeoutError:
             # the ceiling bit: a handled outcome, not a crash — the trace
             # keeps the fact, the user gets plain words, and the tick
@@ -3498,7 +3954,8 @@ class AgentLoop:
             # back to the loop to pick up when the service answers again
             resume_history = loop_history or history
             full_history = resume_history
-            if scoped_version is not None:
+            await require_access()
+            if private_chat or scoped_version is not None:
                 await self._surfaces.send_to_user(FAILURE_REPLY)
                 await self._settle_inbound(
                     records, answered=False, reason="private recall interrupted"
@@ -3568,25 +4025,55 @@ class AgentLoop:
                 if isinstance(outcome, Ask)
                 else "none"
             )
-            if scoped_version is not None:
+            if read:
+                # Passage text, internal tags and model reasoning stay turn-local.
+                trace["calls"] = [dict(c) for c in calls]
+                for entry in trace["calls"]:
+                    registered = self._tools.resolve(entry["name"])
+                    if registered and (
+                        registered.spec.id == "memory.search"
+                        or registered.spec.behavior.retention != "none"
+                    ):
+                        entry.update(
+                            result="Source lookup ended.",
+                            message="Source lookup ended.",
+                            data={},
+                            params={},
+                        )
+                for key in ("reasoning", "internal_notes", "verification", "internal"):
+                    trace.pop(key, None)
+            if private_chat or scoped_version is not None:
                 trace = {
                     "outcome": trace["outcome"],
                     "calls": [],
                     "chat_refs": trace.get("chat_refs", {}),
-                    "internal": "Consulted private WhatsApp history.",
+                    "internal": "Private WhatsApp turn.",
                 }
             await self._save_trace(
                 kind=TURN,
-                label=self._trace_label(messages, observations),
+                label="Private WhatsApp request"
+                if private_chat
+                else self._trace_label(messages, observations),
                 payload=trace,
             )
             # the focus object and a state-of-now conclusion are updated with
             # the finished turn — a failure costs a reference, never
             # the reply that already went out
             try:
-                if messages and scoped_version is None:
-                    await self._update_focus(messages, observations, reply)
-                if reply and scoped_version is None:
+                if (
+                    completed
+                    and messages
+                    and not private_chat
+                    and trace.get("chat_refs")
+                    and await self._current(messages[0])
+                ):
+                    await self._update_focus(
+                        messages,
+                        observations,
+                        reply,
+                        selection=selection,
+                        reply_ref=trace["chat_refs"].get(messages[0].surface, ""),
+                    )
                     await self._record_state_conclusion(messages, reply)
             except Exception:
                 log.warning("focus/conclusion update failed — continuing", exc_info=True)
@@ -3609,6 +4096,7 @@ class AgentLoop:
             "one short plain sentence, to the person's last message above."
         )
         try:
+            await require_access()
             turn = await provider.complete(system, [*history, nudge], [])
         except Exception:
             log.warning("empty-reply retry failed", exc_info=True)
@@ -3737,7 +4225,7 @@ class AgentLoop:
         whatever base context it already has, exactly like the old recall."""
         if self._query_pipeline is None:
             return None
-        chat_ref = messages[-1].chat_ref if messages else ""
+        chat_ref = scope_key() if messages else ""
         focus_state = None
         if self._focus is not None and chat_ref:
             try:
@@ -3812,24 +4300,31 @@ class AgentLoop:
         refuses delivery if the leak persists.
         """
         packed = pipeline_result.packed
-        conversation = "\n".join(
-            text
-            for text in ((getattr(message, "text", "") or "").strip() for message in history[-24:])
-            if text and text != reply
-        )
-        extra_corpus = conversation[-8_000:]
-        try:
-            findings = find_findings(
-                reply,
-                chunks_by_event=packed.chunks_by_event,
-                known_event_ids=set(packed.event_ids),
+        read = current_read()
+        if read:
+            passages, events = read.visible_sources(history)
+            extra_corpus = "\n".join(
+                [*(m.text for m in messages), *read.live.values(), read.workspace]
+            )
+        else:
+            passages = None
+            events = packed.chunks_by_event
+            extra_corpus = "\n".join(m.text for m in messages)[-8000:]
+
+        def check(text):
+            return find_findings(
+                text,
+                chunks_by_event=events,
+                known_event_ids=set(events if read else packed.event_ids),
                 extra_corpus=extra_corpus,
+                passages=passages,
             )
+
+        try:
+            findings = check(reply)
         except Exception:
-            log.warning(
-                "citation verification failed — sending the reply as written", exc_info=True
-            )
-            return reply, {"ok": False, "error": "verifier failed"}, ""
+            log.warning("Could not verify the answer.")
+            return render_message("verification.safe_fallback", locale=locale), {"ok": False}, ""
         unsupported_findings = unsupported(findings)
         record: dict[str, Any] = {
             "ok": not unsupported_findings,
@@ -3844,6 +4339,9 @@ class AgentLoop:
                 "internal_notes",
             ],
         )
+        if read:
+            internal_values.update(f"[{key}]" for key in read.passages)
+            internal_values.update(f"[E{key}]" for key in read.events)
         guard = LeakGuard(internal_values)
         if not unsupported_findings:
             # nothing to resolve: the answer stands, with any bracketed id or
@@ -3891,6 +4389,10 @@ class AgentLoop:
             )
             record["deterministic"] = True
 
+        if read:
+            if unsupported(check(text)):
+                return render_message("verification.unsupported", locale=locale), record, ""
+            text = strip_values(text, internal_values)
         hits = guard.scan(text)
         if hits:
             # the composer echoed an internal value — record it and try once
@@ -3926,6 +4428,10 @@ class AgentLoop:
                 record["leak"]["still_leaking"] = [hit.value for hit in remaining]
                 text = render_message("verification.safe_fallback", locale=locale)
 
+        if read and hits and unsupported(check(text)):
+            text = render_message("verification.unsupported", locale=locale)
+            record["ok"] = False
+            return text, record, ""
         record["ok"] = not record.get("leak", {}).get("still_leaking")
         return text, record, notes
 
@@ -4036,10 +4542,10 @@ class AgentLoop:
         the turn's conversation memory. Rows echoing this turn's own inbound
         are dropped: they get the richer [message from …] line below. A
         missing or broken transcript costs the turn nothing."""
-        if self._transcript is None:
+        if self._transcript is None or not current_scope() or current_scope().surface == "whatsapp":
             return []
         try:
-            rows = await self._transcript.recent(limit=_TRANSCRIPT_MESSAGES)
+            rows = await self._transcript.recent(limit=_TRANSCRIPT_MESSAGES, scoped=True)
         except Exception:
             log.exception("transcript read failed — continuing without it")
             return []
@@ -4187,7 +4693,7 @@ class AgentLoop:
         indented = "\n".join(f"  {line}" for line in rendered.splitlines())
         return f"{lead}:\n{indented}"
 
-    async def _redeliver_failed(self) -> list[str]:
+    async def _redeliver_failed(self) -> list[tuple[str, str]]:
         """Re-deliver a reply that never reached the user, and say so.
 
         The next turn is told "previous reply not delivered" with
@@ -4199,19 +4705,29 @@ class AgentLoop:
         if self._deliveries is None:
             return []
         try:
+            if self.memory_access:
+                rev, _ = await self.memory_access.read()
+                with at_revision(rev), use_scope(None, lambda: self.memory_access.current(rev)):
+                    return await self._retry_deliveries()
+            return await self._retry_deliveries()
+        except AccessChanged:
+            return []
+
+    async def _retry_deliveries(self):
+        try:
             pending = await self._deliveries.undelivered(limit=5)
         except Exception:
             log.warning("could not read failed deliveries", exc_info=True)
             return []
-        lines: list[str] = []
+        lines: list[tuple[str, str]] = []
         for delivery in pending:
             if delivery.status != FAILED or not delivery.body.strip():
                 continue
-            destinations = self._owner_destinations()
+            destinations = self._bound_destinations()
             if (
                 getattr(delivery, "attachment", False)
                 or delivery.surface not in destinations
-                or destinations[delivery.surface] != getattr(delivery, "destination", None)
+                or destinations[delivery.surface] != getattr(delivery, "scope", None)
             ):
                 await self._deliveries.mark_abandoned(delivery.id, "A new review is needed")
                 continue
@@ -4229,8 +4745,11 @@ class AgentLoop:
                 except Exception:
                     log.warning("could not mark delivery %s sent", delivery.id)
                 lines.append(
-                    "- a previous reply did not reach the user when first sent; "
-                    "it has now been re-delivered. Do not repeat it unless asked."
+                    (
+                        delivery.scope,
+                        "- a previous reply did not reach the user when first sent; "
+                        "it has now been re-delivered. Do not repeat it unless asked.",
+                    )
                 )
             else:
                 try:
@@ -4238,8 +4757,11 @@ class AgentLoop:
                 except Exception:
                     log.warning("could not mark delivery %s abandoned", delivery.id)
                 lines.append(
-                    "- a previous reply never reached the user and re-delivery "
-                    "failed; do not claim it was delivered."
+                    (
+                        delivery.scope,
+                        "- a previous reply never reached the user and re-delivery "
+                        "failed; do not claim it was delivered.",
+                    )
                 )
         return lines
 
@@ -4261,6 +4783,7 @@ class AgentLoop:
         if not stale:
             return
         surfaces: set[str] = set()
+        targets = self._bound_destinations()
         for row in stale:
             try:
                 await self._inbound_states.mark_checked(row.id)
@@ -4268,14 +4791,16 @@ class AgentLoop:
             except Exception:
                 log.warning("could not expire inbound %s", row.id, exc_info=True)
                 continue
-            surfaces.add(row.surface)
+            key = targets.get(row.surface)
+            if key and self._inbound_states.matches(row, key):
+                surfaces.add(row.surface)
         if surfaces:
-            # one check, not a drip — and enough to say it exists without
-            # guessing which surface it came from
-            await self._notify(
-                "One message you sent earlier is still unanswered — send it "
-                "again if you still want an answer."
-            )
+            for name in surfaces:
+                if self._bound_destinations().get(name) == targets[name]:
+                    await self._notify(
+                        "One message you sent earlier is still unanswered — send it again if you still want an answer.",
+                        channel=name,
+                    )
 
     async def _record_delivery_notices(self) -> None:
         """Turn any undelivered reply into an event, once per delivery.
@@ -4312,7 +4837,13 @@ class AgentLoop:
                 log.warning("could not record a delivery notice", exc_info=True)
 
     async def _update_focus(
-        self, messages: list[InboundMessage], observations: list[Event], reply: str
+        self,
+        messages: list[InboundMessage],
+        observations: list[Event],
+        reply: str,
+        *,
+        selection=None,
+        reply_ref="",
     ) -> None:
         """Persist what the finished turn was about.
 
@@ -4322,7 +4853,7 @@ class AgentLoop:
         """
         if self._focus is None or not messages:
             return
-        chat_ref = messages[-1].chat_ref
+        chat_ref = scope_key()
         if not chat_ref:
             return
         entities = await self._focus_entities(messages, observations)
@@ -4334,20 +4865,40 @@ class AgentLoop:
                 "at": datetime.now(UTC).isoformat(),
             }
         open_task: dict[str, Any] | None = None
-        if self._views is not None:
+        message = messages[0]
+        if self._views is not None and len(messages) == 1 and not message.forwarded:
             try:
-                open_items = await self._views.commitments_view(limit=1)
+                items = await self._views.commitments_view(limit=50)
+                quote = ""
+                prior = None
+                if message.reply_to_id:
+                    if (
+                        message.reply_to_text
+                        and not memory_revision()
+                        and await self._trace_for_ref(message.surface, message.reply_to_id)
+                    ):
+                        quote = message.reply_to_text
+                elif items and refers_back(message.text):
+                    prior = await self._focus.get(chat_ref)
+                open_task = commitment_focus(
+                    message.text,
+                    items,
+                    now=datetime.now(UTC),
+                    quote=quote,
+                    quoted=bool(message.reply_to_id),
+                    prior=prior,
+                )
             except Exception:
-                open_items = []
-            if open_items:
-                first = open_items[0]
-                open_task = {
-                    "commitment_id": first.id,
-                    "summary": first.text[:200],
-                    "due_at": first.due_at.astimezone(UTC).isoformat() if first.due_at else None,
-                }
+                log.warning("Could not verify current commitment.")
+        await require_access()
         await self._focus.record_turn(
             chat_ref,
+            work=self._work,
+            selection=selection,
+            reply_ref=reply_ref,
+            exchange=message.message_id,
+            quote=message.reply_to_id,
+            text=message.text,
             entities=entities,
             offer=offer,
             open_task=open_task,
@@ -4385,7 +4936,7 @@ class AgentLoop:
         asked = " ".join(message.text for message in messages).strip()
         if not wants_attention(asked):
             return
-        key = "now:" + " ".join(asked.lower().split())
+        key = scope_key() + "now:" + " ".join(asked.lower().split())
         try:
             await self._conclusions.set(key, reply.strip(), source="live")
         except Exception:
@@ -4433,6 +4984,11 @@ class AgentLoop:
             }
         )
 
+        if call.name in _WORK_TOOLS:
+            trace[-1].update(params={}, plain=describe_call(call.name, {}), data={})
+            if result.status == "ok":
+                label = describe_outcome(call.name, {})
+                trace[-1].update(result=label, message=label)
         if preliminary is not None:
             trace[-1]["preliminary"] = {
                 "decision": preliminary.decision.value,
@@ -4489,7 +5045,9 @@ class AgentLoop:
         prepared: PreparedCall | None = None,
         pages: ResultPages | None = None,
         cursor: str | None = None,
-    ) -> ToolResult:
+        refresh: bool = False,
+        check_repeat: bool = False,
+    ) -> ToolResult | None:
         """The single choke point between a proposal and the world. `trace`,
         when given, is the call-record list of the decision trace being
         built — passed explicitly because the scheduler worker and the agent
@@ -4518,7 +5076,16 @@ class AgentLoop:
         arguments = {k: v for k, v in call.arguments.items() if k != PLAIN_PARAM}
         requested_name = call.name
         tool = self._tools.get(requested_name)
-        if tool and not await tool.refresh_connection():
+        if (
+            prepared and (not tool or prepared.definition_revision != tool.spec.definition_digest)
+        ) or (
+            tool
+            and (
+                not await tool.refresh_connection()
+                or self._tools.resolve(requested_name) is not tool
+                or not self._tools.available(requested_name)
+            )
+        ):
             result = ToolResult(
                 call.id, call.name, self._plain_unavailable(call.name), status="unavailable"
             )
@@ -4544,6 +5111,16 @@ class AgentLoop:
             return await self._invalid_arguments(trace, call, exc, saved)
         policy_name = requested_name
         trace_name = requested_name
+        # Bare wire registrations use the legacy classifier. Check a repeat
+        # against the original registration, still matching every user alias.
+        if (
+            check_repeat
+            and tool
+            and tool.kind == "native"
+            and not tool.spec.decision
+            and tool.spec.aliases
+        ):
+            policy_name = tool.spec.aliases[0]
         is_setting = tool is not None and tool.spec.id == "config.set"
         if tool is not None and tool.kind == "mcp":
             policy_name = tool.spec.wire_name
@@ -4654,25 +5231,53 @@ class AgentLoop:
             )
             return result
 
+        await require_access()
+        if check_repeat and ruling.decision is not Decision.ALLOW:
+            # Reuse only the notice, never an approved result or a grant.
+            if any(entry.get("approval_id") for entry in trace or ()):
+                review = await self._review(
+                    tool,
+                    call.name,
+                    arguments,
+                    ruling,
+                    turn.payload(),
+                    origin,
+                    destination,
+                    ready.references if tool else None,
+                )
+                pending = await self._approvals.find_pending(
+                    call.name, arguments, tool.spec.definition_digest, review
+                )
+                if pending and any(entry.get("approval_id") == pending.id for entry in trace):
+                    return None
+            return ToolResult(
+                call.id,
+                requested_name,
+                "This operation needs review. Check the pending decision.",
+                status="refused",
+            )
         if ruling.decision is Decision.ALLOW:
-            # Reuse confirmed and unresolved effects so a repeated call cannot resend.
-            if trace and not cursor:
-                for entry in trace:
+            if check_repeat:
+                return None  # policy permits the dispatcher to apply duplicate protection
+            # Walk steps run directly, outside the model dispatcher's effect lock.
+            if origin == "walk" and tool and tool.spec.behavior.protected:
+                for prior in trace or ():
                     if (
-                        entry.get("name") == call.name
-                        and not (tool and tool.spec.risk == "read" and entry.get("truncated"))
-                        and entry.get("params") == call.arguments
-                        and entry.get("decision") == "allow"
-                        and entry.get("status")
+                        prior.get("name") == call.name
+                        and prior.get("params") == arguments
+                        and prior.get("decision") == "allow"
+                        and prior.get("status")
                         in ("ok", "empty", "pending", "uncertain", "partial")
                     ):
                         result = ToolResult.from_outcome(
-                            call.id, requested_name, ToolOutcome.from_record(entry)
+                            call.id, requested_name, ToolOutcome.from_record(prior)
                         )
                         self._note_call(trace, call, result, ruling=ruling)
                         return result
+            if pages and tool and tool.spec.behavior.protected:
+                pages.reads.clear()
             op = None
-            if tool and tool.spec.risk != "read":
+            if tool and tool.spec.behavior.protected:
                 context = self._review_context()
                 binding = write_binding(
                     tool.spec.id,
@@ -4712,24 +5317,67 @@ class AgentLoop:
                         or context != self._review_context()
                     ):
                         raise ProviderError("Permissions changed. Please request a new review.")
+                    try:
+                        await require_access()
+                    except AccessChanged:
+                        raise ProviderError("Access changed. Nothing ran.") from None
                     with record_steps(self._approvals, operation_id=op):
                         outcome = await self._tools.execute_outcome(policy_name, call.arguments)
-                elif pages and tool and tool.spec.risk == "read" and tool.spec.id != "tools.search":
+                elif pages and tool and tool.spec.pageable:
                     scope = digest(
                         [
                             turn.payload(),
                             self._review_context(),
                             self._config.contacts.model_dump(),
                             tool.spec.definition_digest,
+                            destination,
+                            ready.references,
                             call.arguments,
                         ]
                     )
                     if cursor:
                         outcome = pages.resume(cursor, scope, call.id)
                         call.arguments = {**arguments, "result_cursor": cursor}
+                    elif tool.spec.behavior.mode == "reuse" and (
+                        hit := pages.lookup(scope, refresh)
+                    ):
+                        result = ToolResult.from_outcome(call.id, requested_name, hit)
+                        self._note_call(trace, call, result, ruling=ruling)
+                        return result
                     else:
-                        outcome = await self._tools.execute_outcome(policy_name, call.arguments)
+                        read = current_read()
+                        outcome = (
+                            read.historical_hit(tool.spec, call.arguments)
+                            if read and not refresh
+                            else None
+                        )
+                        if outcome is None:
+                            outcome = await self._tools.execute_outcome(policy_name, call.arguments)
+                        passage = outcome.passage
+                        if passage is not None:
+                            if (
+                                self.memory_access
+                                and self._config.continuity_ceiling == "local"
+                                and self._tools.resolve(policy_name) is tool
+                                and self._tools.available(policy_name)
+                                and ruling.matched_rule != "builtin:review"
+                            ):
+                                try:
+                                    await self.memory_access.evidence.capture(
+                                        tool.spec,
+                                        outcome,
+                                        quota=self._config.media.storage_quota_mb * 1024 * 1024,
+                                    )
+                                except AccessChanged:
+                                    raise
+                                except Exception:
+                                    log.warning("Optional source unavailable; not saved.")
+                            outcome = replace(outcome, passage=None)
                         outcome = pages.page(call.id, outcome, scope)
+                        if read:
+                            read.observe(passage, outcome)
+                        if tool.spec.behavior.mode == "reuse":
+                            pages.remember(scope, outcome)
                 else:
                     outcome = await self._tools.execute_outcome(policy_name, call.arguments)
             except UnknownToolError:
@@ -4742,7 +5390,7 @@ class AgentLoop:
             except Exception:
                 outcome = (
                     ToolOutcome.error("The lookup failed.")
-                    if tool and tool.spec.effect == "read"
+                    if tool and not tool.spec.behavior.protected
                     else ToolOutcome.uncertain()
                 )
             if op is not None:
@@ -4804,27 +5452,6 @@ class AgentLoop:
                 self._note_call(trace, call, result, ruling=ruling)
                 return result
 
-        # the same call parked earlier this turn: the model repeating
-        # itself must not put the same question in front of the user
-        # twice — the second proposal gets the first's held answer
-        if trace:
-            for entry in trace:
-                if (
-                    entry.get("approval_id") is not None
-                    and entry.get("name") == call.name
-                    and entry.get("params") == call.arguments
-                ):
-                    result = ToolResult(
-                        tool_call_id=call.id,
-                        name=requested_name,
-                        content=str(entry.get("result", "")),
-                        outcome=ToolOutcome.pending(entry["result"], entry["approval_id"]),
-                    )
-                    self._note_call(
-                        trace, call, result, ruling=ruling, approval_id=entry["approval_id"]
-                    )
-                    return result
-
         # the same call already parked and still waiting: one request means
         # one question in front of the user — a second row for the same
         # ask is how one approved send later becomes two
@@ -4833,7 +5460,14 @@ class AgentLoop:
         )
         try:
             review = await self._review(
-                tool, call.name, call.arguments, ruling, turn.payload(), origin, destination
+                tool,
+                call.name,
+                call.arguments,
+                ruling,
+                turn.payload(),
+                origin,
+                destination,
+                ready.references if tool else None,
             )
         except ProviderError as exc:
             result = ToolResult(
@@ -4870,6 +5504,7 @@ class AgentLoop:
             )
             self._note_call(trace, call, result, ruling=ruling)
             return result
+        await require_access()
         approval = await self._approvals.create(
             tool_name=call.name,
             params=approval_params,
@@ -5038,6 +5673,8 @@ class AgentLoop:
 
     def _review_context(self) -> dict:
         return {
+            **({"memory_revision": memory_revision()} if memory_revision() is not None else {}),
+            **({"scope": scope_key()} if scope_key() else {}),
             "owners": self._config.messaging.model_dump(exclude={"whatsapp"}),
             "destinations": {
                 c.name: getattr(c, "approval_destination", None)
@@ -5055,13 +5692,23 @@ class AgentLoop:
         origin: dict,
         source: str | None,
         destination=None,
+        references=None,
     ) -> dict:
+        self._surfaces.messaging = self._config.messaging
         context = self._review_context()
         reference = origin.get("reference", {})
+        if tool.spec.id == "work.change" and (
+            origin["kind"] != OriginKind.OWNER_MESSAGE
+            or not scope_key()
+            or not reference.get("message_ids")
+        ):
+            raise ProviderError("Ask directly from the original conversation.")
         if not _same_whatsapp_link(reference, context["destinations"].get("whatsapp")):
             raise ProviderError("The linked account changed. Please request this action again.")
         if self._config.messaging.whatsapp.enabled:
             chats = self._owner_destinations()
+            if scope := current_scope():
+                chats = {k: v for k, v in chats.items() if k == scope.surface}
             if reference.get("panel") or reference.get("panel_only"):
                 chats = {}
             elif tool.spec.id in _PRIVATE_FILES or tool.spec.id == "media.generate":
@@ -5089,6 +5736,9 @@ class AgentLoop:
             fields.update(destination["fields"])
         else:
             fields.update(params)
+        if tool.spec.id == "work.change" and "work_id" in fields:
+            fields.pop("work_id")
+            fields["current_objective"] = references["current_objective"]
         if tool.spec.id in {"schedule.create", "alerts.create", "alerts.offer", "alerts.update"}:
             target = params.get("tool_name") or (params.get("action") or {}).get("tool")
             if target:
@@ -5127,6 +5777,7 @@ class AgentLoop:
                 fields["destination"] = next(iter(destinations))
         return {
             "action": tool.spec.id,
+            **({"observation": True} if not tool.spec.behavior.protected else {}),
             "account": operation_account(destination) if destination else tool.spec.account,
             "origin": origin,
             "source": source,
@@ -5189,6 +5840,7 @@ class AgentLoop:
             previous["origin"],
             previous["source"],
             ready.destination,
+            ready.references,
         )
 
     async def recover_writes(self) -> None:
@@ -5225,7 +5877,40 @@ class AgentLoop:
             return
         await self._carry_out(approval)
 
+    def review_scope(self, review: dict) -> RecallScope | None:
+        self._surfaces.messaging = self._config.messaging
+        if key := review.get("scope"):
+            for connector in self._surfaces.ready_connectors:
+                scope = self._surfaces.endpoint(connector)
+                if scope and scope.key == key:
+                    return scope
+        return None
+
     async def _carry_out(self, approval: Approval) -> None:
+        review = approval.review or {}
+        scope = self.review_scope(review)
+        rev = review.get("memory_revision", 0) if self.memory_access else None
+
+        async def valid():
+            if self.memory_access and not await self.memory_access.current(rev):
+                return False
+            if not scope:
+                return not review.get("scope")
+            if scope.surface == "whatsapp":
+                sync = next(
+                    (c.sync for c in self._surfaces.ready_connectors if c.name == "whatsapp"), None
+                )
+                if not sync or not await sync.authorized():
+                    return False
+            return self.review_scope(review) == scope
+
+        if await valid():
+            with at_revision(rev), use_scope(scope, valid):
+                await self._run_approval(approval)
+        elif approval.status == APPROVED:
+            await self._approvals.claim(approval, None)
+
+    async def _run_approval(self, approval: Approval) -> None:
         if approval.status == DENIED:
             log.info("approval %s denied — nothing ran", approval.id)
             await self._remember_outcome(approval, "action_denied", "denied by the user")
@@ -5241,7 +5926,7 @@ class AgentLoop:
         trace: dict[str, Any] = {
             "approval_id": approval.id,
             "tool": approval.tool_name,
-            "params": approval.params,
+            "params": {} if approval.tool_name in _WORK_TOOLS else approval.params,
             "decided_by": approval.decided_by,
         }
         tool = self._tools.get(approval.tool_name)
@@ -5294,6 +5979,10 @@ class AgentLoop:
                     origin.reference["link_id"] = current["destinations"]["whatsapp"][3]
             if current["provider"]:
                 origin.reference["provider"] = current["provider"]
+            try:
+                await require_access()
+            except AccessChanged:
+                raise ProviderError("Access changed. Nothing ran.") from None
             with use_origin(origin), record_steps(self._approvals, approval_id=approval.id):
                 outcome = await self._tools.execute_outcome(approval.tool_name, run_params)
                 if outcome.status == "refused" and "field" in outcome.data:
@@ -5312,7 +6001,12 @@ class AgentLoop:
             outcome = ToolOutcome.refused(exc.plain)
             fallback = f"the approved action couldn't run — {exc.plain}"
         except Exception:
-            outcome = ToolOutcome.uncertain()
+            outcome = (
+                ToolOutcome.error("The lookup failed.")
+                if tool and not tool.spec.behavior.protected
+                else ToolOutcome.uncertain()
+            )
+            fallback = outcome.message
         else:
             fallback = (
                 "the approved action didn't go through — the service reported "
@@ -5356,6 +6050,8 @@ class AgentLoop:
         )
         if not claimed or outcome.status == "refused":
             await self._decision_send(approval, fallback if not claimed else outcome.message)
+        elif tool and tool.spec.id == "work.change" and outcome.status == "ok":
+            await self._decision_send(approval, outcome.message)
         elif unresolved:
             await self._decision_send(approval, fallback)
         else:
@@ -5365,6 +6061,10 @@ class AgentLoop:
         await self._send_write_result(approval.review or {}, text)
 
     async def _send_write_result(self, review, text, *, quiet_whatsapp=False):
+        if review.get("scope"):
+            scope = self.review_scope(review)
+            if not scope or scope != current_scope():
+                return
         only = _reply_surfaces(review.get("origin", {}))
         if only is None:
             only = set(self._owner_destinations())
@@ -5372,6 +6072,8 @@ class AgentLoop:
         if reference.get("panel") or reference.get("panel_only"):
             return
         if review and review.get("destinations") != self._review_context()["destinations"]:
+            if review.get("scope"):
+                return
             text = "The destination changed. Please review the action in the panel."
             only = None
         if quiet_whatsapp and only is not None:
@@ -5405,6 +6107,7 @@ class AgentLoop:
         turn's own replies take, so quiet hours never swallow it."""
         ask = describe_ask(approval.tool_name, {}, "")
         try:
+            await require_access()
             turn = await asyncio.wait_for(
                 provider.complete(
                     "Acknowledge the owner’s decision briefly.",
@@ -5430,10 +6133,13 @@ class AgentLoop:
         request kept looking open ("which mail did you mean?") hours after
         it ran. Recording must never break the act itself, so a failed
         write is a log line, not a raise."""
+        if approval.tool_name in _WORK_TOOLS:
+            return
         try:
             ingest = await self._events.ingest(
                 source="agent",
                 kind=kind,
+                meta={"scope": scope_key()} if scope_key() else None,
                 payload={
                     "tool": approval.tool_name,
                     "params": approval.params,
@@ -5496,7 +6202,7 @@ class AgentLoop:
             (not missed and not legacy) or (target and target.spec.id == "whatsapp.send")
         ):
             origin.reference["grant"] = payload["grant"]
-        with use_origin(origin):
+        with use_origin(origin), use_scope(None):
             result = await self._execute(call, trace=calls)
         await self._save_trace(
             kind=SCHEDULED,
@@ -5531,7 +6237,13 @@ class AgentLoop:
         records has already happened and stays untouched."""
         if self._traces is None:
             return
+        if memory_revision() is not None:
+            if not await self.memory_access.current(memory_revision()):
+                return
+            payload = {**payload, "memory_revision": memory_revision()}
         try:
+            if scope_key():
+                payload = {**payload, "scope": scope_key()}
             await self._traces.create(kind=kind, label=label, payload=payload)
             log_trace_counts(payload)
         except Exception:

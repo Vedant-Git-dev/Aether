@@ -48,6 +48,7 @@ class Inbound:
     checked: bool
     created_at: datetime
     updated_at: datetime
+    chat_token: bytes = b""
 
     @property
     def terminal(self) -> bool:
@@ -59,6 +60,7 @@ def inbound_key(surface: str, chat_ref: str, message_id: str, fallback: str) -> 
 
 
 class InboundStates(Protocol):
+    def matches(self, row: Inbound, key: str) -> bool: ...
     async def claim(self, surface: str, chat_ref: str, message_id: str) -> Inbound | None: ...
     async def record(
         self, surface: str, chat_ref: str, message_id: str = "", *, key: str = ""
@@ -117,6 +119,9 @@ class MemoryInboundStates:
             return None
         self._started.add(row.id)
         return row
+
+    def matches(self, row, key):
+        return row.chat_ref == key
 
     async def _set(
         self, inbound_id: int, status: str, *, reason: str = "", outcome: str = ""
@@ -181,6 +186,9 @@ class DbInboundStates:
     def __init__(self, pool: Any, cipher: Any) -> None:
         self._pool = pool
         self._cipher = cipher
+
+    def matches(self, row, key):
+        return row.chat_token == self._token("chat", key)
 
     def _token(self, purpose: str, value: str) -> bytes:
         return self._cipher.blind_token(f"inbound-{purpose}", value)
@@ -302,6 +310,7 @@ class DbInboundStates:
             id=int(row["id"]),
             surface=str(row["surface"]),
             chat_ref="",
+            chat_token=row["chat_token"],
             message_id="",
             status=str(row["status"]),
             reason=self._open(row["reason_enc"], "reason_enc", int(row["id"])),

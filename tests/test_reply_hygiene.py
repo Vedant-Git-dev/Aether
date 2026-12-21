@@ -22,6 +22,7 @@ from aether.connectors.base import InboundMessage
 from aether.llm.types import ToolCall, Turn
 from aether.memory.inbound import EXPIRED, FAILED, RECEIVED
 from aether.outbound import is_deliverable
+from aether.scope import RecallScope
 
 
 def _inbound(
@@ -64,6 +65,7 @@ class _FailedDelivery:
     def __init__(self, delivery_id: int, body: str, status: str = "failed") -> None:
         self.id = delivery_id
         self.surface = "telegram"
+        self.scope = RecallScope("telegram", "1", "test", "1", "1").key
         self.status = status
         self.body = body
         self.created_at = datetime.now(UTC)
@@ -238,7 +240,7 @@ async def test_a_stale_received_message_gets_one_check_never_an_answer() -> None
     provider = FakeProvider([])  # no turns scripted: any model call would fail
     kit = LoopKit(provider)
     states = kit.loop._inbound_states
-    row = await states.record("telegram", "1", "m-old")
+    row = await states.record("telegram", kit.loop._surfaces.endpoint(kit.connector).key, "m-old")
     assert row is not None and row.status == RECEIVED
     row.created_at = datetime.now(UTC) - timedelta(minutes=20)
 

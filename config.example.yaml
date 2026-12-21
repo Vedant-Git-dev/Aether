@@ -6,6 +6,10 @@
 # Every field is marked REQUIRED or optional with its default. Structure
 # only: agent cadence, thresholds and budgets default in code.
 
+# New continuity features remain disabled. Existing memory controls are
+# available in the authenticated Memory & Context panel.
+continuity_ceiling: "off"
+
 llm:
   # REQUIRED one of: anthropic | openai | gemini | ollama | nvidia | groq
   provider: anthropic

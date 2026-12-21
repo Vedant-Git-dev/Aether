@@ -15,6 +15,7 @@ from typing import Any, Protocol
 from ..config import SalienceConfig
 from ..llm.json_utils import extract_json
 from ..llm.types import Message
+from ..scope import require_access, visible_event
 from .events import EventStore, event_text
 
 log = logging.getLogger("aether.memory.salience")
@@ -111,6 +112,8 @@ class Salience:
             log.warning("salience asked to score missing event %s", event_id)
             return 0.0
 
+        if not visible_event(event):
+            return 0.0
         text = event_text(event)
 
         # stage 1 — heuristic pre-gate (no LLM call)
@@ -126,6 +129,7 @@ class Salience:
 
         # stage 2 — LLM judge
         try:
+            await require_access()
             judgment = await self._judge.judge(text)
             score = _clamp(judgment.salience)
         except Exception:

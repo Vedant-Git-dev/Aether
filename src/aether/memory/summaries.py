@@ -25,7 +25,10 @@ from typing import Any, Protocol
 import asyncpg
 
 from ..llm.types import Message
+from ..scope import owner_source
+from .access import at_revision, revision
 from .crypto import Cipher
+from .storage import guard_write
 
 log = logging.getLogger("aether.memory.summaries")
 
@@ -92,6 +95,17 @@ class Summaries:
     def _token(self, kind: str, period: str) -> bytes:
         return self._cipher.blind_token("summary_period", f"{kind}\x1f{period}")
 
+    def markers(self, kind, period):
+        return self._cipher.dedup_tags(f"summary-period\x00{kind}\x00{period}".encode())
+
+    async def suppressed(self, kind, period, conn=None):
+        return bool(
+            await (conn or self._pool).fetchval(
+                "SELECT 1 FROM forgotten_events WHERE dedup_mac=ANY($1::bytea[])",
+                self.markers(kind, period),
+            )
+        )
+
     async def upsert(
         self,
         kind: str,
@@ -115,6 +129,9 @@ class Summaries:
         }
         token = self._token(kind, period)
         async with self._pool.acquire() as conn, conn.transaction():
+            await guard_write(conn)
+            if await self.suppressed(kind, period, conn):
+                return None
             row = await conn.fetchrow(
                 "INSERT INTO summaries (kind, period_token, body_enc, key_version, created_at)"
                 " VALUES ($1, $2, $3, $4, now())"
@@ -235,9 +252,22 @@ class SummaryJob:
         """Write at most one due summary. Returns how many were written."""
         if self._summarizer is None or not getattr(self._memory, "summaries", False):
             return 0
+        if access := getattr(self._events, "access", None):
+            rev, preferences = await access.read()
+            if preferences.restricted:
+                return 0
+            with at_revision(rev):
+                return await self._write_due(now)
+        return await self._write_due(now)
+
+    async def _write_due(self, now):
         now = now or self._clock()
         try:
-            recent = await self._events.recent(limit=400)
+            recent = [
+                e
+                for e in await self._events.recent(limit=400)
+                if owner_source(e.source, e.kind) and not e.meta.get("scope")
+            ]
         except Exception:
             log.warning("could not read events for a summary", exc_info=True)
             return 0
@@ -252,6 +282,11 @@ class SummaryJob:
             if due is None:
                 continue
             kind, period, items, source_ids = due
+            if access := getattr(self._events, "access", None):
+                if await self._summaries.suppressed(kind, period):
+                    continue
+                if not await access.current(revision()):
+                    return 0
             try:
                 text = await self._summarizer.summarize(kind, period, items)
             except Exception:

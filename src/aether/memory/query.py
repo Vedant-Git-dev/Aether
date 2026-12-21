@@ -35,6 +35,8 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
+from ..scope import scope_key
+from .access import revision
 from .focus import FocusState
 from .views import wants_attention
 
@@ -167,6 +169,15 @@ class Routing:
 # -- reference resolution ----------------------------------------------------
 
 
+def refers_back(text: str) -> bool:
+    words = [word.strip("!?.,").lower() for word in text.split()]
+    # Standalone continuation requests have no object of their own. A verb
+    # with a new object (e.g. "resume lessons") is not such a request.
+    return any(word in _ANAPHORA for word in words) or (
+        len(words) == 1 and words[0] in {"continue", "resume", "proceed"}
+    )
+
+
 def resolve_reference(
     text: str, focus: FocusState | None, *, entity_names: dict[int, str] | None = None
 ) -> tuple[Resolved | None, str | None, str | None]:
@@ -240,6 +251,8 @@ def _select_target(focus: FocusState, noun: str) -> Resolved | None:
     attachments = _attachments(focus)
     attachment = attachments[0] if attachments else {}
     task = focus.open_task or {}
+    if task.get("hint_only"):
+        task = {}  # A topical association may expand a search, never identify a send target.
     offer = focus.last_offer or {}
 
     # "the assignment" matches a task whose summary says so
@@ -511,7 +524,7 @@ class RewriteCache:
 
     def __init__(self, capacity: int = 128) -> None:
         self._capacity = max(16, capacity)
-        self._rows: OrderedDict[tuple[str, int], tuple[str, ...]] = OrderedDict()
+        self._rows: OrderedDict[tuple[str, str, int], tuple[str, ...]] = OrderedDict()
 
     @staticmethod
     def focus_hash(focus: FocusState | None) -> int:
@@ -527,14 +540,14 @@ class RewriteCache:
         return hash(bits)
 
     def get(self, text: str, focus: FocusState | None) -> tuple[str, ...] | None:
-        key = (_normalize(text), self.focus_hash(focus))
+        key = (f"{revision()}:{scope_key()}", _normalize(text), self.focus_hash(focus))
         found = self._rows.get(key)
         if found is not None:
             self._rows.move_to_end(key)
         return found
 
     def put(self, text: str, focus: FocusState | None, queries: tuple[str, ...]) -> None:
-        key = (_normalize(text), self.focus_hash(focus))
+        key = (f"{revision()}:{scope_key()}", _normalize(text), self.focus_hash(focus))
         self._rows[key] = queries
         self._rows.move_to_end(key)
         while len(self._rows) > self._capacity:
@@ -600,3 +613,18 @@ def _exact_tokens(text: str) -> list[str]:
         if re.search(r"\d", match) or "." in match or match.isupper():
             found.append(match)
     return found[:10]
+
+
+def time_intent(text: str) -> str:
+    """Route temporal qualifiers independently of topic or connector."""
+    if (
+        _LIVE_NOW_RE.search(text)
+        or _TIME_TODAY_RE.search(text)
+        or re.search(r"\b(now|current(?:ly)?|still|refresh|recheck|up.to.date)\b", text, re.I)
+    ):
+        return "current"
+    if _TIME_YESTERDAY_RE.search(text) or re.search(
+        r"\b(was|were|did|previously|earlier|before|then)\b", text, re.I
+    ):
+        return "historical"
+    return "unspecified"

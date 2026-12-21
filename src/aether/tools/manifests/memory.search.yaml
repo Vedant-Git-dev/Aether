@@ -6,3 +6,4 @@ decision: allow
 provenance: none
 core: true
 summary: Search Aether's cross-app memory.
+background: true

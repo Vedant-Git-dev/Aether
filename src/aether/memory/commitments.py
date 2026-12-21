@@ -24,6 +24,7 @@ from typing import Any
 import asyncpg
 
 from ..authz.audit import AuditLog
+from ..memory.storage import guard_write
 from .crypto import Cipher
 
 log = logging.getLogger("aether.memory.commitments")
@@ -91,6 +92,7 @@ class Commitments:
         kind = kind if kind in KINDS else "task"
         urgency = max(0, min(3, int(urgency or 0)))
         async with self._pool.acquire() as conn, conn.transaction():
+            await guard_write(conn)
             row = await conn.fetchrow(
                 "INSERT INTO commitments (kind, status, body_enc, key_version,"
                 " counterparty_identity_id, source_event_id)"

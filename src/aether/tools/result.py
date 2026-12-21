@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from ..memory.evidence import Passage
 
 from ..message_catalog import render
 
@@ -61,6 +64,7 @@ class ToolOutcome:
     truncated: bool = False
     cursor: str | None = None
     operation_id: str | None = None
+    passage: Passage | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.status not in STATUSES or not self.message.strip():

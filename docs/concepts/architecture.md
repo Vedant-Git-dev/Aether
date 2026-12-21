@@ -75,6 +75,75 @@ its own manifest under `src/aether/tools/manifests/` (risk, allow or ask, owner-
 provenance, whether its schema always rides the prompt, and its index line). The handler,
 schema and description stay in code, and the boot audit refuses an unmanifested tool.
 
+Permission and execution behavior are separate. A reviewed lookup can be live-only
+or allow reuse during one answer. The executor checks the current policy and
+connection before reusing a complete result. Reuse matches the prepared request,
+account, definition and audience, not the activity sentence or alias. A refresh,
+expiry, failed lookup or incomplete page is not a cache hit. Page cursors remain
+local to the answer. Changes and unreviewed remote operations use duplicate
+protection and the existing receipt checks. A read that needs approval still
+requires a single-use review, not a write receipt. Passive planning also requires
+an explicit manifest declaration and the worker's existing restrictions.
+
+The encrypted temporary-source store is **disabled for collection**. No setting
+can opt in yet. Offline checks exercise references to versioned workspace files
+and whole paragraphs from explicitly public, direct HTTPS plain-text responses.
+A reference does not copy the file. A web excerpt is historical, not proof of
+current state. Excerpts are limited to 4 KiB each and labelled when incomplete.
+Copies expire within 24 hours, with limits of three per exchange, 16 per source,
+64 per conversation and 512 per installation. Sealed bodies and exchange links
+share a 2 MiB limit or the configured storage quota if smaller. Memory & Context
+can inspect or remove a temporary copy without deleting the original. Changes to
+the workspace file remove its references. Automatic cross-turn search of these
+copies remains disabled in this build.
+
+The offline continuity checks exercise a shared reader for chat and permitted
+memory searches. It checks the selected objective, a verified reply, compatible
+active work and recent exchanges before ranking older material in the same
+conversation. The search window covers up to 64 transcript rows; earlier owner
+requests can supply context, but assistant replies are not evidence. A missing
+or disabled query pipeline narrows the search rather than widening the audience.
+WhatsApp continues to use its separate private path.
+
+Workspace context, objective details, earlier requests, facts and passages share
+the configured retrieval budget. Search results still have the usual per-turn
+and byte limits. A complete, unexpired web observation can answer an exact
+historical lookup without another request. A current question or explicit refresh
+needs a fresh read. A conflicting version, incomplete source or ambiguous target
+can require clarification before acting. Source references are checked again
+on retry and before delivery. These checks neither grant permission nor change
+which operations need approval.
+
+Conversation focus no longer defaults to the first open promise. A unique
+named match, or a continuation of a still-visible match, can supply the
+reference. A delivery in a different chat is not a valid reply target.
+
+For brief messages and short English labels a local word table can suggest
+a topic when there is no exact match. This is a search hint, not an item
+identifier or send target. The hint is dropped on a tie, a missing label or
+an expired continuation. Word associations can be wrong. This fallback uses
+about 1 MiB of static data, not personal embeddings, a runtime download or a
+provider call. It works independently of vector search. The packaged
+`focus_words.LICENSE` credits the source; `scripts/build_focus_words.py`
+reproduces the table. Without it, exact matching remains available.
+
+**Saved objectives are disabled for collection and use in this build.**
+There is no opt-in setting yet. Startup creates an empty encrypted store;
+ordinary questions never create objectives. Offline checks use the Tasks
+panel and reviewed chat changes. The panel is the owner's management view;
+a chat can only inspect its own work. A revision conflict requires a fresh
+review. The sealed working set holds up to five recent objectives and eight
+reply references per conversation. Automatic selection expires after a day;
+an older reply must still match a delivered reference and an eligible item.
+
+The work record is not a queue. References to promises, background jobs,
+approvals and files neither copy their contents nor extend their lifetime.
+Saving or finishing work never schedules or authorizes an action. Cancelling
+keeps the record and does not reverse effects. Forgetting removes the record,
+clears temporary context and stops pending reply retries; separate messages,
+linked records, approvals, receipts and backups may remain. The authenticated
+panel can inspect, cancel and forget existing work even with collection off.
+
 Tool results are typed (`src/aether/tools/result.py`): `ok`, `empty`, `refused`,
 `pending`, `unavailable` or `error`, plus the plain sentence the model reads. Code
 branches on the status; the model never sees a token, and the trace records it beside
@@ -122,6 +191,8 @@ encrypted store under a separate keyring.
 | `context.py` | Assembles the prompt context |
 | `views.py` | Structured views read off the resident index |
 | `focus.py` | One sealed working set per chat |
+| `recall.py` | Scoped objective, conversation and source lookup for owner turns |
+| `work.py` | Owner-confirmed objectives and revision checks, independent of job execution |
 | `conclusions.py` | Caches state-of-now answers with `as_of` and `valid_until` |
 | `deliveries.py` | Records every outbound send attempt |
 | `held_notes.py` | Keeps unprompted notes held for quiet hours until they are sent |
@@ -149,8 +220,29 @@ once, at load. `views.py` reads the structured views off that index:
 - open commitments, ordered by due time
 - an entity timeline, using the index's `by_entity` map
 
-`focus.py` persists one sealed working set per chat. `conclusions.py` caches
-state-of-now answers, and a conclusion past its TTL is never served.
+#### Private conversation boundaries
+
+`scope.py` separates who can see a conversation from who may authorize an
+operation (`origin.py`). The receiving connector verifies the owner and private
+conversation. A display name, message text, quoted instruction or saved
+approval cannot establish that identity. Telegram and Discord use the configured
+owner, private destination and bot credential binding. WhatsApp additionally
+checks its account, linked device, live generation and permission revision.
+
+| Input or destination | Visibility |
+| --- | --- |
+| Transcript, recent attachment, focus, query rewrite, state answer and retry history | Same verified owner conversation only. Legacy rows without a binding are not assigned to a chat. |
+| Chat events, files, search chunks, activity details and pending requests | Filter before model use, including direct lookups and the vector-only fallback. Shared summary and enrichment jobs skip private chat input. |
+| Workspace, approved profile and connected owner sources | Existing owner-wide inputs, not a copy of other chats. Anonymous jobs do not inherit an owner message or a chat transcript. |
+| WhatsApp private recall | Native authorized conversation path only. No generic transcript, focus, search index or provider retry history. |
+| Replies, approval cards, delayed sends and quiet-hour notes | Check the original destination again before sending. Owner-wide notifications can still go to verified owner endpoints. |
+
+The automatic upgrade adds nullable keyed tokens to `chat_messages` and
+`memory_chunks`. Payloads stay encrypted. Older private rows remain available
+for owner inspection where supported; credentials rotated to a different
+binding start with fresh conversation context. Do not downgrade to an older
+reader that ignores these boundaries. Isolation does not erase stored records,
+undo completed actions or retract data already sent to a provider.
 
 #### Query-time retrieval
 
@@ -355,7 +447,7 @@ records each version in `schema_migrations`.
 | Table group | Tables |
 | --- | --- |
 | Memory | `events`, `identities`, `identity_handles`, `entity_notes`, `memory_chunks`, `chat_messages` |
-| Structured memory | `commitments`, `alerts`, `alert_notifications`, `commitment_reminders`, `facts`, `summaries`, `focus`, `conclusions`, `deliveries` |
+| Structured memory | `commitments`, `alerts`, `alert_notifications`, `commitment_reminders`, `facts`, `summaries`, `focus`, `work_items`, `conclusions`, `deliveries` |
 | Trust | `audit_log`, `pending_approvals`, `decision_traces` |
 | Automation | `scheduled_actions`, `routines_legacy`, `proactive_tasks`, `daily_counters` |
 | Configuration | `config_overrides`, `app_secrets` |

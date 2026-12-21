@@ -6,3 +6,4 @@ decision: allow
 provenance: none
 core: false
 summary: Search the web for current information.
+background: true

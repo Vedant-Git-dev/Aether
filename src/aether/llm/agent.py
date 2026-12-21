@@ -19,6 +19,7 @@ from dataclasses import dataclass, field, replace
 
 from ..config import AgentConfig
 from ..outbound import is_deliverable
+from ..scope import require_access
 from ..tools.model import FieldError, digest, validate_arguments
 from ..tools.pages import fit_history
 from .base import Provider, ProviderError
@@ -27,6 +28,7 @@ from .types import Message, ToolCall, ToolResult, Turn, Usage, WireSpec
 log = logging.getLogger("aether.llm.agent")
 
 ToolExecutor = Callable[[ToolCall], Awaitable[ToolResult]]
+RepeatGate = Callable[[ToolCall], Awaitable[ToolResult | None]]
 
 DEFAULT_MAX_ITERATIONS = AgentConfig().max_tool_iterations
 
@@ -59,7 +61,7 @@ class _Progress:
     rounds: int = 0
 
     def remember_effect(self, call: ToolCall, result: ToolResult) -> None:
-        if call.effect and result.status in ("ok", "partial", "pending", "uncertain"):
+        if call.effect and result.status in ("ok", "empty", "partial", "pending", "uncertain"):
             self.effects[call.intent_key] = result
 
     def observe(self, batch: list[ToolCall], results: list[ToolResult]) -> None:
@@ -91,6 +93,7 @@ async def _dispatch(
     execute: ToolExecutor,
     state: _Progress,
     limits: AgentConfig,
+    repeat_gate: RepeatGate | None,
 ) -> list[ToolResult]:
     batch = turn.tool_calls
     capacity = asyncio.Semaphore(limits.max_parallel_reads)
@@ -102,8 +105,12 @@ async def _dispatch(
         lock = effects if call.effect else locks[call.intent_key]
         async with lock, capacity:
             if call.effect and call.intent_key in state.effects:
+                if repeat_gate:
+                    refusal = await repeat_gate(call)
+                    if refusal is not None:
+                        return refusal
                 previous = state.effects[call.intent_key]
-                if previous.status != "ok":
+                if previous.status not in ("ok", "empty"):
                     return replace(previous, tool_call_id=call.id, name=call.name)
                 turn.confirm_repeat = True
                 return ToolResult(
@@ -146,6 +153,7 @@ async def run_tool_loop(
     terminal: frozenset[str] | set[str] | None = None,
     limits: AgentConfig | None = None,
     on_results: Callable[[list[ToolCall], list[ToolResult]], None] | None = None,
+    repeat_gate: RepeatGate | None = None,
     preflight: Callable[[list[ToolCall]], Awaitable[dict[str, ToolResult]]] | None = None,
 ) -> tuple[Turn, list[Message]]:
     """Run reason -> act -> observe until the model replies without tool calls.
@@ -183,6 +191,7 @@ async def run_tool_loop(
         schemas = (
             {spec.name: deepcopy(spec.input_schema) for spec in offered} if not preflight else {}
         )
+        await require_access()
         turn = await provider.complete(system, history, offered)
         total = total + turn.usage
         _check_turn(turn)
@@ -246,7 +255,7 @@ async def run_tool_loop(
                     ),
                 )
         active.update(c.name for c in batch if c.id not in blocked)
-        results = await _dispatch(turn, blocked, execute, state, limits)
+        results = await _dispatch(turn, blocked, execute, state, limits, repeat_gate)
         state.observe(batch, results)
         if on_results:
             on_results(batch, results)
@@ -269,6 +278,7 @@ async def run_tool_loop(
         state.rounds,
         state.stalled,
     )
+    await require_access()
     turn = await provider.complete(system, history, tools=[])
     total = total + turn.usage
     _check_turn(turn)
