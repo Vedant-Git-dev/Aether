@@ -169,6 +169,8 @@ def fold_text(text: str) -> str:
     """
     if not text:
         return ""
+    if text.isascii():
+        return text.lower()
     decomposed = unicodedata.normalize("NFKD", text.lower())
     return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
 
@@ -191,9 +193,11 @@ def _stem(word: str) -> str:
         return word[:-2]
     if word.endswith("s") and not word.endswith("ss") and len(word) - 1 >= 3:
         return word[:-1]
-    for suffix in ("ization", "ations", "ation", "ings", "ing", "ed"):
-        if len(word) - len(suffix) >= 3 and word.endswith(suffix):
-            return word[: -len(suffix)]
+    suffixes = ("ization", "ations", "ation", "ings", "ing", "ed")
+    if word.endswith(suffixes):
+        for suffix in suffixes:
+            if len(word) - len(suffix) >= 3 and word.endswith(suffix):
+                return word[: -len(suffix)]
     return word
 
 

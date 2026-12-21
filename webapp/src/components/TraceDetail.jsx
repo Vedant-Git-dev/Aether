@@ -55,6 +55,7 @@ export default function TraceDetail({ t }) {
               Also seen: {describeObservation(o)}
             </div>
           ))}
+          {p.sources && <p className="mt-2 text-sm text-ink-2"><strong>Why did you use this?</strong> {plainText(p.sources)}</p>}
           {(p.trigger.recalled || []).map((r, i) => (
             <div data-testid="trace-line" key={`r${i}`} className="mt-1 text-xs text-ink-3">
               Kept in mind: {describeRecall(r)}

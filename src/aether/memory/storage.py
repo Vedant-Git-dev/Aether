@@ -1081,3 +1081,45 @@ async def work_links(conn, refs):
         ],
     )
     return {(r["kind"], r["id"]): r["status"] for r in rows}
+
+
+async def work_outcomes(conn, cipher, operations):
+    """Project authoritative states in one batch, never receipt contents or arguments."""
+    if not operations:
+        return {}
+    rows = await conn.fetch(
+        """SELECT w.id,w.status,w.receipt_enc,a.status AS decision,
+        w.expires_at <= clock_timestamp() AS expired FROM write_operations w
+        LEFT JOIN pending_approvals a ON a.id=w.approval_id WHERE w.id=ANY($1::bigint[])""",
+        list(operations),
+    )
+    results = dict.fromkeys(operations, "Action record unavailable. Check before repeating it.")
+    for row in rows:
+        op = row["id"]
+        status = row["status"]
+        if row["decision"] == "denied":
+            results[op] = "You declined this action."
+        elif row["expired"] or row["decision"] == "expired":
+            results[op] = "Action record expired. Check before repeating it."
+        elif status == "ok" and row["receipt_enc"]:
+            try:
+                receipt = cipher.decrypt_json(
+                    row["receipt_enc"], aad=f"write_operations:receipt_enc:{op}"
+                )
+            except CryptoError:
+                continue
+            if receipt.get("status") == "ok" and receipt.get("receipt"):
+                results[op] = "Action confirmed by a receipt."
+        elif row["decision"] == "failed":
+            results[op] = "The approved action could not run."
+        elif status == "reserved" and row["decision"] == "pending":
+            results[op] = "Waiting for your decision."
+        elif status in ("pending", "queued", "typing", "canceling", "reserved"):
+            results[op] = "Action pending. Do not repeat it."
+        elif status == "partial":
+            results[op] = "Action partly completed. Check before continuing."
+        elif status in ("refused", "unavailable", "error"):
+            results[op] = "Action did not succeed."
+        else:
+            results[op] = "Action unconfirmed. Check before repeating it."
+    return results

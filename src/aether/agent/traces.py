@@ -193,7 +193,7 @@ def panel_payload(payload: dict, locale: str) -> dict:
         }
 
     p = with_plain_calls(payload)
-    view = pick(p, "approval_id", "decided_by")
+    view = pick(p, "approval_id", "decided_by", "sources")
     if p.get("reply") and p.get("chat_refs") and not p.get("reply_blocked"):
         view["reply"] = p["reply"]
     if "trigger" in p:

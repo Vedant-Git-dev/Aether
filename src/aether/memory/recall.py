@@ -2,19 +2,22 @@
 
 import asyncio
 import logging
+import re
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from ..scope import AccessChanged, require_access, scope_key
+from ..tools.model import digest
 from ..tools.result import ToolOutcome
+from .access import revision
 from .focus import FocusState
 from .lexical import tokenize
 from .pipeline import PipelineResult
 from .query import classify, refers_back, time_intent
 from .retrieve import Packed
-from .storage import work_rows
+from .storage import work_outcomes, work_rows
 from .verify import SourceSpan
 
 log = logging.getLogger(__name__)
@@ -57,6 +60,9 @@ class ScopedRead:
         self.events: dict[int, list[str]] = {}
         self.dependencies = {}
         self.work_revision = None
+        self.reply_kind = ""
+        self.reply_reference = ""
+        self.dialogue = ""
         self.ids = set()
         self.gaps = set()
         self.pending = {}
@@ -68,6 +74,73 @@ class ScopedRead:
         self.question = ""
         self.intent = time_intent(message.text)
         self.result = None
+
+    def prepare_reply(self, reply, calls, *, question):
+        self.reply_kind = "ask" if question else "answer"
+        # Only stand-alone conversation can be referenced by its wording.
+        # Never bring back a derived answer after its sources disappear.
+        self.reply_reference = ""
+        if (
+            not self.passages
+            and not self.events
+            and not self.workspace
+            and not self.dialogue
+            and not self.gaps
+            and not self.message.attachments
+            and not self.message.reply_to_id
+            and not self.work_revision
+            and all(call.get("terminal") for call in calls)
+        ):
+            self.reply_reference = digest([revision(), reply])
+
+    async def record_reply(self, conn, ref):
+        """Called only with a transport receipt, in the delivery transaction."""
+        home = scope_key()
+        rev, prefs = await self.work.access.read(conn)
+        if (
+            not ref
+            or not home
+            or home != self.message.scope.key
+            or not rev
+            or rev != revision()
+            or prefs.restricted
+            or not self.work.enabled
+            or not self.message.message_id
+        ):
+            return
+        async with self.work.focus.edit(conn, home) as state:
+            if (
+                state.selected_at != self.focus.selected_at
+                or state.last_exchange != self.focus.last_exchange
+                or any(a["exchange"] == self.message.message_id for a in state.anchors)
+            ):
+                return
+            key = ""
+            if self.work_revision and not self.ambiguity and not self.question:
+                item, expected = self.work_revision
+                rows = await work_rows(conn, self.work.owners, self.work.homes(home), item=item)
+                if (
+                    not rows
+                    or rows[0]["revision"] != expected
+                    or rows[0]["status"] not in ("active", "waiting")
+                ):
+                    return
+                key = str(item)
+                state.select(key, explicit=False)
+            elif not self.dependencies and not self.gaps:
+                # Installations without the optional search tools still support
+                # explicit work selection and verified replies.
+                key = await self.work.anchor(
+                    conn, home, state, self.message.reply_to_id, self.message.text
+                )
+            state.explicit = False
+            state.last_exchange = self.message.message_id
+            anchor = {"exchange": state.last_exchange, "reply": ref, "work": key}
+            if self.reply_kind == "ask":
+                anchor["kind"] = "question"
+            if self.reply_reference:
+                anchor["dialogue"] = self.reply_reference
+            state.anchors = [anchor, *(a for a in state.anchors if a["reply"] != ref)][:8]
 
     async def valid(self):
         try:
@@ -124,7 +197,7 @@ class ScopedRead:
 
     def block_effect(self):
         self.question = self.question or self.ambiguity
-        if not self.question and (self.pending or self.gaps):
+        if not self.question and (self.pending or self.gaps or self.dialogue):
             self.question = "Could you confirm the details before I act? I could not verify them from the original source."
         return self.question
 
@@ -207,6 +280,12 @@ class ScopedRead:
         row, body = items[target]
         self.dependencies["work"] = definition
         self.work_revision = (row["id"], row["revision"])
+        last = next((a for a in state.anchors if a["work"] == target), None)
+        if last and last.get("kind") == "question":
+            body["open_question"] = "The last reply requested your input. No decision inferred."
+        if operations := body.get("operations"):
+            outcomes = await work_outcomes(self.work.access.pool, self.work.cipher, operations)
+            body["recent_actions"] = " ".join(outcomes[op] for op in operations[:4])
         associated = {a["exchange"] for a in state.anchors if a["work"] == target}
         if exchange not in associated:
             exchange = ""
@@ -287,25 +366,83 @@ class ScopedRead:
         return room
 
     async def _history(self, text, lines, room, exchange):
-        if not self.transcript or not room or self.intent == "current":
+        if not self.transcript or not room:
             return room
         rows = await self.transcript.recent(limit=64, scoped=True)
         words = set(tokenize(text))
         ranked = []
-        for i, row in enumerate(rows):
+        if self.message.reply_to_id and exchange and self.intent != "current":
+            anchor = next(
+                (
+                    a
+                    for a in self.focus.anchors
+                    if a["reply"] == self.message.reply_to_id and a["exchange"] == exchange
+                ),
+                {},
+            )
+            for row in rows:
+                if (
+                    row["direction"] == "out"
+                    and row.get("exchange") == exchange
+                    and anchor.get("dialogue") == digest([revision(), row["text"]])
+                ):
+                    line = (
+                        "Earlier delivered reply (reference only, not evidence or permission): "
+                        + row["text"]
+                    )
+                    if len(line) + 1 <= room:
+                        self.dialogue = line
+                        lines.append(line)
+                        room -= len(line) + 1
+                    break
+        # A request about the owner's own history may have no shared nouns.
+        # Only resolve that case when there is exactly one prior exchange.
+        prior = [
+            row
+            for row in rows
+            if row["direction"] == "in"
+            and row.get("exchange")
+            and row["exchange"] != self.message.message_id
+        ]
+        self_reference = (
+            self.intent == "historical"
+            and len(prior) == 1
+            and not self.message.reply_to_id
+            and not self.work_revision
+            and not self.gaps
+            and re.search(r"\b(i|my|mine|me)\b", text, re.I)
+        )
+        for i, row in enumerate(prior):
             # Assistant replies can contain guesses or expired material. Never
             # promote them to evidence (or use their text to resolve a quote).
-            if row["direction"] != "in" or row.get("exchange") == self.message.message_id:
-                continue
             direct = bool(exchange and row.get("exchange") == exchange)
             score = len(words.intersection(tokenize(row["text"])))
             if self.message.reply_to_id and not direct:
                 continue
-            if direct or score:
+            if self.intent == "current":
+                # Provide only the latest matching request as conversational
+                # context. It cannot support a live claim or authorize an act.
+                if score and not self.message.reply_to_id:
+                    ranked.append((False, 0, i, row))
+            elif direct or score or self_reference:
                 ranked.append((direct, score, i, row))
+        if self.intent == "current" and ranked:
+            row = ranked[-1][-1]
+            line = "Earlier owner request (not current evidence or permission): " + row["text"]
+            if len(line) + 1 <= room:
+                self.dialogue = line
+                lines.append(line)
+                room -= len(line) + 1
+            return room
         for direct, _, _, row in sorted(ranked, reverse=True)[:3]:
             span = SourceSpan(
-                "Earlier request", row["text"], "linked exchange" if direct else "topic match"
+                "Earlier request",
+                row["text"],
+                "linked exchange"
+                if direct
+                else "owner history"
+                if self_reference
+                else "topic match",
             )
             room -= self._add(span, lines, room)
         return room
@@ -329,6 +466,35 @@ class ScopedRead:
             for key, lines in self.events.items()
         }
         return passages, {key: lines for key, lines in events.items() if lines}
+
+    def explain(self, history):
+        """Describe visible source categories, not the model's private reasoning."""
+        passages, events = self.visible_sources(history)
+        reasons = {
+            "linked exchange": "it was linked to the earlier exchange",
+            "same objective": "it concerned the same objective",
+            "topic match": "it matched the topic",
+            "owner history": "you asked about your earlier request",
+        }
+        lines = []
+        for span in passages.values():
+            if span.kind.startswith("Objective "):
+                line = (
+                    "I included your saved objective because it was selected for this conversation."
+                )
+            elif span.reason in reasons:
+                line = f"I included a source ({span.kind}) because {reasons[span.reason]}."
+            else:
+                continue
+            if line not in lines:
+                lines.append(line)
+        if self.dialogue and any(self.dialogue in m.text for m in history if m.role == "user"):
+            lines.append(
+                "I used the earlier conversation to understand the reference, not as proof."
+            )
+        if events:
+            lines.append("I included earlier records that matched your question.")
+        return " ".join(lines[:5])
 
     async def read(self, text, *, search=False, limit=5, **options):
         try:
@@ -369,6 +535,8 @@ class ScopedRead:
                     "objective",
                     "constraints",
                     "success",
+                    "open_question",
+                    "recent_actions",
                     "progress",
                     "decision",
                     "next_step",
@@ -391,7 +559,14 @@ class ScopedRead:
             room = await self._sources(
                 text, lines, room, exchange, associated, max(0, min(64, limit))
             )
-        if exchange and not self.ids and not self.gaps and not associated and not search:
+        if (
+            exchange
+            and not self.dialogue
+            and not self.ids
+            and not self.gaps
+            and not associated
+            and not search
+        ):
             self.gaps.add("missing")
         for warning in [self.question, *(_GAPS[g] for g in sorted(self.gaps))]:
             if warning and len(warning) + 1 <= room:

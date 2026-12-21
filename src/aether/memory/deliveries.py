@@ -123,7 +123,31 @@ class Deliveries:
         )
 
     async def mark_sent(self, delivery_id: int, message_id: str = "") -> None:
-        await self._mark(delivery_id, SENT, message_id=message_id)
+        from ..origin import current_origin
+        from .inbound import DbInboundStates
+        from .recall import current_read
+
+        read = current_read()
+        if not read or not read.reply_kind or not message_id:
+            await self._mark(delivery_id, SENT, message_id=message_id)
+            return
+        async with self._pool.acquire() as conn, conn.transaction():
+            # Same lock order as invalidation. A late receipt is still true,
+            # but must never republish a forgotten exchange.
+            await conn.fetchval("SELECT revision FROM memory_access WHERE id=1 FOR UPDATE")
+            changed = await self._mark(delivery_id, SENT, message_id=message_id, conn=conn)
+            if not changed:
+                return
+            # Close the matching inbound even if the process stops before the
+            # loop's normal settlement. A failed optional anchor is independent.
+            if claim := current_origin().reference.get("inbound"):
+                ledger = DbInboundStates(conn, self._cipher)
+                await ledger.mark_answered(claim, message_id)
+            try:
+                async with conn.transaction():
+                    await read.record_reply(conn, message_id)
+            except Exception:
+                log.warning("Delivery confirmed but conversation focus could not be saved.")
 
     async def mark_failed(self, delivery_id: int, error: str) -> None:
         await self._mark(delivery_id, FAILED, error=error)
@@ -134,8 +158,8 @@ class Deliveries:
         await self._mark(delivery_id, ABANDONED, error=error)
 
     async def _mark(
-        self, delivery_id: int, status: str, *, message_id: str = "", error: str = ""
-    ) -> None:
+        self, delivery_id: int, status: str, *, message_id: str = "", error: str = "", conn=None
+    ) -> bool:
         if status not in (QUEUED, SENT, FAILED, ABANDONED):
             raise ValueError(f"unknown delivery status: {status!r}")
         assignments = ["status = $1"]
@@ -159,13 +183,16 @@ class Deliveries:
         values.append(delivery_id)
         # Do not revive invalidated attempts. A successful receipt, unlike
         # a late failure, still records what happened on the wire.
-        guard = " AND status NOT IN ('abandoned','sent')" if status != SENT else ""
-        await self._pool.execute(
+        guard = (
+            " AND status NOT IN ('abandoned','sent')" if status != SENT else " AND status <> 'sent'"
+        )
+        result = await (conn or self._pool).execute(
             f"UPDATE deliveries SET {', '.join(assignments)} WHERE id = ${len(values)}{guard}",
             *values,
         )
         if status in (QUEUED, FAILED):
             self._notify_changed()
+        return result == "UPDATE 1"
 
     async def get(self, delivery_id: int) -> Delivery | None:
         row = await self._pool.fetchrow(

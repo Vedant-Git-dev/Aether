@@ -60,6 +60,9 @@ Notable changes to Aether are grouped by release. This project follows
 
 ### Fixed
 
+- A late failure or repeated delivery confirmation can no longer replace the
+  first recorded answer to a message. No new collection is enabled.
+
 - Memory citation checks no longer treat text omitted from the answer context
   as evidence, join separate passages into one quote or accept a number just
   because it appears inside a larger value. Automatic recall of saved objectives

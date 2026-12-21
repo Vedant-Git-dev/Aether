@@ -11,7 +11,7 @@ from .access import revision
 from .focus import Focus
 from .lexical import tokenize
 from .query import refers_back
-from .storage import delete_work, work_links, work_rows, write_work
+from .storage import delete_work, work_links, work_outcomes, work_rows, write_work
 
 PANEL = "owner-panel"
 ACTIONS = {
@@ -160,6 +160,52 @@ class WorkStore:
             raise AccessChanged
         return body
 
+    async def link_operation(self, conn, read, operation):
+        """Commit the reference with the reservation, before any external effect.
+
+        Only a verified selection can receive progress. No assistant-authored
+        changes, completion transitions or second copy of the receipt.
+        """
+        key, expected = read.work_revision
+        home = scope_key()
+        rev, prefs = await self.access.read(conn)
+        if (
+            not self.enabled
+            or not rev
+            or rev != revision()
+            or prefs.restricted
+            or not home
+            or home != read.message.scope.key
+            or current_origin().kind != OriginKind.OWNER_MESSAGE
+            or read.message.message_id not in current_origin().reference.get("message_ids", ())
+        ):
+            raise AccessChanged
+        rows = await work_rows(conn, self.owners, self.homes(home), item=key)
+        if (
+            not rows
+            or rows[0]["revision"] != expected
+            or rows[0]["status"] not in ("active", "waiting")
+        ):
+            raise AccessChanged
+        focus = await self.focus.get(home, conn)
+        if not focus or focus.selected_at != read.focus.selected_at:
+            raise AccessChanged
+        body = self.decode(rows[0], home)
+        body["operations"] = [operation, *body.get("operations", [])][:16]
+        updated = await write_work(
+            conn,
+            self.cipher,
+            key,
+            self.owners[0],
+            self.homes(home)[0],
+            rows[0]["status"],
+            expected,
+            body,
+        )
+        if not updated or self.decode(updated, home) != body:
+            raise AccessChanged
+        read.work_revision = (key, updated["revision"])
+
     async def anchor(self, conn, home, state, quote, text):
         """Only a scoped receipt can switch work. Never trust quoted text."""
         target = state.target("") if state.explicit and state.target("") else state.target(quote)
@@ -204,6 +250,11 @@ class WorkStore:
                 describe_work(r["id"], r["revision"], r["status"], b, links, enabled)
                 for r, b in pairs
             ]
+            outcomes = await work_outcomes(
+                conn, self.cipher, {op for _, b in pairs for op in b.get("operations", [])}
+            )
+            for item, (_, body) in zip(items, pairs, strict=True):
+                item["links"].extend(outcomes[op] for op in body.get("operations", []))
             if enabled:
                 selected = await self.focus.selected(conn, {body["home"] for _, body in pairs})
                 for item in items:

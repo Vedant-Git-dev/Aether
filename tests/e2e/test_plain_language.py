@@ -91,6 +91,9 @@ def test_no_raw_tokens_on_any_page(page, live_server, token) -> None:
         page.wait_for_timeout(400)
     page.wait_for_selector('[data-testid="trace-row"][data-open="1"] [data-testid="trace-call"]')
     page.wait_for_timeout(400)
+    page.get_by_text(
+        "I included earlier records that matched your question.", exact=False
+    ).first.wait_for()
     _scan(page.locator("body").inner_text(), "traces (all expanded)")
 
 

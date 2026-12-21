@@ -266,7 +266,7 @@ def _window_history(messages: list[Message], keep_head: int = 1) -> list[Message
 
 # the words that make a reply a question about the message it answers —
 # anything else replies normally and the model handles it
-WHY_REPLY_WORDS = frozenset({"why", "explain"})
+WHY_REPLY_WORDS = frozenset({"why", "explain", "why did you use this"})
 
 # consecutive failed polls before a connector is announced as down. The user
 # hears about the state once, and once again when it recovers — never per
@@ -504,7 +504,9 @@ class SurfaceFanout:
                 return connector
         return None
 
-    def endpoint(self, connector, chat_ref: str = "") -> RecallScope | None:
+    def endpoint(
+        self, connector, chat_ref: str = "", *, bound: RecallScope | None = None
+    ) -> RecallScope | None:
         name = connector.name
         if name == "whatsapp":
             proof = getattr(connector, "identity", None)
@@ -532,6 +534,20 @@ class SurfaceFanout:
         if not chat_ref:
             chat_ref = str(owner)
         if name == "telegram" and chat_ref != str(owner):
+            return None
+        if bound is not None:
+            # Revalidate every component against the live destination without
+            # constructing and hashing a new scope at each await boundary.
+            if (
+                bound.surface == name
+                and bound.owner == str(owner)
+                and bound.account == binding[0]
+                and bound.conversation == chat_ref
+                and bound.generation == binding[1]
+                and bound.link == 0
+                and bound.permission == 0
+            ):
+                return bound
             return None
         return RecallScope(name, str(owner), binding[0], chat_ref, binding[1])
 
@@ -616,7 +632,11 @@ class SurfaceFanout:
                     error="Delivery could not be confirmed"
                     if connector.name == "whatsapp"
                     else str(exc) or "Send failed",
-                    abandon=attachment is not None or connector.name == "whatsapp",
+                    # A scoped answer cannot be replayed from its words alone:
+                    # its sources could expire before the next delivery tick.
+                    abandon=attachment is not None
+                    or connector.name == "whatsapp"
+                    or bool(current_read()),
                 )
                 if outcomes is not None:
                     outcomes[connector.name] = False
@@ -1120,25 +1140,43 @@ class AgentLoop:
 
     def _bind(self, message: InboundMessage) -> InboundMessage | None:
         self._surfaces.messaging = self._config.messaging
-        connector = next(
-            (c for c in self._surfaces.ready_connectors if c.name == message.surface), None
-        )
+        for connector in self._surfaces.connectors:
+            if connector.name == message.surface and getattr(connector, "chat_ready", True):
+                break
+        else:
+            return None
         if not connector or (message.connector is not None and message.connector is not connector):
             return None
         if message.whatsapp and message.surface != "whatsapp":
             return None
-        if not self._message_origin(message):
+        if message.scope and message.surface in ("telegram", "discord"):
+            # endpoint checks the full binding below. Only the actor and the
+            # presence of a chat still need checking; no new origin is needed.
+            owner = getattr(
+                getattr(self._config.messaging, message.surface, None), "owner_id", None
+            )
+            if not message.chat_ref or message.actor_id != owner:
+                return None
+        elif not self._message_origin(message):
             if self._listed_sender(message) and not message.scope:
                 return replace(message, connector=connector)
             return None
-        scope = self._surfaces.endpoint(connector, message.chat_ref)
+        scope = self._surfaces.endpoint(connector, message.chat_ref, bound=message.scope)
         if not scope or message.scope and message.scope != scope:
             return None
+        # Keep the original immutable binding (and its computed conversation
+        # key) after rechecking the live connector, owner and generation.
+        if message.connector is connector and message.scope:
+            return message
         return replace(message, scope=scope, connector=connector)
 
-    async def _current(self, message):
+    async def _current(self, message, *, verified_revision=None):
         try:
-            if self.memory_access and not await self.memory_access.current(message.memory_revision):
+            if (
+                self.memory_access
+                and (verified_revision is None or verified_revision != message.memory_revision)
+                and not await self.memory_access.current(message.memory_revision)
+            ):
                 return False
             if message.whatsapp and not await message.connector.sync.authorized():
                 return False
@@ -1857,7 +1895,11 @@ class AgentLoop:
                 if rev != message.memory_revision:
                     continue
             with at_revision(message.memory_revision):
-                if not await self._current(message):
+                # Access was read synchronously above; the claim below is the
+                # next suspension point and is followed by a fresh check.
+                if not await self._current(
+                    message, verified_revision=rev if self.memory_access else None
+                ):
                     continue
                 command_origin = self._message_origin(message) if message.scope else None
                 sender = Sender(platform=message.surface, handle=message.handle)
@@ -2545,7 +2587,10 @@ class AgentLoop:
         if trace is None:
             return False  # nothing links that message — the model answers
         # solicited by the reply, so the replay is sent directly
-        await self._surfaces.send_to_user(plain_replay(trace, locale=self._config.agent.locale))
+        sources = (trace.payload or {}).get("sources")
+        await self._surfaces.send_to_user(
+            sources or plain_replay(trace, locale=self._config.agent.locale)
+        )
         return True
 
     async def _trace_for_ref(self, surface: str, ref: str) -> Any | None:
@@ -2954,14 +2999,18 @@ class AgentLoop:
         force_quote: bool = False,
     ) -> bool:
         bound = self._bind(messages[0]) if len(messages) == 1 else None
-        if messages and (not bound or not bound.scope or not await self._current(bound)):
+        if messages and (
+            not bound or not bound.scope or (bound.whatsapp and not await self._current(bound))
+        ):
             for record in (resume.records if resume else records) or []:
                 await self._inbound_states.mark_expired(record.id)
             return False
         rev = bound.memory_revision if bound else None
         if self.memory_access:
             latest, preferences = await self.memory_access.read()
-            if bound and (preferences.restricted or rev != latest):
+            if bound and (preferences.restricted or rev != latest or not self._bind(bound)):
+                for record in (resume.records if resume else records) or []:
+                    await self._inbound_states.mark_expired(record.id)
                 return False
             if not bound and preferences.restricted:
                 return False
@@ -2980,6 +3029,15 @@ class AgentLoop:
         )
         if read and not local:
             return False
+        if read and resume:
+            for record in resume.records or ():
+                row = await self._inbound_states.get(record.id)
+                if (
+                    not row
+                    or row.terminal
+                    or not self._inbound_states.matches(row, bound.scope.key)
+                ):
+                    return False
         if local and not resume:
             read = ScopedRead(
                 bound,
@@ -3032,7 +3090,7 @@ class AgentLoop:
 
         # the inbound rows this turn owes a terminal outcome
         if resume is not None:
-            records = list(resume.records or [])
+            records = resume.records
             force_quote = True  # a resumed answer is late by definition
         records = list(records or [])
 
@@ -3044,25 +3102,13 @@ class AgentLoop:
 
         private_chat = bool(messages and messages[0].surface == "whatsapp")
         read = current_read()
-        selection = None
-        if (
-            messages
-            and not private_chat
-            and self._work
-            and self._work.enabled
-            and memory_revision()
-        ):
-            # A resumed turn has no reliable selection snapshot. Never attach
-            # its receipt to work chosen after the original request.
-            selection = False
-            if resume is None and len(messages) == 1 and not messages[0].forwarded:
-                try:
-                    state = await self._focus.get(scope_key())
-                    selection = state.selected_at if state else None
-                    if read and state:
-                        read.focus = state
-                except Exception:
-                    log.warning("Could not verify work selection.")
+        if read and resume is None:
+            try:
+                if state := await self._focus.get(scope_key()):
+                    read.focus = state
+            except Exception:
+                log.warning("Could not verify work selection.")
+                read.gaps.add("missing")
         scoped_memory = messages[0].connector.sync if private_chat else None
         chat_version = scoped_memory.version if private_chat else None
         recalled: list[dict[str, Any]] = []
@@ -3682,6 +3728,7 @@ class AgentLoop:
                     ],
                     "chat_refs": sorted({m.chat_ref for m in messages if m.chat_ref}),
                     "message_ids": sorted({m.message_id for m in messages if m.message_id}),
+                    **({"inbound": records[0].id} if read and records else {}),
                 }
             )
             if messages and not messages[0].forwarded
@@ -3855,12 +3902,20 @@ class AgentLoop:
                     # find this trace
                     outcomes: dict[str, bool] = {}
                     reply_to = self._outbound_reply_target(messages, records, force_quote)
-                    refs = await self._surfaces.send_to_user(
-                        reply,
-                        outcomes=outcomes,
-                        reply_to=reply_to,
-                        **({"private_recall": True} if scoped_version is not None else {}),
-                    )
+                    if read and not reply_was_fallback:
+                        read.prepare_reply(reply, calls, question=isinstance(outcome, Ask))
+                        if explanation := read.explain(full_history):
+                            trace["sources"] = explanation
+                    try:
+                        refs = await self._surfaces.send_to_user(
+                            reply,
+                            outcomes=outcomes,
+                            reply_to=reply_to,
+                            **({"private_recall": True} if scoped_version is not None else {}),
+                        )
+                    finally:
+                        if read:
+                            read.reply_kind = ""
                     if refs:
                         trace["chat_refs"] = refs
                     # a delivered fallback for an empty model reply is still
@@ -3933,6 +3988,24 @@ class AgentLoop:
                         trace["reply_blocked"] = True
                         log.info("proactive ask blocked (turn %s, stale replay)", turn_ref)
             completed = True
+            if (
+                messages
+                and not private_chat
+                and not reply_was_fallback
+                and (ref := trace.get("chat_refs", {}).get(messages[0].surface))
+            ):
+                try:
+                    if await self._current(messages[0]):
+                        await self._update_focus(
+                            messages,
+                            observations,
+                            reply,
+                            selection=False,
+                            reply_ref=ref,
+                        )
+                        await self._record_state_conclusion(messages, reply)
+                except Exception:
+                    log.warning("focus/conclusion update failed — continuing", exc_info=True)
         except AccessChanged:
             raise
         except TimeoutError:
@@ -4029,6 +4102,8 @@ class AgentLoop:
                 # Passage text, internal tags and model reasoning stay turn-local.
                 trace["calls"] = [dict(c) for c in calls]
                 for entry in trace["calls"]:
+                    if entry.get("terminal"):
+                        entry["params"] = {}
                     registered = self._tools.resolve(entry["name"])
                     if registered and (
                         registered.spec.id == "memory.search"
@@ -4056,27 +4131,6 @@ class AgentLoop:
                 else self._trace_label(messages, observations),
                 payload=trace,
             )
-            # the focus object and a state-of-now conclusion are updated with
-            # the finished turn — a failure costs a reference, never
-            # the reply that already went out
-            try:
-                if (
-                    completed
-                    and messages
-                    and not private_chat
-                    and trace.get("chat_refs")
-                    and await self._current(messages[0])
-                ):
-                    await self._update_focus(
-                        messages,
-                        observations,
-                        reply,
-                        selection=selection,
-                        reply_ref=trace["chat_refs"].get(messages[0].surface, ""),
-                    )
-                    await self._record_state_conclusion(messages, reply)
-            except Exception:
-                log.warning("focus/conclusion update failed — continuing", exc_info=True)
         return completed and (
             bool(messages)
             or bool(trace.get("chat_refs"))

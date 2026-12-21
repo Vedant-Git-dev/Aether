@@ -14,7 +14,7 @@ import hashlib
 import json
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, fields
-from functools import cached_property
+from functools import cached_property, lru_cache
 from typing import Any, Literal
 
 from jsonschema import Draft202012Validator, ValidationError, validators
@@ -140,10 +140,17 @@ def model_from_schema(name: str, schema: dict[str, Any]) -> type[BaseModel]:
             fields[key] = (py, ...)
         else:
             fields[key] = (py | None, None)
+    return _input_model(name, tuple(fields.items()))
+
+
+@lru_cache(maxsize=128)
+def _input_model(name: str, shape: tuple) -> type[BaseModel]:
+    # Registration can repeat after reconnects. Share only the generated type
+    # projection, never descriptions, argument values or validation policy.
     return create_model(
         f"{name.replace('.', '_').replace('-', '_')}_input",
         __config__=ConfigDict(extra="allow"),
-        **fields,
+        **dict(shape),
     )
 
 

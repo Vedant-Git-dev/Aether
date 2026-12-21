@@ -1118,6 +1118,7 @@ class FakeTraces:
                 # the real _trace_label: the text of the message that drove the turn
                 label="can you confirm thursday at 4?",
                 payload={
+                    "sources": "I included earlier records that matched your question.",
                     "trigger": {
                         "messages": [
                             {

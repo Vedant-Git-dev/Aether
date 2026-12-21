@@ -114,6 +114,40 @@ can require clarification before acting. Source references are checked again
 on retry and before delivery. These checks neither grant permission nor change
 which operations need approval.
 
+#### Source support and recovery
+
+Searchable means an authorized search can use the existing record. A reference
+points to a separately controlled record; a live check needs the original source.
+These are upper bounds, not permission to collect. New objective links, temporary
+sources and automatic continuity are still restricted to offline checks.
+
+| Source | Supported use and limits |
+| --- | --- |
+| Telegram and Discord | Searchable scoped owner requests. Delivered replies can anchor a follow-up, not prove a claim. Private interactions, unbound history and forwarded instructions are excluded from new work recording. |
+| WhatsApp | Separate private search under the current link and chat permissions. No generic transcript, excerpt or objective capture. |
+| Owner notes, facts, commitments, summaries and saved objectives | Searchable within their existing permissions. Objectives reference promises, jobs, approvals and files; a summary is not independent proof. |
+| Workspace files | Searchable; an exact version can be referenced until edited or removed. No second file copy. |
+| Connected mail, calendars, documents, feeds and other indexed events | Searchable where already imported and allowed. Current state needs a live check. Unindexed connector responses, remote tools and searches are live only. |
+| Web | Search results are live only. Eligible public plain text can supply a time-limited historical excerpt. Signed links, credentials and unreviewed results are excluded. |
+| Attachments, images, audio and screen captures | Existing permitted descriptions and extracted text can be searchable. Original files use their native references and lifetimes. No new generic capture of private media or raw screen or audio data. |
+| Drafts, generated media, reports and workbench outputs | Reference only where the original store provides a link. Otherwise reopen through the original app. |
+| Settings, available tools, account permissions and volatile values | Live only for current answers and actions. Secrets are excluded. |
+| Alerts, reminders, scheduled and background runs, approvals, actions and deliveries | Check the authoritative status or receipt. No replay from trace text, model notes, tool arguments or temporary page cursors. |
+
+For a selected objective the offline reader keeps up to 16 recent operation
+references. It checks decisions and receipts together when reopening work,
+including after a restart. Missing or expired records cannot confirm success.
+An action can succeed even if the answer never arrives. An unanswered question
+is not consent, and a receipt never finishes the objective by itself. An
+interrupted write without confirmation needs review, not an automatic resend.
+Forgetting the objective removes the links, not the execution records.
+
+In these checks, reply **Why did you use this?** to a recent answer or open
+its decision trace to see which sources were included and why. This describes
+available context, not private reasoning. Use Memory & Context to remove a
+temporary source. A failed scoped answer is not resent from a saved copy that
+might now be out of date.
+
 Conversation focus no longer defaults to the first open promise. A unique
 named match, or a continuation of a still-visible match, can supply the
 reference. A delivery in a different chat is not a valid reply target.

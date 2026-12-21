@@ -423,7 +423,7 @@ class ToolRegistry:
                 await tool.refresh_connection()
 
     def _healthy(self, spec: ToolSpec) -> bool:
-        return all(self.health.healthy(backend) for backend in spec.backends)
+        return not spec.backends or all(self.health.healthy(backend) for backend in spec.backends)
 
     def available(self, id_or_alias: str) -> bool:
         tool = self.resolve(id_or_alias)
@@ -450,7 +450,11 @@ class ToolRegistry:
         return "\n".join(spec.index_line() for spec in self.visible())
 
     def core_specs(self) -> list[WireSpec]:
-        return [spec.wire() for spec in self.visible() if spec.core]
+        return [
+            tool.spec.wire()
+            for tool in self._tools.values()
+            if tool.spec.core and self.available(tool.spec.id)
+        ]
 
     def schemas(self, ids: set[str]) -> list[WireSpec]:
         """The loaded ids' schemas, in registration order.
@@ -470,7 +474,9 @@ class ToolRegistry:
         ]
 
     def offer(self, loaded: set[str], compact: bool) -> list[WireSpec]:
-        specs = self.core_specs() + self.schemas(loaded)
+        specs = self.core_specs()
+        if loaded:
+            specs.extend(self.schemas(loaded))
         for wire in specs:
             spec = self.resolve(wire.name).spec
             props = wire.input_schema["properties"]
