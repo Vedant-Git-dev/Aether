@@ -582,6 +582,12 @@ async def whatsapp_disconnect(request: Request):
     return {"logged_out": confirmed}
 
 
+@router.get("/api/whatsapp/contacts")
+async def whatsapp_contacts(request: Request, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return await _wa_result(_whatsapp(request).contacts(include_chats=True))
+
+
 @router.get("/api/whatsapp/groups")
 async def whatsapp_groups(request: Request, response: Response):
     response.headers["Cache-Control"] = "no-store"

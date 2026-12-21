@@ -414,3 +414,67 @@ async def test_status_uses_private_command_parser(chat):
     await kit.loop._tick()
     assert len(b.sent) == 1 and "no approvals waiting" in b.sent[0].text
     assert not kit.connector.sent and not await kit.loop._inbound_states.pending()
+
+
+@pytest.mark.parametrize("chat", [True], indirect=True)
+async def test_private_follow_up_and_contact_recall(chat, monkeypatch):
+    from aether.agent.tools import register_native_tools
+    from aether.llm.types import ToolCall
+
+    wa, b, kit, _ = chat
+    wa.config.contacts.whatsapp.mode = "off"
+    await wa.refresh_scope()
+    register_native_tools(
+        registry=kit.tools,
+        events=kit.events,
+        entities=AsyncMock(),
+        approvals=kit.approvals,
+        scheduler=kit.scheduler,
+        surfaces=kit.loop._surfaces,
+        capture_box=kit.capture_box,
+        whatsapp=wa,
+    )
+    kit.loop._events.whatsapp = wa.sync
+    await wa.sync.receive(wa.access, message(timestamp=300, body="synthetic latest"))
+    await wa.sync.receive(wa.access, message("older", timestamp=100, body="synthetic older"))
+    other = "12025550109@s.whatsapp.net"
+    await wa.sync.receive(wa.access, message("nameless", chat=other, author=other))
+    assert {"handle": "+12025550109", "label": ""} in await wa.contacts(include_chats=True)
+    monkeypatch.setattr(
+        wa, "contacts", AsyncMock(return_value=[{"handle": "+12025550102", "label": "Sam Hill"}])
+    )
+    assert (await wa.sync.search("Sam", 1))[0].payload["text"] == "synthetic latest"
+    assert len(await wa.sync.search("+1 (202) 555-0102")) == 2
+    provider = FakeProvider(
+        [
+            Turn(text="Which service?"),
+            Turn(
+                text="",
+                tool_calls=[
+                    ToolCall(
+                        id="search", name="memory_search", arguments={"query": "WhatsApp: Sam"}
+                    )
+                ],
+            ),
+            Turn(text="synthetic private answer"),
+        ]
+    )
+    kit.loop._providers = FakeRegistry(provider)
+    await wa.sync.receive(wa.access, incoming(wa, "start", "/a What did Sam say?"))
+    await kit.loop._tick()
+    ref = b.sent[-1].operation
+    await respond(wa, "unknown", "ignore", key="unknown")
+    await respond(wa, ref, "on WhatsApp", key="follow")
+    assert kit.loop._queue.qsize() == 1
+    await kit.loop._tick()
+    assert "What did Sam say?" in str(provider.calls[1][1])
+    assert "Which service?" in str(provider.calls[1][1])
+    assert "synthetic latest" in str(provider.calls[2][1])
+    assert "synthetic private answer" not in str(wa.sync.dialogue)
+    await respond(wa, ref, "/a more", key="prefixed")
+    assert kit.loop._queue.get_nowait().reply_to_id == ref
+    wa.config.contacts.whatsapp.mode = "enforce"
+    await wa.refresh_scope()
+    assert not wa.sync.dialogue and not await wa.sync.search("Sam")
+    await respond(wa, ref, "ignore", key="after")
+    assert kit.loop._queue.empty()

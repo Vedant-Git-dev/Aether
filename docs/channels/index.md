@@ -72,10 +72,32 @@ Contacts. The app setting overrides the global default. Filtering off includes
 all chats. Enforced filtering admits exact matches only. A group includes all
 participants inside that group without granting access to their private chats.
 
+In Contacts, search for a person or joined group in the same field. Check the
+number before adding a person. Names can come from the sender and can be
+shared by several people. Aether keeps up to 2,048 available contact names
+with the encrypted personal session. WhatsApp may supply only part of your
+address book. If only groups appear, select **Refresh contacts**. You can
+leave filtering on. When WhatsApp hides a number, the panel shows the last
+digits of the account ID instead. If you're unsure who a name refers to,
+enter the full phone number. You can also search known chats by number, including numbers
+with spaces, parentheses or hyphens. Enter the full number with its country
+code to add someone new.
+
 Aether accepts new private messages from the enrolled owner on a dedicated account. On a personal
 account, open **Message yourself** on your phone and type `/a` followed by a
 space and your request. For example, send `/a /status`. Aether
 ignores ordinary self-notes, forwarded commands and commands in groups.
+
+Ask `/a What did Sam say on WhatsApp?` to search accessible saved messages.
+If several contacts match, give the full number. The newest messages come
+first, even when older messages were imported later. Missing history can
+mean WhatsApp hasn't shared that conversation with Aether.
+
+For a follow-up, use `/a` again or reply directly to a recent Aether answer
+on your phone. Aether keeps up to eight exchanges in memory for the current
+connection. It keeps the question alone when the answer used private history.
+Changing access or reconnecting clears this context. After that, use `/a`
+and include the name or question again.
 
 With WhatsApp enabled, eligible private owner chats on Telegram, Discord and
 WhatsApp share the panel’s pending requests. Ordinary replies and private file
@@ -83,6 +105,12 @@ reviews stay in the requesting chat. On WhatsApp, reply directly to the original
 prompt with **Approve**, **Deny** or **Details**. No prefix is needed. Details
 shows the full review without deciding. Only the first valid decision counts.
 If a prompt cannot show the full review safely, use the panel.
+
+When you ask Aether to send a message, it skips the initial random wait.
+With pacing on, it still allows time for reading and typing. Proactive
+replies keep the extra wait and scheduled sends keep their scheduled time.
+Check the panel for routine send results. Aether still alerts you in
+WhatsApp if a send fails or the outcome is uncertain.
 
 ### History and files
 

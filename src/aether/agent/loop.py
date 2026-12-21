@@ -553,6 +553,8 @@ class SurfaceFanout:
                 refs[connector.name] = ref
         if self.history is not None and not private_recall:
             for name in landed:
+                if name == "whatsapp":
+                    continue
                 try:
                     await self.history.append(name, "out", text)
                 except Exception:
@@ -2679,6 +2681,11 @@ class AgentLoop:
         outcome_tools = outcome_specs(solicited=bool(messages))
         offered_outcomes = {spec.name for spec in outcome_tools}
 
+        scoped_memory = getattr(self._events, "whatsapp", None)
+        private_chat = bool(
+            messages and scoped_memory and all(m.surface == "whatsapp" for m in messages)
+        )
+        chat_version = scoped_memory.version if private_chat else None
         recalled: list[dict[str, Any]] = []
         pipeline_result: Any = None
         if resume is None:
@@ -2757,7 +2764,16 @@ class AgentLoop:
             if head:
                 history.append(Message.user(f"[working context]\n{head}"))
             if messages:
-                history.extend(await self._transcript_messages(messages))
+                if private_chat:
+                    for request_id, _, question, answer in scoped_memory.dialogue:
+                        label = "earlier WhatsApp request, already handled"
+                        if request_id and request_id == messages[0].reply_to_id:
+                            label += ", quoted by the owner"
+                        history.append(Message.user(f"[{label}] {question}"))
+                        if answer:
+                            history.append(Message.assistant(answer))
+                else:
+                    history.extend(await self._transcript_messages(messages))
             else:
                 # a proactive turn reads the past as closed: the earlier
                 # messages already had their turn, and a reply that answers
@@ -2932,7 +2948,6 @@ class AgentLoop:
         reserved: set[str] = set()
         searches = sum(entry.get("search_reserved", False) for entry in calls)
 
-        scoped_memory = getattr(self._events, "whatsapp", None)
         scoped_version = None
 
         def check_recall():
@@ -3225,6 +3240,14 @@ class AgentLoop:
             else unprompted()
         )
         system = await self._system_prompt()
+        if messages and scoped_memory and self._config.messaging.whatsapp.enabled:
+            system += (
+                "\nFor WhatsApp chat questions, use memory_search with query 'WhatsApp: ' "
+                "followed only by the name, phone number, group or keywords. Resolve follow-ups "
+                "from earlier requests. Search before claiming there are no messages. "
+                "Contact names are unverified. Distinguish incoming messages from the owner's "
+                "outgoing replies. Never infer a full number or permission to send."
+            )
         system = f"{system}\n\n{index}"
         completed = False
         try:
@@ -3391,6 +3414,20 @@ class AgentLoop:
                     # and the question must not be re-answered later. A reply
                     # that reached no surface is the same failure.
                     landed = bool(refs) or any(outcomes.values())
+                    if (
+                        private_chat
+                        and "whatsapp" in refs
+                        and chat_version == scoped_memory.version
+                    ):
+                        question = "\n".join(m.text for m in messages)[-1200:]
+                        scoped_memory.dialogue.append(
+                            (
+                                messages[0].message_id,
+                                refs["whatsapp"],
+                                question,
+                                "" if scoped_version is not None else reply[:1200],
+                            )
+                        )
                     await self._settle_inbound(
                         records,
                         answered=landed and not reply_was_fallback,
@@ -4886,7 +4923,7 @@ class AgentLoop:
             link.delivery = DeliveryWorker(link, self)
         return link.delivery
 
-    async def _delivery_result(self, approval, outcome, seq):
+    async def _delivery_result(self, approval, outcome, seq, *, notify):
         ref = f"approval-{approval.id}"
         trace = {
             **outcome.envelope(ref),
@@ -4911,7 +4948,7 @@ class AgentLoop:
         await self._save_trace(
             kind=CARRY_OUT, label=f"approval #{approval.id} — {approval.tool_name}", payload=trace
         )
-        await self._decision_send(approval, outcome.message)
+        await self._send_write_result(approval.review, outcome.message, quiet_whatsapp=not notify)
 
     def _whatsapp_ruling(self, ruling, target, origin, params):
         if ruling.decision is Decision.DENY:
@@ -5223,7 +5260,11 @@ class AgentLoop:
             if claimed:
                 outcome = await worker.enqueue(claimed, plan)
                 if outcome.status == "pending":
-                    await self._decision_send(approval, outcome.message)
+                    await self._send_write_result(
+                        current,
+                        outcome.message,
+                        quiet_whatsapp=current["origin"]["kind"] == OriginKind.OWNER_MESSAGE,
+                    )
                 return
         else:
             claimed = await self._approvals.claim(approval, current)
@@ -5323,7 +5364,7 @@ class AgentLoop:
     async def _decision_send(self, approval: Approval, text: str) -> None:
         await self._send_write_result(approval.review or {}, text)
 
-    async def _send_write_result(self, review, text):
+    async def _send_write_result(self, review, text, *, quiet_whatsapp=False):
         only = _reply_surfaces(review.get("origin", {}))
         if only is None:
             only = set(self._owner_destinations())
@@ -5333,6 +5374,10 @@ class AgentLoop:
         if review and review.get("destinations") != self._review_context()["destinations"]:
             text = "The destination changed. Please review the action in the panel."
             only = None
+        if quiet_whatsapp and only is not None:
+            only.discard("whatsapp")
+            if not only:
+                return
         await self._surfaces.send_to_user(text, only=only)
 
     async def _acknowledge_decision(self, approval: Approval, outcome: str, fallback: str) -> None:

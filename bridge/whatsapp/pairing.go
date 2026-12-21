@@ -102,6 +102,7 @@ func (b *bridge) pair(first frame) error {
 		return invalid
 	}
 	mode, tel := cmd.Mode, cmd.Owner
+	ps.personal, ps.pairing = mode == "personal", true
 	if (mode == "personal" && tel != "") || (mode == "dedicated" && (len(tel) < 2 || tel[0] != '+' || !phoneJID.MatchString(tel[1:]+"@s.whatsapp.net"))) {
 		return invalid
 	}

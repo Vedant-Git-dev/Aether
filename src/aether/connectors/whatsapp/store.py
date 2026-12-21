@@ -16,6 +16,10 @@ class StaleSession(Exception):
     pass
 
 
+class SessionInUse(StaleSession):
+    pass
+
+
 class RecoveryRequired(Exception):
     pass
 
@@ -106,7 +110,7 @@ class SessionStore:
                     if not existing["leased"]:
                         await storage.purge_whatsapp_link(conn, existing["generation"])
                 elif existing:
-                    raise StaleSession
+                    raise SessionInUse
                 return None
             try:
                 binding = Binding.model_validate(
@@ -263,7 +267,7 @@ class SessionStore:
             )
             return Progress.model_validate(data) if data is not None else None
 
-    async def cursors(self, generation):
+    async def records(self, generation, namespace):
         from uuid import UUID
 
         after = UUID(int=0)
@@ -272,6 +276,10 @@ class SessionStore:
                 record = self.cipher.decrypt_json(
                     row["record_enc"], f"whatsapp_sync:record_enc:{row['id']}"
                 )
-                if record["namespace"] == "chat":
-                    yield Progress.model_validate(record["value"])
+                if record["namespace"] == namespace:
+                    yield record
             after = batch[-1]["id"]
+
+    async def cursors(self, generation):
+        async for record in self.records(generation, "chat"):
+            yield Progress.model_validate(record["value"])

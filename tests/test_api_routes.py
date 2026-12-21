@@ -2461,6 +2461,7 @@ async def test_whatsapp_panel_pairing(db, mode, caplog):
                 ("DELETE", pair + "/x"),
                 ("DELETE", url),
                 ("GET", url + "/groups"),
+                ("GET", url + "/contacts"),
                 ("GET", url + "/history"),
                 ("DELETE", url + "/history/x"),
                 ("POST", url + "/access"),
@@ -2505,7 +2506,16 @@ async def test_whatsapp_panel_pairing(db, mode, caplog):
             assert not wa.chat_ready
             status = (await client.get(url)).json()
             assert status["linked"] and not status["ready"]
+            directory = await client.get(url + "/contacts")
+            if mode == "dedicated":
+                assert directory.status_code == 409
             if mode == "personal":
+                assert directory.headers["cache-control"] == "no-store"
+                assert directory.json() == [
+                    {"handle": "+12025550102", "label": "Sam"},
+                    {"handle": "+12025550103", "label": "Sam"},
+                    {"handle": "452345@lid", "label": "Alex Hill"},
+                ]
                 assert status["confirm_scope"] and not wa.access
                 groups = (await client.get(url + "/groups")).json()
                 assert groups[0]["label"] != groups[1]["label"] and "@g.us" not in str(groups)
@@ -2520,13 +2530,15 @@ async def test_whatsapp_panel_pairing(db, mode, caplog):
                 await client.put(contacts + "/mode", json={"mode": "enforce"})
                 assert not old.active and wa.access.permission > old.permission
                 assert not wa.access.scope.groups and not wa.access.scope.direct
-                for handle in ["+12025550101", groups[0]["handle"]]:
+                assert (await client.get(url + "/contacts")).json() == directory.json()
+                for handle in ["+12025550101", groups[0]["handle"], "452345@lid"]:
                     assert (
                         await client.post(contacts + "/allowlist", json={"handle": handle})
                     ).status_code == 200
-                assert wa.access.scope.direct == [bridge.owner] and wa.access.scope.groups == [
-                    "111@g.us"
-                ]
+                assert wa.access.scope.direct == [
+                    bridge.owner,
+                    "452345@lid",
+                ] and wa.access.scope.groups == ["111@g.us"]
                 await client.request(
                     "DELETE",
                     contacts + "/allowlist",

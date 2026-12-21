@@ -53,7 +53,9 @@ class DeliveryWorker:
         start = self.clock()
         typing = 0
         if plan["paced"]:
-            wait = self.draw(cfg.delay_min_seconds, cfg.delay_max_seconds)
+            wait = 0
+            if plan["review"]["origin"]["kind"] != "owner_message":
+                wait = self.draw(cfg.delay_min_seconds, cfg.delay_max_seconds)
             start += timedelta(seconds=wait + min(8, ceil(plan["context"].get("length", 0) / 20)))
             typing = min(12, ceil(len(plan["params"].get("text", "")) / 12))
         return {
@@ -262,10 +264,13 @@ class DeliveryWorker:
         )
         if seq is False:
             return
+        notify = outcome.is_error or bool(flags.get("reconcile"))
         if approval:
-            await self.agent._delivery_result(approval, outcome, seq)
+            await self.agent._delivery_result(approval, outcome, seq, notify=notify)
         elif job["paced"] or flags.get("reconcile"):
-            await self.agent._send_write_result(job["review"], outcome.message)
+            await self.agent._send_write_result(
+                job["review"], outcome.message, quiet_whatsapp=not notify
+            )
 
     async def reconcile(self):
         after = 0

@@ -102,7 +102,7 @@ func (b *bridge) write(payload any) error {
 }
 
 func (b *bridge) status(state, category string) error {
-	msg := map[string]any{"kind": "status", "capabilities": []string{"restore", "scope", "chat"}, "state": state}
+	msg := map[string]any{"kind": "status", "capabilities": []string{"restore", "scope", "chat", "contacts"}, "state": state}
 	if b.client != nil {
 		msg["account"] = b.account
 	}

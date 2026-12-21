@@ -12,9 +12,12 @@ def group_key(account: str, jid: str) -> str:
     return "group-" + hashlib.sha256(f"{account}/{jid}".encode()).hexdigest()[:32]
 
 
+def group_title(group: Group) -> str:
+    return re.sub(r"[^\w .'-]", "", group.name).strip()[:60] or "Group"
+
+
 def group_label(account: str, group: Group) -> str:
-    title = re.sub(r"[^\w .'-]", "", group.name).strip()[:60] or "Group"
-    return f"{title} · {group_key(account, group.jid)[-6:]}"
+    return f"{group_title(group)} · {group_key(account, group.jid)[-6:]}"
 
 
 def rules(contacts):

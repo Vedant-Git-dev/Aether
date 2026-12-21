@@ -14,6 +14,8 @@ import (
 )
 
 type enrollmentKeys struct {
+	ContactKeys    map[string]store.AppStateSyncKey `json:",omitempty"`
+	Contacts       map[string]string                `json:",omitempty"`
 	Identities     map[string][32]byte
 	Sessions       map[string][]byte
 	Senders        map[string][]byte `json:",omitempty"`
@@ -24,10 +26,14 @@ type enrollmentKeys struct {
 
 type pendingStore struct {
 	*store.NoopStore
-	mu     sync.Mutex
-	keys   enrollmentKeys
-	device *deviceRecord
-	dirty  bool
+	mu              sync.Mutex
+	keys            enrollmentKeys
+	device          *deviceRecord
+	dirty           bool
+	personal        bool
+	pairing         bool
+	contacts        contactState
+	nextContactSync time.Time
 }
 
 func pending() *pendingStore {
@@ -317,6 +323,7 @@ func (b *bridge) connect() error {
 	record := deviceData(d)
 	ps.device = &record
 	ps.keys = *b.bootstrap
+	ps.personal = b.mode == "personal"
 	if ps.keys.Identities == nil || ps.keys.PreKeys == nil || ps.keys.Sessions == nil {
 		return invalid
 	}
@@ -324,6 +331,10 @@ func (b *bridge) connect() error {
 	d.SetAllStores(ps)
 	d.LIDs = ps
 	b.session = ps
+	if ps.personal {
+		b.client.EmitAppStateEventsOnFullSync = true
+		b.client.AddEventHandler(ps.contactEvent)
+	}
 	b.client.SynchronousAck = true
 	if err := b.client.Connect(); err != nil {
 		return err
@@ -332,6 +343,7 @@ func (b *bridge) connect() error {
 		b.client.Disconnect()
 		return invalid
 	}
+	b.syncContacts()
 	return nil
 }
 
@@ -361,5 +373,47 @@ func (b *bridge) flush() error {
 		return err
 	}
 	s.dirty = false
+	return nil
+}
+
+func (s *pendingStore) PutContactName(ctx context.Context, jid types.JID, first, full string) error {
+	if !s.personal {
+		return nil
+	}
+	if jid.Server == types.HiddenUserServer {
+		if pn, _ := s.GetPNForLID(ctx, jid); !pn.IsEmpty() {
+			jid = pn
+		}
+	}
+	id := jid.ToNonAD().String()
+	if first == "" && full == "" {
+		s.mu.Lock()
+		before := len(s.keys.Contacts)
+		delete(s.keys.Contacts, id)
+		if jid.Server == types.DefaultUserServer {
+			if lid := s.keys.LIDs[jid.User]; lid != "" {
+				delete(s.keys.Contacts, lid+"@lid")
+			}
+		}
+		s.dirty = s.dirty || len(s.keys.Contacts) != before
+		s.mu.Unlock()
+	} else {
+		s.rememberContact(id, full, first, true)
+	}
+	return nil
+}
+
+func (s *pendingStore) PutAllContactNames(ctx context.Context, entries []store.ContactEntry) error {
+	if !s.personal {
+		return nil
+	}
+	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := s.PutContactName(ctx, e.JID, e.FirstName, e.FullName); err != nil {
+			return err
+		}
+	}
 	return nil
 }

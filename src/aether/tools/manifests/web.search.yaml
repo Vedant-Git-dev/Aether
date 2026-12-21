@@ -1,7 +1,7 @@
 # Search the web for current information.
 id: web.search
 legacy: web_search
-risk: external
+risk: read
 decision: allow
 provenance: none
 core: false

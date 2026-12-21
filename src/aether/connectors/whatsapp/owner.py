@@ -77,20 +77,25 @@ class OwnerChat(MessagingConnector):
             identity.chat,
         ):
             return
+        quoted = ""
         if msg.reply_id:
-            if msg.reply_author == identity.account:
+            if msg.reply_author != identity.account:
+                return
+            if msg.body.strip().lower() in {*TASK_VERDICTS, "deny", "details"}:
                 await self._respond(identity, msg)
-            return
+                return
+            quoted = self.sync.previous_reply(msg.reply_id)
         text = msg.body
         if identity.owner == identity.account:
-            if not re.match(r"^/a(?:\s|$)", text):
+            if re.match(r"^/a(?:\s|$)", text):
+                text = text[len("/a") :].strip()
+            elif not quoted or text.startswith("/"):
                 return
-            text = text[len("/a") :].strip()
             if not text:
                 await self._send(identity, "Write /a followed by your request.", msg.message_id)
                 return
         if not text.strip() or re.match(
-            r"^(?:/?(?:approve|deny|details|revise|discard)\b|(?:yes|no)[.!?]?$)",
+            r"^(?:/a\s+)?(?:/?(?:approved?|deny|details|revise|discard)\b|(?:yes|no)[.!?]?$)",
             text.strip(),
             re.I,
         ):
@@ -103,7 +108,14 @@ class OwnerChat(MessagingConnector):
         ).hex()
         await self._emit_inbound(
             InboundMessage(
-                self.name, "owner", text, ref, message_id=msg.message_id, whatsapp=identity
+                self.name,
+                "owner",
+                text,
+                ref,
+                message_id=msg.message_id,
+                whatsapp=identity,
+                reply_to_id=msg.reply_id or "",
+                reply_to_text=quoted,
             )
         )
 

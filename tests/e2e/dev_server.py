@@ -87,7 +87,11 @@ class PairBridge:
 
     async def exchange(self, frame):
         msg = frame.payload
-        data = Status(state="disconnected", account=self.account, capabilities=["restore", "scope"])
+        data = Status(
+            state="disconnected",
+            account=self.account,
+            capabilities=["restore", "scope", "contacts"],
+        )
         if msg.kind == "begin":
             data = PairUpdate(qr="synthetic")
         elif isinstance(msg, Enrollment):
@@ -124,7 +128,16 @@ class PairBridge:
                 account=self.account,
                 handles=msg.handles,
                 aliases=aliases,
-                groups=[Group(jid=f"{n}@g.us", name="Friends") for n in [111, 222]],
+                groups=[Group(jid=f"{n}@g.us", name="Friends") for n in [111, 222]]
+                if msg.groups
+                else [],
+                contacts={
+                    "12025550102@s.whatsapp.net": "Sam",
+                    "12025550103@s.whatsapp.net": "Sam",
+                    "452345@lid": "Alex Hill",
+                }
+                if msg.contacts
+                else {},
             )
         return Frame.decode(frame.model_copy(update={"payload": data}).encode())
 
@@ -167,7 +180,16 @@ class PanelSession:
         self.binding = binding
 
     async def claim(self, mode):
-        return Lease(2, self.binding, 0) if self.binding else None
+        return Lease(2, self.binding, 0, link_id=1) if self.binding else None
+
+    async def records(self, generation, namespace):
+        if self.binding and generation == 2 and namespace == "established":
+            yield {
+                "namespace": namespace,
+                "link_id": 1,
+                "ref": "12025550109@s.whatsapp.net",
+                "value": True,
+            }
 
     async def update(self, lease, binding):
         lease.binding = self.binding = binding

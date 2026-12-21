@@ -3,7 +3,7 @@
 // in every app's list, tagged, because they count everywhere. The same lists
 // chat's /config edits — every change lands through the same validated,
 // persisted path and in the audit log.
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import PageHead from "../components/PageHead.jsx";
 import { Button, Card, Field, Select } from "../components/ui.jsx";
 import EmptyState, { NoToken } from "../components/EmptyState.jsx";
@@ -23,12 +23,17 @@ const appTitle = (key) => platformLabel(key === "gmail" ? "email" : key);
 
 export default function ContactsPage() {
   const toast = useToast();
-  const { ensurePeople } = useData();
+  const { ensurePeople, people } = useData();
   const [state, setState] = useState(null); // {mode, allowlist, apps}
   const [error, setError] = useState("");
   const [selectedApp, setSelectedApp] = useState("");
   const [query, setQuery] = useState("");
   const [groups, setGroups] = useState([]);
+  const [contacts, setContacts] = useState([]);
+  const [contactRefresh, setContactRefresh] = useState(0);
+  const [loadingContacts, setLoadingContacts] = useState(false);
+  const [browsing, setBrowsing] = useState(false);
+  const [resultLimit, setResultLimit] = useState(50);
   const [busy, setBusy] = useState(false);
 
   // the dropdown offers only apps that are actually connected
@@ -40,17 +45,51 @@ export default function ContactsPage() {
   const wildcard = (state?.allowlist || []).filter(entry => entry.platform !== "whatsapp").map((entry) => ({ ...entry, list: "any" }));
   const wa = app?.key === "whatsapp";
   const dedicated = wa && app.account_mode === "dedicated";
-  const label = entry => wa && entry.handle.startsWith("group-")
-    ? groups.find(g => g.handle === entry.handle)?.label || "Group · " + entry.handle.slice(-6)
-    : wa && entry.handle.endsWith("@lid") ? "Verified account · " + entry.handle.split("@")[0].slice(-4)
-    : personName(entry.platform, entry.handle);
+  const directory = useMemo(() => {
+    const names = new Map();
+    if (!wa || dedicated) return names;
+    for (const person of people) {
+      for (const { platform, handle } of person.handles) {
+        if (platform !== "whatsapp") continue;
+        const number = handle.replace(/^(\d+)@s\.whatsapp\.net$/, "+$1").replace(/[ ().-]/g, "");
+        if (/^\+[1-9]\d{6,14}$/.test(number) || /^\d+@lid$/.test(handle)) {
+          names.set(number, plainText(person.display_name));
+        }
+      }
+    }
+    for (const item of [...contacts, ...groups]) {
+      names.set(item.handle, plainText(item.label) || names.get(item.handle) || "WhatsApp contact");
+    }
+    return names;
+  }, [wa, dedicated, people, contacts, groups]);
+  const label = entry => {
+    if (!wa) return personName(entry.platform, entry.handle);
+    if (directory.get(entry.handle)) return directory.get(entry.handle);
+    if (entry.handle.startsWith("group-")) return "Group unavailable";
+    if (entry.handle.endsWith("@lid")) return "Verified account ending in " + entry.handle.split("@")[0].slice(-4);
+    return plainText(entry.handle);
+  };
   const entries = wa ? app.allowlist : app ? [...app.allowlist, ...wildcard] : [];
   const needle = query.trim().toLowerCase();
+  const phoneQuery = /^[+0-9 ().-]+$/.test(needle) ? needle.replace(/[^0-9]/g, "") : "";
+  const matchesNumber = handle => phoneQuery && handle.startsWith("+") &&
+    handle.replace(/[^0-9]/g, "").includes(phoneQuery);
+  const addressLabel = handle => {
+    if (handle.startsWith("group-")) return "Group";
+    if (handle.endsWith("@lid")) return "Account ending in " + handle.split("@")[0].slice(-4);
+    return handle;
+  };
   const visible = entries.filter((entry) => {
-    if (!needle) return true;
+    if (!needle || (wa && matchesNumber(entry.handle))) return true;
     return [label(entry), entry.handle, platformLabel(entry.platform)]
       .some((value) => value.toLowerCase().includes(needle));
   });
+  const listed = new Set(entries.map(e => e.handle));
+  const suggestions = wa && (needle || browsing) ? Array.from(directory, ([handle, name]) => ({ handle, name }))
+    .filter(({ handle, name }) => !listed.has(handle) && (name.toLowerCase().includes(needle)
+      || matchesNumber(handle)))
+    .sort((a, b) => a.name.localeCompare(b.name)) : [];
+  const canAdd = needle && (!wa || /^\+[1-9]\d{6,14}$/.test(needle.replace(/[ ().-]/g, "")));
   const everyone = app ? (app.mode ?? state.mode) === "off" : false;
   const title = app ? appTitle(app.key) : "";
 
@@ -67,10 +106,33 @@ export default function ContactsPage() {
   useEffect(() => {
     let active = true;
     setGroups([]);
-    if (wa && !dedicated) whatsapp("/groups").then(data => active && setGroups(data.map(g => ({ ...g, label: plainText(g.label) }))))
-      .catch(() => active && toast("Joined groups are unavailable.", "err"));
+    setBrowsing(false);
+    if (wa && !dedicated) {
+      whatsapp("/groups").then(data => active && setGroups(data))
+        .catch(() => active && toast("Joined groups are unavailable.", "err"));
+    }
     return () => { active = false; };
-  }, [wa, dedicated, app?.generation]);
+  }, [wa, dedicated, app?.generation, app?.confirm_scope]);
+
+  useEffect(() => {
+    setContacts([]);
+    if (!wa || dedicated) return;
+    let active = true;
+    setLoadingContacts(true);
+    let timer;
+    const load = (attempt = 0) => whatsapp("/contacts").then(data => {
+      if (!active) return;
+      setContacts(data);
+      setLoadingContacts(false);
+      if (attempt < 2) timer = setTimeout(() => load(attempt + 1), 5000 * (attempt + 1));
+    }).catch(() => {
+      if (!active) return;
+      setLoadingContacts(false);
+      toast("WhatsApp names are unavailable. You can still enter a number.", "err");
+    });
+    load();
+    return () => { active = false; clearTimeout(timer); };
+  }, [wa, dedicated, app?.generation, app?.confirm_scope, contactRefresh]);
 
   // every write answers with the fresh state, so the page updates in one
   // round-trip — refusals arrive as plain words and only toast
@@ -92,9 +154,8 @@ export default function ContactsPage() {
     body: JSON.stringify(body),
   });
 
-  const add = () => {
+  const add = (who = query.trim()) => {
     if (!app) return;
-    const who = query.trim();
     if (!who) { toast("Type the person's handle first.", "err"); return; }
     write(
       `/api/contacts/apps/${app.key}/allowlist`,
@@ -102,6 +163,7 @@ export default function ContactsPage() {
       wa ? "Updated WhatsApp access." : `${personName(app.key, who)} can now reach Aether on ${title}.`,
     );
     setQuery("");
+    setBrowsing(false);
   };
 
   const removeEntry = (entry) => {
@@ -170,19 +232,23 @@ export default function ContactsPage() {
               data-testid="contact-search"
               type="text"
               aria-label="Search or add a name"
-              placeholder={wa ? "Search or add a number with country code" : "Search or add a name"}
+              placeholder={wa ? "Search people and groups or enter a number with country code" : "Search or add a name"}
               value={query}
               disabled={busy}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter") add(); }}
+              onChange={(e) => { setQuery(e.target.value); setResultLimit(50); }}
+              onFocus={() => wa && setBrowsing(true)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && canAdd) add();
+                if (e.key === "Escape" && wa) { setQuery(""); setBrowsing(false); }
+              }}
               className="min-w-0 flex-1"
             />
             <div className="flex gap-2">
               <Button
                 kind="primary"
                 data-testid="contact-add"
-                disabled={busy || !query.trim()}
-                onClick={add}
+                disabled={busy || !canAdd}
+                onClick={() => add()}
               >
                 Add
               </Button>
@@ -201,11 +267,30 @@ export default function ContactsPage() {
           {dedicated ? <p className="mt-3 text-sm">All chats and joined groups on this separate number are in scope.</p> : <>
           {wa && <div className="mt-3 space-y-2 text-sm">
             <p>Personal account · {app.account}. Groups include all participants inside the group only.</p>
-            {groups.length > 0 && <Select aria-label="Add a joined group" value="" disabled={busy}
-              onChange={e => write("/api/contacts/apps/whatsapp/allowlist", jsonOpts("POST", { handle: e.target.value }))}>
-              <option value="" disabled>Add a joined group</option>
-              {groups.map(g => <option key={g.handle} value={g.handle}>{g.label}</option>)}
-            </Select>}
+            {!contacts.length && <div className="flex flex-wrap items-center gap-2 text-ink-2">
+              {loadingContacts ? "Looking for contacts…" : <>
+                No WhatsApp contacts available yet. You can still enter a full number.
+                <Button onClick={() => setContactRefresh(n => n + 1)}>Refresh contacts</Button>
+              </>}
+            </div>}
+            {contacts.length > 0 && needle && !suggestions.length && !visible.length && <p className="text-ink-2">
+              No matching WhatsApp contacts or groups yet. Try the full number with country code.
+            </p>}
+            {suggestions.length > 0 && <ul aria-label="People and groups" className="max-h-56 overflow-y-auto divide-y divide-line rounded-lg border border-line">
+              {suggestions.slice(0, resultLimit).map(({ handle, name }) => (
+                <li key={handle}>
+                  <button type="button" disabled={busy} onClick={() => add(handle)}
+                    className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-[13px] hover:bg-white/5">
+                    <span className="min-w-0 flex-1 truncate">{name}</span>
+                    <span className="shrink-0 text-ink-2">{addressLabel(handle)}</span>
+                    <span className="text-accent">Add</span>
+                  </button>
+                </li>
+              ))}
+              {suggestions.length > resultLimit && <li className="p-2">
+                <Button onClick={() => setResultLimit(n => n + 50)}>Show more</Button>
+              </li>}
+            </ul>}
             {app.confirm_scope && <>
               <p>Access is paused. Review the list and filtering setting before applying them to this account.</p>
               <Button disabled={busy} onClick={() => write("/api/whatsapp/access", jsonOpts("POST", { generation: app.generation }))}>Confirm chat access</Button>
@@ -236,7 +321,7 @@ export default function ContactsPage() {
                       ) : null}
                     </div>
                     <div className="truncate text-[11.5px] text-ink-3">
-                      {wa ? (entry.handle.startsWith("group-") ? "WhatsApp group" : "WhatsApp") : platformLabel(entry.platform) + " · " + entry.handle}
+                      {wa ? (entry.handle.startsWith("group-") ? "WhatsApp group" : directory.has(entry.handle) ? addressLabel(entry.handle) : "WhatsApp") : platformLabel(entry.platform) + " · " + entry.handle}
                     </div>
                   </div>
                   <Button data-testid="contact-remove" disabled={busy} onClick={() => removeEntry(entry)}>
@@ -247,7 +332,7 @@ export default function ContactsPage() {
             </ul>
           ) : needle ? (
             <p className="mt-3 border-t border-line pt-3 text-[12.5px] text-ink-3">
-              No one on this list matches that search. Add still puts the typed name on it.
+              {wa ? "No matching chats on your list." : "No one on this list matches that search. Add still puts the typed name on it."}
             </p>
           ) : (
             <div className="mt-3 border-t border-line pt-3">

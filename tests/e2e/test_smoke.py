@@ -215,10 +215,40 @@ def test_link_whatsapp(page, live_server, token, personal):
     page.reload()
     card.get_by_text("Configure").click()
     card.get_by_text("Disconnect").wait_for()
+    if personal:
+        page.route("**/api/whatsapp/contacts*", lambda route: route.fulfill(json=[]), times=1)
     page.goto(f"{live_server}/#/contacts")
     page.get_by_test_id("contact-app").select_option("whatsapp")
     if personal:
-        page.get_by_label("Add a joined group").select_option(index=1)
+        field = page.get_by_test_id("contact-search")
+        field.focus()
+        choices = page.get_by_role("list", name="People and groups")
+        choices.get_by_text("Friends (1 of 2)", exact=True).wait_for()
+        page.get_by_role("button", name="Refresh contacts").click()
+        field.fill("saM")
+        choices.get_by_text("+12025550102").wait_for()
+        assert choices.get_by_role("button").count() == 2
+        field.fill("555-0109")
+        choices.get_by_text("+12025550109").wait_for()
+        field.fill("(202) 555-0103")
+        assert choices.get_by_role("button").count() == 1
+        field.press("Enter")
+        assert page.get_by_test_id("contact-row").count() == 0
+        choices.get_by_text("+12025550103").click()
+        page.get_by_test_id("contact-row").filter(has_text="+12025550103").wait_for()
+        field.fill("+1 (202) 555-0103")
+        assert page.get_by_test_id("contact-row").count() == 1
+        field.fill("sam")
+        assert page.get_by_test_id("contact-row").filter(has_text="Sam").count() == 1
+        field.fill("alex")
+        choices.get_by_text("Account ending in 2345").wait_for()
+        assert "@lid" not in page.locator("body").inner_text()
+        choices.get_by_text("Alex Hill").click()
+        page.get_by_test_id("contact-row").filter(has_text="Alex Hill").wait_for()
+        assert "@lid" not in page.locator("body").inner_text()
+        field.fill("friends")
+        choices.get_by_text("Friends (1 of 2)", exact=True).click()
+        page.get_by_test_id("contact-row").filter(has_text="Friends (1 of 2)").wait_for()
         page.get_by_text("Confirm chat access").click()
         page.get_by_test_id("contact-row").filter(has_text="Friends").first.wait_for()
         assert "@g.us" not in page.locator("body").inner_text()
