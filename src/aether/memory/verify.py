@@ -25,7 +25,9 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-_ID_RE = re.compile(r"\[({?E?)(\d+)(?:[^\]\d]*)\]")
+_ID_RE = re.compile(r"\[({?[EP]?)(\d+)(?:[^\]\d]*)\]")
+_EXACT_NUMBER_RE = re.compile(r"\b\d+(?:[.,]\d+)*\b")
+_EXACT_QUOTE_RE = re.compile(r'["“]([^"”]+)["”]')
 _QUOTED_RE = re.compile(r'"([^"]{8,})"')
 _DATE_RE = re.compile(
     r"\b("
@@ -36,9 +38,16 @@ _DATE_RE = re.compile(
     r")\b",
     re.IGNORECASE,
 )
-_NUMBER_RE = re.compile(r"\b\d{3,}\b")
+_NUMBER_RE = re.compile(r"\b(?:\d+(?:[.,]\d+)+|\d{3,})\b")
 
-MAX_QUOTE_VIOLATIONS = 6
+
+@dataclass(frozen=True)
+class SourceSpan:
+    kind: str
+    text: str
+    reason: str
+    partial: bool = False
+    locator: str = ""
 
 
 @dataclass(frozen=True)
@@ -82,14 +91,14 @@ def find_findings(
     chunks_by_event: dict[int, list[str]],
     known_event_ids: set[int],
     extra_corpus: str = "",
+    passages: dict[str, SourceSpan] | None = None,
 ) -> list[Finding]:
     """Every claim in a reply, with whether the pack supports it and from
     which source events. This is the structured verifier: it never writes
     user-facing text and never appends to the answer."""
     reply = reply or ""
-    corpus = " ".join(text for texts in chunks_by_event.values() for text in texts)
-    if extra_corpus:
-        corpus = f"{corpus}\n{extra_corpus}"
+    spans = {f"E{k}": texts for k, texts in chunks_by_event.items()}
+    spans.update({key: [span.text] for key, span in (passages or {}).items()})
     findings: list[Finding] = []
     counter = 0
 
@@ -106,47 +115,49 @@ def find_findings(
             )
         )
 
-    for match in _ID_RE.finditer(reply):
-        event_id = int(match.group(2))
-        add("id", match.group(0), event_id in known_event_ids, (event_id,))
-
-    for match in _QUOTED_RE.finditer(reply):
-        quote = match.group(1).strip()
-        if not quote:
-            continue
-        sources = tuple(
-            sorted(
-                event_id
-                for event_id, texts in chunks_by_event.items()
-                if _quote_supported(quote, " ".join(texts))
-            )
-        )
-        supported = bool(sources) or (bool(extra_corpus) and _quote_supported(quote, extra_corpus))
-        add("quote", match.group(0), supported, sources)
-        if len(findings) >= MAX_QUOTE_VIOLATIONS:
-            break
-
-    for match in _DATE_RE.finditer(reply):
-        value = match.group(0)
-        sources = tuple(
-            sorted(
-                event_id
-                for event_id, texts in chunks_by_event.items()
-                if _date_supported(value, " ".join(texts))
-            )
-        )
-        supported = bool(sources) or (bool(extra_corpus) and _date_supported(value, extra_corpus))
-        add("date", value, supported, sources)
-
-    for match in _NUMBER_RE.finditer(reply):
-        value = match.group(0)
-        sources = tuple(
-            sorted(
-                event_id for event_id, texts in chunks_by_event.items() if value in " ".join(texts)
-            )
-        )
-        supported = bool(sources) or (bool(extra_corpus) and value in extra_corpus)
-        add("number", value, supported, sources)
+    # A citation binds the claims in its sentence. Never join two chunks
+    # into one quote, or count a neighbouring event as supporting this one.
+    for sentence in re.split(r"(?<=[.!?])\s+|\n", reply):
+        cited = set()
+        for match in _ID_RE.finditer(sentence):
+            number = int(match.group(2))
+            if match.group(1) == "P":
+                key = f"P{number}"
+                add("id", match.group(), key in (passages or {}))
+            else:
+                key = f"E{number}"
+                add("id", match.group(), number in known_event_ids, (number,))
+            cited.add(key)
+        sentence = _ID_RE.sub("", sentence)
+        for kind, pattern, check in (
+            ("quote", _EXACT_QUOTE_RE if passages is not None else _QUOTED_RE, _quote_supported),
+            ("date", _DATE_RE, _date_supported),
+            ("number", _EXACT_NUMBER_RE if passages is not None else _NUMBER_RE, _number_supported),
+        ):
+            for match in pattern.finditer(sentence):
+                if kind == "number" and any(
+                    d.start() <= match.start() < d.end() for d in _DATE_RE.finditer(sentence)
+                ):
+                    continue
+                value = match.group(1).strip() if kind == "quote" else match.group()
+                if not value:
+                    continue
+                sources = [
+                    key
+                    for key in (cited or spans)
+                    if any(check(value, text) for text in spans.get(key, ()))
+                ]
+                supported = bool(sources) or (
+                    (not cited or passages is None)
+                    and bool(extra_corpus)
+                    and check(value, extra_corpus)
+                )
+                add(
+                    kind,
+                    match.group(),
+                    supported,
+                    tuple(sorted(int(k[1:]) for k in sources if k.startswith("E"))),
+                )
 
     return findings
 
@@ -186,6 +197,10 @@ def verify_reply(
         )
         if not finding.supported
     ]
+
+
+def _number_supported(value: str, corpus: str) -> bool:
+    return any(m.group() == value for m in _EXACT_NUMBER_RE.finditer(corpus))
 
 
 def _quote_supported(quote: str, corpus: str) -> bool:

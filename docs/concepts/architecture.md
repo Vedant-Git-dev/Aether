@@ -94,8 +94,25 @@ Copies expire within 24 hours, with limits of three per exchange, 16 per source,
 64 per conversation and 512 per installation. Sealed bodies and exchange links
 share a 2 MiB limit or the configured storage quota if smaller. Memory & Context
 can inspect or remove a temporary copy without deleting the original. Changes to
-the workspace file remove its references. No automatic cross-turn search uses
-these copies.
+the workspace file remove its references. Automatic cross-turn search of these
+copies remains disabled in this build.
+
+The offline continuity checks exercise a shared reader for chat and permitted
+memory searches. It checks the selected objective, a verified reply, compatible
+active work and recent exchanges before ranking older material in the same
+conversation. The search window covers up to 64 transcript rows; earlier owner
+requests can supply context, but assistant replies are not evidence. A missing
+or disabled query pipeline narrows the search rather than widening the audience.
+WhatsApp continues to use its separate private path.
+
+Workspace context, objective details, earlier requests, facts and passages share
+the configured retrieval budget. Search results still have the usual per-turn
+and byte limits. A complete, unexpired web observation can answer an exact
+historical lookup without another request. A current question or explicit refresh
+needs a fresh read. A conflicting version, incomplete source or ambiguous target
+can require clarification before acting. Source references are checked again
+on retry and before delivery. These checks neither grant permission nor change
+which operations need approval.
 
 Conversation focus no longer defaults to the first open promise. A unique
 named match, or a continuation of a still-visible match, can supply the
@@ -174,6 +191,7 @@ encrypted store under a separate keyring.
 | `context.py` | Assembles the prompt context |
 | `views.py` | Structured views read off the resident index |
 | `focus.py` | One sealed working set per chat |
+| `recall.py` | Scoped objective, conversation and source lookup for owner turns |
 | `work.py` | Owner-confirmed objectives and revision checks, independent of job execution |
 | `conclusions.py` | Caches state-of-now answers with `as_of` and `valid_until` |
 | `deliveries.py` | Records every outbound send attempt |

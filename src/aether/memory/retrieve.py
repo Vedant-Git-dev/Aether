@@ -153,6 +153,8 @@ class Retriever:
         query_embed: Any = None,
         now: datetime | None = None,
         exclude_event_ids: set[int] | None = None,
+        budget_chars: int | None = None,
+        fact_chars: int | None = None,
         owner_addresses: set[str] | None = None,
     ) -> Packed:
         """The whole query half of section 5 for one question."""
@@ -169,6 +171,8 @@ class Retriever:
             owner_addresses=owner_addresses or set(),
             notes=notes,
             candidates=candidates,
+            budget_chars=budget_chars,
+            fact_chars=fact_chars,
         )
         return packed
 
@@ -481,10 +485,14 @@ class Retriever:
         owner_addresses: set[str],
         notes: list[str],
         candidates: list[Candidate],
+        budget_chars: int | None = None,
+        fact_chars: int | None = None,
     ) -> Packed:
         """The prompt block: core facts, structured attention when routed,
         the selected chunks with their citations, inside a token budget."""
-        budget_chars = self._cfg.pack_token_budget * 4
+        scoped = budget_chars is not None
+        if budget_chars is None:
+            budget_chars = self._cfg.pack_token_budget * 4
         zone = _zone(self._timezone)
         lines: list[str] = []
         trace: list[dict[str, Any]] = []
@@ -526,10 +534,13 @@ class Retriever:
                 )
             except Exception:
                 fact_items = []
-            if fact_items:
+            if fact_items and fact_chars != 0:
                 add("- what you know about the user and their world:")
+                fact_start = used
                 for fact in fact_items:
                     line = _fact_brief_line(fact)
+                    if fact_chars is not None and used - fact_start + len(line) + 3 > fact_chars:
+                        continue
                     if not add(f"  {line}"):
                         continue
                     for event_id in fact.provenance:
@@ -541,7 +552,7 @@ class Retriever:
         # broad or time-windowed questions get the matching summary before
         # the raw chunks; its source ids ride along so a quote is checkable
         for line, source_ids in await self._summary_lines(routing, now):
-            add(
+            if not add(
                 line,
                 {
                     "id": source_ids[0] if source_ids else 0,
@@ -549,7 +560,8 @@ class Retriever:
                     "kind": "summary",
                     "line": f"[related memory — {_summary_where(line)}] {_summary_body(line)}",
                 },
-            )
+            ):
+                continue
             for event_id in source_ids:
                 chunks_by_event.setdefault(event_id, []).append(line)
             for event_id in source_ids:
@@ -608,9 +620,9 @@ class Retriever:
 
         for candidate in selected:
             citation = self._citation(candidate, zone)
-            body = _clip(candidate.text, 600)
+            body = candidate.text if scoped else _clip(candidate.text, 600)
             line = f"{citation} {body}".strip()
-            add(
+            if not add(
                 line,
                 {
                     "id": candidate.event_id,
@@ -621,12 +633,13 @@ class Retriever:
                     # never reaches a screen
                     "line": f"[related memory — {_plain_where(candidate, zone, self._index)}] {body[:200]}",
                 },
-            )
+            ):
+                continue
             chunks_by_event.setdefault(candidate.event_id, []).append(line)
             if candidate.event_id not in event_ids:
                 event_ids.append(candidate.event_id)
 
-        if not selected and structured == 0:
+        if not event_ids and structured == 0:
             # the gate found nothing that could support an answer. This is
             # the explicit abstain the model must repeat, in its own words.
             gate = "no_relevant_memory"

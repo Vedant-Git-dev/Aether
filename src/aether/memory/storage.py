@@ -881,6 +881,71 @@ class EvidenceStore:
     def _body(self, row):
         return self.cipher.decrypt_json(row["body_enc"], f"work_evidence:body_enc:{row['id']}")
 
+    async def candidates(self, definitions, exchanges):
+        """Resolve only the current home, in one bounded read including file versions."""
+        from ..scope import current_scope
+        from ..tools.model import digest
+
+        scope = current_scope()
+        if not scope or scope.surface == "whatsapp" or not revision() or not definitions:
+            return []
+        await require_access()
+        rev, prefs = await self.access.read()
+        if rev != revision() or prefs.restricted:
+            raise AccessChanged
+        token = self.cipher.blind_token
+        links = {token("evidence.exchange", scope.key + x): x for x in exchanges if x}
+        rows = await self.access.pool.fetch(
+            """SELECT e.*, f.content_enc, e.expires_at<=clock_timestamp() AS expired
+          FROM work_evidence e LEFT JOIN workspace_files f ON e.workspace_id=f.id
+          WHERE e.scope_token=$1 AND e.key_version=$2 ORDER BY e.observed_at DESC,e.id DESC LIMIT 64""",
+            token("evidence.scope", scope.key),
+            self.cipher.key_id,
+        )
+        found = []
+        for row in rows:
+            body = self._body(row)
+            kind = body["kind"]
+            if (
+                body["scope"] != scope.key
+                or body["definition"] != definitions.get(kind)
+                or body["coverage"] not in ("complete", "partial")
+            ):
+                continue
+            linked = {links[t] for t in row["exchange_tokens"] if t in links}
+            text = None
+            if not row["expired"]:
+                if kind == "workspace" and row["content_enc"]:
+                    content = self.cipher.decrypt_text(
+                        row["content_enc"], f"workspace_files:content_enc:{row['workspace_id']}"
+                    )
+                    if digest(content) == body["version"]:
+                        text = content
+                elif kind == "web":
+                    text = body["excerpt"]
+            found.append((row["id"], body, linked, row["observed_at"], text))
+        await require_access()
+        return found
+
+    async def valid(self, ids, work):
+        """A write removes workspace references in the same transaction as the edit."""
+        from ..scope import scope_key
+
+        if not ids and not work:
+            return True
+        return await self.access.pool.fetchval(
+            """SELECT
+            (SELECT count(*) FROM work_evidence WHERE scope_token=$1 AND key_version=$2
+              AND id=ANY($3::bigint[]) AND expires_at>clock_timestamp())=$4
+            AND ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM work_items WHERE id=$5
+              AND revision=$6 AND status IN ('active','waiting')))""",
+            self.cipher.blind_token("evidence.scope", scope_key()),
+            self.cipher.key_id,
+            list(ids),
+            len(ids),
+            *(work or (None, None)),
+        )
+
     async def inspect(self, *, exchange=None, spec=None):
         """Owner inspection, not a model search or a current-state assertion.
 
@@ -947,17 +1012,18 @@ class EvidenceStore:
         return result
 
 
-async def work_rows(conn, owners, homes, *, item=None, cursor=None, limit=1):
+async def work_rows(conn, owners, homes, *, item=None, cursor=None, limit=1, keys=None):
     return await conn.fetch(
         """SELECT * FROM work_items WHERE owner_token=ANY($1::bytea[])
         AND ($2::bytea[] IS NULL OR scope_token=ANY($2))
         AND ($3::uuid IS NULL OR id=$3) AND ($4::uuid IS NULL OR id>$4)
-        ORDER BY id LIMIT $5""",
+        AND ($6::uuid[] IS NULL OR id=ANY($6)) ORDER BY id LIMIT $5""",
         owners,
         homes,
         item,
         cursor,
         limit,
+        keys,
     )
 
 

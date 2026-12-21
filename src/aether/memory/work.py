@@ -162,7 +162,7 @@ class WorkStore:
 
     async def anchor(self, conn, home, state, quote, text):
         """Only a scoped receipt can switch work. Never trust quoted text."""
-        target = state.target(quote)
+        target = state.target("") if state.explicit and state.target("") else state.target(quote)
         if not target:
             return ""
         rows = await work_rows(conn, self.owners, self.homes(home), item=UUID(target))
@@ -170,11 +170,12 @@ class WorkStore:
             return ""
         body = self.decode(rows[0], home)
         if (
-            quote
+            state.explicit
+            or quote
             or (refers_back(text) and (not state.anchors or state.anchors[0]["work"] == target))
             or set(tokenize(text)).intersection(tokenize(body["title"] + " " + body["objective"]))
         ):
-            state.select(target)
+            state.select(target, explicit=False)
             return target
         return ""
 

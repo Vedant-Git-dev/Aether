@@ -111,6 +111,8 @@ class QueryPipeline:
         exclude_event_ids: set[int] | None = None,
         owner_addresses: set[str] | None = None,
         force_attention: bool = False,
+        budget_chars: int | None = None,
+        fact_chars: int | None = None,
     ) -> PipelineResult:
         """The whole query half of section 5 for one question."""
         now = now or datetime.now(UTC)
@@ -156,6 +158,8 @@ class QueryPipeline:
         packed = await self._retriever.retrieve(
             routing,
             query_embed=query_embed,
+            budget_chars=budget_chars,
+            fact_chars=fact_chars,
             now=now,
             exclude_event_ids=exclude_event_ids,
             owner_addresses=owner_addresses,

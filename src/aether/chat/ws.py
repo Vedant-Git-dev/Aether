@@ -75,6 +75,7 @@ class ChatHistory:
                     "direction": row["direction"],
                     "text": payload.get("text", ""),
                     "at": row["created_at"].isoformat(),
+                    **({"exchange": payload.get("exchange", "")} if scoped else {}),
                 }
             )
         return out

@@ -62,12 +62,14 @@ class FocusState:
     updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
     active_work: str = ""
+    explicit: bool = False
     selected_at: datetime | None = None
     recent_work: list[str] = field(default_factory=list)
     anchors: list[dict[str, str]] = field(default_factory=list)
     last_exchange: str = ""
 
-    def select(self, key: str):
+    def select(self, key: str, *, explicit=True):
+        self.explicit = explicit
         self.active_work = key
         self.selected_at = datetime.now(UTC)
         self.open_task = None
@@ -76,6 +78,7 @@ class FocusState:
     def remove(self, key: str):
         if self.active_work == key:
             self.active_work = ""
+            self.explicit = False
             self.selected_at = None
         self.recent_work = [i for i in self.recent_work if i != key]
         self.anchors = [a for a in self.anchors if a.get("work") != key]
@@ -94,6 +97,7 @@ class FocusState:
     def to_payload(self) -> dict[str, Any]:
         return {
             "active_work": self.active_work,
+            "explicit": self.explicit,
             "selected_at": self.selected_at.isoformat() if self.selected_at else None,
             "recent_work": self.recent_work[:5],
             "anchors": self.anchors[:8],
@@ -137,6 +141,7 @@ class FocusState:
 
         return cls(
             active_work=text("active_work"),
+            explicit=data.get("explicit") is True,
             selected_at=_optional_time(data.get("selected_at")),
             recent_work=[i for i in items("recent_work") if isinstance(i, str)][:5],
             anchors=[
@@ -274,6 +279,7 @@ class Focus:
                         return state
                     if exchange and reply_ref and selection is not False:
                         key = await work.anchor(conn, chat_ref, state, quote, text)
+                        state.explicit = False
                         state.last_exchange = exchange
                         anchor = {"exchange": exchange, "reply": reply_ref, "work": key}
                         state.anchors = [

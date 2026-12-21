@@ -60,6 +60,11 @@ Notable changes to Aether are grouped by release. This project follows
 
 ### Fixed
 
+- Memory citation checks no longer treat text omitted from the answer context
+  as evidence, join separate passages into one quote or accept a number just
+  because it appears inside a larger value. Automatic recall of saved objectives
+  and temporary sources remains disabled.
+
 - Aether no longer treats the earliest open promise as the subject of an
   unrelated conversation. Ambiguous matches leave the promise unselected.
   Related English words can supply a local search hint, but not a target

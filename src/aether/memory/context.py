@@ -100,14 +100,16 @@ class ContextBuilder:
         self._config = config
         self._facts = facts
 
-    async def build(self, *, with_questions: bool = False) -> AgentContext:
+    async def build(
+        self, *, with_questions: bool = False, include_recent: bool = True
+    ) -> AgentContext:
         """Assemble the turn's working context.
 
         `with_questions` is set only when the user is actually present. An
         unprompted tick must never raise one of these — mail cannot prompt the
         user by itself, and this is a question, not an alert.
         """
-        events = await self._store.recent_memorable(limit=50)
+        events = await self._store.recent_memorable(limit=50) if include_recent else []
         events = apply_daily_cap(
             [e for e in events if visible_event(e)], self._config.daily_surface_cap
         )
@@ -128,7 +130,9 @@ class ContextBuilder:
         pending = [
             a for a in await self._approvals.list_pending() if visible_record(a.review or {})
         ]
-        today_memorable = await self._store.count_memorable_since(start_of_today())
+        today_memorable = (
+            await self._store.count_memorable_since(start_of_today()) if include_recent else 0
+        )
 
         return AgentContext(
             events=events,

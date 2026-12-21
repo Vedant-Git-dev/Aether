@@ -613,3 +613,18 @@ def _exact_tokens(text: str) -> list[str]:
         if re.search(r"\d", match) or "." in match or match.isupper():
             found.append(match)
     return found[:10]
+
+
+def time_intent(text: str) -> str:
+    """Route temporal qualifiers independently of topic or connector."""
+    if (
+        _LIVE_NOW_RE.search(text)
+        or _TIME_TODAY_RE.search(text)
+        or re.search(r"\b(now|current(?:ly)?|still|refresh|recheck|up.to.date)\b", text, re.I)
+    ):
+        return "current"
+    if _TIME_YESTERDAY_RE.search(text) or re.search(
+        r"\b(was|were|did|previously|earlier|before|then)\b", text, re.I
+    ):
+        return "historical"
+    return "unspecified"

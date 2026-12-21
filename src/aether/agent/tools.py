@@ -1169,6 +1169,11 @@ def register_native_tools(
             return ToolOutcome.refused("memory_search needs a query.")
         if whatsapp is not None and query.casefold().startswith("whatsapp:"):
             return ToolOutcome.empty("No matching memories.")
+        from ..memory.recall import current_read
+
+        if read := current_read():
+            result = await read.read(query, search=True, limit=limit)
+            return result.block or "No matching memories."
         # the routed pipeline first: lexical + optional vector, fused and
         # gated, with the explicit "no matching memories" abstain. It works
         # even when the embedding layer is down — never a silent no-op.
