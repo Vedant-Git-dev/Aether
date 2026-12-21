@@ -160,6 +160,17 @@ func (b *bridge) contactAddress(jid types.JID, alternate string) string {
 	return id
 }
 
+func (b *bridge) primaryDestination(e *events.Message, origin, chat, ownLID string) bool {
+	if meta := e.Info.DeviceSentMeta; meta != nil {
+		return meta.DestinationJID == chat || chat == b.account && ownLID != "" && meta.DestinationJID == ownLID
+	}
+	if origin != "live" || b.mode != "personal" || e.Info.IsGroup || chat != b.account || e.RawMessage == nil || e.RawMessage != e.Message {
+		return false
+	}
+	alt := e.Info.RecipientAlt.ToNonAD().String()
+	return alt == "" || alt == b.account || alt == ownLID
+}
+
 func (b *bridge) normalize(e *events.Message, origin string) map[string]any {
 	i, m := e.Info, e.Message
 	chat, author := i.Chat.ToNonAD().String(), i.Sender.ToNonAD().String()
@@ -176,11 +187,11 @@ func (b *bridge) normalize(e *events.Message, origin string) map[string]any {
 		if ownLID != "" && chat == ownLID {
 			chat = b.account
 		}
-		if i.Sender.Device == 0 && i.DeviceSentMeta != nil && (i.DeviceSentMeta.DestinationJID == chat || chat == b.account && ownLID != "" && i.DeviceSentMeta.DestinationJID == ownLID) {
-			device = "primary"
-		}
 		if ownLID != "" && author == ownLID {
 			author = b.account
+		}
+		if i.Sender.Device == 0 && b.primaryDestination(e, origin, chat, ownLID) {
+			device = "primary"
 		}
 	}
 	if !i.IsGroup && chat != ownLID && lidJID.MatchString(chat) {
