@@ -194,6 +194,11 @@ def test_plain_renderings_against_the_fixture(page, live_server, token) -> None:
     assert "you — favourite tea: masala chai" in text
     assert "search by meaning is on" in text
 
+    evidence = page.get_by_test_id("memory-claim-evidence-3")
+    assert "Partial web excerpt: Service starts at noon." in evidence.inner_text()
+    evidence.get_by_role("button", name="Forget", exact=True).click()
+    evidence.get_by_role("button", name="Forget it").click()
+    evidence.wait_for(state="detached")
     private = page.get_by_role("checkbox", name="Private chat", exact=False)
     private.click()
     page.get_by_text("Memory choices saved.").wait_for()

@@ -885,6 +885,7 @@ class FakeMemoryControl:
             },
         ]
         self.claim_rows = [
+            {"id": 3, "kind": "evidence", "plain": "Partial web excerpt: Service starts at noon."},
             {"id": 1, "kind": "fact", "plain": "you — favourite tea: masala chai"},
             {"id": 2, "kind": "commitment", "plain": "promise: send Sam the deck"},
         ]
@@ -954,6 +955,9 @@ class FakeMemoryControl:
                 r for r in self.claim_rows if r["kind"] != kind or r["id"] != item_id
             ]
         return ForgetReport(found=True, kind=kind, label=f"Forgot the {kind}.")
+
+    async def forget_evidence(self, item_id):
+        return await self._drop("evidence", item_id)
 
     async def forget_event(self, event_id: int):
         return await self._drop("event", event_id)

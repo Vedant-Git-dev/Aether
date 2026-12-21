@@ -8,6 +8,10 @@ Notable changes to Aether are grouped by release. This project follows
 
 ### Upgrade notes
 
+- Startup prepares encrypted space for temporary sources without enabling
+  collection. Requests waiting for approval may need a fresh review if the
+  tool's behavior changed. Existing receipts remain in place.
+
 - Startup adds encrypted owner memory choices. Existing settings still apply;
   no new collection is enabled. Keep the encryption keys and use a compatible
   reader when restoring a backup. Older versions cannot enforce these choices.
@@ -51,6 +55,11 @@ Notable changes to Aether are grouped by release. This project follows
   WhatsApp messages from confirmed delivery.
 
 ### Fixed
+
+- Repeating an allowed lookup during one answer no longer depends on the
+  name used to call it. Aether checks access again, refreshes live or
+  incomplete results, and checks current policy before asking whether to
+  repeat a change. Approving a lookup does not approve a later request.
 
 - Replies, follow-ups, attachments and approval prompts stay in the verified
   owner chat that requested them. If the account changes while Aether works,

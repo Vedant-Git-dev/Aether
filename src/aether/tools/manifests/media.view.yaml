@@ -6,3 +6,5 @@ decision: allow
 provenance: none
 core: false
 summary: Look again at a stored image.
+mode: live
+background: true

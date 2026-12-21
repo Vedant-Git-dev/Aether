@@ -158,6 +158,7 @@ class FetchedPage:
     text: str
     truncated: bool  # the byte cap stopped the read early
     content_type: str
+    public: bool = False
 
 
 class _TextExtractor(HTMLParser):
@@ -318,6 +319,15 @@ async def fetch_page(url: str, *, client: httpx.AsyncClient | None = None) -> Fe
                     text=text,
                     truncated=truncated,
                     content_type=content_type,
+                    public=(
+                        resp.status_code == 200
+                        and content_type.split(";", 1)[0].strip().lower() == "text/plain"
+                        and redirects_left == _MAX_REDIRECTS
+                        and resp.headers.get("cache-control", "").strip().lower() == "public"
+                        and "set-cookie" not in resp.headers
+                        and "vary" not in resp.headers
+                        and not any(k in resp.request.headers for k in ("cookie", "authorization"))
+                    ),
                 )
     finally:
         if owned:
@@ -444,7 +454,14 @@ class WebTools:
         if page.truncated or len(page.text) > _TOOL_TEXT_LIMIT:
             note = "\n\n(the page was longer than what was kept here)"
         body = f"{header}\n\n{text}" if text else header
-        return ToolOutcome("ok" if text else "empty", f"{body}{note}", truncated=bool(note))
+        passage = None
+        if page.public and text:
+            from .memory.evidence import Passage
+
+            passage = Passage.public_page(page.url, page.text, partial=page.truncated)
+        return ToolOutcome(
+            "ok" if text else "empty", f"{body}{note}", truncated=bool(note), passage=passage
+        )
 
     async def search_tool(self, params: dict) -> str:
         return (await self.search_outcome(params)).message

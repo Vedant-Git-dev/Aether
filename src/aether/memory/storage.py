@@ -21,7 +21,7 @@ from typing import Any
 
 import asyncpg
 
-from ..scope import AccessChanged
+from ..scope import AccessChanged, require_access
 from .access import LEGACY, MemoryPreferences, revision
 from .allowlist import (
     IDENTIFIER_RE,
@@ -278,7 +278,9 @@ async def upsert_workspace_file(
     the display name and the content."""
     async with pool.acquire() if conn is None else nullcontext(conn) as conn, conn.transaction():
         await guard_write(conn)
-        row = await conn.fetchrow("SELECT id FROM workspace_files WHERE name_token = $1", token)
+        row = await conn.fetchrow(
+            "SELECT id FROM workspace_files WHERE name_token = $1 FOR UPDATE", token
+        )
         if row is None:
             row = await conn.fetchrow(
                 "INSERT INTO workspace_files (name_token, name_enc, content_enc,"
@@ -289,6 +291,7 @@ async def upsert_workspace_file(
                 cipher.key_id,
             )
         row_id = row["id"]
+        await conn.execute("DELETE FROM work_evidence WHERE workspace_id=$1", row_id)
         await conn.execute(
             "UPDATE workspace_files SET name_enc = $1, content_enc = $2,"
             " key_version = $3, updated_at = now() WHERE id = $4",
@@ -665,6 +668,7 @@ class MemoryAccess:
     def __init__(self, pool, cipher):
         self.pool = pool
         self.cipher = cipher
+        self.evidence = EvidenceStore(self)
 
     async def read(self, conn=None):
         row = await (conn or self.pool).fetchrow(
@@ -714,6 +718,8 @@ class MemoryAccess:
             await conn.execute(
                 "DELETE FROM focus; DELETE FROM conclusions; DELETE FROM held_notes; UPDATE deliveries SET status='abandoned' WHERE status IN ('failed','queued')"
             )
+            if new != old:
+                await conn.execute("DELETE FROM work_evidence")
             if invalidate or new != old:
                 # Outbound history may quote any selected source. Retain it
                 # for explicit inspection, but never assemble it again.
@@ -730,5 +736,212 @@ class MemoryAccess:
             pass
 
     async def invalidate(self):
-        async with self.change(invalidate=True):
-            pass
+        async with self.change(invalidate=True) as conn:
+            await conn.execute("DELETE FROM work_evidence")
+
+
+class EvidenceStore:
+    """One installation, one owner. Serialize quota checks with access changes."""
+
+    def __init__(self, access: MemoryAccess):
+        self.access = access
+        self.cipher = access.cipher
+
+    async def cleanup(self, conn=None):
+        # Equality tokens cannot safely span key rotations. These are disposable.
+        await (conn or self.access.pool).execute(
+            "DELETE FROM work_evidence WHERE expires_at<=clock_timestamp() OR key_version<>$1",
+            self.cipher.key_id,
+        )
+
+    async def capture(self, spec, outcome, *, quota):
+        from dataclasses import asdict
+
+        from ..origin import OriginKind, current_origin
+        from ..scope import current_scope
+        from ..tools.model import digest
+        from ..workspace.store import looks_like_secret
+        from .evidence import Passage
+
+        origin = current_origin()
+        scope = current_scope()
+        ids = origin.reference.get("message_ids", [])
+        passage = outcome.passage
+        if (
+            not isinstance(passage, Passage)
+            or not passage.eligible(spec.behavior, outcome)
+            or origin.kind != OriginKind.OWNER_MESSAGE
+            or not scope
+            or scope.surface == "whatsapp"
+            or not ids
+            or not revision()
+            or quota <= 0
+        ):
+            return None
+        if passage.kind == "web":
+            if (
+                not passage.excerpt
+                or len(passage.excerpt.encode()) > 4096
+                or not Passage.public_page(passage.locator, passage.excerpt, partial=True)
+            ):
+                return None
+        elif passage.kind != "workspace" or passage.excerpt is not None:
+            return None
+        await require_access()
+        token = self.cipher.blind_token
+        key = token("evidence.scope", scope.key)
+        exchanges = [token("evidence.exchange", scope.key + str(i)) for i in set(ids)]
+        if len(exchanges) > 64:
+            return None
+        source = token("evidence.source", digest([passage.kind, passage.locator]))
+        body = {
+            **asdict(passage),
+            "definition": spec.definition_digest,
+            "scope": scope.key,
+            "freshness": passage.freshness,
+            "retention": passage.retention,
+            "visibility": "private_owner",
+            "background": False,
+        }
+        identity = token("evidence.passage", digest(body))
+        async with self.access.pool.acquire() as conn, conn.transaction():
+            rev, prefs = await self.access.read(conn)
+            if rev != revision() or prefs.restricted:
+                return None
+            await self.cleanup(conn)
+            workspace_id = None
+            if passage.kind == "workspace":
+                row = await conn.fetchrow(
+                    "SELECT id,content_enc FROM workspace_files WHERE name_token=$1 FOR SHARE",
+                    token("workspace", passage.locator),
+                )
+                if not row:
+                    return None
+                workspace_id = row["id"]
+                content = self.cipher.decrypt_text(
+                    row["content_enc"], f"workspace_files:content_enc:{workspace_id}"
+                )
+                if digest(content) != passage.version or looks_like_secret(content):
+                    return None
+            existing = await conn.fetchrow(
+                "SELECT id,exchange_tokens FROM work_evidence WHERE scope_token=$1 AND passage_token=$2",
+                key,
+                identity,
+            )
+            if existing:
+                extra = list(set(exchanges) - set(existing["exchange_tokens"]))
+                if not extra:
+                    return existing["id"]
+                if len(extra) + len(existing["exchange_tokens"]) > 64:
+                    return None
+            else:
+                extra = exchanges
+            if await conn.fetchval(
+                "SELECT EXISTS (SELECT 1 FROM work_evidence WHERE scope_token=$1 AND exchange_tokens && $2::bytea[] OFFSET 2)",
+                key,
+                extra,
+            ):
+                return None
+            if existing:
+                row_id = existing["id"]
+                await conn.execute(
+                    "UPDATE work_evidence SET exchange_tokens=exchange_tokens || $2::bytea[] WHERE id=$1",
+                    row_id,
+                    extra,
+                )
+            else:
+                row_id = await conn.fetchval("SELECT nextval('work_evidence_id_seq')")
+                blob = self.cipher.encrypt_json(body, f"work_evidence:body_enc:{row_id}")
+                await conn.execute(
+                    "INSERT INTO work_evidence (id,scope_token,exchange_tokens,source_token,passage_token,workspace_id,expires_at,body_enc,key_version) VALUES ($1,$2,$3,$4,$5,$6,statement_timestamp()+interval '24 hours',$7,$8)",
+                    row_id,
+                    key,
+                    exchanges,
+                    source,
+                    identity,
+                    workspace_id,
+                    blob,
+                    self.cipher.key_id,
+                )
+            # Bound even tiny references. Charge encrypted bytes and link tokens,
+            # evicting the oldest observations without touching primary stores.
+            await conn.execute(
+                """WITH ranked AS (
+                SELECT id, row_number() OVER (PARTITION BY scope_token ORDER BY observed_at DESC,id DESC) AS scoped,
+                row_number() OVER (PARTITION BY source_token ORDER BY observed_at DESC,id DESC) AS sourced,
+                row_number() OVER w AS owned,
+                sum(octet_length(body_enc)+32*cardinality(exchange_tokens)) OVER w AS used
+                FROM work_evidence WINDOW w AS (ORDER BY observed_at DESC,id DESC))
+                DELETE FROM work_evidence USING ranked r WHERE work_evidence.id=r.id
+                AND (scoped>64 OR sourced>16 OR owned>512 OR used>$1)""",
+                min(quota, 2 * 1024 * 1024),
+            )
+            return await conn.fetchval("SELECT id FROM work_evidence WHERE id=$1", row_id)
+
+    def _body(self, row):
+        return self.cipher.decrypt_json(row["body_enc"], f"work_evidence:body_enc:{row['id']}")
+
+    async def inspect(self, *, exchange=None, spec=None):
+        """Owner inspection, not a model search or a current-state assertion.
+
+        The panel can enumerate its own copies while paused. A scoped owner
+        request must name an exchange and a currently permitted definition.
+        """
+        from ..origin import OriginKind, current_origin
+        from ..scope import current_scope, in_model_context
+
+        scope = current_scope()
+        if in_model_context() or exchange is not None:
+            if (
+                not scope
+                or not exchange
+                or not spec
+                or current_origin().kind != OriginKind.OWNER_MESSAGE
+                or spec.behavior.retention == "none"
+                or not revision()
+            ):
+                return []
+            await require_access()
+            rev, preferences = await self.access.read()
+            if rev != revision() or preferences.restricted:
+                return []
+            rows = await self.access.pool.fetch(
+                """SELECT id,body_enc FROM work_evidence WHERE scope_token=$1
+                AND $2=ANY(exchange_tokens) AND key_version=$3 AND expires_at>clock_timestamp()
+                ORDER BY observed_at DESC""",
+                self.cipher.blind_token("evidence.scope", scope.key),
+                self.cipher.blind_token("evidence.exchange", scope.key + exchange),
+                self.cipher.key_id,
+            )
+            await require_access()
+            if not await self.access.current(rev):
+                return []
+        else:
+            await self.cleanup()
+            rows = await self.access.pool.fetch(
+                "SELECT id,body_enc FROM work_evidence WHERE expires_at>clock_timestamp() ORDER BY observed_at DESC"
+            )
+        result = []
+        for row in rows:
+            try:
+                body = self._body(row)
+                if scope and (
+                    body["scope"] != scope.key or body["definition"] != spec.definition_digest
+                ):
+                    continue
+                plain = (
+                    "Workspace reference: " + body["locator"]
+                    if body["kind"] == "workspace"
+                    else (
+                        "Partial web excerpt: "
+                        if body["coverage"] == "partial"
+                        else "Web excerpt: "
+                    )
+                    + body["excerpt"]
+                )
+            except (CryptoError, KeyError, TypeError):
+                if scope:
+                    continue
+                plain = "Unreadable temporary source."
+            result.append({"id": row["id"], "kind": "evidence", "plain": plain})
+        return result

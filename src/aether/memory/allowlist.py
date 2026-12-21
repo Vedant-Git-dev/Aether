@@ -294,8 +294,21 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
     "deliveries": frozenset({"id", "surface_token", "status", "created_at", "key_version"}),
     "held_notes": frozenset({"id", "created_at", "key_version"}),
     "workspace_files": frozenset({"id", "name_token", "updated_at", "key_version"}),
-    # a forgotten event's tombstone: two keyed blind tokens and a stamp
+    "work_evidence": frozenset(
+        {
+            "id",
+            "scope_token",
+            "exchange_tokens",
+            "source_token",
+            "passage_token",
+            "workspace_id",
+            "observed_at",
+            "expires_at",
+            "key_version",
+        }
+    ),
     "memory_access": frozenset({"id", "revision", "key_version"}),
+    # a forgotten event's tombstone: two keyed blind tokens and a stamp
     "forgotten_events": frozenset({"dedup_mac", "source_token", "forgotten_at"}),
     # the inbound ledger: the surface name and the status word are config
     # vocabulary, everything user-derived is a keyed token or sealed
@@ -325,6 +338,7 @@ SEALED_COLUMNS: dict[str, frozenset[str]] = {
     "whatsapp_links": frozenset({"binding_enc"}),
     "whatsapp_keys": frozenset({"record_enc"}),
     "whatsapp_sync": frozenset({"record_enc"}),
+    "work_evidence": frozenset({"body_enc"}),
     "memory_access": frozenset({"controls_enc"}),
     "events": frozenset({"payload_enc", "meta_enc"}),
     "identities": frozenset({"profile_enc"}),

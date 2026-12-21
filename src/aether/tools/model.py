@@ -13,7 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 from copy import deepcopy
-from dataclasses import dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields
 from functools import cached_property
 from typing import Any, Literal
 
@@ -148,6 +148,29 @@ def model_from_schema(name: str, schema: dict[str, Any]) -> type[BaseModel]:
 
 
 @dataclass(frozen=True)
+class ToolBehavior:
+    """Trusted execution semantics, not permission to invoke a tool."""
+
+    mode: Literal["reuse", "live", "effect", "unknown"]
+    retention: Literal["none", "reference", "excerpt"] = "none"
+    background: bool = False
+
+    def __post_init__(self):
+        if (
+            self.mode not in ("reuse", "live", "effect", "unknown")
+            or self.retention not in ("none", "reference", "excerpt")
+            or type(self.background) is not bool
+        ):
+            raise ValueError("Invalid tool behavior")
+        if self.protected and (self.retention != "none" or self.background):
+            raise ValueError("Only observations support retention or passive use")
+
+    @property
+    def protected(self) -> bool:
+        return self.mode in ("effect", "unknown")
+
+
+@dataclass(frozen=True)
 class ToolSpec:
     """One tool as the registry knows it."""
 
@@ -178,6 +201,26 @@ class ToolSpec:
     account: str = ""
     revision: str = ""
     remote_name: str = ""
+    behavior: ToolBehavior | None = None
+
+    @property
+    def pageable(self):
+        return (
+            not self.behavior.protected
+            and self.id not in ("tools.load", "tools.search")
+            and "result_cursor" not in (self.raw_schema or {}).get("properties", {})
+        )
+
+    def _default_behavior(self):
+        if (
+            self.effect in ("destructive", "write")
+            or self.risk == "write"
+            or (self.risk == "external" and self.decision and not self.remote_name)
+        ):
+            return ToolBehavior("effect")
+        if self.risk == "read" and self.effect in (None, "read") and self.decision:
+            return ToolBehavior("reuse")
+        return ToolBehavior("unknown")
 
     @property
     def claim_keys(self) -> set[str]:
@@ -186,11 +229,27 @@ class ToolSpec:
     @cached_property
     def definition_digest(self) -> str:
         data = {f.name: getattr(self, f.name) for f in fields(self) if f.name != "input_model"}
+        # Preserve legacy bindings when the execution contract is unchanged.
+        data.pop("behavior")
+        if self.behavior != self._default_behavior():
+            data["behavior"] = asdict(self.behavior)
         if self.input_model is not None:
             data["input_model"] = self.input_model.model_json_schema()
         return digest(data)
 
     def __post_init__(self) -> None:
+        if self.behavior is None:
+            object.__setattr__(self, "behavior", self._default_behavior())
+        if not isinstance(self.behavior, ToolBehavior) or (
+            not self.behavior.protected
+            and (
+                not self.decision
+                or self.remote_name
+                or self.effect in ("write", "destructive")
+                or self.risk == "write"
+            )
+        ):
+            raise ValueError("Unreviewed or mutating tools cannot declare observations")
         if not self.id or "." not in self.id:
             raise ValueError(f"tool id must be capability.intent, got {self.id!r}")
         if not self.capability or not self.intent:

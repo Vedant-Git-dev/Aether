@@ -1468,9 +1468,17 @@ def register_native_tools(
             )
         date_str = str(params.get("date", "")).strip() or None
         try:
+            if file == "daily" and not date_str and hasattr(workspace, "today"):
+                date_str = workspace.today()
             text = await workspace.read(file, date_str=date_str)
         except ValueError as exc:
             return ToolOutcome.refused(str(exc))
+        if text and hasattr(workspace, "resolve_name"):
+            from ..memory.evidence import Passage
+
+            return ToolOutcome(
+                "ok", text, passage=Passage.workspace(workspace.resolve_name(file, date_str), text)
+            )
         return text or ToolOutcome.empty(f"{file} is empty.")
 
     async def workspace_search(params: dict[str, Any]) -> str | ToolOutcome:
@@ -2585,6 +2593,7 @@ def _declared_spec(wire: WireSpec) -> ToolSpec:
         aliases=aliases,
         grant_capability=grant_capability,
         effect=risk,
+        behavior=manifest.behavior if manifest else None,
         revision=manifest.revision if manifest else "",
         core=core,
         decision=decision,

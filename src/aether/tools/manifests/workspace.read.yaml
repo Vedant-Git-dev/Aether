@@ -6,3 +6,6 @@ decision: allow
 provenance: none
 core: false
 summary: Read a workspace file. For daily notes, give a date or default to today.
+background: true
+mode: live
+retention: reference

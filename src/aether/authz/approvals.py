@@ -592,19 +592,34 @@ class Approvals:
                 [r["approval_id"] for r in interrupted if r["approval_id"]],
             )
             queued_refs = {r["approval_id"] for r in interrupted if r["wake_at"] is not None}
+            failed_reads = []
             for row in reviewed:
+                if (self._to_approval(row).review or {}).get("observation") is True:
+                    failed_reads.append(row["id"])
+                    await _finish_time_review(conn, row["id"], FAILED)
+                    continue
                 await _finish_time_review(conn, row["id"], "uncertain")
                 if row["id"] in queued_refs:
                     review = self._to_approval(row).review or {}
                     task_id = review.get("origin", {}).get("reference", {}).get("task_id")
                     await self._settle_task(conn, task_id, row["id"], "uncertain")
-            ready = await conn.fetch(
-                "SELECT a.id FROM pending_approvals a JOIN write_operations w ON w.approval_id=a.id"
-                " WHERE a.status='approved' AND a.claimed_at IS NULL AND w.status='reserved'"
-                " AND w.dispatched_at IS NULL AND LEAST(a.expires_at,w.expires_at)>clock_timestamp()"
+            if failed_reads:
+                await conn.execute(
+                    "UPDATE pending_approvals SET status='failed' WHERE id=ANY($1::bigint[])",
+                    failed_reads,
+                )
+            candidates = await conn.fetch(
+                "SELECT a.*, w.id AS operation FROM pending_approvals a LEFT JOIN write_operations w ON w.approval_id=a.id"
+                " WHERE a.status='approved' AND a.claimed_at IS NULL AND a.expires_at>clock_timestamp()"
+                " AND (w.id IS NULL OR (w.status='reserved' AND w.dispatched_at IS NULL AND w.expires_at>clock_timestamp()))"
             )
+            ready = [
+                r["id"]
+                for r in candidates
+                if r["operation"] or (self._to_approval(r).review or {}).get("observation") is True
+            ]
             allowed = sum(r["approval_id"] is None for r in interrupted)
-            return [r["id"] for r in ready], len(reviewed) + allowed
+            return ready, len(reviewed) - len(failed_reads) + allowed
 
     async def create(
         self,
@@ -622,9 +637,28 @@ class Approvals:
         row id via AAD) and an audit entry records the hold. A referenced
         file stays protected while the review waits for a decision."""
         expires_at = datetime.now(UTC) + self._ttl
-        binding = _review_binding(review) if review and "action" in review else None
+        observation = bool(review and "action" in review and review.get("observation") is True)
+        binding = (
+            _review_binding(review) if review and "action" in review and not observation else None
+        )
         async with self._pool.acquire() as conn, conn.transaction():
-            if binding:
+            if observation:
+                # Serialize with reservations/key changes, but never reserve an
+                # effect or store an observation as a replayable write receipt.
+                if not await self._ready(conn):
+                    return ToolOutcome.unavailable("Approval checks are not ready.")
+                waiting = await conn.fetch(
+                    "SELECT * FROM pending_approvals WHERE status IN ('pending','approved') AND expires_at>clock_timestamp()"
+                )
+                for row in waiting:
+                    prior = self._to_approval(row)
+                    if (
+                        prior.review == review
+                        and prior.definition_digest == definition_digest
+                        and prior.params == params
+                    ):
+                        return already_waiting(prior.id)
+            elif binding:
                 prior = await self._prior(conn, binding)
                 if prior:
                     return prior
@@ -639,11 +673,12 @@ class Approvals:
                 self._cipher.key_id,
             )
             approval_id = row["id"]
-            if binding:
+            if binding or observation:
                 if not await _time_review(conn, review["origin"], approval_id, claim=False):
                     await conn.execute("DELETE FROM pending_approvals WHERE id=$1", approval_id)
                     return ToolOutcome.refused("That item is no longer active.")
-                await self._reserve(conn, binding, expires_at, approval_id)
+                if binding:
+                    await self._reserve(conn, binding, expires_at, approval_id)
             approval = Approval(
                 approval_id,
                 tool_name,
@@ -787,7 +822,9 @@ class Approvals:
                 " AND dispatched_at IS NULL FOR UPDATE",
                 approval.id,
             )
-            if valid and operation:
+            if valid and current.get("observation") is True:
+                valid = operation is None and delivery is None
+            elif valid and operation:
                 try:
                     binding = self._cipher.decrypt_json(
                         operation["binding_enc"],
@@ -815,7 +852,7 @@ class Approvals:
             if claimed and delivery:
                 await self._queue(conn, operation["id"], binding, delivery, stored.expires_at)
                 return operation["id"]
-            if claimed:
+            if claimed and operation:
                 await conn.execute(
                     "UPDATE write_operations SET status='dispatched', dispatched_at=clock_timestamp()"
                     " WHERE approval_id=$1",

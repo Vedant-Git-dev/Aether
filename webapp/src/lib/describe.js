@@ -596,8 +596,9 @@ export function describeMemoryItem(item) {
   return title;
 }
 
-// the three kinds of stored claim, as the memory page names them
+// the kinds of stored claim, as the memory page names them
 export const CLAIM_KIND_LABELS = {
+  evidence: "Temporary source",
   fact: "Knows",
   commitment: "Promise",
   summary: "Summary",

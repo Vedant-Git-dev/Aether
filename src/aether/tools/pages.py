@@ -76,7 +76,26 @@ class ResultPages:
     def __init__(self, limits: AgentConfig):
         self.limits = limits
         self.cipher = Cipher(secrets.token_bytes(KEY_BYTES))
+        self.reads: dict[str, tuple[float, ToolOutcome]] = {}
         self.remaining: dict[str, tuple[float, bytes]] = {}
+
+    def lookup(self, key: str, refresh: bool) -> ToolOutcome | None:
+        hit = self.reads.pop(key, None)
+        if hit and not refresh and time.monotonic() < hit[0]:
+            self.reads[key] = hit
+            return hit[1]
+        return None
+
+    def remember(self, key: str, outcome: ToolOutcome):
+        if outcome.status in ("ok", "empty") and not (
+            outcome.cursor or outcome.truncated or outcome.receipt or outcome.operation_id
+        ):
+            self.reads[key] = (time.monotonic() + self.limits.result_lifetime_seconds, outcome)
+
+    def prune(self, history):
+        # Never resurrect content removed by the history budget.
+        visible = {id(r.outcome) for m in history if m.role == "tool" for r in m.blocks}
+        self.reads = {k: v for k, v in self.reads.items() if id(v[1]) in visible}
 
     def resume(self, token: str, scope: str, call_id: str) -> ToolOutcome:
         try:

@@ -6,3 +6,4 @@ decision: allow
 provenance: none
 core: false
 summary: Edit a stored video with one fixed operation.
+mode: effect

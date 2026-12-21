@@ -1332,10 +1332,11 @@ async def memory_forget(body: MemoryForgetBody, request: Request, token: str | N
         "fact": control.forget_fact,
         "commitment": control.forget_commitment,
         "summary": control.forget_summary,
+        "evidence": getattr(control, "forget_evidence", None),
     }.get((body.kind or "").strip().lower())
     if forget is None:
         raise HTTPException(
-            status_code=400, detail="kind must be event, fact, commitment or summary"
+            status_code=400, detail="kind must be event, fact, commitment, summary or evidence"
         )
     if body.id < 1:
         raise HTTPException(status_code=400, detail="id must be a stored item's id")

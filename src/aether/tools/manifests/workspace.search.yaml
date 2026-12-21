@@ -6,3 +6,4 @@ decision: allow
 provenance: none
 core: false
 summary: Search the workspace.
+background: true

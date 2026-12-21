@@ -645,6 +645,7 @@ def create_app(
         events.access = memory_control.access
         vectors.access = events.access
         await events.access.read()
+        await events.access.evidence.cleanup()
         # the proactive worker's task rows — the same audit chain as
         # everything else; the worker and its skills land later in boot
         proactive_store = ProactiveStore(pool, cipher, audit)
@@ -856,6 +857,7 @@ def create_app(
             workspace=workspace,
             workbench=_run_job,
             executor=agent.execute_tool,
+            registry=tools,
             notify=_notify_proactive,
             pause=_pause_proactive,
             approvals=approvals,

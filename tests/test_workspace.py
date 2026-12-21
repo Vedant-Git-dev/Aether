@@ -744,7 +744,7 @@ async def test_export_files_and_import_files_move_the_workspace(db) -> None:
     files = await source.export_files()
     assert any("prefers concise notifications" in text for text in files.values())
 
-    await db.execute("TRUNCATE workspace_files RESTART IDENTITY")
+    await db.execute("TRUNCATE work_evidence, workspace_files RESTART IDENTITY")
     target = _ws(db)
     await target.ensure_scaffold()
     assert "prefers concise notifications" not in await target.read("user")
@@ -773,7 +773,7 @@ async def test_a_trusted_import_restores_a_bundle_that_trips_the_secret_scan(db)
     files = await ws.export_files()
     assert "sk-abcdefghijklmnopqrstuvwxyz012345" in files["USER.md"]
 
-    await db.execute("TRUNCATE workspace_files RESTART IDENTITY")
+    await db.execute("TRUNCATE work_evidence, workspace_files RESTART IDENTITY")
     restored = _ws(db)
     assert await restored.import_files(files, trusted=True) == len(files)
     assert "sk-abcdefghijklmnopqrstuvwxyz012345" in await restored.read("user")

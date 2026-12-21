@@ -75,6 +75,28 @@ its own manifest under `src/aether/tools/manifests/` (risk, allow or ask, owner-
 provenance, whether its schema always rides the prompt, and its index line). The handler,
 schema and description stay in code, and the boot audit refuses an unmanifested tool.
 
+Permission and execution behavior are separate. A reviewed lookup can be live-only
+or allow reuse during one answer. The executor checks the current policy and
+connection before reusing a complete result. Reuse matches the prepared request,
+account, definition and audience, not the activity sentence or alias. A refresh,
+expiry, failed lookup or incomplete page is not a cache hit. Page cursors remain
+local to the answer. Changes and unreviewed remote operations use duplicate
+protection and the existing receipt checks. A read that needs approval still
+requires a single-use review, not a write receipt. Passive planning also requires
+an explicit manifest declaration and the worker's existing restrictions.
+
+The encrypted temporary-source store is **disabled for collection**. No setting
+can opt in yet. Offline checks exercise references to versioned workspace files
+and whole paragraphs from explicitly public, direct HTTPS plain-text responses.
+A reference does not copy the file. A web excerpt is historical, not proof of
+current state. Excerpts are limited to 4 KiB each and labelled when incomplete.
+Copies expire within 24 hours, with limits of three per exchange, 16 per source,
+64 per conversation and 512 per installation. Sealed bodies and exchange links
+share a 2 MiB limit or the configured storage quota if smaller. Memory & Context
+can inspect or remove a temporary copy without deleting the original. Changes to
+the workspace file remove its references. No automatic cross-turn search uses
+these copies.
+
 Tool results are typed (`src/aether/tools/result.py`): `ok`, `empty`, `refused`,
 `pending`, `unavailable` or `error`, plus the plain sentence the model reads. Code
 branches on the status; the model never sees a token, and the trace records it beside

@@ -92,13 +92,26 @@ READ_TOOLS = frozenset(
 )
 
 
-def read_only(executor: Executor) -> Executor:
+def read_only(executor: Executor, registry=None, config=None) -> Executor:
     """The planning-phase executor: reads pass through untouched, a write
     is refused in plain words before the policy is even asked — the phase
     gate, deterministic, in the orchestrator rather than the prompt."""
 
     async def guarded(call: ToolCall) -> ToolResult:
-        if call.name not in READ_TOOLS:
+        from ..tools.manifest import manifest_for
+
+        if registry is not None:
+            tool = registry.resolve(call.name)
+            eligible = (
+                tool
+                and tool.kind == "native"
+                and tool.spec.behavior.background
+                and registry.available(call.name)
+            )
+        else:
+            manifest = manifest_for(call.name)
+            eligible = manifest and manifest.behavior.background
+        if not eligible or call.name not in READ_TOOLS or (config and not config.proactive.enabled):
             return ToolResult(
                 call.id,
                 call.name,
@@ -169,6 +182,7 @@ class ProactiveWorker:
         workspace: Any = None,
         workbench: Any = None,
         executor: Any = None,
+        registry: Any = None,
         notify: Notifier | None = None,
         pause: Pauser | None = None,
         present: Presenter | None = None,
@@ -185,7 +199,9 @@ class ProactiveWorker:
         self._workbench = workbench
         self._executor = executor
         # the planning phases never see the full executor — reads only
-        self._read_executor = read_only(executor) if executor is not None else None
+        self._read_executor = (
+            read_only(executor, registry, config) if executor is not None else None
+        )
         self._notify = notify
         self._pause = pause
         self._present = present

@@ -210,11 +210,14 @@ class MemoryControl:
                             "plain": _clip(f"{kind} summary: {summary.text}"),
                         }
                     )
+        out.extend(await self.access.evidence.inspect())
         return out
 
     async def overview(self) -> dict[str, Any]:
         """The status line: how much is resident, what is on, how search works."""
-        chunks = await self._pool.fetchval("SELECT count(*) FROM memory_chunks")
+        counts = await self._pool.fetchrow("""SELECT (SELECT count(*) FROM memory_chunks) AS chunks,
+            COALESCE(sum(octet_length(body_enc)+32*cardinality(exchange_tokens)),0) AS evidence_bytes
+            FROM work_evidence WHERE expires_at>clock_timestamp()""")
         facts = 0
         if self._facts is not None:
             try:
@@ -236,7 +239,8 @@ class MemoryControl:
         semantic = bool(getattr(self._vectors, "enabled", False))
         return {
             "resident_events": len(self._index),
-            "indexed_chunks": int(chunks or 0),
+            "indexed_chunks": counts["chunks"],
+            "temporary_source_bytes": counts["evidence_bytes"],
             "active_facts": facts,
             "open_commitments": commitments,
             "active_alerts": alerts,
@@ -330,6 +334,16 @@ class MemoryControl:
             counts={"chunks": chunks, "commitments": commitments, "facts": facts},
         )
 
+    async def forget_evidence(self, item_id: int, *, actor: str = "owner") -> ForgetReport:
+        async with self.access.change(invalidate=True) as conn:
+            found = await conn.fetchval(
+                "DELETE FROM work_evidence WHERE id=$1 RETURNING id", item_id
+            )
+        if not found:
+            return ForgetReport(False)
+        await self._audit_forget("evidence", item_id, actor, "Removed temporary source.")
+        return ForgetReport(True, "evidence", "Forgot the temporary source.")
+
     async def forget_fact(self, fact_id: int, *, actor: str = "owner") -> ForgetReport:
         if self._facts is None:
             return ForgetReport(found=False)
@@ -412,6 +426,10 @@ class MemoryControl:
             and surface == event.source
             and chat == event.payload.get("chat_ref")
         ):
+            await conn.execute(
+                "DELETE FROM work_evidence WHERE $1=ANY(exchange_tokens)",
+                self._cipher.blind_token("evidence.exchange", key + exchange),
+            )
             await conn.execute(
                 "DELETE FROM chat_messages WHERE scope_token=$1 AND exchange_token=$2 AND direction='in'",
                 scope_token,

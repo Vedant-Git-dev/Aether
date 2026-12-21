@@ -556,7 +556,7 @@ class Workspace:
         no longer decryptable. `file` is one of
         identity/soul/agents/user/memory/bootstrap/daily; `daily` needs
         `date_str` (YYYY-MM-DD), defaulting to today."""
-        name = self._resolve(file, date_str)
+        name = self.resolve_name(file, date_str)
         return await self._read_name(name) if name is not None else ""
 
     async def entries(self, file: str, *, date_str: str | None = None) -> list[WorkspaceEntry]:
@@ -807,7 +807,7 @@ class Workspace:
         if not _DATE_RE.match(date_str):
             raise ValueError(f"date must look like YYYY-MM-DD, got {date_str!r}")
 
-    def _resolve(self, file: str, date_str: str | None) -> str | None:
+    def resolve_name(self, file: str, date_str: str | None) -> str | None:
         key = file.strip().lower()
         if key == "daily":
             day = date_str or datetime.now(UTC).date().isoformat()

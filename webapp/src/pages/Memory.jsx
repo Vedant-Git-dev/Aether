@@ -137,6 +137,7 @@ export default function MemoryPage() {
         body: JSON.stringify({ ...controls, preferences: { ...controls.preferences, [key]: value } }),
       });
       setControls(result);
+      setClaims((await api("/api/memory/claims")).claims);
       setStatus(result.preferences[key] === value ? "Memory choices saved." : "Memory changed. Review your choices.");
     } catch {
       setError("Could not confirm your memory choices. Refresh and check before chatting.");
@@ -302,7 +303,8 @@ export default function MemoryPage() {
                       <p className="text-[11px] uppercase tracking-wide text-ink-3">
                         {describeClaimKind(claim.kind)}
                       </p>
-                      <p className="truncate text-[13px] text-ink">{plainText(claim.plain)}</p>
+                      <p className="whitespace-pre-wrap break-words text-[13px] text-ink">{plainText(claim.plain)}</p>
+                      {claim.kind === "evidence" && <p className="text-[12px] text-ink-3">Expires within a day. Forgetting removes all links to this copy, not the original.</p>}
                     </div>
                     <ForgetControl
                       kind={claim.kind}

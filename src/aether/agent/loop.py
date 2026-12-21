@@ -1811,6 +1811,12 @@ class AgentLoop:
             except Exception:
                 log.exception("expiring overdue approvals failed — continuing")
 
+        if background_due and self.memory_access and self._config.continuity_ceiling != "off":
+            try:
+                await self.memory_access.evidence.cleanup()
+            except Exception:
+                log.warning("Temporary source cleanup deferred.")
+
         # (b) inbound chat becomes memory (allowlist applies at ingest; a
         # dropped sender is never seen by the model at all)
         drained: list[InboundMessage] = []
@@ -3223,6 +3229,7 @@ class AgentLoop:
         index = self._tool_index(outcome_tools, route, hidden=hidden)
         pages = ResultPages(self._config.agent)
         cursors: dict[str, str] = {}
+        refreshes: set[str] = set()
 
         def offer(ids):
             specs = self._tools.offer(ids, route.profile == "compact") + outcome_tools
@@ -3258,6 +3265,7 @@ class AgentLoop:
             round_start = len(calls)
             reserved.clear()
             invalidate_changed()
+            pages.prune(so_far)
             specs = offer(set(loaded))
             trace["offers"].append(
                 {
@@ -3311,6 +3319,7 @@ class AgentLoop:
                 }
             prepared.clear()
             cursors.clear()
+            refreshes.clear()
             blocked = {}
             invalid = False
             for call in batch:
@@ -3356,7 +3365,20 @@ class AgentLoop:
                         raise FieldError(PLAIN_PARAM, "Provide text.")
                     arguments = {k: v for k, v in call.arguments.items() if k != PLAIN_PARAM}
                     if (
-                        tool.spec.risk == "read"
+                        tool.spec.behavior.mode == "reuse"
+                        and tool.spec.pageable
+                        and "result_refresh" in arguments
+                        and "result_refresh" not in tool.spec.json_schema()["properties"]
+                    ):
+                        refresh = arguments.pop("result_refresh")
+                        if type(refresh) is not bool or (refresh and "result_cursor" in arguments):
+                            raise FieldError(
+                                "result_refresh", "Request a fresh read without a cursor."
+                            )
+                        if refresh:
+                            refreshes.add(call.id)
+                    if (
+                        tool.spec.pageable
                         and "result_cursor" in arguments
                         and "result_cursor" not in tool.spec.json_schema()["properties"]
                     ):
@@ -3373,7 +3395,7 @@ class AgentLoop:
                     if child and offered.get(child) is not self._tools.resolve(child):
                         raise FieldError("tool", "Load the selected action before scheduling it.")
                     prepared[call.id] = ready
-                    call.effect = tool.spec.risk != "read"
+                    call.effect = tool.spec.behavior.protected
                     call.intent_key = digest(
                         [
                             tool.spec.id,
@@ -3408,6 +3430,11 @@ class AgentLoop:
             rejected.clear()
             rejected.update(blocked)
             return blocked
+
+        async def repeat_gate(call: ToolCall):
+            return await self._execute(
+                call, trace=calls, prepared=prepared[call.id], check_repeat=True
+            )
 
         async def _execute_unlocking(call: ToolCall) -> ToolResult:
             await require_access()
@@ -3473,6 +3500,7 @@ class AgentLoop:
                 prepared=prepared[call.id],
                 pages=pages,
                 cursor=cursors.get(call.id),
+                refresh=call.id in refreshes,
             )
             if (
                 private_chat
@@ -3572,6 +3600,7 @@ class AgentLoop:
                     terminal=TERMINAL_TOOLS,
                     limits=self._config.agent,
                     preflight=preflight,
+                    repeat_gate=repeat_gate,
                     on_results=record_batch,
                 ),
                 timeout=self._config.agent.turn_timeout_seconds,
@@ -4829,7 +4858,9 @@ class AgentLoop:
         prepared: PreparedCall | None = None,
         pages: ResultPages | None = None,
         cursor: str | None = None,
-    ) -> ToolResult:
+        refresh: bool = False,
+        check_repeat: bool = False,
+    ) -> ToolResult | None:
         """The single choke point between a proposal and the world. `trace`,
         when given, is the call-record list of the decision trace being
         built — passed explicitly because the scheduler worker and the agent
@@ -4858,7 +4889,16 @@ class AgentLoop:
         arguments = {k: v for k, v in call.arguments.items() if k != PLAIN_PARAM}
         requested_name = call.name
         tool = self._tools.get(requested_name)
-        if tool and not await tool.refresh_connection():
+        if (
+            prepared and (not tool or prepared.definition_revision != tool.spec.definition_digest)
+        ) or (
+            tool
+            and (
+                not await tool.refresh_connection()
+                or self._tools.resolve(requested_name) is not tool
+                or not self._tools.available(requested_name)
+            )
+        ):
             result = ToolResult(
                 call.id, call.name, self._plain_unavailable(call.name), status="unavailable"
             )
@@ -4884,6 +4924,16 @@ class AgentLoop:
             return await self._invalid_arguments(trace, call, exc, saved)
         policy_name = requested_name
         trace_name = requested_name
+        # Bare wire registrations use the legacy classifier. Check a repeat
+        # against the original registration, still matching every user alias.
+        if (
+            check_repeat
+            and tool
+            and tool.kind == "native"
+            and not tool.spec.decision
+            and tool.spec.aliases
+        ):
+            policy_name = tool.spec.aliases[0]
         is_setting = tool is not None and tool.spec.id == "config.set"
         if tool is not None and tool.kind == "mcp":
             policy_name = tool.spec.wire_name
@@ -4995,25 +5045,45 @@ class AgentLoop:
             return result
 
         await require_access()
+        if check_repeat and ruling.decision is not Decision.ALLOW:
+            # Reuse only the notice, never an approved result or a grant.
+            if any(entry.get("approval_id") for entry in trace or ()):
+                review = await self._review(
+                    tool, call.name, arguments, ruling, turn.payload(), origin, destination
+                )
+                pending = await self._approvals.find_pending(
+                    call.name, arguments, tool.spec.definition_digest, review
+                )
+                if pending and any(entry.get("approval_id") == pending.id for entry in trace):
+                    return None
+            return ToolResult(
+                call.id,
+                requested_name,
+                "This operation needs review. Check the pending decision.",
+                status="refused",
+            )
         if ruling.decision is Decision.ALLOW:
-            # Reuse confirmed and unresolved effects so a repeated call cannot resend.
-            if trace and not cursor:
-                for entry in trace:
+            if check_repeat:
+                return None  # policy permits the dispatcher to apply duplicate protection
+            # Walk steps run directly, outside the model dispatcher's effect lock.
+            if origin == "walk" and tool and tool.spec.behavior.protected:
+                for prior in trace or ():
                     if (
-                        entry.get("name") == call.name
-                        and not (tool and tool.spec.risk == "read" and entry.get("truncated"))
-                        and entry.get("params") == call.arguments
-                        and entry.get("decision") == "allow"
-                        and entry.get("status")
+                        prior.get("name") == call.name
+                        and prior.get("params") == arguments
+                        and prior.get("decision") == "allow"
+                        and prior.get("status")
                         in ("ok", "empty", "pending", "uncertain", "partial")
                     ):
                         result = ToolResult.from_outcome(
-                            call.id, requested_name, ToolOutcome.from_record(entry)
+                            call.id, requested_name, ToolOutcome.from_record(prior)
                         )
                         self._note_call(trace, call, result, ruling=ruling)
                         return result
+            if pages and tool and tool.spec.behavior.protected:
+                pages.reads.clear()
             op = None
-            if tool and tool.spec.risk != "read":
+            if tool and tool.spec.behavior.protected:
                 context = self._review_context()
                 binding = write_binding(
                     tool.spec.id,
@@ -5059,22 +5129,51 @@ class AgentLoop:
                         raise ProviderError("Access changed. Nothing ran.") from None
                     with record_steps(self._approvals, operation_id=op):
                         outcome = await self._tools.execute_outcome(policy_name, call.arguments)
-                elif pages and tool and tool.spec.risk == "read" and tool.spec.id != "tools.search":
+                elif pages and tool and tool.spec.pageable:
                     scope = digest(
                         [
                             turn.payload(),
                             self._review_context(),
                             self._config.contacts.model_dump(),
                             tool.spec.definition_digest,
+                            destination,
+                            ready.references,
                             call.arguments,
                         ]
                     )
                     if cursor:
                         outcome = pages.resume(cursor, scope, call.id)
                         call.arguments = {**arguments, "result_cursor": cursor}
+                    elif tool.spec.behavior.mode == "reuse" and (
+                        hit := pages.lookup(scope, refresh)
+                    ):
+                        result = ToolResult.from_outcome(call.id, requested_name, hit)
+                        self._note_call(trace, call, result, ruling=ruling)
+                        return result
                     else:
                         outcome = await self._tools.execute_outcome(policy_name, call.arguments)
+                        if outcome.passage is not None:
+                            if (
+                                self.memory_access
+                                and self._config.continuity_ceiling == "local"
+                                and self._tools.resolve(policy_name) is tool
+                                and self._tools.available(policy_name)
+                                and ruling.matched_rule != "builtin:review"
+                            ):
+                                try:
+                                    await self.memory_access.evidence.capture(
+                                        tool.spec,
+                                        outcome,
+                                        quota=self._config.media.storage_quota_mb * 1024 * 1024,
+                                    )
+                                except AccessChanged:
+                                    raise
+                                except Exception:
+                                    log.warning("Optional source unavailable; not saved.")
+                            outcome = replace(outcome, passage=None)
                         outcome = pages.page(call.id, outcome, scope)
+                        if tool.spec.behavior.mode == "reuse":
+                            pages.remember(scope, outcome)
                 else:
                     outcome = await self._tools.execute_outcome(policy_name, call.arguments)
             except UnknownToolError:
@@ -5087,7 +5186,7 @@ class AgentLoop:
             except Exception:
                 outcome = (
                     ToolOutcome.error("The lookup failed.")
-                    if tool and tool.spec.effect == "read"
+                    if tool and not tool.spec.behavior.protected
                     else ToolOutcome.uncertain()
                 )
             if op is not None:
@@ -5148,27 +5247,6 @@ class AgentLoop:
                 result = ToolResult.from_outcome(call.id, requested_name, previous)
                 self._note_call(trace, call, result, ruling=ruling)
                 return result
-
-        # the same call parked earlier this turn: the model repeating
-        # itself must not put the same question in front of the user
-        # twice — the second proposal gets the first's held answer
-        if trace:
-            for entry in trace:
-                if (
-                    entry.get("approval_id") is not None
-                    and entry.get("name") == call.name
-                    and entry.get("params") == call.arguments
-                ):
-                    result = ToolResult(
-                        tool_call_id=call.id,
-                        name=requested_name,
-                        content=str(entry.get("result", "")),
-                        outcome=ToolOutcome.pending(entry["result"], entry["approval_id"]),
-                    )
-                    self._note_call(
-                        trace, call, result, ruling=ruling, approval_id=entry["approval_id"]
-                    )
-                    return result
 
         # the same call already parked and still waiting: one request means
         # one question in front of the user — a second row for the same
@@ -5478,6 +5556,7 @@ class AgentLoop:
                 fields["destination"] = next(iter(destinations))
         return {
             "action": tool.spec.id,
+            **({"observation": True} if not tool.spec.behavior.protected else {}),
             "account": operation_account(destination) if destination else tool.spec.account,
             "origin": origin,
             "source": source,
@@ -5700,7 +5779,12 @@ class AgentLoop:
             outcome = ToolOutcome.refused(exc.plain)
             fallback = f"the approved action couldn't run — {exc.plain}"
         except Exception:
-            outcome = ToolOutcome.uncertain()
+            outcome = (
+                ToolOutcome.error("The lookup failed.")
+                if tool and not tool.spec.behavior.protected
+                else ToolOutcome.uncertain()
+            )
+            fallback = outcome.message
         else:
             fallback = (
                 "the approved action didn't go through — the service reported "

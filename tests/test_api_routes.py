@@ -2202,7 +2202,7 @@ async def test_workspace_export_and_import_round_trip(db) -> None:
         assert exported.status_code == 200
         assert exported.content.startswith(b"AETHWSP1")
 
-        await db.execute("TRUNCATE workspace_files RESTART IDENTITY")
+        await db.execute("TRUNCATE work_evidence, workspace_files RESTART IDENTITY")
         imported = await client.post(
             "/api/workspace/import",
             params={"token": "secret"},
