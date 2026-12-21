@@ -206,6 +206,11 @@ class ScopedRead:
         for section in workspace.split("\n\n## "):
             addition = ("\n\n## " if self.workspace else "") + section
             if len(self.workspace) + len(addition) > self.budget // 5:
+                if section.startswith("[workspace]\n## User preferences (USER.md)"):
+                    for line in addition.splitlines(keepends=True):
+                        if len(self.workspace) + len(line) > self.budget // 5:
+                            break
+                        self.workspace += line
                 break
             self.workspace += addition
 

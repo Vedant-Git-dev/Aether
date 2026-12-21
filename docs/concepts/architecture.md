@@ -375,6 +375,31 @@ the channel layer and never stored, traced or recalled.
 `src/aether/workspace/` is a separate, smaller Markdown layer for identity, tone,
 preferences, and curated memory. It is not the event store.
 
+**Correcting standing knowledge.** Open Memory & Context to see profile entries,
+suggestions and recent claims with their available source descriptions. Edit or
+remove an entry, dismiss a suggestion, or correct a claim in your own words.
+When replacing an existing preference, select that entry. Refresh after a
+conflicting edit. These controls remain available while personalization is paused.
+In a verified, unrestricted owner chat that supports profile edits, send
+`/profile Tone: concise` to set or replace the named preference. Use the same
+label and a colon followed by a space. For free-form entries or ambiguous
+matches, use the panel. A request for one reply is not a profile edit.
+
+Current instructions take priority over selected work constraints, which take
+priority over profile defaults. Only the owner can confirm suggestions. Extracted
+claims, including those from previously trusted sources, do not supply instructions,
+identity or permission. Older claims without a verified origin need review. General
+notes written by the agent are searchable data, not automatic profile instructions.
+No extra model call or automatic learning from old conversations is enabled.
+
+A correction closes the old value and records its replacement in the encrypted
+workspace. Original sources, superseded entries, execution records and copies
+already sent may remain. Remove the source separately to forget it. Exact retired
+entries are blocked on restore; review older exports before importing them.
+Corrections stop queued answers and withdraw earlier generated replies from
+context because those replies may reflect the old profile. They do not cancel
+work or rewrite confirmed progress. Source-backed briefs are assembled on demand.
+
 ### Media
 
 `src/aether/media/` keeps shared and generated media encrypted in Postgres under a quota

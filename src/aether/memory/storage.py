@@ -256,8 +256,23 @@ async def older_chunk_rows(pool: asyncpg.Pool, before_id: int, limit: int) -> li
 @asynccontextmanager
 async def workspace_transaction(pool):
     async with pool.acquire() as conn, conn.transaction():
+        await guard_write(conn)
         await conn.execute("LOCK TABLE workspace_files IN SHARE ROW EXCLUSIVE MODE")
         yield conn
+
+
+async def profile_retired(conn, tags):
+    return await conn.fetchval(
+        "SELECT EXISTS(SELECT 1 FROM forgotten_events WHERE dedup_mac=ANY($1::bytea[]))", tags
+    )
+
+
+async def retire_profile(conn, marker, source):
+    await conn.execute(
+        "INSERT INTO forgotten_events (dedup_mac,source_token) VALUES ($1,$2) ON CONFLICT DO NOTHING",
+        marker,
+        source,
+    )
 
 
 async def workspace_row(pool: asyncpg.Pool, token: bytes) -> asyncpg.Record | None:
@@ -694,7 +709,7 @@ class MemoryAccess:
             return False
 
     @asynccontextmanager
-    async def change(self, preferences=None, *, expected=None, invalidate=False):
+    async def change(self, preferences=None, *, expected=None, invalidate=False, profile=False):
         """Publish the revision and the whole cleanup in one transaction.
 
         No retry queue to drain after a crash. Unattributed derived caches
@@ -715,8 +730,15 @@ class MemoryAccess:
                 blob,
                 self.cipher.key_id,
             )
+            if profile:
+                # Work, attachments and owner choices are primary records.
+                # Only generated offers and live replies used the old profile.
+                await conn.execute("LOCK TABLE workspace_files IN SHARE ROW EXCLUSIVE MODE")
+                await self._retire_profile_context(conn)
+            else:
+                await conn.execute("DELETE FROM focus; DELETE FROM conclusions")
             await conn.execute(
-                "DELETE FROM focus; DELETE FROM conclusions; DELETE FROM held_notes; UPDATE deliveries SET status='abandoned' WHERE status IN ('failed','queued')"
+                "DELETE FROM held_notes; UPDATE deliveries SET status='abandoned' WHERE status IN ('failed','queued')"
             )
             if new != old:
                 await conn.execute("DELETE FROM work_evidence")
@@ -727,6 +749,30 @@ class MemoryAccess:
                     "UPDATE chat_messages SET scope_token=NULL WHERE direction='out' AND scope_token IS NOT NULL"
                 )
             yield conn
+
+    async def _retire_profile_context(self, conn):
+        changes = []
+        async for row in conn.cursor("SELECT chat_ref_token,state_enc FROM focus FOR UPDATE"):
+            token = row["chat_ref_token"]
+            aad = f"focus:state_enc:{token.hex()}"
+            body = self.cipher.decrypt_json(row["state_enc"], aad)
+            if body.get("last_offer"):
+                body["last_offer"] = None
+                changes.append((self.cipher.encrypt_json(body, aad), self.cipher.key_id, token))
+        if changes:
+            await conn.executemany(
+                "UPDATE focus SET state_enc=$1,key_version=$2 WHERE chat_ref_token=$3", changes
+            )
+        stale = []
+        async for row in conn.cursor("SELECT key_token,value_enc FROM conclusions FOR UPDATE"):
+            token = row["key_token"]
+            body = self.cipher.decrypt_json(
+                row["value_enc"], f"conclusions:value_enc:{token.hex()}"
+            )
+            if body.get("source") == "live":
+                stale.append(token)
+        if stale:
+            await conn.execute("DELETE FROM conclusions WHERE key_token=ANY($1::bytea[])", stale)
 
     async def pause_sources(self):
         rev, controls = await self.read()

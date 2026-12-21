@@ -38,7 +38,7 @@ from .commitments import Commitments
 from .crypto import Cipher
 from .enrich import Enricher, ExtractedFact, enrichment_text, heuristic_floor, is_reminder_request
 from .entities import Entities, Sender, normalize_handle
-from .facts import Facts
+from .facts import OWNER_LABELS, Facts
 from .indexes import IndexedEvent, MemoryIndex, decode_event_row, decode_extra
 from .mail import MAIL_KIND, parse_addresses
 from .storage import guard_write
@@ -482,19 +482,11 @@ class EventStore:
         if self.access and not await self.access.current(revision()):
             return
         extra: dict[str, Any] = {}
-        trusted = True
         if self._entities is not None:
             try:
                 extra.update(await self._link_addresses(event_id, kind, payload))
             except Exception:
                 log.warning("entity linking failed for event %s", event_id, exc_info=True)
-        if self._entities is not None and kind == MAIL_KIND:
-            # a mail from someone other than the owner is untrusted content:
-            # it can inform recall, but it cannot establish a reserved fact
-            try:
-                trusted = await self._mail_is_trusted(payload)
-            except Exception:
-                trusted = False
         if self._enricher is not None and self._enrichment:
             try:
                 result = await self._enricher.enrich(
@@ -528,7 +520,7 @@ class EventStore:
                         media_id=_int_or_none(payload.get("media_id")),
                     )
                 if self._facts is not None and result.facts:
-                    await self._consolidate_facts(result.facts, event_id, trusted)
+                    await self._consolidate_facts(result.facts, event_id, kind == "chat_message")
                 if result.noise and self._indexer is not None:
                     # a noise event keeps its one-line summary instead of a
                     # chunk per paragraph, so it stops winning retrieval
@@ -588,60 +580,33 @@ class EventStore:
             return {}
         return {"entities": seen}
 
-    async def _mail_is_trusted(self, payload: dict[str, Any]) -> bool:
-        """True when the mail came from one of the owner's own addresses.
-
-        A mail from anyone else is untrusted content: it may be recalled,
-        but it cannot establish a reserved fact (identity, contacts,
-        policy, alerts) on its own.
-        """
-        assert self._entities is not None
-        addresses = parse_addresses(payload.get("sender"))
-        if not addresses:
-            return True
-        for address in addresses:
-            if await self._entities.is_owner_address("email", address.address):
-                return True
-        return False
-
     async def _consolidate_facts(
-        self, candidates: list[ExtractedFact], event_id: int, trusted: bool
+        self, candidates: list[ExtractedFact], event_id: int, conversation: bool
     ) -> None:
         """Fold the classifier's candidate claims into the facts layer.
 
         One bad candidate never costs the others, and the event id is the
-        mandatory provenance. The subject resolves to the owner's identity
-        when the claim is about the user, and otherwise stays a label in the
-        fact's own sealed body.
+        mandatory provenance. An extracted subject is a label, not a
+        verified identity binding, even when it names the owner.
         """
         assert self._facts is not None
         for candidate in candidates:
             try:
-                subject_id = await self._fact_subject_identity(candidate.subject)
+                subject = candidate.subject
+                if subject.strip().casefold() in OWNER_LABELS:
+                    subject = "user"
                 await self._facts.consolidate(
-                    subject_identity_id=subject_id,
-                    subject=candidate.subject,
+                    subject_identity_id=None,
+                    subject=subject,
                     key=candidate.key,
                     value=candidate.value,
                     type=candidate.type,
                     provenance=[event_id],
-                    trusted=trusted,
+                    trusted=False,
+                    inferred=conversation,
                 )
             except Exception:
                 log.warning("could not consolidate a fact from event %s", event_id)
-
-    async def _fact_subject_identity(self, subject: str) -> int | None:
-        """The owner's identity when the claim is about the user, else None."""
-        if self._entities is None:
-            return None
-        label = " ".join((subject or "").split()).lower()
-        if label not in {"user", "me", "i", "owner", "myself"}:
-            return None
-        try:
-            owner = await self._entities.owner_entity()
-        except Exception:
-            return None
-        return owner.id if owner is not None else None
 
     async def merge_meta(
         self,

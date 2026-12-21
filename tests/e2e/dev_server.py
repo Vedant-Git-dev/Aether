@@ -912,7 +912,14 @@ class FakeMemoryControl:
         ]
         self.claim_rows = [
             {"id": 3, "kind": "evidence", "plain": "Partial web excerpt: Service starts at noon."},
-            {"id": 1, "kind": "fact", "plain": "you — favourite tea: masala chai"},
+            {
+                "id": 1,
+                "kind": "fact",
+                "plain": "Needs review · Outside claim: you — favourite tea: masala chai",
+                "sources": [
+                    {"id": 3, "plain": "an email from Sam about the Thursday confirmation"}
+                ],
+            },
             {"id": 2, "kind": "commitment", "plain": "promise: send Sam the deck"},
         ]
         self.forgotten: list[tuple[str, int]] = []
@@ -961,6 +968,15 @@ class FakeMemoryControl:
             needle = query.lower()
             return [row for row in self.rows if needle in row["plain"].lower()][:limit]
         return self.rows[:limit]
+
+    async def revise_profile(self, workspace, *, expected, version, position, text, claim):
+        assert expected == self.revision and version == str(workspace.version)
+        workspace.profile_rows = [
+            {"position": 0, "plain": text, "pending": False, "source": "Your workspace"}
+        ]
+        workspace.version += 1
+        self.revision += 1
+        self.claim_rows = [r for r in self.claim_rows if r["kind"] != "fact" or r["id"] != claim]
 
     async def claims(self, *, limit: int = 50) -> list[dict]:
         return self.claim_rows[:limit]
@@ -1375,6 +1391,12 @@ class FakeWorkspace:
 
     async def pending_profile(self) -> list[WorkspaceEntry]:
         return [e for e in self.entries if e.status == "pending"]
+
+    version = 0
+    profile_rows = []
+
+    async def knowledge(self):
+        return {"version": str(self.version), "entries": self.profile_rows}
 
     async def confirm_profile(self, entry_ids: list[str]) -> int:
         confirmed = 0

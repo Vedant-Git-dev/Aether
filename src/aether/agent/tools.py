@@ -1525,8 +1525,11 @@ def register_native_tools(
             return ToolOutcome.refused(f"not saved: {exc}")
         except WorkspaceWriteError as exc:
             return ToolOutcome.error(f"not saved — {exc}")
-        if params.get("supersedes") and getattr(memory_control, "access", None):
-            await memory_control.access.invalidate()
+        if kind in ("preference", "profile"):
+            return ToolOutcome.confirmed(
+                f"Saved to the workspace as entry {entry_id}. Pending owner review, not applied.",
+                entry_id=entry_id,
+            )
         return ToolOutcome.confirmed(
             f"Saved to the workspace as entry {entry_id}.", entry_id=entry_id
         )
@@ -2350,8 +2353,7 @@ def register_native_tools(
                         "facts, default 'Notes'), kind=profile (USER.md's "
                         "Profile section, a durable fact about who the user "
                         "is — anything you inferred yourself is pending "
-                        "until they confirm it; pass supersedes with the ids "
-                        "of entries a correction replaces), or kind=daily "
+                        "until they confirm it; only the owner can correct existing entries), or kind=daily "
                         "(today's working notes, for context worth keeping "
                         "only for this session). Refuses anything that looks "
                         "like a secret, password, or API key.",
@@ -2373,7 +2375,7 @@ def register_native_tools(
                             "supersedes": {
                                 "type": "array",
                                 "items": {"type": "string"},
-                                "description": "preference/profile only: entry ids this one replaces",
+                                "description": "legacy hint only; cannot replace a confirmed entry",
                             },
                         },
                         ["text", "kind"],

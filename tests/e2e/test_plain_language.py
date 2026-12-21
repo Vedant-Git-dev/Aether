@@ -197,6 +197,16 @@ def test_plain_renderings_against_the_fixture(page, live_server, token) -> None:
     assert "you — favourite tea: masala chai" in text
     assert "search by meaning is on" in text
 
+    claim = page.get_by_test_id("memory-claim-fact-1")
+    claim.get_by_text("View source").click()
+    assert "an email from Sam" in claim.inner_text()
+    claim.get_by_text("Correct in my profile").click()
+    page.get_by_label("Standing entry in your own words").fill("Favourite tea: mint")
+    page.get_by_role("button", name="Save to profile").click()
+    page.get_by_text("Profile updated.").wait_for()
+    claim.wait_for(state="detached")
+    page.get_by_text("Favourite tea: mint").wait_for()
+
     evidence = page.get_by_test_id("memory-claim-evidence-3")
     assert "Partial web excerpt: Service starts at noon." in evidence.inner_text()
     evidence.get_by_role("button", name="Forget", exact=True).click()

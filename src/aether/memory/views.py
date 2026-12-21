@@ -254,7 +254,15 @@ class Views:
         except Exception:
             log.warning("could not read active facts for the brief", exc_info=True)
             return []
-        facts = [fact for fact in facts if self._index.visible_sources(fact.provenance)]
+        # The legacy trusted bit also covered arbitrary documents. Only
+        # explicit assertions belong in the owner brief; outside information
+        # is still available through its scoped source, not as instructions.
+        facts = [
+            fact
+            for fact in facts
+            if (not in_model_context() or fact.origin == "statement")
+            and self._index.visible_sources(fact.provenance)
+        ]
         if not facts:
             return []
         wanted = set(entity_ids)

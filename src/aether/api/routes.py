@@ -1340,6 +1340,47 @@ async def change_work(request: Request, key: UUID, body: WorkChange):
     return await _work(request, key=key, change=body)
 
 
+class ProfileRevision(BaseModel, extra="forbid", strict=True):
+    expected: int = Field(ge=0)
+    version: str = Field(min_length=1, max_length=128)
+    position: int | None = Field(default=None, ge=0)
+    text: str = Field(max_length=500)
+    claim: int | None = Field(default=None, gt=0)
+
+
+@router.get("/api/memory/profile")
+async def memory_profile(request: Request):
+    if not _authorized(request, None):
+        raise HTTPException(401, "Sign in to review your profile.")
+    workspace = getattr(request.app.state, "workspace", None)
+    if not workspace:
+        return None
+    expected, _ = await _memory_control(request).access.read()
+    return {"expected": expected, **await workspace.knowledge()}
+
+
+@router.put("/api/memory/profile")
+async def revise_profile(request: Request, body: ProfileRevision):
+    if not _authorized(request, None):
+        raise HTTPException(401, "Sign in to change your profile.")
+    workspace = getattr(request.app.state, "workspace", None)
+    if not workspace:
+        raise HTTPException(503, "Your workspace is unavailable.")
+    try:
+        await _memory_control(request).revise_profile(workspace, **body.model_dump())
+    except AccessChanged as exc:
+        raise HTTPException(409, "Memory changed. Refresh before editing again.") from exc
+    except ValueError as exc:
+        raise HTTPException(
+            422, "Review the entry. Use a single line without credentials or duplicate settings."
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            503, "Could not verify your profile. Refresh before editing again."
+        ) from exc
+    return await memory_profile(request)
+
+
 @router.get("/api/memory/controls")
 async def memory_controls(request: Request):
     if not _authorized(request, None):

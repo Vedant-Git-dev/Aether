@@ -3,6 +3,7 @@
 // page shows (the `plain` field); nothing internal — an id, an event kind, a
 // raw timestamp — is rendered. The context graph below is unchanged.
 import { useEffect, useMemo, useState } from "react";
+import ProfileReview from "../components/ProfileReview.jsx";
 import PageHead from "../components/PageHead.jsx";
 import { Card, Button, Field, Loading } from "../components/ui.jsx";
 import EmptyState, { NoToken } from "../components/EmptyState.jsx";
@@ -127,6 +128,32 @@ export default function MemoryPage() {
   const [controls, setControls] = useState(null);
   const [status, setStatus] = useState("");
 
+  const [profile, setProfile] = useState(null);
+  const otherClaims = claims.filter((claim) => claim.kind !== "fact");
+
+  async function saveProfile(edit) {
+    setBusy("profile");
+    setStatus("");
+    setError("");
+    try {
+      const result = await api("/api/memory/profile", {
+        method: "PUT", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ expected: profile.expected, version: profile.version, ...edit }),
+      });
+      setProfile(result);
+      setControls(await api("/api/memory/controls"));
+      setClaims((await api("/api/memory/claims")).claims);
+      setOverview(await api("/api/memory/overview"));
+      setStatus("Profile updated.");
+      return true;
+    } catch (e) {
+      setError(e.message);
+      return false;
+    } finally {
+      setBusy("");
+    }
+  }
+
   async function change(key, value) {
     setBusy("controls");
     setError("");
@@ -137,6 +164,7 @@ export default function MemoryPage() {
         body: JSON.stringify({ ...controls, preferences: { ...controls.preferences, [key]: value } }),
       });
       setControls(result);
+      setProfile(await api("/api/memory/profile"));
       setClaims((await api("/api/memory/claims")).claims);
       setStatus(result.preferences[key] === value ? "Memory choices saved." : "Memory changed. Review your choices.");
     } catch {
@@ -166,8 +194,10 @@ export default function MemoryPage() {
       api("/api/memory/items"),
       api("/api/memory/claims"),
       api("/api/memory/controls"),
+      api("/api/memory/profile"),
     ])
-      .then(([o, i, c, choices]) => {
+      .then(([o, i, c, choices, profile]) => {
+        if (alive) setProfile(profile);
         if (alive) setControls(choices);
         if (!alive) return;
         setOverview(o);
@@ -206,6 +236,7 @@ export default function MemoryPage() {
       if (result.overview) setOverview(result.overview);
       setStatus("Forgot the selected item.");
       setControls(await api("/api/memory/controls"));
+      setProfile(await api("/api/memory/profile"));
       if (kind === "event") setClaims((await api("/api/memory/claims")).claims);
       if (kind === "event") setItems((rows) => rows.filter((row) => row.id !== id));
       else setClaims((rows) => rows.filter((row) => !(row.id === id && row.kind === kind)));
@@ -289,11 +320,14 @@ export default function MemoryPage() {
             )}
           </Card>
 
-          {claims.length > 0 && (
+          <ProfileReview key={`${profile?.expected}:${profile?.version}`} profile={profile}
+            claims={claims.filter((claim) => claim.kind === "fact")} busy={Boolean(busy)} onSave={saveProfile}
+            onForget={(claim) => <ForgetControl kind="fact" id={claim.id} busy={busy === `fact:${claim.id}`} onForget={(id) => forget("fact", id)} />} />
+          {otherClaims.length > 0 && (
             <Card className="mb-4 p-5">
               <h2 className="mb-3 text-[13px] font-medium text-ink">Claims and promises</h2>
               <ul className="divide-y divide-[var(--aether-hairline)]">
-                {claims.map((claim) => (
+                {otherClaims.map((claim) => (
                   <li
                     key={`${claim.kind}:${claim.id}`}
                     data-testid={`memory-claim-${claim.kind}-${claim.id}`}

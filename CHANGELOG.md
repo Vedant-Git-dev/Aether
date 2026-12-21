@@ -8,6 +8,10 @@ Notable changes to Aether are grouped by release. This project follows
 
 ### Upgrade notes
 
+- Older extracted claims need owner review before they can guide your profile.
+  Review old workspace exports before restoring: a retired profile entry can
+  prevent a restore. No database migration or new setting is required.
+
 - Startup adds encrypted storage for ongoing work. No backfill or setup is
   needed. Saving objectives and new reply references are not enabled in this
   release. Existing schedules and approvals remain independent.
@@ -34,6 +38,11 @@ Notable changes to Aether are grouped by release. This project follows
   No new environment variables are required.
 
 ### Added
+
+- Review preferences, suggestions and the sources of disputed claims together
+  in Memory & Context. Correct a standing entry there or use `/profile Label: value`
+  in a verified owner chat. Changing the profile stops pending replies that may
+  use the old value. One-off requests do not replace standing preferences.
 
 - In Memory & Context, choose private text chat before sending a Telegram
   or Discord message, pause optional context, and preview what forgetting
