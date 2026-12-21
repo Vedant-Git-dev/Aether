@@ -69,6 +69,7 @@ from ..llm.types import PLAIN_PARAM, Message, ToolCall, ToolResult, WireSpec
 from ..logging_setup import log_trace_counts
 from ..memory.access import at_revision
 from ..memory.access import revision as memory_revision
+from ..memory.commitment_focus import commitment_focus
 from ..memory.conclusions import Conclusions
 from ..memory.context import ContextBuilder
 from ..memory.deliveries import FAILED, Deliveries
@@ -79,6 +80,7 @@ from ..memory.held_notes import HeldNotes, MemoryHeldNotes
 from ..memory.inbound import MemoryInboundStates, inbound_key
 from ..memory.mail import MAIL_KIND, MAIL_SOURCE, render_mail_event, split_mail
 from ..memory.pipeline import QueryPipeline
+from ..memory.query import refers_back
 from ..memory.salience import Salience
 from ..memory.timewindow import in_quiet_window as _in_quiet_window
 from ..memory.timewindow import local_clock as _local_clock
@@ -87,6 +89,7 @@ from ..memory.timewindow import parse_quiet_hours as _parse_quiet_hours
 from ..memory.vectors import MemoryHit, VectorMemory
 from ..memory.verify import find_findings, unsupported
 from ..memory.views import Views, wants_attention
+from ..memory.work import WorkStore
 from ..message_catalog import render as render_message
 from ..origin import (
     OriginKind,
@@ -123,6 +126,7 @@ from ..scope import (
 )
 from ..secret_env import EnvResolver
 from ..secret_store import SecretStore
+from ..tools.manifest import manifests
 from ..tools.model import FieldError, PreparedCall, digest, validate_arguments
 from ..tools.pages import ResultPages
 from ..tools.result import ToolOutcome, is_queued
@@ -163,6 +167,15 @@ from .tools import (
 )
 from .traces import ALERT, CARRY_OUT, SCHEDULED, TURN, Traces
 from .triage import TriageDecision, triage_unprompted
+
+# The approval has the reviewed fields. Never turn a work edit into a
+# second searchable copy, or make the diagnostics another work store.
+_WORK_TOOLS = frozenset(
+    name
+    for spec in manifests().values()
+    if spec.id in ("work.change", "work.inspect")
+    for name in (spec.id, spec.legacy, spec.wire_name)
+)
 
 log = logging.getLogger("aether.agent")
 
@@ -876,6 +889,7 @@ class AgentLoop:
         entities: Entities | None = None,
         views: Views | None = None,
         focus: Focus | None = None,
+        work: WorkStore | None = None,
         conclusions: Conclusions | None = None,
         deliveries: Deliveries | None = None,
         inbound_states: Any = None,
@@ -938,6 +952,7 @@ class AgentLoop:
         # object and the live-state conclusions
         self._views = views
         self._focus = focus
+        self._work = work
         self._conclusions = conclusions
         # the routed query pipeline (routing, lexical + vector fusion, gate,
         # packing). Behind memory.query_pipeline; without it the old vector
@@ -2983,6 +2998,23 @@ class AgentLoop:
         offered_outcomes = {spec.name for spec in outcome_tools}
 
         private_chat = bool(messages and messages[0].surface == "whatsapp")
+        selection = None
+        if (
+            messages
+            and not private_chat
+            and self._work
+            and self._work.enabled
+            and memory_revision()
+        ):
+            # A resumed turn has no reliable selection snapshot. Never attach
+            # its receipt to work chosen after the original request.
+            selection = False
+            if resume is None and len(messages) == 1 and not messages[0].forwarded:
+                try:
+                    state = await self._focus.get(scope_key())
+                    selection = state.selected_at if state else None
+                except Exception:
+                    log.warning("Could not verify work selection.")
         scoped_memory = messages[0].connector.sync if private_chat else None
         chat_version = scoped_memory.version if private_chat else None
         recalled: list[dict[str, Any]] = []
@@ -3934,7 +3966,13 @@ class AgentLoop:
                     and trace.get("chat_refs")
                     and await self._current(messages[0])
                 ):
-                    await self._update_focus(messages, observations, reply)
+                    await self._update_focus(
+                        messages,
+                        observations,
+                        reply,
+                        selection=selection,
+                        reply_ref=trace["chat_refs"].get(messages[0].surface, ""),
+                    )
                     await self._record_state_conclusion(messages, reply)
             except Exception:
                 log.warning("focus/conclusion update failed — continuing", exc_info=True)
@@ -4680,7 +4718,13 @@ class AgentLoop:
                 log.warning("could not record a delivery notice", exc_info=True)
 
     async def _update_focus(
-        self, messages: list[InboundMessage], observations: list[Event], reply: str
+        self,
+        messages: list[InboundMessage],
+        observations: list[Event],
+        reply: str,
+        *,
+        selection=None,
+        reply_ref="",
     ) -> None:
         """Persist what the finished turn was about.
 
@@ -4702,21 +4746,40 @@ class AgentLoop:
                 "at": datetime.now(UTC).isoformat(),
             }
         open_task: dict[str, Any] | None = None
-        if self._views is not None:
+        message = messages[0]
+        if self._views is not None and len(messages) == 1 and not message.forwarded:
             try:
-                open_items = await self._views.commitments_view(limit=1)
+                items = await self._views.commitments_view(limit=50)
+                quote = ""
+                prior = None
+                if message.reply_to_id:
+                    if (
+                        message.reply_to_text
+                        and not memory_revision()
+                        and await self._trace_for_ref(message.surface, message.reply_to_id)
+                    ):
+                        quote = message.reply_to_text
+                elif items and refers_back(message.text):
+                    prior = await self._focus.get(chat_ref)
+                open_task = commitment_focus(
+                    message.text,
+                    items,
+                    now=datetime.now(UTC),
+                    quote=quote,
+                    quoted=bool(message.reply_to_id),
+                    prior=prior,
+                )
             except Exception:
-                open_items = []
-            if open_items:
-                first = open_items[0]
-                open_task = {
-                    "commitment_id": first.id,
-                    "summary": first.text[:200],
-                    "due_at": first.due_at.astimezone(UTC).isoformat() if first.due_at else None,
-                }
+                log.warning("Could not verify current commitment.")
         await require_access()
         await self._focus.record_turn(
             chat_ref,
+            work=self._work,
+            selection=selection,
+            reply_ref=reply_ref,
+            exchange=message.message_id,
+            quote=message.reply_to_id,
+            text=message.text,
             entities=entities,
             offer=offer,
             open_task=open_task,
@@ -4802,6 +4865,11 @@ class AgentLoop:
             }
         )
 
+        if call.name in _WORK_TOOLS:
+            trace[-1].update(params={}, plain=describe_call(call.name, {}), data={})
+            if result.status == "ok":
+                label = describe_outcome(call.name, {})
+                trace[-1].update(result=label, message=label)
         if preliminary is not None:
             trace[-1]["preliminary"] = {
                 "decision": preliminary.decision.value,
@@ -5049,7 +5117,14 @@ class AgentLoop:
             # Reuse only the notice, never an approved result or a grant.
             if any(entry.get("approval_id") for entry in trace or ()):
                 review = await self._review(
-                    tool, call.name, arguments, ruling, turn.payload(), origin, destination
+                    tool,
+                    call.name,
+                    arguments,
+                    ruling,
+                    turn.payload(),
+                    origin,
+                    destination,
+                    ready.references if tool else None,
                 )
                 pending = await self._approvals.find_pending(
                     call.name, arguments, tool.spec.definition_digest, review
@@ -5256,7 +5331,14 @@ class AgentLoop:
         )
         try:
             review = await self._review(
-                tool, call.name, call.arguments, ruling, turn.payload(), origin, destination
+                tool,
+                call.name,
+                call.arguments,
+                ruling,
+                turn.payload(),
+                origin,
+                destination,
+                ready.references if tool else None,
             )
         except ProviderError as exc:
             result = ToolResult(
@@ -5481,10 +5563,17 @@ class AgentLoop:
         origin: dict,
         source: str | None,
         destination=None,
+        references=None,
     ) -> dict:
         self._surfaces.messaging = self._config.messaging
         context = self._review_context()
         reference = origin.get("reference", {})
+        if tool.spec.id == "work.change" and (
+            origin["kind"] != OriginKind.OWNER_MESSAGE
+            or not scope_key()
+            or not reference.get("message_ids")
+        ):
+            raise ProviderError("Ask directly from the original conversation.")
         if not _same_whatsapp_link(reference, context["destinations"].get("whatsapp")):
             raise ProviderError("The linked account changed. Please request this action again.")
         if self._config.messaging.whatsapp.enabled:
@@ -5518,6 +5607,9 @@ class AgentLoop:
             fields.update(destination["fields"])
         else:
             fields.update(params)
+        if tool.spec.id == "work.change" and "work_id" in fields:
+            fields.pop("work_id")
+            fields["current_objective"] = references["current_objective"]
         if tool.spec.id in {"schedule.create", "alerts.create", "alerts.offer", "alerts.update"}:
             target = params.get("tool_name") or (params.get("action") or {}).get("tool")
             if target:
@@ -5619,6 +5711,7 @@ class AgentLoop:
             previous["origin"],
             previous["source"],
             ready.destination,
+            ready.references,
         )
 
     async def recover_writes(self) -> None:
@@ -5704,7 +5797,7 @@ class AgentLoop:
         trace: dict[str, Any] = {
             "approval_id": approval.id,
             "tool": approval.tool_name,
-            "params": approval.params,
+            "params": {} if approval.tool_name in _WORK_TOOLS else approval.params,
             "decided_by": approval.decided_by,
         }
         tool = self._tools.get(approval.tool_name)
@@ -5828,6 +5921,8 @@ class AgentLoop:
         )
         if not claimed or outcome.status == "refused":
             await self._decision_send(approval, fallback if not claimed else outcome.message)
+        elif tool and tool.spec.id == "work.change" and outcome.status == "ok":
+            await self._decision_send(approval, outcome.message)
         elif unresolved:
             await self._decision_send(approval, fallback)
         else:
@@ -5909,6 +6004,8 @@ class AgentLoop:
         request kept looking open ("which mail did you mean?") hours after
         it ran. Recording must never break the act itself, so a failed
         write is a log line, not a raise."""
+        if approval.tool_name in _WORK_TOOLS:
+            return
         try:
             ingest = await self._events.ingest(
                 source="agent",

@@ -13,8 +13,9 @@ is the storage and the bounded shape, not the resolution.
 from __future__ import annotations
 
 import logging
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import asyncpg
@@ -60,8 +61,43 @@ class FocusState:
     recent_attachments: list[dict[str, Any]] = field(default_factory=list)
     updated_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
+    active_work: str = ""
+    selected_at: datetime | None = None
+    recent_work: list[str] = field(default_factory=list)
+    anchors: list[dict[str, str]] = field(default_factory=list)
+    last_exchange: str = ""
+
+    def select(self, key: str):
+        self.active_work = key
+        self.selected_at = datetime.now(UTC)
+        self.open_task = None
+        self.recent_work = [key, *(i for i in self.recent_work if i != key)][:5]
+
+    def remove(self, key: str):
+        if self.active_work == key:
+            self.active_work = ""
+            self.selected_at = None
+        self.recent_work = [i for i in self.recent_work if i != key]
+        self.anchors = [a for a in self.anchors if a.get("work") != key]
+
+    def target(self, quote: str):
+        if quote:
+            return next((a["work"] for a in self.anchors if a["reply"] == quote), "")
+        if (
+            self.selected_at
+            and self.selected_at.tzinfo
+            and timedelta(0) <= datetime.now(UTC) - self.selected_at < timedelta(hours=24)
+        ):
+            return self.active_work
+        return ""
+
     def to_payload(self) -> dict[str, Any]:
         return {
+            "active_work": self.active_work,
+            "selected_at": self.selected_at.isoformat() if self.selected_at else None,
+            "recent_work": self.recent_work[:5],
+            "anchors": self.anchors[:8],
+            "last_exchange": self.last_exchange,
             "recent_entities": [int(e) for e in self.recent_entities[:MAX_RECENT_ENTITIES]],
             "last_offer": self.last_offer,
             "open_task": self.open_task,
@@ -92,7 +128,24 @@ class FocusState:
         if not attachments and last_attachment is not None:
             # an older row: the single attachment is the whole set
             attachments = [last_attachment]
+
+        def text(key):
+            return data[key] if isinstance(data.get(key), str) else ""
+
+        def items(key):
+            return data[key] if isinstance(data.get(key), list) else []
+
         return cls(
+            active_work=text("active_work"),
+            selected_at=_optional_time(data.get("selected_at")),
+            recent_work=[i for i in items("recent_work") if isinstance(i, str)][:5],
+            anchors=[
+                a
+                for a in items("anchors")
+                if isinstance(a, dict)
+                and all(isinstance(a.get(k), str) for k in ("reply", "work", "exchange"))
+            ][:8],
+            last_exchange=text("last_exchange"),
             recent_entities=entities[:MAX_RECENT_ENTITIES],
             last_offer=_dict_or_none(data.get("last_offer")),
             open_task=_dict_or_none(data.get("open_task")),
@@ -119,11 +172,11 @@ class Focus:
     def _aad(self, token: bytes) -> str:
         return f"focus:state_enc:{token.hex()}"
 
-    async def get(self, chat_ref: str) -> FocusState | None:
+    async def get(self, chat_ref: str, conn=None) -> FocusState | None:
         """The current state, or None when there is none (or it cannot be
         read — a lost object costs a reference, never the turn)."""
         token = self._token(chat_ref)
-        row = await self._pool.fetchrow(
+        row = await (conn or self._pool).fetchrow(
             "SELECT state_enc FROM focus WHERE chat_ref_token = $1", token
         )
         if row is None:
@@ -136,21 +189,51 @@ class Focus:
             log.warning("focus state undecryptable — treated as empty")
             return None
 
+    async def selected(self, conn, homes):
+        tokens = {self._token(home) for home in homes}
+        if not tokens:
+            return set()
+        rows = await conn.fetch(
+            "SELECT chat_ref_token,state_enc FROM focus WHERE chat_ref_token=ANY($1::bytea[])",
+            list(tokens),
+        )
+        keys = set()
+        for row in rows:
+            try:
+                payload = self._cipher.decrypt_json(
+                    row["state_enc"], aad=self._aad(row["chat_ref_token"])
+                )
+                keys.add(FocusState.from_payload(payload).target(""))
+            except Exception:
+                log.warning("Could not read a work selection.")
+        return keys
+
     async def save(self, chat_ref: str, state: FocusState) -> None:
-        token = self._token(chat_ref)
-        state.updated_at = datetime.now(UTC)
         async with self._pool.acquire() as conn, conn.transaction():
             await guard_write(conn)
-            await conn.execute(
-                "INSERT INTO focus (chat_ref_token, state_enc, key_version, updated_at)"
-                " VALUES ($1, $2, $3, now())"
-                " ON CONFLICT (chat_ref_token) DO UPDATE SET"
-                " state_enc = EXCLUDED.state_enc, key_version = EXCLUDED.key_version,"
-                " updated_at = now()",
-                token,
-                self._cipher.encrypt_json(state.to_payload(), aad=self._aad(token)),
-                self._cipher.key_id,
-            )
+            await self._write(conn, chat_ref, state)
+
+    @asynccontextmanager
+    async def edit(self, conn, chat_ref):
+        # Work transitions and delivery both hold the access lock. A turn
+        # may not restore an earlier selection after cancellation.
+        state = await self.get(chat_ref, conn) or FocusState()
+        yield state
+        await self._write(conn, chat_ref, state)
+
+    async def _write(self, conn, chat_ref, state):
+        token = self._token(chat_ref)
+        state.updated_at = datetime.now(UTC)
+        await conn.execute(
+            "INSERT INTO focus (chat_ref_token, state_enc, key_version, updated_at)"
+            " VALUES ($1, $2, $3, now())"
+            " ON CONFLICT (chat_ref_token) DO UPDATE SET"
+            " state_enc = EXCLUDED.state_enc, key_version = EXCLUDED.key_version,"
+            " updated_at = now()",
+            token,
+            self._cipher.encrypt_json(state.to_payload(), aad=self._aad(token)),
+            self._cipher.key_id,
+        )
 
     async def record_turn(
         self,
@@ -161,6 +244,12 @@ class Focus:
         open_task: dict[str, Any] | None | object = LEAVE,
         attachment: dict[str, Any] | None = None,
         attachments: list[dict[str, Any]] | None = None,
+        exchange: str = "",
+        reply_ref: str = "",
+        quote: str = "",
+        selection=None,
+        work=None,
+        text="",
     ) -> FocusState:
         """Fold one finished turn into the object.
 
@@ -173,7 +262,40 @@ class Focus:
         the turn did not resolve it, and an explicit value (including None,
         when nothing is open) otherwise.
         """
+        if work and work.enabled:
+            from .access import revision
+
+            async with self._pool.acquire() as conn, conn.transaction():
+                rev, controls = await work.access.read(conn)
+                if not rev or rev != revision() or controls.restricted:
+                    return FocusState()
+                async with self.edit(conn, chat_ref) as state:
+                    if selection is not False and state.selected_at != selection:
+                        return state
+                    if exchange and reply_ref and selection is not False:
+                        key = await work.anchor(conn, chat_ref, state, quote, text)
+                        state.last_exchange = exchange
+                        anchor = {"exchange": exchange, "reply": reply_ref, "work": key}
+                        state.anchors = [
+                            anchor,
+                            *(a for a in state.anchors if a["reply"] != reply_ref),
+                        ][:8]
+                    self._merge(
+                        state,
+                        entities,
+                        offer,
+                        None if state.target("") else open_task,
+                        attachment,
+                        attachments,
+                    )
+                    return state
         state = await self.get(chat_ref) or FocusState()
+        self._merge(state, entities, offer, open_task, attachment, attachments)
+        await self.save(chat_ref, state)
+        return state
+
+    @staticmethod
+    def _merge(state, entities, offer, open_task, attachment, attachments):
         if entities:
             merged: list[int] = []
             for entity_id in list(entities) + list(state.recent_entities):
@@ -199,5 +321,3 @@ class Focus:
             state.recent_attachments = [attachment, *existing][:MAX_RECENT_ATTACHMENTS]
         if open_task is not LEAVE:
             state.open_task = open_task  # type: ignore[assignment]
-        await self.save(chat_ref, state)
-        return state

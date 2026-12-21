@@ -945,3 +945,73 @@ class EvidenceStore:
                 plain = "Unreadable temporary source."
             result.append({"id": row["id"], "kind": "evidence", "plain": plain})
         return result
+
+
+async def work_rows(conn, owners, homes, *, item=None, cursor=None, limit=1):
+    return await conn.fetch(
+        """SELECT * FROM work_items WHERE owner_token=ANY($1::bytea[])
+        AND ($2::bytea[] IS NULL OR scope_token=ANY($2))
+        AND ($3::uuid IS NULL OR id=$3) AND ($4::uuid IS NULL OR id>$4)
+        ORDER BY id LIMIT $5""",
+        owners,
+        homes,
+        item,
+        cursor,
+        limit,
+    )
+
+
+async def write_work(conn, cipher, key, owner, home, status, expected, body):
+    # The caller holds the access row through the focus change and read-back.
+    blob = cipher.encrypt_json(body, f"work_items:body_enc:{key}:{expected + 1}:{status}")
+    if expected:
+        return await conn.fetchrow(
+            """UPDATE work_items SET owner_token=$2,scope_token=$3,
+            status=$4,key_version=$5,body_enc=$6,revision=revision+1,updated_at=clock_timestamp()
+            WHERE id=$1 AND revision=$7 RETURNING *""",
+            key,
+            owner,
+            home,
+            status,
+            cipher.key_id,
+            blob,
+            expected,
+        )
+    return await conn.fetchrow(
+        """INSERT INTO work_items
+        (id,owner_token,scope_token,status,key_version,body_enc,revision)
+        VALUES ($1,$2,$3,$4,$5,$6,1) ON CONFLICT DO NOTHING RETURNING *""",
+        key,
+        owner,
+        home,
+        status,
+        cipher.key_id,
+        blob,
+    )
+
+
+async def delete_work(conn, key, revision, owners):
+    return await conn.fetchval(
+        "DELETE FROM work_items WHERE id=$1 AND revision=$2 AND owner_token=ANY($3::bytea[]) RETURNING id",
+        key,
+        revision,
+        owners,
+    )
+
+
+async def work_links(conn, refs):
+    """Batch live routing states only. No source bodies or execution grants."""
+    if not refs:
+        return {}
+    rows = await conn.fetch(
+        """SELECT 'commitment' AS kind,id,status FROM commitments WHERE id=ANY($1::bigint[])
+        UNION ALL SELECT 'job',id,status FROM proactive_tasks WHERE id=ANY($2::bigint[])
+        UNION ALL SELECT 'approval',id,CASE WHEN status='pending' AND expires_at<=clock_timestamp()
+            THEN 'expired' ELSE status END FROM pending_approvals WHERE id=ANY($3::bigint[])
+        UNION ALL SELECT 'artifact',id,'stored' FROM media_blobs WHERE id=ANY($4::bigint[])""",
+        *[
+            [i for k, i in refs if k == kind]
+            for kind in ("commitment", "job", "approval", "artifact")
+        ],
+    )
+    return {(r["kind"], r["id"]): r["status"] for r in rows}

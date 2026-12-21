@@ -294,6 +294,9 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
     "deliveries": frozenset({"id", "surface_token", "status", "created_at", "key_version"}),
     "held_notes": frozenset({"id", "created_at", "key_version"}),
     "workspace_files": frozenset({"id", "name_token", "updated_at", "key_version"}),
+    "work_items": frozenset(
+        {"id", "owner_token", "scope_token", "revision", "status", "updated_at", "key_version"}
+    ),
     "work_evidence": frozenset(
         {
             "id",
@@ -338,6 +341,7 @@ SEALED_COLUMNS: dict[str, frozenset[str]] = {
     "whatsapp_links": frozenset({"binding_enc"}),
     "whatsapp_keys": frozenset({"record_enc"}),
     "whatsapp_sync": frozenset({"record_enc"}),
+    "work_items": frozenset({"body_enc"}),
     "work_evidence": frozenset({"body_enc"}),
     "memory_access": frozenset({"controls_enc"}),
     "events": frozenset({"payload_enc", "meta_enc"}),

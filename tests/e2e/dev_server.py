@@ -59,9 +59,11 @@ from aether.connectors.whatsapp.protocol import (
 from aether.connectors.whatsapp.store import DEVICE, Lease
 from aether.memory.entities import Entity, EntityNote
 from aether.memory.events import Event
+from aether.memory.work import describe_work
 from aether.proactive import ProactiveTask
 from aether.providers.types import ConnectResult, ProviderConnection
 from aether.scheduler.jobs import ScheduledAction
+from aether.scope import AccessChanged
 from aether.workspace import WorkspaceEntry
 
 WEB_DIR = Path(__file__).resolve().parents[2] / "src" / "aether" / "web"
@@ -861,6 +863,30 @@ class FakeAlertStore:
 
     async def list(self, limit: int = 50, offset: int = 0):
         return self.engine.rows[offset : offset + limit]
+
+
+class FakeWork:
+    async def inspect(self, **options):
+        body = {
+            "home": "chat",
+            "title": "Review the floor plan",
+            "objective": "Approve a layout",
+            "progress": "Measured the rooms",
+            "next_step": "Send the selected layout",
+            "blocker": "Choose the entrance",
+            "links": [],
+        }
+        item = describe_work("a743ee42-c610-41d7-89a7-9c14ecaf413e", 2, "waiting", body, {}, True)
+        return {
+            "items": [dict(item, selected=False)],
+            "enabled": True,
+            "access_revision": 1,
+            "cursor": None,
+        }
+
+    async def change(self, key, edit):
+        # Another tab edited the work before this request arrived.
+        raise AccessChanged
 
 
 class FakeMemoryControl:
@@ -2088,6 +2114,7 @@ def build_app() -> FastAPI:
     app.state.agent_settings = FakeAgentSettings()
     app.state.entities = FakeEntities(now)
     app.state.memory_control = FakeMemoryControl(now)
+    app.state.work = FakeWork()
     alert_engine = FakeAlertEngine(now)
     app.state.alerts = alert_engine
     app.state.alerts_store = FakeAlertStore(alert_engine)

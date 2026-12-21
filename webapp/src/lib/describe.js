@@ -168,6 +168,10 @@ const NATIVE_TOOLS = {
   whatsapp__send: "Sending a WhatsApp message",
   send_whatsapp: "Sending a WhatsApp message",
   memory_search: "Searching memory",
+  inspect_work: "Checking saved work",
+  change_work: "Updating saved work",
+  "work__inspect": "Checking saved work",
+  "work__change": "Updating saved work",
   memory_forget: "Forgetting that memory",
   note_entity: "Saving a note about someone",
   entity_merge: "Recognising two accounts as the same person",
@@ -855,4 +859,15 @@ export function describeResult(result, limit) {
   const summary = summarizeResult(String(result.result));
   if (result.plain_result) return summary;
   return result.is_error ? `Failed — ${quote(summary, limit)}` : summary;
+}
+
+const WORK_ACTIONS = {
+  start: "Start work", select: "Select", rename: "Rename", redirect: "Redirect",
+  progress: "Confirm progress", wait: "Mark waiting", pause: "Pause", resume: "Resume",
+  cancel: "Cancel work", finish: "Accept and finish", reopen: "Reopen", archive: "Archive",
+  link: "Link a reference", forget: "Forget work",
+};
+
+export function describeWork(action) {
+  return WORK_ACTIONS[action] || humanize(action);
 }

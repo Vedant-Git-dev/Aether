@@ -17,6 +17,7 @@ import logging
 import secrets
 from datetime import datetime
 from typing import Any
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import RedirectResponse
@@ -30,6 +31,7 @@ from ..config import is_legacy_composio_server
 from ..connectors.whatsapp.pairing import PairError
 from ..memory.access import MemoryPreferences
 from ..memory.crypto import CryptoError
+from ..memory.work import WorkChange
 from ..origin import panel_action
 from ..proactive import DONE
 from ..providers.types import ProviderError
@@ -44,7 +46,7 @@ log = logging.getLogger("aether.api")
 
 async def _no_memory_cache(request: Request, response: Response):
     if request.url.path.startswith(
-        ("/api/memory", "/api/traces", "/api/profile", "/api/workspace")
+        ("/api/memory", "/api/traces", "/api/profile", "/api/workspace", "/api/work")
     ):
         response.headers["Cache-Control"] = "no-store"
 
@@ -1251,6 +1253,91 @@ async def _invalidate_memory(request, *, disconnect=False):
 class MemoryUpdate(BaseModel):
     revision: int = Field(ge=0, strict=True)
     preferences: MemoryPreferences
+
+
+async def _work(request, *, key=None, change=None, **options):
+    headers = {"Cache-Control": "no-store"}
+    if not _authorized(request, None):
+        raise HTTPException(401, "Sign in to manage work.", headers=headers)
+    try:
+        store = request.app.state.work
+        if change and change.action == "link":
+            options = await work_choices(request)
+            if not any(
+                o["kind"] == change.kind and o["id"] == change.reference for o in options["choices"]
+            ):
+                raise LookupError
+        if change:
+            return await store.change(key, change)
+        return await store.inspect(key=key, **options)
+    except AccessChanged:
+        raise HTTPException(
+            409, "Work or access changed. Refresh and review before trying again.", headers=headers
+        ) from None
+    except LookupError:
+        raise HTTPException(404, "That work is no longer available.", headers=headers) from None
+    except ValueError:
+        raise HTTPException(
+            400, "Check the details and confirm any outstanding decision.", headers=headers
+        ) from None
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(
+            503, "Could not verify saved work. Refresh before retrying.", headers=headers
+        ) from None
+
+
+@router.get("/api/work")
+async def list_work(request: Request, cursor: UUID | None = None):
+    return await _work(request, cursor=cursor)
+
+
+@router.get("/api/work/choices")
+async def work_choices(request: Request):
+    # Resolve labels on demand from the same owner views. Never pin a file
+    # or save a copy of a source's contents on the objective.
+    if not _authorized(request, None):
+        raise HTTPException(401, "Sign in to manage work.")
+    state = request.app.state
+    store = state.work
+    rev, prefs = await store.access.read()
+    if not store.enabled or not rev or prefs.restricted:
+        raise HTTPException(409, "Work is paused.")
+    options = []
+    for row in await state.views.commitments_view(limit=30):
+        options.append({"kind": "commitment", "id": row.id, "plain": "Promise: " + row.text[:140]})
+    for row in await state.proactive_store.list(limit=30):
+        options.append({"kind": "job", "id": row.id, "plain": "Background job: " + row.label})
+    for row in await state.approvals.list_pending(limit=30):
+        options.append(
+            {
+                "kind": "approval",
+                "id": row.id,
+                "plain": "Approval: " + describe_call(row.tool_name, row.params),
+            }
+        )
+    for row in await state.media_store.recent(limit=30):
+        options.append(
+            {
+                "kind": "artifact",
+                "id": row.media_id,
+                "plain": "File: " + (row.filename or "Untitled"),
+            }
+        )
+    if not await store.access.current(rev):
+        raise HTTPException(409, "Refresh and review the current work.")
+    return {"choices": options}
+
+
+@router.get("/api/work/{key}")
+async def inspect_work(request: Request, key: UUID):
+    return await _work(request, key=key)
+
+
+@router.post("/api/work/{key}")
+async def change_work(request: Request, key: UUID, body: WorkChange):
+    return await _work(request, key=key, change=body)
 
 
 @router.get("/api/memory/controls")

@@ -8,6 +8,10 @@ Notable changes to Aether are grouped by release. This project follows
 
 ### Upgrade notes
 
+- Startup adds encrypted storage for ongoing work. No backfill or setup is
+  needed. Saving objectives and new reply references are not enabled in this
+  release. Existing schedules and approvals remain independent.
+
 - Startup prepares encrypted space for temporary sources without enabling
   collection. Requests waiting for approval may need a fresh review if the
   tool's behavior changed. Existing receipts remain in place.
@@ -55,6 +59,11 @@ Notable changes to Aether are grouped by release. This project follows
   WhatsApp messages from confirmed delivery.
 
 ### Fixed
+
+- Aether no longer treats the earliest open promise as the subject of an
+  unrelated conversation. Ambiguous matches leave the promise unselected.
+  Related English words can supply a local search hint, but not a target
+  for an action.
 
 - Repeating an allowed lookup during one answer no longer depends on the
   name used to call it. Aether checks access again, refreshes live or

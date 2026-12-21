@@ -197,12 +197,12 @@ def _stem(word: str) -> str:
     return word
 
 
-def tokenize(text: str) -> list[str]:
+def tokenize(text: str, *, stem: bool = True) -> list[str]:
     """Folded, stop-worded, stemmed query tokens — one tokenizer for both
     indexing and asking, so the two sides always mean the same thing."""
     folded = fold_text(text)
     return [
-        _stem(tok)
+        _stem(tok) if stem else tok
         for tok in _QUERY_INFINITE.findall(folded)
         if tok not in _STOP_WORDS and len(tok) >= 2
     ]

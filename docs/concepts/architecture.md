@@ -97,6 +97,36 @@ can inspect or remove a temporary copy without deleting the original. Changes to
 the workspace file remove its references. No automatic cross-turn search uses
 these copies.
 
+Conversation focus no longer defaults to the first open promise. A unique
+named match, or a continuation of a still-visible match, can supply the
+reference. A delivery in a different chat is not a valid reply target.
+
+For brief messages and short English labels a local word table can suggest
+a topic when there is no exact match. This is a search hint, not an item
+identifier or send target. The hint is dropped on a tie, a missing label or
+an expired continuation. Word associations can be wrong. This fallback uses
+about 1 MiB of static data, not personal embeddings, a runtime download or a
+provider call. It works independently of vector search. The packaged
+`focus_words.LICENSE` credits the source; `scripts/build_focus_words.py`
+reproduces the table. Without it, exact matching remains available.
+
+**Saved objectives are disabled for collection and use in this build.**
+There is no opt-in setting yet. Startup creates an empty encrypted store;
+ordinary questions never create objectives. Offline checks use the Tasks
+panel and reviewed chat changes. The panel is the owner's management view;
+a chat can only inspect its own work. A revision conflict requires a fresh
+review. The sealed working set holds up to five recent objectives and eight
+reply references per conversation. Automatic selection expires after a day;
+an older reply must still match a delivered reference and an eligible item.
+
+The work record is not a queue. References to promises, background jobs,
+approvals and files neither copy their contents nor extend their lifetime.
+Saving or finishing work never schedules or authorizes an action. Cancelling
+keeps the record and does not reverse effects. Forgetting removes the record,
+clears temporary context and stops pending reply retries; separate messages,
+linked records, approvals, receipts and backups may remain. The authenticated
+panel can inspect, cancel and forget existing work even with collection off.
+
 Tool results are typed (`src/aether/tools/result.py`): `ok`, `empty`, `refused`,
 `pending`, `unavailable` or `error`, plus the plain sentence the model reads. Code
 branches on the status; the model never sees a token, and the trace records it beside
@@ -144,6 +174,7 @@ encrypted store under a separate keyring.
 | `context.py` | Assembles the prompt context |
 | `views.py` | Structured views read off the resident index |
 | `focus.py` | One sealed working set per chat |
+| `work.py` | Owner-confirmed objectives and revision checks, independent of job execution |
 | `conclusions.py` | Caches state-of-now answers with `as_of` and `valid_until` |
 | `deliveries.py` | Records every outbound send attempt |
 | `held_notes.py` | Keeps unprompted notes held for quiet hours until they are sent |
@@ -398,7 +429,7 @@ records each version in `schema_migrations`.
 | Table group | Tables |
 | --- | --- |
 | Memory | `events`, `identities`, `identity_handles`, `entity_notes`, `memory_chunks`, `chat_messages` |
-| Structured memory | `commitments`, `alerts`, `alert_notifications`, `commitment_reminders`, `facts`, `summaries`, `focus`, `conclusions`, `deliveries` |
+| Structured memory | `commitments`, `alerts`, `alert_notifications`, `commitment_reminders`, `facts`, `summaries`, `focus`, `work_items`, `conclusions`, `deliveries` |
 | Trust | `audit_log`, `pending_approvals`, `decision_traces` |
 | Automation | `scheduled_actions`, `routines_legacy`, `proactive_tasks`, `daily_counters` |
 | Configuration | `config_overrides`, `app_secrets` |

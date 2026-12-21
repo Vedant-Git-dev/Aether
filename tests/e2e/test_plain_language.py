@@ -709,3 +709,19 @@ def test_model_fields_are_pickers_over_the_live_catalog(page, live_server, token
 
     # and the open dropdown speaks the same plain language as the rest
     _scan(page.locator("body").inner_text(), "settings (model picker open)")
+
+
+def test_work_explains_waiting_and_recovers_a_stale_edit(page, live_server, token):
+    page.add_init_script(f"localStorage.setItem('aether_token', '{token}')")
+    page.goto(f"{live_server}/#/tasks")
+    work = page.get_by_role("region", name="Ongoing work")
+    work.get_by_text("Waiting for: Choose the entrance").wait_for()
+    assert "Last confirmed progress: Measured the rooms" in work.inner_text()
+    assert "Next step: Send the selected layout" in work.inner_text()
+    work.get_by_role("button", name="Resume").click()
+    work.get_by_label("How was the blocker resolved?").fill("North entrance")
+    work.get_by_role("button", name="Confirm change").click()
+    work.get_by_text("Work or access changed.", exact=False).wait_for()
+    work.get_by_role("button", name="Resume").click()
+    assert not work.get_by_label("How was the blocker resolved?").input_value()
+    _scan(work.inner_text(), "saved work")

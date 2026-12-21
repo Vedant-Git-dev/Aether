@@ -1,6 +1,7 @@
 // The work queue: scheduled actions and what the background worker finished.
 import { useEffect, useState } from "react";
 import { useData } from "../store.jsx";
+import OngoingWork from "../components/OngoingWork.jsx";
 import ApprovalCard from "../components/ApprovalCard.jsx";
 import PageHead from "../components/PageHead.jsx";
 import { Button, Card, SectionLabel } from "../components/ui.jsx";
@@ -79,12 +80,13 @@ export default function TasksPage() {
       <PageHead
         eyebrow="Work queue"
         title="Tasks"
-        sub="Actions Aether has scheduled and what the background worker finished."
+        sub="Review saved objectives, scheduled actions and background results."
       />
       {!hasToken() ? (
         <Card><NoToken /></Card>
       ) : (
         <>
+          <OngoingWork />
           {approvals.length > 0 && (
             <>
               <SectionLabel className="mb-2">Waiting for your approval</SectionLabel>

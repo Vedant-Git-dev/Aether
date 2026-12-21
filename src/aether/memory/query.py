@@ -169,6 +169,15 @@ class Routing:
 # -- reference resolution ----------------------------------------------------
 
 
+def refers_back(text: str) -> bool:
+    words = [word.strip("!?.,").lower() for word in text.split()]
+    # Standalone continuation requests have no object of their own. A verb
+    # with a new object (e.g. "resume lessons") is not such a request.
+    return any(word in _ANAPHORA for word in words) or (
+        len(words) == 1 and words[0] in {"continue", "resume", "proceed"}
+    )
+
+
 def resolve_reference(
     text: str, focus: FocusState | None, *, entity_names: dict[int, str] | None = None
 ) -> tuple[Resolved | None, str | None, str | None]:
@@ -242,6 +251,8 @@ def _select_target(focus: FocusState, noun: str) -> Resolved | None:
     attachments = _attachments(focus)
     attachment = attachments[0] if attachments else {}
     task = focus.open_task or {}
+    if task.get("hint_only"):
+        task = {}  # A topical association may expand a search, never identify a send target.
     offer = focus.last_offer or {}
 
     # "the assignment" matches a task whose summary says so
