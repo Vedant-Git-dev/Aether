@@ -496,6 +496,40 @@ Event alerts live in `src/aether/alerts/`; see
 `src/aether/workbench/` routes sandbox jobs across Modal, Vercel, and a GitHub Actions
 batch queue. Routing is code; the model is not consulted.
 
+#### Delegated draft checks
+
+**Disabled in this build.** In offline trials, open an active objective in
+Tasks and choose **Plan draft checks**. Pick one selected text draft and
+version, set a time limit of 1–72 hours, and choose one to three requirements:
+include an exact phrase, exclude an exact phrase, or stay within a word count.
+Phrases are case-sensitive, trimmed at the edges, and counted without overlap.
+Words are separated by whitespace. A reviewed suggestion from the original
+private chat only fills in the plan. Only **Start reviewed checks** in Tasks
+authorizes the worker. Other methods and inputs are not supported.
+
+The worker checks one requirement per cycle in that order. It stops at a
+mismatch, an unverified result, the deadline, or the end of the list. Each
+attempt uses one shared daily task slot, at most three per plan. A full daily
+budget waits without extending the deadline. No model, sandbox, network call,
+notification or approval is available to this skill. A local measurement is
+verified against the selected bytes. The reservation and result commit together
+in the encrypted work revision and daily counters. An interrupted transaction
+can repeat local computation, not a committed charge or result. The readiness
+flag is a lookup hint, not permission. This is not a retry mechanism for
+external actions.
+
+Refresh Tasks to inspect results and remaining limits. Choose review after
+each check to require **Continue checks** between steps. **Pause** suspends
+the work; **Resume** alone never restarts checks. Continue separately without
+renewing the deadline. **Stop checks** withdraws the plan. Redirecting,
+changing the input or otherwise editing work ends pending checks. A check
+already committing may appear in the history. Turning off the background
+worker pauses all checks and other worker tasks. Changes to memory access or
+the original chat session require fresh review. Panel-originated plans can
+survive a restart. Replacing a checklist, removing its draft or forgetting
+the work removes the saved results; daily totals and separate records remain.
+Passing checks never completes the objective or authorizes a download.
+
 ### Alerts and scheduling
 
 `src/aether/alerts/` is one model with two shapes: an **Alert** matches an inbound

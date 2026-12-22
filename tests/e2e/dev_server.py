@@ -57,7 +57,7 @@ from aether.connectors.whatsapp.protocol import (
     Status,
 )
 from aether.connectors.whatsapp.store import DEVICE, Lease
-from aether.memory import handoffs, methods, outputs
+from aether.memory import delegation, handoffs, methods, outputs
 from aether.memory.crypto import Cipher, generate_key_b64
 from aether.memory.entities import Entity, EntityNote
 from aether.memory.events import Event
@@ -875,12 +875,18 @@ class FakeWork:
         self.access = self
         self.cipher = Cipher.from_b64(generate_key_b64())
         self.source = RecallScope("discord", "2", "fake", "2", "1")
-        self.endpoints = {
+        self.endpoints = lambda: {
             "telegram": (RecallScope("telegram", "1", "fake", "1", "1"), "test"),
             "discord": (self.source, "test"),
         }
         self.body = {"home": self.source.key}
         self.revision = 4
+        self.status = "waiting"
+        self.config = AppConfig()
+        self.config.continuity_ceiling = "delegation"
+        self.config.proactive.enabled = True
+        self.config.proactive.skills = ["draft_review"]
+        self.enabled = True
 
     async def inspect(self, **options):
         body = {
@@ -892,13 +898,24 @@ class FakeWork:
             "blocker": "Choose the entrance",
             "links": [],
         }
+        if self.status == "active":
+            body.update(
+                {
+                    field: self.body[field]
+                    for field in ("objective", "success", "constraints", "next_step", "blocker")
+                }
+            )
+        if "delegation" in self.body:
+            body["delegation"] = self.body["delegation"]
         item = describe_work(
-            "a743ee42-c610-41d7-89a7-9c14ecaf413e", self.revision, "waiting", body, {}, True
+            "a743ee42-c610-41d7-89a7-9c14ecaf413e", self.revision, self.status, body, {}, True
         )
         body["confirmed"] = [
             {"revision": i, "note": note, "time": datetime.now(UTC).timestamp()}
             for i, note in enumerate(("Checked the scale", "Measured the rooms"), 2)
         ]
+        if self.status == "active":
+            body.pop("confirmed", None)
         methods.describe(item, body, True)
         if "handoff" in self.body:
             body["handoff"] = self.body["handoff"]
@@ -920,9 +937,12 @@ class FakeWork:
                 access_revision=1,
             ),
         ]:
-            await outputs.apply(None, self.cipher, item["id"], body, "waiting", change, panel=False)
+            await outputs.apply(
+                None, self.cipher, item["id"], body, self.status, change, panel=False
+            )
         outputs.describe(item, body, True, 1, panel=True)
-        handoffs.describe(item, body, self.endpoints, 1)
+        delegation.describe(item, body, "test", 1, panel=True, room=3)
+        handoffs.describe(item, body, self.endpoints(), 1)
         return {
             "items": [dict(item, selected=False)],
             "enabled": True,
@@ -931,11 +951,29 @@ class FakeWork:
         }
 
     async def change(self, key, edit):
+        if edit.action in delegation.ACTIONS or edit.action == "redirect":
+            edit.validate_action()
+            if edit.revision != self.revision:
+                raise AccessChanged
+            if edit.action == "redirect":
+                self.status = "active"
+                self.body.update(
+                    objective=edit.objective,
+                    success=edit.success,
+                    constraints=edit.constraints,
+                    next_step=edit.next_step,
+                    blocker="",
+                )
+                plain = "Saved the change. No action was scheduled."
+            else:
+                plain = delegation.apply(self, self.body, self.status, edit)
+            self.revision += 1
+            return {"id": str(key), "revision": self.revision, "plain": plain}
         if edit.action in handoffs.ACTIONS:
             edit.validate_action()
             if edit.revision != self.revision:
                 raise AccessChanged
-            plain = handoffs.apply(self.cipher, key, self.body, "waiting", edit, self.endpoints)
+            plain = handoffs.apply(self.cipher, key, self.body, self.status, edit, self.endpoints())
             if edit.action == "preview_handoff":
                 return plain
             self.revision += 1
@@ -943,7 +981,7 @@ class FakeWork:
         if edit.action in ("preview_output", "download_output"):
             edit.validate_action()
             return await outputs.apply(
-                None, self.cipher, key, self.body, "waiting", edit, panel=True
+                None, self.cipher, key, self.body, self.status, edit, panel=True
             )
         # Another tab edited the work before this request arrived.
         raise AccessChanged

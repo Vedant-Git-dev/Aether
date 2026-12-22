@@ -84,6 +84,11 @@ async def test_work_upgrade_recovery_and_rotation(db):
     await db.execute(upgrade.rsplit("CREATE INDEX", 1)[0])
     await db.execute(upgrade)
     assert not await db.fetchval("SELECT count(method_token) FROM work_items")
+    routing = Path("src/aether/migrations/043_delegated_work.sql").read_text()
+    await db.execute(routing.split(";")[0])
+    await db.execute(routing)
+    await db.execute(routing)
+    assert not await db.fetchval("SELECT count(*) FROM work_items WHERE delegated")
     assert not await run_migrations(db) and not await schema_violations(db)
     row = await db.fetchrow("SELECT * FROM work_items WHERE id=$1", one)
     assert row["key_version"] == "k1" and b"Marker" not in row["body_enc"]

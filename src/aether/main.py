@@ -620,7 +620,7 @@ def create_app(
             summaries=summaries,
             summarizer=summarizer,
             counters=counters,
-            learning=config.continuity_ceiling in ("learning", "handoff"),
+            learning=config.continuity_ceiling in ("learning", "handoff", "delegation"),
             memory=config.memory,
             timezone=config.memory.default_timezone,
         )
@@ -647,8 +647,9 @@ def create_app(
         app.state.memory_control = memory_control
         app.state.work = WorkStore(
             memory_control.access,
-            enabled=config.continuity_ceiling in ("local", "learning", "handoff"),
-            learning=config.continuity_ceiling in ("learning", "handoff"),
+            config=config,
+            enabled=config.continuity_ceiling in ("local", "learning", "handoff", "delegation"),
+            learning=config.continuity_ceiling in ("learning", "handoff", "delegation"),
         )
         events.learn_threads = app.state.work.learning
         events.access = memory_control.access
@@ -861,6 +862,7 @@ def create_app(
 
         proactive_worker = ProactiveWorker(
             store=proactive_store,
+            work=app.state.work,
             budget=Budget(counters, config.proactive),
             config=config,
             skills=build_skills(),

@@ -814,3 +814,30 @@ def test_review_and_remove_private_handoff(page, live_server, token):
     click("Confirm change")
     work.get_by_text("Removed the handoff.", exact=False).wait_for()
     work.get_by_role("button", name="Prepare handoff").wait_for()
+
+
+def test_review_and_stop_draft_checks(page, live_server, token):
+    page.add_init_script(f"localStorage.setItem('aether_token', '{token}')")
+    page.goto(f"{live_server}/#/tasks")
+    work = page.get_by_role("region", name="Ongoing work")
+
+    def click(name):
+        work.get_by_role("button", name=name, exact=True).click()
+
+    click("Redirect")
+    work.get_by_label("Objective", exact=True).fill("Check entrance notes")
+    click("Confirm change")
+    click("Plan draft checks")
+    work.get_by_label("Draft to check").select_option(label="Layout notes, version 2")
+    click("Start reviewed checks")
+    work.get_by_text("Choose at least one check before starting.", exact=True).wait_for()
+    work.get_by_label("Required text").fill("North")
+    work.get_by_label("Maximum words").fill("25")
+    click("Start reviewed checks")
+    work.get_by_text("0 of 2 checks verified.", exact=False).wait_for()
+    assert "Required text: North" in work.inner_text()
+    _scan(work.inner_text(), "draft checks")
+    click("Stop checks")
+    click("Confirm change")
+    work.get_by_role("button", name="Plan draft checks").wait_for()
+    assert "historical only" in work.inner_text()

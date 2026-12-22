@@ -2551,7 +2551,7 @@ def register_native_tools(
     if work and work.enabled:
         from uuid import NAMESPACE_URL, UUID, uuid5
 
-        from ..memory import handoffs, methods, outputs
+        from ..memory import delegation, handoffs, methods, outputs
         from ..memory.access import revision
         from ..memory.work import WorkChange
         from ..scope import AccessChanged, current_scope
@@ -2593,6 +2593,9 @@ def register_native_tools(
                     if item[k]
                 )
                 lines.append(f"Work {item['id']} revision {item['revision']}: {fields}")
+                if plan := item.get("delegation"):
+                    lines.append("Draft checks: " + plan["plain"] + " " + plan.get("limits", ""))
+                    lines.extend(plan.get("results", []))
                 for output in item.get("outputs", []):
                     lines.append(
                         f"Output {output['id']}: {output['title']}. Selected version {output['selected']} of {len(output['versions'])}. Revision request: {output['request'] or 'none'}."
@@ -2624,7 +2627,8 @@ def register_native_tools(
                 return None, edit, None
             if (
                 not title
-                or edit.action in ("link", "forget", *outputs.PANEL, *handoffs.ACTIONS)
+                or edit.action
+                in ("link", "forget", *outputs.PANEL, *handoffs.ACTIONS, *delegation.PANEL)
                 or edit.kind
             ):
                 raise ValueError
@@ -2694,12 +2698,20 @@ def register_native_tools(
         fields["action"]["enum"] = [
             a
             for a in fields["action"]["enum"]
-            if a not in ("link", "forget", *outputs.PANEL, *handoffs.ACTIONS)
+            if a not in ("link", "forget", *outputs.PANEL, *handoffs.ACTIONS, *delegation.PANEL)
         ]
         guide_help = ""
+        if work.config and work.config.continuity_ceiling == "delegation":
+            guide_help = " On direct request propose_checks for one selected draft output and version with required_text or forbidden_text (exact, case sensitive) or word_limit, hours (1–72) and review_mode (each or end). Only Tasks can start or continue. Use stop_checks to withdraw."
+        else:
+            for name in (*delegation.PARAMS, "hours", "review_mode"):
+                fields.pop(name)
+            fields["action"]["enum"] = [
+                a for a in fields["action"]["enum"] if a not in delegation.ACTIONS
+            ]
         if work.learning:
             fields["reach"] = {"type": "string", "enum": list(methods.SCOPE)}
-            guide_help = " Only after inspection and direct request, accept_method or revise_method with purpose, steps, checks, exclusions and reach (local, or matching for identical success criteria here); reject_method, remove_method or restore_method without extra fields. Methods never grant access."
+            guide_help += " Only after inspection and direct request, accept_method or revise_method with purpose, steps, checks, exclusions and reach (local, or matching for identical success criteria here); reject_method, remove_method or restore_method without extra fields. Methods never grant access."
         else:
             for name in methods.FIELDS:
                 fields.pop(name)

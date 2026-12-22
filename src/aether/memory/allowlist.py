@@ -301,6 +301,7 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
             "owner_token",
             "scope_token",
             "method_token",
+            "delegated",
             "revision",
             "status",
             "updated_at",

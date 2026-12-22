@@ -143,6 +143,7 @@ class RunOutcome:
     approval_id: int | None = None
     informational: bool = False
     unresolved: str | None = None
+    measurement: tuple[str, int] | None = None
 
 
 class SkillSource(Protocol):
@@ -183,6 +184,7 @@ class ProactiveWorker:
         workbench: Any = None,
         executor: Any = None,
         registry: Any = None,
+        work: Any = None,
         notify: Notifier | None = None,
         pause: Pauser | None = None,
         present: Presenter | None = None,
@@ -191,6 +193,7 @@ class ProactiveWorker:
         media: Any = None,
     ) -> None:
         self._store = store
+        self._work = work
         self._budget = budget
         self._config = config  # THE live object — enabled and limits read per cycle
         self._skills = list(skills)
@@ -281,8 +284,13 @@ class ProactiveWorker:
             if await self._budget.room(day) <= 0:
                 log.info("proactive cycle skipped: %s", await self._budget.exhausted(day))
                 return ran
-            await self._execute_task(task, day)
-            ran += 1
+            ran += await self._dispatch_task(task, day)
+
+        if self._work and self._config.continuity_ceiling == "delegation":
+            from .delegation import advance
+
+            with use_origin(TurnOrigin(OriginKind.UNPROMPTED, {})):
+                ran += await advance(self._work, self._budget)
 
         found = await self._detect()
         if not found:
@@ -308,8 +316,7 @@ class ProactiveWorker:
             )
             if task is None:
                 continue  # the key was taken — this opportunity is already a task
-            await self._execute_task(task, day)
-            ran += 1
+            ran += await self._dispatch_task(task, day)
         return ran
 
     async def _detect(self) -> list[Any]:
@@ -330,7 +337,18 @@ class ProactiveWorker:
             found.extend(result)
         return found
 
-    async def _execute_task(self, task: ProactiveTask, day: str) -> None:
+    async def _dispatch_task(self, task: ProactiveTask, day: str) -> int:
+        # A legacy task in flight must not leave its last daily slot free for
+        # a concurrent delegated check. Keep legacy accounting otherwise.
+        reserved = self._config.continuity_ceiling == "delegation" and self._work is not None
+        if reserved:
+            async with self._work.access.pool.acquire() as conn, conn.transaction():
+                if not await self._budget.reserve_task(conn, day):
+                    return 0
+        await self._execute_task(task, day, reserved=reserved)
+        return 1
+
+    async def _execute_task(self, task: ProactiveTask, day: str, *, reserved=False) -> None:
         """Claim's other half: plan, run, and settle the row. The row says
         the truth at every step — running while the skill works, done or
         failed after, whatever happened in between."""
@@ -370,7 +388,7 @@ class ProactiveWorker:
             await self._store.fail(task.id, outcome.summary)
             await self._budget.charge(
                 day,
-                tasks=1,
+                tasks=0 if reserved else 1,
                 tokens=outcome.tokens,
                 sandbox_seconds=outcome.sandbox_seconds,
             )
@@ -383,7 +401,7 @@ class ProactiveWorker:
             await self._store.link_approval(task.id, outcome.approval_id)
         await self._budget.charge(
             day,
-            tasks=1,
+            tasks=0 if reserved else 1,
             tokens=outcome.tokens,
             sandbox_seconds=outcome.sandbox_seconds,
         )

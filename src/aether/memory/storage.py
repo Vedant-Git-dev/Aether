@@ -1072,6 +1072,15 @@ async def current_work(pool, key, work_revision, access_revision):
     )
 
 
+async def claim_delegated(conn, owners):
+    # Same lock order as owner edits: access, work, then the day's counter.
+    return await conn.fetchrow(
+        """SELECT * FROM work_items WHERE delegated AND owner_token=ANY($1::bytea[])
+           ORDER BY updated_at,id LIMIT 1 FOR UPDATE SKIP LOCKED""",
+        owners,
+    )
+
+
 async def work_rows(conn, owners, homes, *, item=None, cursor=None, limit=1, keys=None):
     return await conn.fetch(
         """SELECT * FROM work_items WHERE owner_token=ANY($1::bytea[])
@@ -1094,6 +1103,15 @@ def method_tags(cipher, body):
 
 
 async def write_work(conn, cipher, key, owner, home, status, expected, body):
+    # Any unrelated revision ends dispatch, including a foreground operation.
+    plan = body.get("delegation")
+    if (
+        plan
+        and plan["state"] in ("ready", "paused", "review", "proposed")
+        and plan["revision"] != expected + 1
+    ):
+        plan["state"] = "stopped"
+    ready = bool(plan and status == "active" and plan["state"] == "ready")
     # The caller holds the access row through the focus change and read-back.
     blob = cipher.encrypt_json(body, f"work_items:body_enc:{key}:{expected + 1}:{status}")
     if expected:
@@ -1102,7 +1120,7 @@ async def write_work(conn, cipher, key, owner, home, status, expected, body):
             token = method_tags(cipher, body)[0]
         return await conn.fetchrow(
             """UPDATE work_items SET owner_token=$2,scope_token=$3,
-            status=$4,key_version=$5,body_enc=$6,revision=revision+1,updated_at=clock_timestamp(),method_token=$8
+            status=$4,key_version=$5,body_enc=$6,revision=revision+1,updated_at=clock_timestamp(),method_token=$8,delegated=$9
             WHERE id=$1 AND revision=$7 RETURNING *""",
             key,
             owner,
@@ -1112,6 +1130,7 @@ async def write_work(conn, cipher, key, owner, home, status, expected, body):
             blob,
             expected,
             token,
+            ready,
         )
     return await conn.fetchrow(
         """INSERT INTO work_items

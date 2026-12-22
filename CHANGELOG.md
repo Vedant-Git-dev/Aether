@@ -8,6 +8,9 @@ Notable changes to Aether are grouped by release. This project follows
 
 ### Upgrade notes
 
+- Startup adds an indexed readiness flag to saved work. Existing objectives
+  stay inactive for background checks. No configuration change is needed.
+
 - Startup adds a private lookup index for reviewed methods and a daily
   counter for optional model summaries. Summaries remain off
   by default. When enabled, up to 24 calls can be attempted per local day,
@@ -43,6 +46,11 @@ Notable changes to Aether are grouped by release. This project follows
   No new environment variables are required.
 
 ### Added
+
+- Prepared owner-reviewed draft checks in Tasks. In offline trials the worker
+  checks one draft version against text and length requirements, saves progress
+  across restarts, and stops for review or at the agreed limits. This remains
+  disabled. It cannot send messages, run external tools or accept the work.
 
 - Prepared private, time-limited handoffs from Tasks to a verified owner
   chat. Offline checks cover reviewing an objective and one optional draft,

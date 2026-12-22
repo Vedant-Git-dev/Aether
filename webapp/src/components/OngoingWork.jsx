@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { CheckEditor, CheckProgress } from "./WorkChecks.jsx";
 import { ActiveHandoff, HandoffEditor } from "./WorkHandoff.jsx";
 import { OutputEditor, OutputHistory } from "./WorkOutputs.jsx";
 import { api } from "../lib/api.js";
@@ -15,6 +16,8 @@ const NOTES = {
   resume: "How was the blocker resolved?", finish: "What result are you accepting?",
 };
 const WARNINGS = {
+  stop_checks: "Stop remaining checks? Verified results stay until the checklist is replaced, the draft is removed or the work is forgotten.",
+  continue_checks: "Continue the reviewed checks with the original time and cost limits? Confirmed steps will not repeat.",
   revoke_handoff: "End access now and remove the reference? Nothing already delivered will be erased. The original work remains.",
   remove_output: "Remove every version and revision request? Separate sources, approvals and downloaded copies remain.",
   select_output: "Switch to this version and clear any revision request? History stays. Downloading needs a new review.",
@@ -46,6 +49,7 @@ function Editor({ edit, choices, busy, save, close }) {
     <form className="grid gap-3 rounded border border-line p-4 text-sm" onSubmit={save}>
       <strong>{describeWork(action)}{item && `: ${plainText(item.title)}`}</strong>
       {(action === "preview_handoff" || action === "handoff") && <HandoffEditor edit={edit} input={input} />}
+      {action === "delegate" && <CheckEditor item={item} input={input} />}
       {action === "restore_method" && <Method value={item.previous_method} />}
       {(action === "accept_method" || action === "revise_method") && <>
         <p>Review every field. This guides planning only. It never grants access or schedules actions. The current request takes priority.</p>
@@ -73,7 +77,7 @@ function Editor({ edit, choices, busy, save, close }) {
         {choices.map((c, i) => <option key={i} value={i}>{plainText(c.plain)}</option>)}
       </select></label>}
       <div className="flex gap-2">
-        <Button disabled={busy} type="submit" kind={action === "forget" || action === "cancel" ? "deny" : "approve"}>{action === "preview_handoff" ? "Review text" : action === "handoff" ? "Allow for 15 minutes" : "Confirm change"}</Button>
+        <Button disabled={busy} type="submit" kind={action === "forget" || action === "cancel" ? "deny" : "approve"}>{action === "delegate" ? "Start reviewed checks" : action === "preview_handoff" ? "Review text" : action === "handoff" ? "Allow for 15 minutes" : "Confirm change"}</Button>
         <Button disabled={busy} type="button" onClick={close}>Go back</Button>
       </div>
     </form>
@@ -116,6 +120,14 @@ export default function OngoingWork() {
   async function save(event) {
     event.preventDefault();
     const values = Object.fromEntries(new FormData(event.currentTarget));
+    if (edit.action === "delegate") {
+      values.hours = Number(values.hours);
+      values.word_limit = Number(values.word_limit);
+      if (!values.required_text.trim() && !values.forbidden_text.trim() && !values.word_limit) {
+        setNote("Choose at least one check before starting.");
+        return;
+      }
+    }
     if (values.included !== undefined) {
       if (values.included) {
         const output = edit.item.outputs.find(o => String(o.id) === values.included);
@@ -182,6 +194,7 @@ export default function OngoingWork() {
         {item.confirmations?.map(line => <p key={line}>{plainText(line)}</p>)}
         {item.reason && <p className="mt-2">{plainText(item.reason)}</p>}
         {(item.method || item.suggestion) && <Method value={item.method || item.suggestion} />}
+        {item.delegation && <CheckProgress item={item} />}
         {item.handoff && <ActiveHandoff key={item.revision} item={item} setNote={setNote} disabled={busy || Boolean(edit)} />}
         {item.outputs?.map(output => <OutputHistory key={`${output.id}-${item.revision}-${page.access_revision}-${previewEpoch}`}
           item={item} output={output} access={page.access_revision} begin={begin} disabled={busy || Boolean(edit)}

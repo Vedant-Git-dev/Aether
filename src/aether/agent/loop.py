@@ -997,10 +997,10 @@ class AgentLoop:
         self._views = views
         self._focus = focus
         self._work = work
-        if work and config.continuity_ceiling == "handoff":
+        if work and config.continuity_ceiling in ("handoff", "delegation"):
             work.endpoints = lambda: (
                 self._surfaces.handoff_endpoints()
-                if self._config.continuity_ceiling == "handoff"
+                if self._config.continuity_ceiling in ("handoff", "delegation")
                 else {}
             )
         self._conclusions = conclusions
@@ -3171,7 +3171,7 @@ class AgentLoop:
             and self.memory_access
             and self._work
             and self._work.enabled
-            and self._config.continuity_ceiling in ("local", "learning", "handoff")
+            and self._config.continuity_ceiling in ("local", "learning", "handoff", "delegation")
             and not bound.forwarded
             and bound.surface != "whatsapp"
         )
@@ -5560,7 +5560,7 @@ class AgentLoop:
                             if (
                                 self.memory_access
                                 and self._config.continuity_ceiling
-                                in ("local", "learning", "handoff")
+                                in ("local", "learning", "handoff", "delegation")
                                 and self._tools.resolve(policy_name) is tool
                                 and self._tools.available(policy_name)
                                 and ruling.matched_rule != "builtin:review"
@@ -5943,6 +5943,11 @@ class AgentLoop:
             fields.pop("work_id")
             fields["current_objective"] = references["current_objective"]
             fields["action"] = fields["action"].replace("_", " ")
+            if fields["action"] == "propose checks":
+                fields["review_mode"] = (
+                    "After every check" if fields["review_mode"] == "each" else "At the end"
+                )
+                fields["action"] = "Suggest draft checks only. Start separately in Tasks."
             if "output_title" in references:
                 fields["output"] = references["output_title"]
             if "criteria" in references:

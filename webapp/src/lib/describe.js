@@ -862,6 +862,7 @@ export function describeResult(result, limit) {
 }
 
 const WORK_ACTIONS = {
+  delegate: "Plan draft checks", continue_checks: "Continue checks", stop_checks: "Stop checks", propose_checks: "Suggest draft checks",
   preview_handoff: "Prepare handoff", handoff: "Review handoff", revoke_handoff: "Remove handoff",
   start: "Start work", select: "Select", rename: "Rename", redirect: "Redirect",
   progress: "Confirm progress", wait: "Mark waiting", pause: "Pause", resume: "Resume",
