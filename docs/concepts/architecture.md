@@ -202,6 +202,31 @@ sources, separate approvals, backups or downloaded copies. Forgetting the
 objective also removes its outputs. Removing outputs remains available while
 collection is off.
 
+**Private handoffs are disabled in this build.** In offline trials, open an
+active or waiting objective in Tasks and choose **Prepare handoff**. Start a
+private conversation on each enrolled chat first. Choose another verified
+owner chat, review the objective alone or with one selected text draft (1,800
+UTF-8 bytes total), and allow access for 15 minutes. Only include original
+text you intend to share. A pending revision request blocks sharing that draft.
+Titles, other versions, progress, chat history, imported messages, files, job
+results, approvals and tools are not included. WhatsApp is not eligible.
+
+Copy the reference over a secure connection and paste it in the chosen private
+Telegram or Discord chat. Nothing is pushed to other chats. The reference
+alone displays the reviewed text without a model call. Append a question to
+ask the current model for a suggestion. Use the reference each time, without
+quoting, forwarding or attaching files. This does not move conversation focus,
+create a new profile or save edits. Review and save revisions in Tasks.
+
+Tasks shows the destination, scope and expiry. Choose **Remove handoff** to
+end access, then **Select** to return to the original work. Editing the work,
+changing memory access, unlinking or restarting also ends access. The sealed
+reference stays in the objective until removed or replaced by a work change.
+The receiving chat cannot list linked objectives. Aether keeps an inbound
+receipt, not a searchable exchange, model trace or queued answer. Revocation
+cannot retract text already transmitted, including copies kept by the clipboard,
+messaging service, device notifications or model provider.
+
 Tool results are typed (`src/aether/tools/result.py`): `ok`, `empty`, `refused`,
 `pending`, `unavailable` or `error`, plus the plain sentence the model reads. Code
 branches on the status; the model never sees a token, and the trace records it beside

@@ -49,9 +49,14 @@ class AccessChanged(Exception):
     """Stop rather than retry an answer under a different binding."""
 
 
+_plain_delivery = ContextVar("plain_delivery", default=False)
 _model: ContextVar[bool] = ContextVar("model_context", default=False)
 _scope: ContextVar[RecallScope | None] = ContextVar("recall_scope", default=None)
 _check: ContextVar[Callable[[], Awaitable[bool]] | None] = ContextVar("scope_check", default=None)
+
+
+def plain_delivery() -> bool:
+    return _plain_delivery.get()
 
 
 def current_scope() -> RecallScope | None:
@@ -65,14 +70,19 @@ def scope_key() -> str:
 
 @contextmanager
 def use_scope(
-    scope: RecallScope | None, check: Callable[[], Awaitable[bool]] | None = None
+    scope: RecallScope | None,
+    check: Callable[[], Awaitable[bool]] | None = None,
+    *,
+    plain_delivery: bool = False,
 ) -> Iterator[None]:
     active = _model.set(True)
     token = _scope.set(scope)
     guard = _check.set(check)
+    plain = _plain_delivery.set(plain_delivery)
     try:
         yield
     finally:
+        _plain_delivery.reset(plain)
         _check.reset(guard)
         _scope.reset(token)
         _model.reset(active)

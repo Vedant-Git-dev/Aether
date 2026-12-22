@@ -779,3 +779,38 @@ def test_output_comparison_and_exact_local_download(page, live_server, token):
         click("Approve and download version 2 to this browser")
     assert download.value.path().read_bytes() == b"North entrance"
     work.get_by_text("Download requested.", exact=False).wait_for()
+
+
+def test_review_and_remove_private_handoff(page, live_server, token):
+    page.add_init_script(f"localStorage.setItem('aether_token', '{token}')")
+    page.goto(f"{live_server}/#/tasks")
+    work = page.get_by_role("region", name="Ongoing work")
+
+    def click(label):
+        work.get_by_role("button", name=label, exact=True).click()
+
+    click("Prepare handoff")
+    work.get_by_label("Private destination").select_option(
+        label="Telegram private chat for account 1"
+    )
+    work.get_by_label("What to share").select_option(label="Objective and Layout notes, version 2")
+    click("Review text")
+    form = work.locator("form")
+    form.get_by_text("North entrance", exact=False).wait_for()
+    assert (
+        "Front entrance" not in form.inner_text() and "Measured the rooms" not in form.inner_text()
+    )
+    assert "Nothing is sent" in form.inner_text()
+    _scan(work.inner_text(), "handoff review")
+    click("Allow for 15 minutes")
+    work.get_by_text("Created a private reference.", exact=False).wait_for()
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    click("Copy private reference")
+    work.get_by_text("Reference copied.", exact=False).wait_for()
+    assert page.evaluate("navigator.clipboard.readText() ").startswith("/handoff ")
+    assert "/handoff" not in work.inner_text()
+    _scan(work.inner_text(), "linked work")
+    click("Remove handoff")
+    click("Confirm change")
+    work.get_by_text("Removed the handoff.", exact=False).wait_for()
+    work.get_by_role("button", name="Prepare handoff").wait_for()

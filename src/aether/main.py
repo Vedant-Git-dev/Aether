@@ -620,7 +620,7 @@ def create_app(
             summaries=summaries,
             summarizer=summarizer,
             counters=counters,
-            learning=config.continuity_ceiling == "learning",
+            learning=config.continuity_ceiling in ("learning", "handoff"),
             memory=config.memory,
             timezone=config.memory.default_timezone,
         )
@@ -647,8 +647,8 @@ def create_app(
         app.state.memory_control = memory_control
         app.state.work = WorkStore(
             memory_control.access,
-            enabled=config.continuity_ceiling in ("local", "learning"),
-            learning=config.continuity_ceiling == "learning",
+            enabled=config.continuity_ceiling in ("local", "learning", "handoff"),
+            learning=config.continuity_ceiling in ("learning", "handoff"),
         )
         events.learn_threads = app.state.work.learning
         events.access = memory_control.access

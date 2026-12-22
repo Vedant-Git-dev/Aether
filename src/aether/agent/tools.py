@@ -2551,7 +2551,7 @@ def register_native_tools(
     if work and work.enabled:
         from uuid import NAMESPACE_URL, UUID, uuid5
 
-        from ..memory import methods, outputs
+        from ..memory import handoffs, methods, outputs
         from ..memory.access import revision
         from ..memory.work import WorkChange
         from ..scope import AccessChanged, current_scope
@@ -2622,7 +2622,11 @@ def register_native_tools(
                 if key or title:
                     raise ValueError
                 return None, edit, None
-            if not title or edit.action in ("link", "forget", *outputs.PANEL) or edit.kind:
+            if (
+                not title
+                or edit.action in ("link", "forget", *outputs.PANEL, *handoffs.ACTIONS)
+                or edit.kind
+            ):
                 raise ValueError
             return UUID(key), edit, title
 
@@ -2685,10 +2689,12 @@ def register_native_tools(
             )
 
         fields = WorkChange.model_json_schema()["properties"]
-        for field in ("kind", "reference", "access_revision", "destination", "review"):
+        for field in ("kind", "reference", "access_revision", "destination", "review", "endpoint"):
             fields.pop(field)
         fields["action"]["enum"] = [
-            a for a in fields["action"]["enum"] if a not in ("link", "forget", *outputs.PANEL)
+            a
+            for a in fields["action"]["enum"]
+            if a not in ("link", "forget", *outputs.PANEL, *handoffs.ACTIONS)
         ]
         guide_help = ""
         if work.learning:

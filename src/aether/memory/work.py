@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from ..origin import OriginKind, current_origin
 from ..scope import AccessChanged, in_model_context, require_access, scope_key
-from . import methods, outputs
+from . import handoffs, methods, outputs
 from .access import revision
 from .focus import Focus
 from .lexical import tokenize
@@ -83,6 +83,9 @@ class WorkChange(BaseModel):
         "preview_output",
         "download_output",
         "remove_output",
+        "preview_handoff",
+        "handoff",
+        "revoke_handoff",
     ]
     revision: int = Field(ge=0, lt=2**63)
     access_revision: int = Field(ge=0, lt=2**63)
@@ -105,6 +108,7 @@ class WorkChange(BaseModel):
     version: int = Field(default=0, ge=0, le=8)
     draft: Annotated[str, StringConstraints(strip_whitespace=False, max_length=8192)] = ""
     review: str = Field(default="", pattern="^[0-9a-f]{64}$|^$")
+    endpoint: Literal["telegram", "discord", ""] = ""
     destination: Literal["owner-panel", ""] = ""
 
     def validate_action(self):
@@ -126,6 +130,12 @@ class WorkChange(BaseModel):
             required = set(methods.FIELDS)
         if self.action in outputs.ACTIONS:
             required = outputs.fields(self)
+        if self.action in ("preview_handoff", "handoff"):
+            required = {"endpoint"}
+            if self.output:
+                required.update(("output", "version"))
+            if self.action == "handoff":
+                required.add("review")
         allowed = required.copy()
         if self.action in ("start", "redirect"):
             allowed.update(("constraints", "success", "next_step"))
@@ -177,7 +187,8 @@ def describe_work(key, revision, status, body, links, enabled):
 class WorkStore:
     """The panel is the owner's management view. Chat always supplies its verified home."""
 
-    def __init__(self, access, *, enabled=False, learning=False):
+    def __init__(self, access, *, enabled=False, learning=False, endpoints=None):
+        self.endpoints = endpoints
         self.access = access
         self.cipher = access.cipher
         self.focus = Focus(access.pool, self.cipher)
@@ -229,6 +240,7 @@ class WorkStore:
         if not focus or focus.selected_at != read.focus.selected_at:
             raise AccessChanged
         body = self.decode(rows[0], home)
+        body.pop("handoff", None)
         body["operations"] = [operation, *body.get("operations", [])][:16]
         updated = await write_work(
             conn,
@@ -314,9 +326,12 @@ class WorkStore:
             outcomes = await work_outcomes(
                 conn, self.cipher, {op for _, b in pairs for op in b.get("operations", [])}
             )
+            endpoints = self.endpoints() if self.endpoints and enabled and home is None else {}
             for item, (_, body) in zip(items, pairs, strict=True):
                 methods.describe(item, body, self.learning and enabled)
                 outputs.describe(item, body, enabled, rev, panel=home is None)
+                if home is None:
+                    handoffs.describe(item, body, endpoints, rev)
                 item["links"].extend(outcomes[op] for op in body.get("operations", []))
             if enabled:
                 selected = await self.focus.selected(conn, {body["home"] for _, body in pairs})
@@ -341,7 +356,9 @@ class WorkStore:
         ):
             raise AccessChanged
         if home is not None and (
-            not home or revision() != edit.access_revision or action in ("forget", "link")
+            not home
+            or revision() != edit.access_revision
+            or action in ("forget", "link", *handoffs.ACTIONS)
         ):
             raise AccessChanged
         if action == "forget":
@@ -356,7 +373,10 @@ class WorkStore:
             if (
                 rev != edit.access_revision
                 or not enabled
-                and (home or action not in ("cancel", "remove_method", "remove_output"))
+                and (
+                    home
+                    or action not in ("cancel", "remove_method", "remove_output", "revoke_handoff")
+                )
             ):
                 raise AccessChanged
             status = "active"
@@ -375,13 +395,20 @@ class WorkStore:
                     row["revision"] != edit.revision
                     or (
                         action not in methods.REVIEW
+                        and action not in handoffs.ACTIONS
                         and action not in outputs.ACTIONS
                         and action not in ACTIONS[status]
                     )
                     or (expected_title is not None and body["title"] != expected_title)
                 ):
                     raise AccessChanged
-            if action in outputs.ACTIONS:
+            if action in handoffs.ACTIONS:
+                plain = handoffs.apply(
+                    self.cipher, key, body, status, edit, self.endpoints() if self.endpoints else {}
+                )
+                if action == "preview_handoff":
+                    return plain
+            elif action in outputs.ACTIONS:
                 plain = await outputs.apply(
                     conn, self.cipher, key, body, status, edit, panel=home is None
                 )
@@ -427,6 +454,8 @@ class WorkStore:
                 ):
                     raise ValueError("Choose another available reference.")
                 body["links"].append(list(ref))
+            if action != "handoff":
+                body.pop("handoff", None)
             status = STATES.get(action, status)
             if status == "archived":
                 body["closed_as"] = row["status"]

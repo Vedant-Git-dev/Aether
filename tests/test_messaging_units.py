@@ -1867,3 +1867,26 @@ async def test_telegram_old_card_is_unbound_after_restart():
     await restarted._on_message(_tg_update("hi"), None)
     await restarted._on_button(_tg_button_update(f"aether:approve:{parked.id}", []), None)
     assert approvals.calls == []
+
+
+async def test_plain_private_delivery_has_no_preview_mentions_or_network_retry():
+    from unittest.mock import AsyncMock
+
+    from aether.scope import use_scope
+
+    tg, app = await _started_telegram()
+    tg._chat_ref = "42"
+    dc, _ = await _started_discord()
+    dc._channel = AsyncMock()
+    with use_scope(None, plain_delivery=True):
+        await tg.send_to_user("https://example.org")
+        sent = app.bot.sent[-1]
+        assert sent["disable_web_page_preview"] and sent["disable_notification"]
+        app.bot.send_message = AsyncMock(side_effect=NetworkError("uncertain"))
+        with pytest.raises(NetworkError):
+            await tg.send_to_user("Do not repeat")
+        app.bot.send_message.assert_awaited_once()
+        await dc.send_to_user("https://example.org @everyone")
+        kwargs = dc._channel.send.await_args.kwargs
+        assert kwargs["suppress_embeds"] and kwargs["silent"]
+        assert not kwargs["allowed_mentions"].everyone

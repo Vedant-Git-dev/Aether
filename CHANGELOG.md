@@ -44,6 +44,11 @@ Notable changes to Aether are grouped by release. This project follows
 
 ### Added
 
+- Prepared private, time-limited handoffs from Tasks to a verified owner
+  chat. Offline checks cover reviewing an objective and one optional draft,
+  asking for suggestions and revoking access without moving chat history.
+  This remains disabled; no migration or configuration change is needed.
+
 - Prepared versioned outputs for saved objectives. In offline trials the owner
   can compare drafts, request changes, restore a version and approve a download
   to the current browser. Changing the work requires another review. This stays

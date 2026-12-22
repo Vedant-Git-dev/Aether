@@ -57,7 +57,7 @@ from aether.connectors.whatsapp.protocol import (
     Status,
 )
 from aether.connectors.whatsapp.store import DEVICE, Lease
-from aether.memory import methods, outputs
+from aether.memory import handoffs, methods, outputs
 from aether.memory.crypto import Cipher, generate_key_b64
 from aether.memory.entities import Entity, EntityNote
 from aether.memory.events import Event
@@ -65,7 +65,7 @@ from aether.memory.work import WorkChange, describe_work
 from aether.proactive import ProactiveTask
 from aether.providers.types import ConnectResult, ProviderConnection
 from aether.scheduler.jobs import ScheduledAction
-from aether.scope import AccessChanged
+from aether.scope import AccessChanged, RecallScope
 from aether.workspace import WorkspaceEntry
 
 WEB_DIR = Path(__file__).resolve().parents[2] / "src" / "aether" / "web"
@@ -874,11 +874,17 @@ class FakeWork:
     def __init__(self):
         self.access = self
         self.cipher = Cipher.from_b64(generate_key_b64())
-        self.body = {"home": "chat"}
+        self.source = RecallScope("discord", "2", "fake", "2", "1")
+        self.endpoints = {
+            "telegram": (RecallScope("telegram", "1", "fake", "1", "1"), "test"),
+            "discord": (self.source, "test"),
+        }
+        self.body = {"home": self.source.key}
+        self.revision = 4
 
     async def inspect(self, **options):
         body = {
-            "home": "chat",
+            "home": self.source.key,
             "title": "Review the floor plan",
             "objective": "Approve a layout",
             "progress": "Measured the rooms",
@@ -886,12 +892,16 @@ class FakeWork:
             "blocker": "Choose the entrance",
             "links": [],
         }
-        item = describe_work("a743ee42-c610-41d7-89a7-9c14ecaf413e", 4, "waiting", body, {}, True)
+        item = describe_work(
+            "a743ee42-c610-41d7-89a7-9c14ecaf413e", self.revision, "waiting", body, {}, True
+        )
         body["confirmed"] = [
             {"revision": i, "note": note, "time": datetime.now(UTC).timestamp()}
             for i, note in enumerate(("Checked the scale", "Measured the rooms"), 2)
         ]
         methods.describe(item, body, True)
+        if "handoff" in self.body:
+            body["handoff"] = self.body["handoff"]
         self.body = body
         for change in [
             WorkChange(
@@ -912,6 +922,7 @@ class FakeWork:
         ]:
             await outputs.apply(None, self.cipher, item["id"], body, "waiting", change, panel=False)
         outputs.describe(item, body, True, 1, panel=True)
+        handoffs.describe(item, body, self.endpoints, 1)
         return {
             "items": [dict(item, selected=False)],
             "enabled": True,
@@ -920,6 +931,15 @@ class FakeWork:
         }
 
     async def change(self, key, edit):
+        if edit.action in handoffs.ACTIONS:
+            edit.validate_action()
+            if edit.revision != self.revision:
+                raise AccessChanged
+            plain = handoffs.apply(self.cipher, key, self.body, "waiting", edit, self.endpoints)
+            if edit.action == "preview_handoff":
+                return plain
+            self.revision += 1
+            return {"id": str(key), "revision": self.revision, "plain": plain}
         if edit.action in ("preview_output", "download_output"):
             edit.validate_action()
             return await outputs.apply(

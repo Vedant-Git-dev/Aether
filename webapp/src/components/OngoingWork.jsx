@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ActiveHandoff, HandoffEditor } from "./WorkHandoff.jsx";
 import { OutputEditor, OutputHistory } from "./WorkOutputs.jsx";
 import { api } from "../lib/api.js";
 import { describeWork, plainText } from "../lib/describe.js";
@@ -14,6 +15,7 @@ const NOTES = {
   resume: "How was the blocker resolved?", finish: "What result are you accepting?",
 };
 const WARNINGS = {
+  revoke_handoff: "End access now and remove the reference? Nothing already delivered will be erased. The original work remains.",
   remove_output: "Remove every version and revision request? Separate sources, approvals and downloaded copies remain.",
   select_output: "Switch to this version and clear any revision request? History stays. Downloading needs a new review.",
   remove_method: "Remove both versions and stop suggesting a method for this objective? Confirmed progress, approvals and execution records remain.",
@@ -43,6 +45,7 @@ function Editor({ edit, choices, busy, save, close }) {
   return (
     <form className="grid gap-3 rounded border border-line p-4 text-sm" onSubmit={save}>
       <strong>{describeWork(action)}{item && `: ${plainText(item.title)}`}</strong>
+      {(action === "preview_handoff" || action === "handoff") && <HandoffEditor edit={edit} input={input} />}
       {action === "restore_method" && <Method value={item.previous_method} />}
       {(action === "accept_method" || action === "revise_method") && <>
         <p>Review every field. This guides planning only. It never grants access or schedules actions. The current request takes priority.</p>
@@ -70,7 +73,7 @@ function Editor({ edit, choices, busy, save, close }) {
         {choices.map((c, i) => <option key={i} value={i}>{plainText(c.plain)}</option>)}
       </select></label>}
       <div className="flex gap-2">
-        <Button disabled={busy} type="submit" kind={action === "forget" || action === "cancel" ? "deny" : "approve"}>Confirm change</Button>
+        <Button disabled={busy} type="submit" kind={action === "forget" || action === "cancel" ? "deny" : "approve"}>{action === "preview_handoff" ? "Review text" : action === "handoff" ? "Allow for 15 minutes" : "Confirm change"}</Button>
         <Button disabled={busy} type="button" onClick={close}>Go back</Button>
       </div>
     </form>
@@ -113,6 +116,15 @@ export default function OngoingWork() {
   async function save(event) {
     event.preventDefault();
     const values = Object.fromEntries(new FormData(event.currentTarget));
+    if (values.included !== undefined) {
+      if (values.included) {
+        const output = edit.item.outputs.find(o => String(o.id) === values.included);
+        values.output = output.id;
+        values.version = output.selected;
+      }
+      delete values.included;
+    }
+    if (edit.preview) Object.assign(values, edit.target, { review: edit.preview.review });
     if (edit.output) values.output = edit.output.id;
     if (edit.version) values.version = edit.version;
     if (values.choice === "draft") delete values.choice;
@@ -129,13 +141,18 @@ export default function OngoingWork() {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ ...values, action: edit.action, revision: edit.item?.revision || 0, access_revision: page.access_revision }),
       });
+      if (edit.action === "preview_handoff") {
+        if (plainText(result.text, true) !== result.text) throw new Error("Some text would be hidden. Review the work before sharing.");
+        setEdit({ ...edit, action: "handoff", preview: result, target: values });
+        setBusy(false);
+        return;
+      }
       setNote(plainText(result.plain));
     } catch (err) {
       setNote(err.message?.includes("[object Object]") ? "Check the details before trying again." : plainText(err.message || "Could not verify this change."));
-    } finally {
-      setEdit(null);
-      await refresh();
     }
+    setEdit(null);
+    await refresh();
   }
 
   async function refresh() {
@@ -165,6 +182,7 @@ export default function OngoingWork() {
         {item.confirmations?.map(line => <p key={line}>{plainText(line)}</p>)}
         {item.reason && <p className="mt-2">{plainText(item.reason)}</p>}
         {(item.method || item.suggestion) && <Method value={item.method || item.suggestion} />}
+        {item.handoff && <ActiveHandoff key={item.revision} item={item} setNote={setNote} disabled={busy || Boolean(edit)} />}
         {item.outputs?.map(output => <OutputHistory key={`${output.id}-${item.revision}-${page.access_revision}-${previewEpoch}`}
           item={item} output={output} access={page.access_revision} begin={begin} disabled={busy || Boolean(edit)}
           refresh={refresh} setNote={setNote} />)}

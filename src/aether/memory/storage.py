@@ -1061,6 +1061,17 @@ class EvidenceStore:
         return result
 
 
+async def current_work(pool, key, work_revision, access_revision):
+    """Both revisions in one snapshot, without reading the sealed body again."""
+    return await pool.fetchval(
+        """SELECT EXISTS(SELECT 1 FROM work_items w, memory_access a
+            WHERE w.id=$1 AND w.revision=$2 AND a.id=1 AND a.revision=$3)""",
+        key,
+        work_revision,
+        access_revision,
+    )
+
+
 async def work_rows(conn, owners, homes, *, item=None, cursor=None, limit=1, keys=None):
     return await conn.fetch(
         """SELECT * FROM work_items WHERE owner_token=ANY($1::bytea[])

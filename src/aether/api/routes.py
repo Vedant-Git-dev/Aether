@@ -1270,6 +1270,10 @@ async def _work(request, *, key=None, change=None, **options):
                 raise LookupError
         if change:
             result = await store.change(key, change)
+            if change.action == "preview_handoff" and not await store.access.current(
+                change.access_revision
+            ):
+                raise AccessChanged
             if change.action in ("preview_output", "download_output"):
                 if not await store.access.current(change.access_revision):
                     raise AccessChanged

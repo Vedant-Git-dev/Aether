@@ -11,6 +11,7 @@ import contextlib
 import hmac
 import logging
 import os
+import secrets
 from collections.abc import Sequence
 from typing import Any
 from urllib.parse import urlsplit
@@ -22,7 +23,7 @@ from telegram.ext import Application, CallbackQueryHandler, MessageHandler, filt
 from ..authz.approvals import APPROVED, DENIED
 from ..origin import chat_origin
 from ..outbound import is_deliverable
-from ..scope import require_access
+from ..scope import plain_delivery, require_access
 from .attachments import MAX_ATTACHMENT_BYTES, actual_size_exceeds_cap, reported_size_exceeds_cap
 from .base import (
     TASK_VERDICT_LABELS,
@@ -146,6 +147,7 @@ class TelegramConnector(MessagingConnector):
         elif app.updater is not None:
             await app.updater.start_polling()
         self._app = app
+        self.handoff_session = secrets.token_hex(16)
         log.info("telegram connector started")
 
     def accepts_webhook(self, secret: str) -> bool:
@@ -160,6 +162,7 @@ class TelegramConnector(MessagingConnector):
         await app.update_queue.put(Update.de_json(payload, app.bot))
 
     async def stop(self) -> None:
+        self.handoff_session = ""
         self._cards.clear()
         self._chat_ref = None
         app, self._app = self._app, None
@@ -562,12 +565,20 @@ class TelegramConnector(MessagingConnector):
         # a quote only when a caller asked for one (an earlier or delayed
         # question), or for the one outcome that answers a tapped card. The
         # tapped target is consumed once, so the next prompt reply is plain.
-        use_tap = reply_to is None and self._quote_next and self._reply_message_id is not None
+        use_tap = (
+            not plain_delivery()
+            and reply_to is None
+            and self._quote_next
+            and self._reply_message_id is not None
+        )
         target = reply_to if reply_to is not None else (self._reply_message_id if use_tap else None)
         for attempt in range(1, SEND_ATTEMPTS + 1):
             await require_access()
             try:
                 kwargs: dict[str, Any] = {}
+                if plain_delivery():
+                    kwargs["disable_web_page_preview"] = True
+                    kwargs["disable_notification"] = True
                 if target is not None:
                     # the target can be gone (deleted, or a send long after
                     # the last inbound) — then Telegram sends without the
@@ -588,7 +599,7 @@ class TelegramConnector(MessagingConnector):
                 # getattr so test fakes without a message_id still send fine
                 return str(getattr(sent, "message_id", "") or "") or None
             except NetworkError:
-                if attempt == SEND_ATTEMPTS:
+                if plain_delivery() or attempt == SEND_ATTEMPTS:
                     raise
                 log.warning(
                     "telegram send failed (attempt %d/%d) — retrying", attempt, SEND_ATTEMPTS
