@@ -1,13 +1,13 @@
 """Explicit owner objectives. A reference never grants permission or starts a job."""
 
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from ..origin import OriginKind, current_origin
 from ..scope import AccessChanged, in_model_context, require_access, scope_key
-from . import methods
+from . import methods, outputs
 from .access import revision
 from .focus import Focus
 from .lexical import tokenize
@@ -76,6 +76,13 @@ class WorkChange(BaseModel):
         "reject_method",
         "remove_method",
         "restore_method",
+        "add_output",
+        "revise_output",
+        "request_revision",
+        "select_output",
+        "preview_output",
+        "download_output",
+        "remove_output",
     ]
     revision: int = Field(ge=0, lt=2**63)
     access_revision: int = Field(ge=0, lt=2**63)
@@ -94,6 +101,12 @@ class WorkChange(BaseModel):
     exclusions: str = Field(default="", max_length=600)
     reach: Literal["local", "matching"] | None = None
 
+    output: int = Field(default=0, ge=0, lt=2**63)
+    version: int = Field(default=0, ge=0, le=8)
+    draft: Annotated[str, StringConstraints(strip_whitespace=False, max_length=8192)] = ""
+    review: str = Field(default="", pattern="^[0-9a-f]{64}$|^$")
+    destination: Literal["owner-panel", ""] = ""
+
     def validate_action(self):
         fields = set(self.model_dump(exclude_defaults=True)) - {
             "action",
@@ -111,6 +124,8 @@ class WorkChange(BaseModel):
         }.get(self.action, set())
         if self.action in ("accept_method", "revise_method"):
             required = set(methods.FIELDS)
+        if self.action in outputs.ACTIONS:
+            required = outputs.fields(self)
         allowed = required.copy()
         if self.action in ("start", "redirect"):
             allowed.update(("constraints", "success", "next_step"))
@@ -301,6 +316,7 @@ class WorkStore:
             )
             for item, (_, body) in zip(items, pairs, strict=True):
                 methods.describe(item, body, self.learning and enabled)
+                outputs.describe(item, body, enabled, rev, panel=home is None)
                 item["links"].extend(outcomes[op] for op in body.get("operations", []))
             if enabled:
                 selected = await self.focus.selected(conn, {body["home"] for _, body in pairs})
@@ -340,7 +356,7 @@ class WorkStore:
             if (
                 rev != edit.access_revision
                 or not enabled
-                and (home or action not in ("cancel", "remove_method"))
+                and (home or action not in ("cancel", "remove_method", "remove_output"))
             ):
                 raise AccessChanged
             status = "active"
@@ -357,11 +373,21 @@ class WorkStore:
                 status = row["status"]
                 if (
                     row["revision"] != edit.revision
-                    or (action not in methods.REVIEW and action not in ACTIONS[status])
+                    or (
+                        action not in methods.REVIEW
+                        and action not in outputs.ACTIONS
+                        and action not in ACTIONS[status]
+                    )
                     or (expected_title is not None and body["title"] != expected_title)
                 ):
                     raise AccessChanged
-            if action in methods.REVIEW:
+            if action in outputs.ACTIONS:
+                plain = await outputs.apply(
+                    conn, self.cipher, key, body, status, edit, panel=home is None
+                )
+                if action == "preview_output":
+                    return plain
+            elif action in methods.REVIEW:
                 plain = methods.review(body, edit, self.learning and enabled)
             elif action in ("start", "redirect"):
                 if action == "redirect":
@@ -436,6 +462,8 @@ class WorkStore:
                         focus.remove(str(key))
                     if status in ("active", "waiting"):
                         focus.select(str(key))
+        if action == "download_output":
+            return plain
         return {
             "id": str(key),
             "revision": edit.revision + 1,

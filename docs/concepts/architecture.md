@@ -178,6 +178,30 @@ clears temporary context and stops pending reply retries; separate messages,
 linked records, approvals, receipts and backups may remain. The authenticated
 panel can inspect, cancel and forget existing work even with collection off.
 
+**Output review is also disabled in this build.** In offline trials, Tasks
+keeps up to eight named outputs per objective and eight versions per output.
+An original text draft (up to 8 KiB of UTF-8) lives inside the encrypted work
+record. On a panel objective the owner may instead reference an accessible
+generated or edited image or video (up to 16 MiB), or a completed text job
+(up to 64 KiB sealed). The picker checks the latest 30 records of each type.
+Files and job results stay in their original stores. A missing, changed or
+unconfirmed source blocks review and export. Chat can propose a draft or
+revision for owner approval in the original conversation. It sees names and
+revision requests, not stored draft bodies. Chat outputs and references become
+unavailable when memory access changes.
+
+Open versions side by side in Tasks. Selecting an older version preserves
+history; the next revision branches from that selection. Requesting changes
+blocks downloads until a replacement or another selection, without starting a
+job. Review the selected version and approve a download to this browser only.
+The server rechecks the exact bytes, destination, source access and objective
+revision. A review cannot be reused after a change or download. If interrupted,
+check the browser before reviewing again. No recipient or external send is
+authorized. Removing an output deletes its versions and request, not original
+sources, separate approvals, backups or downloaded copies. Forgetting the
+objective also removes its outputs. Removing outputs remains available while
+collection is off.
+
 Tool results are typed (`src/aether/tools/result.py`): `ok`, `empty`, `refused`,
 `pending`, `unavailable` or `error`, plus the plain sentence the model reads. Code
 branches on the status; the model never sees a token, and the trace records it beside

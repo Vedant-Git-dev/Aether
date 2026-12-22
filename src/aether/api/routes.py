@@ -31,6 +31,7 @@ from ..config import is_legacy_composio_server
 from ..connectors.whatsapp.pairing import PairError
 from ..memory.access import MemoryPreferences
 from ..memory.crypto import CryptoError
+from ..memory.storage import OutputUnavailable
 from ..memory.work import WorkChange
 from ..origin import panel_action
 from ..proactive import DONE
@@ -1261,14 +1262,29 @@ async def _work(request, *, key=None, change=None, **options):
         raise HTTPException(401, "Sign in to manage work.", headers=headers)
     try:
         store = request.app.state.work
-        if change and change.action == "link":
-            options = await work_choices(request)
+        if change and change.kind and change.action in ("link", "add_output", "revise_output"):
+            options = await work_choices(request, outputs=change.action != "link")
             if not any(
                 o["kind"] == change.kind and o["id"] == change.reference for o in options["choices"]
             ):
                 raise LookupError
         if change:
-            return await store.change(key, change)
+            result = await store.change(key, change)
+            if change.action in ("preview_output", "download_output"):
+                if not await store.access.current(change.access_revision):
+                    raise AccessChanged
+                headers.update(
+                    {
+                        "X-Content-Type-Options": "nosniff",
+                        "Content-Security-Policy": "sandbox; default-src 'none'",
+                    }
+                )
+                if change.action == "preview_output":
+                    headers["X-Output-Review"] = result["review"]
+                else:
+                    headers["Content-Disposition"] = 'attachment; filename="output"'
+                return Response(result["data"], media_type=result["mime"], headers=headers)
+            return result
         return await store.inspect(key=key, **options)
     except AccessChanged:
         raise HTTPException(
@@ -1276,6 +1292,8 @@ async def _work(request, *, key=None, change=None, **options):
         ) from None
     except LookupError:
         raise HTTPException(404, "That work is no longer available.", headers=headers) from None
+    except OutputUnavailable as exc:
+        raise HTTPException(409, str(exc), headers=headers) from None
     except ValueError:
         raise HTTPException(
             400, "Check the details and confirm any outstanding decision.", headers=headers
@@ -1294,7 +1312,7 @@ async def list_work(request: Request, cursor: UUID | None = None):
 
 
 @router.get("/api/work/choices")
-async def work_choices(request: Request):
+async def work_choices(request: Request, outputs: bool = False):
     # Resolve labels on demand from the same owner views. Never pin a file
     # or save a copy of a source's contents on the objective.
     if not _authorized(request, None):
@@ -1305,19 +1323,27 @@ async def work_choices(request: Request):
     if not store.enabled or not rev or prefs.restricted:
         raise HTTPException(409, "Work is paused.")
     options = []
-    for row in await state.views.commitments_view(limit=30):
-        options.append({"kind": "commitment", "id": row.id, "plain": "Promise: " + row.text[:140]})
+    if not outputs:
+        for row in await state.views.commitments_view(limit=30):
+            options.append(
+                {"kind": "commitment", "id": row.id, "plain": "Promise: " + row.text[:140]}
+            )
     for row in await state.proactive_store.list(limit=30):
+        if outputs and (row.memory_revision != rev or row.media_id is not None):
+            continue
         options.append({"kind": "job", "id": row.id, "plain": "Background job: " + row.label})
-    for row in await state.approvals.list_pending(limit=30):
-        options.append(
-            {
-                "kind": "approval",
-                "id": row.id,
-                "plain": "Approval: " + describe_call(row.tool_name, row.params),
-            }
-        )
+    if not outputs:
+        for row in await state.approvals.list_pending(limit=30):
+            options.append(
+                {
+                    "kind": "approval",
+                    "id": row.id,
+                    "plain": "Approval: " + describe_call(row.tool_name, row.params),
+                }
+            )
     for row in await state.media_store.recent(limit=30):
+        if outputs and (row.origin not in ("edit", "generated") or row.size > 16 * 1024**2):
+            continue
         options.append(
             {
                 "kind": "artifact",

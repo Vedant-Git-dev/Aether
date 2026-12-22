@@ -1193,3 +1193,58 @@ async def method_sources(conn, owners, homes, tags):
         homes,
         tags,
     )
+
+
+class OutputUnavailable(ValueError):
+    """Only fixed, owner-readable reasons may leave the store."""
+
+
+async def output_source(conn, cipher, kind, ref, rev):
+    """Resolve one panel-owned output under the same lock as its review."""
+    from ..media.store import MediaStore, sniff_media_type
+
+    missing = "The file expired, changed or is no longer accessible."
+    try:
+        if kind == "artifact":
+            row = await conn.fetchrow(
+                """SELECT meta_enc,bytes_enc FROM media_blobs WHERE id=$1
+                AND size<=16777216 AND NOT EXISTS (SELECT 1 FROM whatsapp_messages WHERE media_id=$1)
+                FOR SHARE""",
+                ref,
+            )
+            if not row:
+                raise OutputUnavailable(missing)
+            meta = cipher.decrypt_json(row["meta_enc"], f"media_blobs:meta_enc:{ref}")
+            if meta.get("origin") not in ("generated", "edit") or not MediaStore._visible(meta):
+                raise OutputUnavailable(missing)
+            data = cipher.decrypt_bytes(row["bytes_enc"], f"media:bytes_enc:{ref}")
+            mime = sniff_media_type(data)
+            if not mime.startswith(("image/", "video/")):
+                raise OutputUnavailable(missing)
+            return data, mime
+        if kind != "job":
+            raise AccessChanged
+        row = await conn.fetchrow(
+            """SELECT status,meta_enc,result_enc FROM proactive_tasks
+            WHERE id=$1 AND media_id IS NULL AND COALESCE(octet_length(result_enc),0)<=65536 FOR SHARE""",
+            ref,
+        )
+        if (
+            not row
+            or not row["meta_enc"]
+            or cipher.decrypt_json(row["meta_enc"], f"proactive_tasks:meta_enc:{ref}").get(
+                "memory_revision"
+            )
+            != rev
+        ):
+            raise OutputUnavailable("This job result is unavailable or access changed.")
+        if row["status"] != "done" or not row["result_enc"]:
+            raise OutputUnavailable(
+                "The job has no confirmed result. Check its progress before trying again."
+            )
+        text = cipher.decrypt_text(row["result_enc"], f"proactive_tasks:result_enc:{ref}")
+        if not text.strip():
+            raise OutputUnavailable("The job returned no text.")
+        return text.encode(), "text/plain"
+    except CryptoError:
+        raise OutputUnavailable("The original output cannot be opened.") from None

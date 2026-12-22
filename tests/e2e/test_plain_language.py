@@ -743,3 +743,39 @@ def test_work_explains_waiting_and_recovers_a_stale_edit(page, live_server, toke
     work.get_by_role("button", name="Resume").click()
     assert not work.get_by_label("How was the blocker resolved?").input_value()
     _scan(work.inner_text(), "saved work")
+
+
+def test_output_comparison_and_exact_local_download(page, live_server, token):
+    page.add_init_script(f"localStorage.setItem('aether_token', '{token}')")
+    page.goto(f"{live_server}/#/tasks")
+    work = page.get_by_role("region", name="Ongoing work")
+
+    def click(name):
+        work.get_by_role("button", name=name, exact=True).click()
+
+    click("Review version 1")
+    work.get_by_text("Front entrance", exact=True).wait_for()
+    assert not work.get_by_text("Approve and download", exact=False).count()
+    click("Review version 2")
+    work.get_by_text("North entrance", exact=True).wait_for()
+    assert "Front entrance" in work.inner_text()
+    _scan(work.inner_text(), "output comparison")
+    click("Refresh work")
+    work.get_by_text("North entrance", exact=True).wait_for(state="detached")
+    assert not work.get_by_text("Front entrance", exact=True).count()
+    click("Review version 1")
+    work.get_by_text("Front entrance", exact=True).wait_for()
+    click("Review version 2")
+    click("Save revision")
+    assert work.locator("textarea[name=draft]").input_value() == "North entrance"
+    click("Go back")
+    click("Request changes")
+    work.get_by_label("What needs to change?", exact=False).fill("Check access")
+    click("Go back")
+    click("Select this version")
+    assert "History stays" in work.inner_text()
+    click("Go back")
+    with page.expect_download() as download:
+        click("Approve and download version 2 to this browser")
+    assert download.value.path().read_bytes() == b"North entrance"
+    work.get_by_text("Download requested.", exact=False).wait_for()

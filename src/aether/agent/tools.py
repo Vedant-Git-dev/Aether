@@ -2551,7 +2551,7 @@ def register_native_tools(
     if work and work.enabled:
         from uuid import NAMESPACE_URL, UUID, uuid5
 
-        from ..memory import methods
+        from ..memory import methods, outputs
         from ..memory.access import revision
         from ..memory.work import WorkChange
         from ..scope import AccessChanged, current_scope
@@ -2593,6 +2593,10 @@ def register_native_tools(
                     if item[k]
                 )
                 lines.append(f"Work {item['id']} revision {item['revision']}: {fields}")
+                for output in item.get("outputs", []):
+                    lines.append(
+                        f"Output {output['id']}: {output['title']}. Selected version {output['selected']} of {len(output['versions'])}. Revision request: {output['request'] or 'none'}."
+                    )
                 if work.learning:
                     lines.extend(item.get("confirmations", []))
                     for field, label in [
@@ -2618,7 +2622,7 @@ def register_native_tools(
                 if key or title:
                     raise ValueError
                 return None, edit, None
-            if not title or edit.action in ("link", "forget"):
+            if not title or edit.action in ("link", "forget", *outputs.PANEL) or edit.kind:
                 raise ValueError
             return UUID(key), edit, title
 
@@ -2629,6 +2633,20 @@ def register_native_tools(
                 if key:
                     item = page["items"][0]
                     ready.references["current_objective"] = item["objective"]
+                    if edit.output:
+                        target = next(
+                            (o for o in item.get("outputs", []) if o["id"] == edit.output), None
+                        )
+                        if (
+                            not target
+                            or (
+                                edit.action != "select_output"
+                                and target["selected"] != edit.version
+                            )
+                            or edit.version > len(target["versions"])
+                        ):
+                            raise AccessChanged
+                        ready.references["output_title"] = target["title"]
                     if edit.action in methods.REVIEW:
                         if not work.learning:
                             raise AccessChanged
@@ -2667,10 +2685,10 @@ def register_native_tools(
             )
 
         fields = WorkChange.model_json_schema()["properties"]
-        for field in ("kind", "reference", "access_revision"):
+        for field in ("kind", "reference", "access_revision", "destination", "review"):
             fields.pop(field)
         fields["action"]["enum"] = [
-            a for a in fields["action"]["enum"] if a not in ("link", "forget")
+            a for a in fields["action"]["enum"] if a not in ("link", "forget", *outputs.PANEL)
         ]
         guide_help = ""
         if work.learning:
@@ -2701,6 +2719,7 @@ def register_native_tools(
                     _spec(
                         "change_work",
                         "Only on direct owner request. Start with revision zero, title and objective. Otherwise inspect first and supply work_id, current_title and revision. Rename with title; redirect with objective. Use note for a blocker, its resolution, confirmed progress or the owner’s acceptance to finish. Never infer completion or authorization. No scheduling."
+                        + " For a new deliverable use add_output with title and draft. For an existing output specify output number and selected version: revise_output with complete replacement draft, request_revision with note, or select_output with earlier version instead. Only owner-reviewed original text, never copy source passages or credentials. Review and download in Tasks."
                         + guide_help,
                         fields,
                         ["action", "revision"],

@@ -865,6 +865,8 @@ const WORK_ACTIONS = {
   start: "Start work", select: "Select", rename: "Rename", redirect: "Redirect",
   progress: "Confirm progress", wait: "Mark waiting", pause: "Pause", resume: "Resume",
   cancel: "Cancel work", finish: "Accept and finish", reopen: "Reopen", archive: "Archive",
+  add_output: "Add output", revise_output: "Save revision", request_revision: "Request changes",
+  select_output: "Select this version", remove_output: "Remove output",
   link: "Link a reference", forget: "Forget work",
   accept_method: "Review and accept", revise_method: "Edit method", restore_method: "Restore previous method",
   remove_method: "Remove method", reject_method: "Dismiss suggestion",

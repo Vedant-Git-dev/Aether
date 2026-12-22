@@ -57,10 +57,11 @@ from aether.connectors.whatsapp.protocol import (
     Status,
 )
 from aether.connectors.whatsapp.store import DEVICE, Lease
-from aether.memory import methods
+from aether.memory import methods, outputs
+from aether.memory.crypto import Cipher, generate_key_b64
 from aether.memory.entities import Entity, EntityNote
 from aether.memory.events import Event
-from aether.memory.work import describe_work
+from aether.memory.work import WorkChange, describe_work
 from aether.proactive import ProactiveTask
 from aether.providers.types import ConnectResult, ProviderConnection
 from aether.scheduler.jobs import ScheduledAction
@@ -867,6 +868,14 @@ class FakeAlertStore:
 
 
 class FakeWork:
+    async def current(self, expected):
+        return expected == 1
+
+    def __init__(self):
+        self.access = self
+        self.cipher = Cipher.from_b64(generate_key_b64())
+        self.body = {"home": "chat"}
+
     async def inspect(self, **options):
         body = {
             "home": "chat",
@@ -883,6 +892,26 @@ class FakeWork:
             for i, note in enumerate(("Checked the scale", "Measured the rooms"), 2)
         ]
         methods.describe(item, body, True)
+        self.body = body
+        for change in [
+            WorkChange(
+                action="add_output",
+                title="Layout notes",
+                draft="Front entrance",
+                revision=1,
+                access_revision=1,
+            ),
+            WorkChange(
+                action="revise_output",
+                output=2,
+                version=1,
+                draft="North entrance",
+                revision=2,
+                access_revision=1,
+            ),
+        ]:
+            await outputs.apply(None, self.cipher, item["id"], body, "waiting", change, panel=False)
+        outputs.describe(item, body, True, 1, panel=True)
         return {
             "items": [dict(item, selected=False)],
             "enabled": True,
@@ -891,6 +920,11 @@ class FakeWork:
         }
 
     async def change(self, key, edit):
+        if edit.action in ("preview_output", "download_output"):
+            edit.validate_action()
+            return await outputs.apply(
+                None, self.cipher, key, self.body, "waiting", edit, panel=True
+            )
         # Another tab edited the work before this request arrived.
         raise AccessChanged
 

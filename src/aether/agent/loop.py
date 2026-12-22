@@ -5849,10 +5849,12 @@ class AgentLoop:
         if tool.spec.id == "work.change" and "work_id" in fields:
             fields.pop("work_id")
             fields["current_objective"] = references["current_objective"]
+            fields["action"] = fields["action"].replace("_", " ")
+            if "output_title" in references:
+                fields["output"] = references["output_title"]
             if "criteria" in references:
                 from ..memory.methods import SCOPE
 
-                fields["action"] = fields["action"].replace("_", " ")
                 fields["success_criteria"] = references["criteria"]
                 if fields.get("reach"):
                     fields["reach"] = SCOPE[fields["reach"]]

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { OutputEditor, OutputHistory } from "./WorkOutputs.jsx";
 import { api } from "../lib/api.js";
 import { describeWork, plainText } from "../lib/describe.js";
 import { Button, Card, SectionLabel } from "./ui.jsx";
@@ -13,10 +14,12 @@ const NOTES = {
   resume: "How was the blocker resolved?", finish: "What result are you accepting?",
 };
 const WARNINGS = {
+  remove_output: "Remove every version and revision request? Separate sources, approvals and downloaded copies remain.",
+  select_output: "Switch to this version and clear any revision request? History stays. Downloading needs a new review.",
   remove_method: "Remove both versions and stop suggesting a method for this objective? Confirmed progress, approvals and execution records remain.",
   reject_method: "Stop suggesting a method for this objective? Confirmed progress stays.",
   restore_method: "Replace the current method with this previous version, including its scope?",
-  forget: "Remove this objective and clear recent focus? This cannot be undone. Messages, linked records, approvals and execution history remain.",
+  forget: "Remove this objective, its outputs and recent focus? This cannot be undone. Messages, linked records, approvals and execution history remain.",
   cancel: "Stop this objective and keep its history? This does not undo actions or cancel separate jobs or approvals.",
   redirect: "Replace the objective, constraints, success criteria and next step. This clears the confirmation list and saved method versions.",
   archive: "Hide from ongoing work and keep the record for inspection.",
@@ -50,6 +53,9 @@ function Editor({ edit, choices, busy, save, close }) {
         </select></label>
         {item.success && <p>Success criteria: {plainText(item.success)}</p>}
       </>}
+      {edit.output && <p>{plainText(edit.output.title || edit.output.plain)}{edit.version && ` · Version ${edit.version}`}</p>}
+      {(action === "add_output" || action === "revise_output") && <OutputEditor edit={edit} choices={choices} input={input} />}
+      {action === "request_revision" && <label>What needs to change? This saves a request, not a background job.<textarea className={input} name="note" required maxLength={600} /></label>}
       {WARNINGS[action] && <p>{WARNINGS[action]}</p>}
       {(action === "start" || action === "rename") && <label>Title<input name="title" className={input} maxLength={120} required /></label>}
       {goal && <>
@@ -77,6 +83,7 @@ export default function OngoingWork() {
   const [choices, setChoices] = useState([]);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
+  const [previewEpoch, clearPreviews] = useState(0);
   const [cursor, setCursor] = useState("");
   const path = cursor ? `/api/work?cursor=${cursor}` : "/api/work";
   useEffect(() => {
@@ -86,25 +93,32 @@ export default function OngoingWork() {
     return () => { alive = false; };
   }, [path]);
 
-  async function begin(action, item) {
+  async function begin(action, item, output, version, text) {
     setNote("");
     if (!item && !globalThis.crypto?.randomUUID) {
       setNote("Open the panel over a secure connection to start work.");
       return;
     }
-    setEdit({ action, item, id: item?.id || crypto.randomUUID() });
-    if (action === "link") {
+    setEdit({ action, item, output, version, text, id: item?.id || crypto.randomUUID() });
+    const sources = item?.output_sources && (action === "add_output" || (action === "revise_output" && output.kind !== "draft"));
+    if (action === "link" || sources) {
       setChoices([]);
-      try { setChoices((await api("/api/work/choices")).choices); }
+      setBusy(true);
+      try { setChoices((await api("/api/work/choices" + (sources ? "?outputs=true" : ""))).choices); }
       catch { setNote("Could not check the available references."); }
+      finally { setBusy(false); }
     }
   }
 
   async function save(event) {
     event.preventDefault();
     const values = Object.fromEntries(new FormData(event.currentTarget));
-    if (edit.action === "link") {
+    if (edit.output) values.output = edit.output.id;
+    if (edit.version) values.version = edit.version;
+    if (values.choice === "draft") delete values.choice;
+    if (values.choice !== undefined) {
       const ref = choices[values.choice];
+      if (!ref) { setNote("Choose an available reference first."); return; }
       delete values.choice;
       values.kind = ref.kind;
       values.reference = ref.id;
@@ -125,6 +139,7 @@ export default function OngoingWork() {
   }
 
   async function refresh() {
+    clearPreviews(n => n + 1);
     setBusy(true);
     try { setPage(await api(path)); }
     catch { setPage(null); setNote("Could not check the latest work. Refresh before trying again."); }
@@ -150,6 +165,9 @@ export default function OngoingWork() {
         {item.confirmations?.map(line => <p key={line}>{plainText(line)}</p>)}
         {item.reason && <p className="mt-2">{plainText(item.reason)}</p>}
         {(item.method || item.suggestion) && <Method value={item.method || item.suggestion} />}
+        {item.outputs?.map(output => <OutputHistory key={`${output.id}-${item.revision}-${page.access_revision}-${previewEpoch}`}
+          item={item} output={output} access={page.access_revision} begin={begin} disabled={busy || Boolean(edit)}
+          refresh={refresh} setNote={setNote} />)}
         {item.links.map((link, i) => <p key={i}>{plainText(link)}</p>)}
         <div className="mt-2 flex flex-wrap gap-2">{item.actions.map(a => <Button key={a} disabled={busy || Boolean(edit)} onClick={() => begin(a, item)}>{describeWork(a)}</Button>)}</div>
       </details>)}

@@ -44,6 +44,11 @@ Notable changes to Aether are grouped by release. This project follows
 
 ### Added
 
+- Prepared versioned outputs for saved objectives. In offline trials the owner
+  can compare drafts, request changes, restore a version and approve a download
+  to the current browser. Changing the work requires another review. This stays
+  disabled with saved objectives; no new setting or migration is needed.
+
 - Review recent thread summaries and their original items in Memory & Context.
   Refreshing a thread no longer discards earlier source links and repeatedly
   treats the same messages as new. Learning methods from saved work remains off.
