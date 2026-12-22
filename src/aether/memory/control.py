@@ -284,7 +284,8 @@ class MemoryControl:
         """The status line: how much is resident, what is on, how search works."""
         counts = await self._pool.fetchrow("""SELECT (SELECT count(*) FROM memory_chunks) AS chunks,
             (SELECT COALESCE(sum(octet_length(body_enc)),0) FROM summaries) AS summary_bytes,
-            (SELECT COALESCE(sum(octet_length(body_enc)),0) FROM work_items) AS work_bytes,
+            (SELECT COALESCE(sum(octet_length(body_enc)),0) FROM work_items) +
+            COALESCE((SELECT octet_length(attention_enc) FROM memory_access WHERE id=1),0) AS work_bytes,
             COALESCE(sum(octet_length(body_enc)+32*cardinality(exchange_tokens)),0) AS evidence_bytes
             FROM work_evidence WHERE expires_at>clock_timestamp()""")
         facts = 0

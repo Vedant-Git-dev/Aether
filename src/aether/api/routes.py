@@ -35,6 +35,7 @@ from ..memory.storage import OutputUnavailable
 from ..memory.work import WorkChange
 from ..origin import panel_action
 from ..proactive import DONE
+from ..proactive.attention import ReviewChange
 from ..providers.types import ProviderError
 from ..scope import AccessChanged
 from ..settings_catalog import ALL_FIELD_PATHS, credential_for, settings_feed
@@ -1358,6 +1359,30 @@ async def work_choices(request: Request, outputs: bool = False):
     if not await store.access.current(rev):
         raise HTTPException(409, "Refresh and review the current work.")
     return {"choices": options}
+
+
+async def _attention(request, change=None):
+    headers = {"Cache-Control": "no-store"}
+    if not _authorized(request, None):
+        raise HTTPException(401, "Sign in to review work.", headers=headers)
+    try:
+        return await request.app.state.attention.review(change)
+    except AccessChanged:
+        raise HTTPException(
+            409, "Refresh and check the latest review queue.", headers=headers
+        ) from None
+    except Exception:
+        raise HTTPException(503, "Could not verify the review queue.", headers=headers) from None
+
+
+@router.get("/api/work/review")
+async def review_queue(request: Request):
+    return await _attention(request)
+
+
+@router.post("/api/work/review")
+async def review_change(request: Request, body: ReviewChange):
+    return await _attention(request, body)
 
 
 @router.get("/api/work/{key}")

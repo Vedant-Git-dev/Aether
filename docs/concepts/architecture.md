@@ -530,6 +530,45 @@ survive a restart. Replacing a checklist, removing its draft or forgetting
 the work removes the saved results; daily totals and separate records remain.
 Passing checks never completes the objective or authorizes a download.
 
+#### Private work review
+
+**Disabled in this build.** Offline trials require the delegation ceiling,
+active memory permissions and the background worker. **Start private review**
+in Tasks shows a queue without sending anything. Refresh to see current
+changes. It covers the 32 most recently updated active or waiting objectives
+created in Tasks and up to 64 linked open promises from available owner-wide
+sources. It excludes chat objectives, imported chats and handoffs. Marking a
+change reviewed or dismissing it hides that version without approving any
+work. Snooze hides it for an hour. A second consecutive dismissal mutes the
+category until unmuted. Muting only affects optional work notices.
+
+Choose one verified private chat and save notice settings separately. At the
+first eligible worker cycle from the selected local hour, the optional daily
+brief groups new changes, including waiting work and completed checks.
+Separate interruptions are limited to checks needing a decision or queued
+with at most two hours left. A simultaneous brief includes those changes
+instead of announcing them twice. The chat receives a reason to open Tasks,
+not work titles, draft text, promises or counts. Details are rebuilt from
+current sources in Tasks; resolved or unavailable entries disappear. There is
+no model call, new polling service or delivery time guarantee.
+
+Quiet hours, the shared daily worker notice limit and source access apply again
+at release. No rendered brief is stored for retry. A missing receipt leaves an
+unconfirmed entry, not an automatic resend. A reconnect or restart requires
+choosing the destination again. Dated promises and changes already covered by
+an alert or follow-up skill appear only in the queue. Optional worker follow-up
+suggestions stay in Tasks during review. Separately requested alerts, reminders,
+approvals and schedules are independent. Ordinary unsolicited notes also have a
+short repeat check (128 fingerprints per process for up to two days); this is
+not a guarantee of exactly-once delivery by an external service.
+
+Turning off the worker pauses notices. **Stop and clear review** or a memory
+access revision clears the sealed settings, feedback and up to 256 change
+markers (64 KiB total) in the existing memory controls. When full, new notices
+stop until cleared. Restarting review can show current work again. Saved work,
+prior messages, daily counts and other operational records remain. Clearing
+review does not cancel delegated checks; stop them separately.
+
 ### Alerts and scheduling
 
 `src/aether/alerts/` is one model with two shapes: an **Alert** matches an inbound

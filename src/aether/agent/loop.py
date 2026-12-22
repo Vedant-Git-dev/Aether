@@ -1084,6 +1084,8 @@ class AgentLoop:
         self._poll_failures: dict[str, int] = {}
         self._down: set[str] = set()
         self._quiet = _parse_quiet_hours(config.agent.quiet_hours)
+        self._note_lock = asyncio.Lock()
+        self._recent_notes: dict[str, datetime] = {}
         self._held_notes: HeldNotes = held_notes or MemoryHeldNotes()
         self._held_spill = MemoryHeldNotes()
         self._held_waiting = True
@@ -1278,9 +1280,10 @@ class AgentLoop:
     # -- the interruption budget ------------------------------------------------
 
     def _quiet_now(self) -> bool:
-        """True when local time is inside the quiet window — the user means
-        *their* night, so this reads the clock naively."""
-        return _in_quiet_window(self._quiet, datetime.now())
+        """Use the same owner wall clock as the alert and brief queues."""
+        return _in_quiet_window(
+            self._quiet, datetime.now(zone(self._config.memory.default_timezone))
+        )
 
     def reparse_quiet_hours(self) -> None:
         """A chat-made change to agent.quiet_hours, applied now — the
@@ -1331,7 +1334,7 @@ class AgentLoop:
         return destinations
 
     async def _notify(
-        self, text: str, *, urgent: float = 0.0, channel: str = ""
+        self, text: str, *, urgent: float = 0.0, channel: str = "", reminder: bool = False
     ) -> dict[str, str] | None:
         """Send an unprompted note under the interruption budget: during
         quiet hours it waits (batched, shipped when the window ends) unless
@@ -1344,9 +1347,14 @@ class AgentLoop:
         if not is_deliverable(text):
             return None
         if self._quiet_now() and urgent < self._config.agent.quiet_urgent_salience:
-            await self.hold_note(text, channel=channel)
+            if not reminder:
+                await self.hold_note(text, channel=channel)
             return None
-        return await self._surfaces.send_to_user(text, only=set(self._owner_destinations(channel)))
+        if reminder and not self._config.proactive.reminders_enabled:
+            return None
+        return await self._surfaces.send_to_user(
+            text, only=set(self._owner_destinations(channel)), record=not reminder
+        )
 
     def _bound_destinations(self, channel=""):
         self._surfaces.messaging = self._config.messaging
@@ -1389,6 +1397,8 @@ class AgentLoop:
                 self._held_waiting = True
                 continue
             if notes:
+                if len(notes) >= 100:
+                    self._held_waiting = True
                 batches.append((store, notes))
         if not batches:
             return
@@ -1403,10 +1413,16 @@ class AgentLoop:
                 and note.destinations[name] == destination
             ]
             if texts:
+                # One batch per verified destination. On a queued delivery
+                # failure the delivery ledger, not the held store, owns retry.
+                texts = list(dict.fromkeys(texts))
                 try:
-                    await self._surfaces.send_to_user(
+                    refs = await self._surfaces.send_to_user(
                         "While it was quiet:\n\n" + "\n\n".join(texts), only={name}
                     )
+                    if refs and refs.get(name):
+                        for text in texts:
+                            self._remember_notice(destination, text, None)
                 except Exception:
                     self._held_waiting = True
                     raise
@@ -1417,6 +1433,13 @@ class AgentLoop:
                 log.warning("could not release sent held notes", exc_info=True)
                 self._held_waiting = True
 
+    def _remember_notice(self, destination, text, task):
+        if len(self._recent_notes) >= 128:
+            self._recent_notes.pop(next(iter(self._recent_notes)))
+        self._recent_notes[_poll_digest([destination, task, text])] = datetime.now(UTC) + timedelta(
+            days=2
+        )
+
     async def note_to_user(
         self, text: str, *, urgent: float = 0.0, channel: str = ""
     ) -> dict[str, str] | None:
@@ -1425,7 +1448,31 @@ class AgentLoop:
         interruption budget (quiet hours, holding, batching) as the
         loop's own words, so they can never nag around the user's night.
         `channel` narrows the words to one surface when a caller names it."""
-        return await self._notify(text, urgent=urgent, channel=channel)
+        # Only unsolicited worker notes. Explicit reminders, approvals and
+        # emergency notifications never share this fallback suppression key.
+        if urgent or not is_deliverable(text):
+            return await self._notify(text, urgent=urgent, channel=channel)
+        async with self._note_lock:
+            now = datetime.now(UTC)
+            task = current_origin().reference.get("task_id")
+            destinations = self._bound_destinations(channel)
+            allowed = self._owner_destinations(channel)
+            fresh = {
+                name
+                for name, dest in destinations.items()
+                if name in allowed
+                and self._recent_notes.get(_poll_digest([dest, task, text]), now) <= now
+            }
+            if not fresh:
+                return None
+            if self._quiet_now():
+                for name in fresh:
+                    await self.hold_note(text, channel=name)
+                return None
+            refs = await self._surfaces.send_to_user(text, only=fresh)
+            for name in refs or {}:
+                self._remember_notice(destinations[name], text, task)
+            return refs
 
     def attach_proactive_path(self, path: Any) -> None:
         """Join the commitment-reminder path after boot builds it — the same
@@ -1622,6 +1669,10 @@ class AgentLoop:
         except Exception:
             log.warning("proactive path tick failed — continuing", exc_info=True)
             return
+        # The lead ledger owns retries. Don't also hold rendered words or
+        # spend a generation while the lead is waiting for quiet hours to end.
+        if due and self._quiet_now():
+            due = [i for i in due if i.salience >= self._config.agent.quiet_urgent_salience]
         if not due:
             return
         observations = [self._reminder_event(item) for item in due]
@@ -4110,11 +4161,15 @@ class AgentLoop:
                 # ask. Anything else the model wrote is internal. The only
                 # brake left is quiet hours, which holds a low-urgency note
                 # in _notify and batches it when the window ends.
+                reminder = bool(observations) and all(
+                    e.source == "proactive" and e.kind == "commitment_due" for e in observations
+                )
                 if isinstance(outcome, Notify):
                     if await self._proactive_reply_allowed(outcome.content):
                         refs = await self._notify(
                             outcome.content,
                             urgent=max((e.salience_score for e in observations), default=0.0),
+                            reminder=reminder,
                         )
                         if refs:
                             trace["chat_refs"] = refs
@@ -4129,6 +4184,7 @@ class AgentLoop:
                         refs = await self._notify(
                             question,
                             urgent=max((e.salience_score for e in observations), default=0.0),
+                            reminder=reminder,
                         )
                         if refs:
                             trace["chat_refs"] = refs

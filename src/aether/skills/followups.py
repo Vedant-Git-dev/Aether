@@ -117,7 +117,11 @@ class FollowupsSkill:
             if reply.status != "ok" or not reply.outcome.receipt:
                 return RunOutcome(summary=reply.content, failed=True)
             return RunOutcome(summary="I sent the follow-up reply.", informational=True)
-        return RunOutcome(summary=f"You said you’d do this: {text[:200]}", informational=True)
+        return RunOutcome(
+            summary=f"You said you’d do this: {text[:200]}",
+            informational=True,
+            suggestion_event=detail.get("event_id"),
+        )
 
     async def revalidate(
         self, opportunity: Opportunity, profile: ProfileSource | None, events: EventReader | None

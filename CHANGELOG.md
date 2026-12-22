@@ -8,6 +8,11 @@ Notable changes to Aether are grouped by release. This project follows
 
 ### Upgrade notes
 
+- Startup adds optional encrypted review settings and an event lookup index.
+  Existing installations do not start monitoring work or sending briefs.
+  Check your configured time zone: quiet hours for background notes now
+  follow the owner's time zone rather than the server's clock.
+
 - Startup adds an indexed readiness flag to saved work. Existing objectives
   stay inactive for background checks. No configuration change is needed.
 
@@ -46,6 +51,11 @@ Notable changes to Aether are grouped by release. This project follows
   No new environment variables are required.
 
 ### Added
+
+- Prepared private work review in Tasks, with optional daily briefs and
+  notices for blocked or time-sensitive draft checks. Owner controls include
+  snoozing, dismissal, muting by category and stopping review. This remains
+  disabled. Requested alerts and reminders keep their own controls.
 
 - Prepared owner-reviewed draft checks in Tasks. In offline trials the worker
   checks one draft version against text and length requirements, saves progress
@@ -95,6 +105,10 @@ Notable changes to Aether are grouped by release. This project follows
   WhatsApp messages from confirmed delivery.
 
 ### Fixed
+
+- Repeated background notes can no longer fill the same quiet-hours digest.
+  A commitment reminder waiting for quiet hours or a failed send no longer
+  competes with a second queue retrying the same message.
 
 - A late failure or repeated delivery confirmation can no longer replace the
   first recorded answer to a message. No new collection is enabled.

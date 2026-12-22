@@ -471,6 +471,7 @@ class WorkStore:
                 body["title"] = edit.title
             elif action == "wait":
                 body["blocker"] = edit.note
+                body["waiting_since"] = edit.revision + 1
             elif action == "resume":
                 if body.get("blocker") and not edit.note:
                     raise ValueError("Confirm how the blocker was resolved.")

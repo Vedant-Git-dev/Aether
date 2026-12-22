@@ -62,7 +62,7 @@ from aether.memory.crypto import Cipher, generate_key_b64
 from aether.memory.entities import Entity, EntityNote
 from aether.memory.events import Event
 from aether.memory.work import WorkChange, describe_work
-from aether.proactive import ProactiveTask
+from aether.proactive import ProactiveTask, attention
 from aether.providers.types import ConnectResult, ProviderConnection
 from aether.scheduler.jobs import ScheduledAction
 from aether.scope import AccessChanged, RecallScope
@@ -865,6 +865,30 @@ class FakeAlertStore:
 
     async def list(self, limit: int = 50, offset: int = 0):
         return self.engine.rows[offset : offset + limit]
+
+
+class FakeReview:
+    def __init__(self, work):
+        self.work = work
+        self.state = {}
+
+    async def review(self, edit=None):
+        routes = attention.choices(self.work)
+        target = "a" * 64
+        item = {
+            "target": target,
+            "kind": "update",
+            "title": "Entrance plan",
+            "plain": "Waiting: Choose the layout",
+            "notified": False,
+            "uncertain": False,
+            "brief": False,
+            "queue_only": False,
+        }
+        if edit:
+            attention.change(self.state, edit, [item], routes, datetime.now(UTC))
+        items = [item] if self.state and target not in self.state["marks"] else []
+        return attention.describe(self.state, 1, routes, items, True, "Asia/Kolkata")
 
 
 class FakeWork:
@@ -2236,6 +2260,7 @@ def build_app() -> FastAPI:
     app.state.entities = FakeEntities(now)
     app.state.memory_control = FakeMemoryControl(now)
     app.state.work = FakeWork()
+    app.state.attention = FakeReview(app.state.work)
     alert_engine = FakeAlertEngine(now)
     app.state.alerts = alert_engine
     app.state.alerts_store = FakeAlertStore(alert_engine)

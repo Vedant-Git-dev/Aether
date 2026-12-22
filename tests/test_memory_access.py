@@ -35,6 +35,8 @@ async def test_controls_upgrade_rotation_missing_row_and_conflict(db):
     await db.execute("DROP TABLE memory_access")
     await db.execute(migration.split(";")[0])
     await db.execute(migration)
+    await db.execute(Path("src/aether/migrations/044_attention.sql").read_text())
+    assert await db.fetchval("SELECT attention_enc IS NULL FROM memory_access WHERE id=1")
     world = await _world(db)
     async with _client(_app(None, memory_control=world.control)) as client:
         url = "/api/memory/controls"

@@ -91,6 +91,7 @@ from .proactive import (
     ProactiveStore,
     ProactiveWorker,
 )
+from .proactive.attention import Attention
 from .providers.catalog import PROVIDERS
 from .providers.crypto import TokenKeyError, TokenKeyring
 from .providers.oauth import OAuthEngine
@@ -860,7 +861,11 @@ def create_app(
         async def _notify_proactive(text: str) -> None:
             await agent.note_to_user(text)
 
+        app.state.attention = Attention(
+            app.state.work, surfaces.send_to_user, connected=tools.connected_apps
+        )
         proactive_worker = ProactiveWorker(
+            attention=app.state.attention,
             store=proactive_store,
             work=app.state.work,
             budget=Budget(counters, config.proactive),

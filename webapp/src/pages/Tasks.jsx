@@ -1,6 +1,7 @@
 // The work queue: scheduled actions and what the background worker finished.
 import { useEffect, useState } from "react";
 import { useData } from "../store.jsx";
+import WorkReview from "../components/WorkReview.jsx";
 import OngoingWork from "../components/OngoingWork.jsx";
 import ApprovalCard from "../components/ApprovalCard.jsx";
 import PageHead from "../components/PageHead.jsx";
@@ -29,6 +30,7 @@ const VERDICTS = {
 export default function TasksPage() {
   const { approvals, approvalUi, decide } = useData();
   const toast = useToast();
+  const [review, setReview] = useState(0);
   const [tasks, setTasks] = useState(null);
   const [error, setError] = useState("");
   const [filter, setFilter] = useState("all");
@@ -86,7 +88,8 @@ export default function TasksPage() {
         <Card><NoToken /></Card>
       ) : (
         <>
-          <OngoingWork />
+          <WorkReview key={review} />
+          <OngoingWork onChange={() => setReview(n => n + 1)} />
           {approvals.length > 0 && (
             <>
               <SectionLabel className="mb-2">Waiting for your approval</SectionLabel>

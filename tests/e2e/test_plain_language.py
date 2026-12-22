@@ -841,3 +841,33 @@ def test_review_and_stop_draft_checks(page, live_server, token):
     click("Confirm change")
     work.get_by_role("button", name="Plan draft checks").wait_for()
     assert "historical only" in work.inner_text()
+
+
+def test_private_review_and_notice_controls(page, live_server, token):
+    page.add_init_script(f"localStorage.setItem('aether_token', '{token}')")
+    page.goto(f"{live_server}/#/tasks")
+    review = page.get_by_role("region", name="Work review")
+
+    def click(name):
+        review.get_by_role("button", name=name, exact=True).click()
+
+    click("Start private review")
+    review.get_by_text("Waiting: Choose the layout").wait_for()
+    daily = review.get_by_label("Daily brief for new changes")
+    assert not daily.is_checked()
+    daily.check()
+    click("Save notice settings")
+    review.get_by_text("Choose a verified private chat for notices.").wait_for()
+    review.get_by_label("Private destination").select_option(
+        label="Telegram private chat for account 1"
+    )
+    click("Save notice settings")
+    review.get_by_text("Review updated.").wait_for()
+    click("Mute work updates")
+    click("Unmute work updates")
+    click("Snooze one hour")
+    review.get_by_text("No changes to review.").wait_for()
+    assert daily.is_checked()
+    _scan(review.inner_text(), "work review")
+    click("Stop and clear review")
+    review.get_by_text("Review stopped and feedback removed.").wait_for()

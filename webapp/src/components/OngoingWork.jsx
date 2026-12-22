@@ -84,7 +84,7 @@ function Editor({ edit, choices, busy, save, close }) {
   );
 }
 
-export default function OngoingWork() {
+export default function OngoingWork({ onChange }) {
   const [page, setPage] = useState(null);
   const [edit, setEdit] = useState(null);
   const [choices, setChoices] = useState([]);
@@ -170,6 +170,7 @@ export default function OngoingWork() {
   async function refresh() {
     clearPreviews(n => n + 1);
     setBusy(true);
+    onChange?.();
     try { setPage(await api(path)); }
     catch { setPage(null); setNote("Could not check the latest work. Refresh before trying again."); }
     finally { setBusy(false); }

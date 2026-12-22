@@ -72,6 +72,14 @@ class Budget:
             return "today's sandbox time"
         return None
 
+    async def reserve_notice(self, day):
+        if reserve := getattr(self._counters, "reserve", None):
+            return await reserve(day, "notifications", self._config.notify_daily_cap)
+        if not await self.notify_room(day):
+            return False
+        await self.charge(day, notifications=1)
+        return True
+
     async def notify_room(self, day: str | None = None) -> bool:
         """True when today's result-notification cap still has room — the
         same live-read discipline as every other budget, so a chat-made

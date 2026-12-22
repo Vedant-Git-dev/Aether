@@ -726,7 +726,7 @@ class MemoryAccess:
                 new.model_dump(), aad=f"memory_access:controls_enc:1:{rev + 1}"
             )
             await conn.execute(
-                "UPDATE memory_access SET revision=revision+1, controls_enc=$1,key_version=$2 WHERE id=1",
+                "UPDATE memory_access SET revision=revision+1, controls_enc=$1,key_version=$2, attention_enc=NULL,attention_key_version=NULL WHERE id=1",
                 blob,
                 self.cipher.key_id,
             )
@@ -1278,3 +1278,56 @@ async def output_source(conn, cipher, kind, ref, rev):
         return text.encode(), "text/plain"
     except CryptoError:
         raise OutputUnavailable("The original output cannot be opened.") from None
+
+
+async def attention_state(conn, cipher, rev):
+    # Caller serializes with work edits and revocation via MemoryAccess.read(conn).
+    blob = await conn.fetchval("SELECT attention_enc FROM memory_access WHERE id=1")
+    if blob is not None:
+        return cipher.decrypt_json(blob, f"memory_access:attention_enc:1:{rev}")
+    return {}
+
+
+async def save_attention(conn, cipher, rev, state):
+    blob = cipher.encrypt_json(state, f"memory_access:attention_enc:1:{rev}") if state else None
+    if blob and len(blob) > 65536:
+        raise AccessChanged
+    await conn.execute(
+        "UPDATE memory_access SET attention_enc=$1,attention_key_version=$2 WHERE id=1",
+        blob,
+        cipher.key_id if blob else None,
+    )
+
+
+async def attention_work(conn, store):
+    return await conn.fetch(
+        """SELECT * FROM work_items WHERE owner_token=ANY($1::bytea[])
+        AND scope_token=ANY($2::bytea[]) AND status IN ('active','waiting')
+        ORDER BY updated_at DESC,id LIMIT 32""",
+        store.owners,
+        store.homes("owner-panel"),
+    )
+
+
+async def attention_promises(conn, ids):
+    # Only live, owner-linked sources. A queued, held, retrying or delivered alert
+    # already owns its event, independently of the notification's wording.
+    if not ids:
+        return []
+    return await conn.fetch(
+        """SELECT c.*,e.meta_enc,
+        EXISTS(SELECT 1 FROM alert_notifications a WHERE a.event_id=e.id) AS alerted,
+        EXISTS(SELECT 1 FROM commitment_reminders r WHERE r.commitment_id=c.id) AS reminded
+        FROM commitments c JOIN events e ON e.id=c.source_event_id
+        WHERE c.id=ANY($1::bigint[]) AND c.status='open'
+        ORDER BY c.id DESC LIMIT 64""",
+        list(ids),
+    )
+
+
+async def event_announced(conn, event_id):
+    return await conn.fetchval(
+        """SELECT EXISTS(SELECT 1 FROM alert_notifications WHERE event_id=$1)
+        OR EXISTS(SELECT 1 FROM commitments c JOIN commitment_reminders r ON r.commitment_id=c.id WHERE c.source_event_id=$1)""",
+        event_id,
+    )

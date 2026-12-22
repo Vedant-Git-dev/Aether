@@ -878,3 +878,10 @@ const WORK_ACTIONS = {
 export function describeWork(action) {
   return WORK_ACTIONS[action] || humanize(action);
 }
+
+export function describeNotice(item) {
+  if (item.uncertain) return "Delivery unconfirmed. No automatic retry.";
+  if (item.notified) return "Notice delivered.";
+  if (item.queue_only) return "Listed here only. Separate alerts and reminders keep their own settings.";
+  return "Not yet announced.";
+}

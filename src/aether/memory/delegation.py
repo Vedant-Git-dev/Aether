@@ -143,7 +143,7 @@ def apply(store, body, status, edit):
     return (
         MESSAGES["proposed"]
         if proposed
-        else "Started the reviewed draft checks. No messages will be sent."
+        else "Started the reviewed draft checks. Work notices are controlled separately in Tasks."
     )
 
 

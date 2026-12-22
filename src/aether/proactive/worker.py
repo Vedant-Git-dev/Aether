@@ -34,6 +34,7 @@ import contextlib
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Protocol
 
 from ..authz.approvals import DENIED
@@ -42,6 +43,7 @@ from ..connectors.base import TASK_VERDICTS, Attachment
 from ..counters import today
 from ..llm.types import ToolCall, ToolResult
 from ..memory.access import at_revision, revision
+from ..memory.timewindow import zone
 from ..origin import OriginKind, TurnOrigin, use_origin
 from ..scope import require_access, use_scope
 from .budget import Budget
@@ -144,6 +146,7 @@ class RunOutcome:
     informational: bool = False
     unresolved: str | None = None
     measurement: tuple[str, int] | None = None
+    suggestion_event: int | None = None
 
 
 class SkillSource(Protocol):
@@ -185,6 +188,7 @@ class ProactiveWorker:
         executor: Any = None,
         registry: Any = None,
         work: Any = None,
+        attention: Any = None,
         notify: Notifier | None = None,
         pause: Pauser | None = None,
         present: Presenter | None = None,
@@ -193,6 +197,7 @@ class ProactiveWorker:
         media: Any = None,
     ) -> None:
         self._store = store
+        self._attention = attention
         self._work = work
         self._budget = budget
         self._config = config  # THE live object — enabled and limits read per cycle
@@ -265,7 +270,15 @@ class ProactiveWorker:
             if preferences.restricted:
                 return 0
             with at_revision(rev), use_scope(None, lambda: access.current(rev)):
-                return await self._cycle()
+                ran = await self._cycle()
+                if (
+                    self._attention
+                    and self._config.continuity_ceiling == "delegation"
+                    and self._config.proactive.enabled
+                ):
+                    with use_origin(TurnOrigin(OriginKind.UNPROMPTED, {})):
+                        await self._attention.tick()
+                return ran
         with use_scope(None):
             return await self._cycle()
 
@@ -418,10 +431,19 @@ class ProactiveWorker:
         panel: no verdict applies to work that never finished."""
         if (self._notify if outcome.informational else self._present) is None:
             return
-        if not await self._budget.notify_room(day):
+        if (
+            outcome.suggestion_event
+            and outcome.informational
+            and self._attention
+            and self._config.continuity_ceiling == "delegation"
+            and await self._attention.quiet_suggestion(outcome.suggestion_event)
+        ):
+            return
+        if self._config.continuity_ceiling == "delegation":
+            day = today(datetime.now(zone(self._config.memory.default_timezone)))
+        if not await self._budget.reserve_notice(day):
             log.info("result notification skipped: today's notification cap is spent")
             return
-        await self._budget.charge(day, notifications=1)
         options = (
             ("approve", "revise", "discard")
             if outcome.approval_id is not None
@@ -443,7 +465,8 @@ class ProactiveWorker:
         try:
             await require_access()
             if outcome.informational:
-                await self._notify(text)
+                with use_origin(TurnOrigin(OriginKind.UNPROMPTED, {"task_id": task.id})):
+                    await self._notify(text)
             else:
                 await self._present(task.id, text, options, **media)
         except Exception:
