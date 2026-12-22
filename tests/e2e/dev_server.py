@@ -2249,6 +2249,7 @@ def build_app() -> FastAPI:
             ),
         ],
     )
+    config.continuity_ceiling = "delegation"
     app.state.config = config
     approvals = FakeApprovals(now)
     app.state.approvals = approvals

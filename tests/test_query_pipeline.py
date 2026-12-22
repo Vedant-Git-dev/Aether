@@ -588,3 +588,14 @@ def test_an_unsourced_number_or_date_gets_one_catalog_caveat() -> None:
     assert "could not confirm" in composed
     assert "45000" not in composed
     assert "2026-12-01" not in composed
+
+
+def test_negated_delivery_does_not_resolve_or_demand_a_target():
+    for text in ("Draft this but don't send it.", "Do not forward that", "Don’t email it yet"):
+        assert resolve_reference(text, _focus()) == (None, None, None)
+        assert resolve_reference(text, _focus(last_attachment={"filename": "old.pdf"})) == (
+            None,
+            None,
+            None,
+        )
+    assert resolve_reference("Don't email it, send this", _focus())[1]

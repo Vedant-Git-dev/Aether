@@ -22,7 +22,7 @@ from typing import Any
 import asyncpg
 
 from ..scope import AccessChanged, require_access
-from .access import LEGACY, MemoryPreferences, revision
+from .access import LEGACY, LEVELS, Continuity, MemoryPreferences, revision
 from .allowlist import (
     IDENTIFIER_RE,
     KEY_VERSION,
@@ -685,6 +685,13 @@ class MemoryAccess:
         self.cipher = cipher
         self.evidence = EvidenceStore(self)
 
+    async def reconcile_ceiling(self, ceiling: Continuity) -> None:
+        """Persist reductions before starting readers. Never restore consent on upgrade."""
+        rev, prefs = await self.read()
+        if LEVELS.index(prefs.continuity) > LEVELS.index(ceiling):
+            async with self.change(prefs.model_copy(update={"continuity": ceiling}), expected=rev):
+                pass
+
     async def read(self, conn=None):
         row = await (conn or self.pool).fetchrow(
             "SELECT revision, controls_enc FROM memory_access WHERE id=1"
@@ -852,7 +859,7 @@ class EvidenceStore:
         identity = token("evidence.passage", digest(body))
         async with self.access.pool.acquire() as conn, conn.transaction():
             rev, prefs = await self.access.read(conn)
-            if rev != revision() or prefs.restricted:
+            if rev != revision() or not prefs.allows("local"):
                 return None
             await self.cleanup(conn)
             workspace_id = None
@@ -937,7 +944,7 @@ class EvidenceStore:
             return []
         await require_access()
         rev, prefs = await self.access.read()
-        if rev != revision() or prefs.restricted:
+        if rev != revision() or not prefs.allows("local"):
             raise AccessChanged
         token = self.cipher.blind_token
         links = {token("evidence.exchange", scope.key + x): x for x in exchanges if x}
@@ -983,15 +990,17 @@ class EvidenceStore:
             """SELECT
             (SELECT count(*) FROM work_evidence WHERE scope_token=$1 AND key_version=$2
               AND id=ANY($3::bigint[]) AND expires_at>clock_timestamp())=$4
-            AND ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM work_items WHERE id=$5
-              AND revision=$6 AND status IN ('active','waiting')))
+            AND NOT EXISTS (SELECT 1 FROM unnest($5::uuid[], $6::bigint[]) AS expected(id, revision)
+              WHERE NOT EXISTS (SELECT 1 FROM work_items w WHERE w.id=expected.id
+                AND w.revision=expected.revision AND w.status IN ('active','waiting')))
             AND ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM work_items WHERE id=$7
               AND revision=$8 AND status IN ('active','completed')))""",
             self.cipher.blind_token("evidence.scope", scope_key()),
             self.cipher.key_id,
             list(ids),
             len(ids),
-            *(work or (None, None)),
+            [key for key, _ in work],
+            [version for _, version in work],
             *(method or (None, None)),
         )
 
@@ -1017,7 +1026,7 @@ class EvidenceStore:
                 return []
             await require_access()
             rev, preferences = await self.access.read()
-            if rev != revision() or preferences.restricted:
+            if rev != revision() or not preferences.allows("local"):
                 return []
             rows = await self.access.pool.fetch(
                 """SELECT id,body_enc FROM work_evidence WHERE scope_token=$1

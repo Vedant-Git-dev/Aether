@@ -272,12 +272,17 @@ class Focus:
 
             async with self._pool.acquire() as conn, conn.transaction():
                 rev, controls = await work.access.read(conn)
-                if not rev or rev != revision() or controls.restricted:
+                if rev != revision() or controls.restricted:
                     return FocusState()
                 async with self.edit(conn, chat_ref) as state:
                     if selection is not False and state.selected_at != selection:
                         return state
-                    if exchange and reply_ref and selection is not False:
+                    if (
+                        controls.allows("local")
+                        and exchange
+                        and reply_ref
+                        and selection is not False
+                    ):
                         key = await work.anchor(conn, chat_ref, state, quote, text)
                         state.explicit = False
                         state.last_exchange = exchange

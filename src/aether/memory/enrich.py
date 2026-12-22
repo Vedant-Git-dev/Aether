@@ -384,6 +384,19 @@ def _clock_time(text: str) -> tuple[int, int] | None:
     return None
 
 
+def clock_readings(text: str):
+    """Yield each complete numeric clock span with its local 24-hour value."""
+    explicit = {match.start(): match for match in _CLOCK.finditer(text)}
+    clocks = {match.start(): match for match in _CLOCK_24.finditer(text)}
+    clocks.update(explicit)
+    for start, match in sorted(clocks.items()):
+        # An invalid period must not silently become a 24-hour reading.
+        if start in explicit and not 1 <= int(match.group(1)) <= 12:
+            yield match, None
+        else:
+            yield match, _clock_time(match.group())
+
+
 def _day_at(
     day: datetime,
     clock: tuple[int, int] | None,

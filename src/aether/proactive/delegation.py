@@ -123,7 +123,7 @@ async def advance(store, budget):
         return 0
     async with store.access.pool.acquire() as conn, conn.transaction():
         rev, prefs = await store.access.read(conn)
-        if not rev or rev != revision() or prefs.restricted:
+        if not rev or rev != revision() or not prefs.allows("delegation"):
             return 0
         row = await claim_delegated(conn, store.owners)
         if not row:

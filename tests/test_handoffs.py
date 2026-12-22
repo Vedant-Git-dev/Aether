@@ -24,7 +24,7 @@ pytestmark = pytest.mark.integration
 async def linked(db):
     world = await _world(db)
     access = world.control.access
-    async with access.change(LEGACY):
+    async with access.change(LEGACY.model_copy(update={"continuity": "handoff"})):
         pass
     kit = _chat(world, db, FakeProvider([Turn(text="Proposed wording")]))
     loop = kit.loop

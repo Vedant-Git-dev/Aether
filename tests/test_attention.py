@@ -411,7 +411,7 @@ async def test_sealed_upgrade_wrong_binding_and_rotation(db):
     config.continuity_ceiling = "delegation"
     config.proactive.enabled = True
     access = MemoryAccess(db, Cipher(b"x" * 32))
-    async with access.change(LEGACY):
+    async with access.change(LEGACY.model_copy(update={"continuity": "delegation"})):
         pass
     service = Attention(WorkStore(access, enabled=True, config=config), None, connected=list)
     assert not (await service.review())["enabled"]
@@ -578,3 +578,25 @@ async def test_reviewed_change_survives_rename_but_a_new_blocker_can_appear(scen
         len(s.sent) == 1
         and (await s.service.review())["items"][0]["plain"] == "Waiting: Second question"
     )
+
+
+async def test_withdrawing_delegation_stops_checks_and_notices_until_new_review(scene, db):
+    s = scene
+    await s.enable()
+    await s.wait()
+    key = await s.delegate()
+    s.app.state.config = s.config
+    async with _client(s.app) as client:
+        client.headers.update(AUTH)
+        controls = "/api/memory/controls"
+        for level in ("handoff", "delegation"):
+            state = (await client.get(controls)).json()
+            state["preferences"]["continuity"] = level
+            assert (await client.put(controls, json=state)).status_code == 200
+            assert await s.worker.cycle() == 0
+            assert not (await s.service.review())["enabled"]
+            assert not s.sent and not s.provider.calls
+            assert not await s.counters.value(today(), "tasks")
+            item = (await s.store.inspect(key=key))["items"][0]
+            assert item["status"] == "active" and "continue_checks" not in item["actions"]
+    assert not await db.fetchval("SELECT attention_enc FROM memory_access")

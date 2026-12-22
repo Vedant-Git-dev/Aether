@@ -321,18 +321,20 @@ class SummaryJob:
         if not model and not (access and self._learning):
             return 0
         rev = None
+        learning = False
         if access:
             rev, preferences = await access.read()
-            if preferences.restricted or not rev and not model:
+            learning = bool(self._learning and rev and preferences.allows("learning"))
+            if preferences.restricted or not learning and not model:
                 return 0
         with at_revision(rev):
             now = now or self._clock()
-            if self._learning and rev and (not self._next_cleanup or self._next_cleanup <= now):
+            if learning and (not self._next_cleanup or self._next_cleanup <= now):
                 self._cursor = await self._summaries.prune_threads(self._cursor)
                 self._next_cleanup = now + timedelta(hours=1)
-            return await self._write_due(now, model, access)
+            return await self._write_due(now, model, access, learning)
 
-    async def _write_due(self, now, model, access):
+    async def _write_due(self, now, model, access, learning):
         try:
             recent = [
                 e
@@ -344,12 +346,11 @@ class SummaryJob:
             return 0
         if not recent:
             return 0
-        learning = bool(self._learning and revision())
         due = await self._thread_candidate(recent, learning)
         if not due and model:
-            due = await self._daily_candidate(recent, now) or await self._weekly_candidate(
-                recent, now
-            )
+            due = await self._daily_candidate(
+                recent, now, learning
+            ) or await self._weekly_candidate(recent, now, learning)
         if not due:
             return 0
         kind, period, items, ids, expected = due
@@ -417,7 +418,7 @@ class SummaryJob:
             )
         return None
 
-    async def _daily_candidate(self, recent: list[Any], now: datetime):
+    async def _daily_candidate(self, recent: list[Any], now: datetime, learning):
         groups: dict[str, list[Any]] = {}
         for event in recent:
             groups.setdefault(day_key(event.occurred_at, self._timezone), []).append(event)
@@ -431,12 +432,12 @@ class SummaryJob:
                 continue
             if day in existing or day in blocked:
                 continue
-            items, ids = _render_lines(groups[day], original=bool(self._learning and revision()))
+            items, ids = _render_lines(groups[day], original=learning)
             if len(items) >= self.MIN_LINES:
                 return DAILY, day, items[: self.MAX_LINES], ids[: self.MAX_LINES], None
         return None
 
-    async def _weekly_candidate(self, recent: list[Any], now: datetime):
+    async def _weekly_candidate(self, recent: list[Any], now: datetime, learning):
         previous = week_key(now - timedelta(days=7), self._timezone)
         if await self._summaries.get(
             WEEKLY, previous
@@ -445,7 +446,7 @@ class SummaryJob:
         events = [
             event for event in recent if week_key(event.occurred_at, self._timezone) == previous
         ]
-        items, ids = _render_lines(events, original=bool(self._learning and revision()))
+        items, ids = _render_lines(events, original=learning)
         if len(items) < self.MIN_LINES:
             return None
         return WEEKLY, previous, items[: self.MAX_LINES], ids[: self.MAX_LINES], None

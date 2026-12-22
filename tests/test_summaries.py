@@ -289,7 +289,7 @@ async def test_thread_digest_uses_originals_only_respects_pause_and_forgetting(d
 
     await ingest("before opt in", thread_learning=True)
     world.events.learn_threads = True
-    async with access.change(LEGACY):
+    async with access.change(LEGACY.model_copy(update={"continuity": "learning"})):
         pass
     await ingest("other feed", "calendar")
     await ingest("scoped item", scope="different")
@@ -311,7 +311,7 @@ async def test_thread_digest_uses_originals_only_respects_pause_and_forgetting(d
         pass
     await ingest("during pause")
     assert not await restart().tick(NOW)
-    async with access.change(LEGACY):
+    async with access.change(LEGACY.model_copy(update={"continuity": "learning"})):
         pass
     await ingest("Updated 12")
     assert not await restart().tick(NOW)
@@ -339,7 +339,7 @@ async def test_large_thread_rolls_forward_once_and_does_not_charge_again(db):
         event.payload["text"] = str(event.id)
         event.meta["thread_learning"] = True
     events.access = MemoryAccess(db, store._cipher)
-    async with events.access.change(LEGACY):
+    async with events.access.change(LEGACY.model_copy(update={"continuity": "learning"})):
         pass
     counters = DailyCounters(db)
     await counters.bump("2026-11-03", "summary_calls", 23)

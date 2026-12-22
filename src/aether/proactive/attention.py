@@ -278,7 +278,7 @@ class Attention:
         return bool(
             self.store.enabled
             and rev
-            and not prefs.restricted
+            and prefs.allows("delegation")
             and self.config.continuity_ceiling == "delegation"
             and self.config.proactive.enabled
         )
@@ -292,6 +292,8 @@ class Attention:
         access = self.store.access
         async with access.pool.acquire() as conn, conn.transaction():
             rev, prefs = await access.read(conn)
+            if not prefs.allows("delegation"):
+                return prefs.restricted
             return (
                 not self.available(rev, prefs)
                 or bool(await attention_state(conn, self.store.cipher, rev))

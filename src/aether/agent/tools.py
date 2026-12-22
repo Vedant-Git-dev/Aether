@@ -1173,7 +1173,11 @@ def register_native_tools(
 
         if read := current_read():
             result = await read.read(query, search=True, limit=limit)
-            return result.block or "No matching memories."
+            # A supplemental lookup may deduplicate records already visible
+            # in this turn. Its abstention applies only to that search.
+            if result.needs_abstain or not result.block:
+                return ToolOutcome.empty("No additional matching records from this search.")
+            return result.block
         # the routed pipeline first: lexical + optional vector, fused and
         # gated, with the explicit "no matching memories" abstain. It works
         # even when the embedding layer is down — never a silent no-op.
@@ -2563,11 +2567,15 @@ def register_native_tools(
             return scope.key
 
         async def inspect_work(params):
+            from ..memory.recall import current_read
+
             if current_origin().kind != OriginKind.OWNER_MESSAGE:
                 return ToolOutcome.refused("Ask directly from the original conversation.")
             try:
+                read = current_read()
                 page = await work.inspect(
                     home=work_home(),
+                    expected=read.inspection_scope() if read else None,
                     key=UUID(params["work_id"]) if params.get("work_id") else None,
                     cursor=UUID(params["cursor"]) if params.get("cursor") else None,
                     limit=5,

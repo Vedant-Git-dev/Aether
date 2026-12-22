@@ -49,7 +49,7 @@ async def test_focus_requires_a_matching_commitment(case):
 @pytest.fixture
 async def work(db):
     world = await _world(db)
-    async with world.control.access.change(LEGACY):
+    async with world.control.access.change(LEGACY.model_copy(update={"continuity": "delegation"})):
         pass
     return WorkStore(world.control.access, enabled=True), world
 
@@ -75,7 +75,7 @@ async def test_work_upgrade_recovery_and_rotation(db):
     one, two = uuid4(), uuid4()
     with pytest.raises(AccessChanged):
         await store.change(one, start("Marker"))
-    async with access.change(LEGACY):
+    async with access.change(LEGACY.model_copy(update={"continuity": "delegation"})):
         pass
     for key in (one, two):
         await store.change(key, start("Marker"))

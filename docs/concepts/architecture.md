@@ -114,6 +114,42 @@ can require clarification before acting. Source references are checked again
 on retry and before delivery. These checks neither grant permission nor change
 which operations need approval.
 
+#### Continuity controls and tested limits
+
+**Availability:** The deployment limit is off in this build. Existing memory,
+profile, reminders and scheduling controls still apply. New ongoing work is
+restricted to offline evaluation pending blind human review. There is no
+supported configuration override to unlock it. See [memory choices](../reference/configuration.md#memory-choices-and-recovery)
+for upgrade and recovery instructions.
+
+The following matrix distinguishes existing features from offline checks.
+The latter use disposable Postgres, synthetic sources and model doubles.
+Each wider choice needs a separate owner decision in Memory & Context.
+No choice approves a tool, adds a linked account or increases a budget.
+
+| Capability | Control and limit | Regression test |
+| --- | --- | --- |
+| Existing private text | Select Private chat before sending on Telegram or Discord. Turn it off to resume normal chat. | `test_private_mode_before_commands_attachments_and_timeout` |
+| Existing corrections | Review a claim in Memory & Context; edit or remove its standing profile entry. A local exception is not a standing change. | `test_owner_correction_reaches_next_turn_without_relearning_exception` |
+| Offline: ongoing work | Turn off ongoing work to stop scoped continuity. Forget individual temporary sources in Memory & Context. Web passages expire within 24 hours; up to 4 KiB each, three per exchange, 64 per chat, 512 total or 2 MiB, whichever binds first. | `test_recover_omitted_passage_without_project` |
+| Offline: versions | Review, select or remove versions in Tasks. Up to eight outputs with eight versions each; text drafts up to 8 KiB. Export is a separate, single-use review. | `test_review_binds_content_version_destination_and_consumes_once` |
+| Offline: methods | Review or remove in Tasks. Reduce to ongoing work to stop learning. Only eligible new thread messages feed automatic digests. | `test_owner_review_is_sealed_bounded_and_reversible` |
+| Offline: handoff | Revoke in Tasks or reduce to methods. One verified private destination, 15 minutes, at most 1,800 bytes of objective and optional text. No transcript or authority transfer. | `test_verified_handoff_is_transient_and_returns_to_original_work` |
+| Offline: draft checks | Start or stop in Tasks. One to three local checks on one reviewed version, lasting at most 72 hours. No general autonomous execution. | `test_owner_control_wins_over_worker_checkpoint` |
+| Offline: attention | Review privately in Tasks. Briefs and interruptions require separate choices. Mute, snooze or stop review. Reduce to handoff to withdraw all new background work. | `test_withdrawing_delegation_stops_checks_and_notices_until_new_review` |
+
+On Linux x86-64 with Python 3.14, the fixed offline replay matched 78 of
+94 scenarios (22 of 26 held out), versus 68 of 94 on the frozen baseline.
+The vector-only fallback matched 77 of 94 versus 67. With summaries and
+vectors simulated, warm time to the first model request was under 1 ms at
+the 95th percentile in two local runs (10 warmups, 100 samples each). This
+excludes startup, network and real provider time. The replay does not wire
+in the encrypted controls: its weakest group, private chat, matched 0 of 4.
+The separate database tests cover private ingestion and withdrawal. The
+seven-day worker simulation produced seven briefs, seven decision notices
+and fourteen requested reminders without duplicate delivery. These are
+regression observations, not evidence of answer quality or live performance.
+
 #### Source support and recovery
 
 Searchable means an authorized search can use the existing record. A reference
@@ -169,6 +205,18 @@ a chat can only inspect its own work. A revision conflict requires a fresh
 review. The sealed working set holds up to five recent objectives and eight
 reply references per conversation. Automatic selection expires after a day;
 an older reply must still match a delivered reference and an eligible item.
+
+In offline checks, a matching project name can switch away from a previous
+selection. A verified reply stays with its original work. A comparison can
+include up to three matching active or waiting objectives from the same
+conversation, with up to four recent linked owner messages from the last
+day. Aether asks for a narrower choice if the comparison does not fit.
+Follow-up work inspections for a named project, comparison or quoted reply
+stay within those records at the same revisions. A general request can still
+list other work in this conversation. An empty follow-up search means no
+additional records were found, not that the earlier context is absent.
+Aether checks all included revisions before delivery. A comparison does not
+select a project, apply a method or attach an action to any of them.
 
 The work record is not a queue. References to promises, background jobs,
 approvals and files neither copy their contents nor extend their lifetime.
@@ -415,9 +463,55 @@ notice — it is never left looking unanswered for a later tick to pick up. A me
 this?" check. Only keyed blind tokens and the status word are plaintext; the failure
 reason and the outbound id are sealed.
 
+A delivered message or approval card settles the incoming message even if the
+model adds no text. When the model proposes a final reply on its own after a
+pending, partial or unconfirmed result, the loop records the refusal and stops
+without requesting another completion. Only the existing approval card or the
+status notice reaches the owner, never an unsupported claim of success. A reply
+proposed alongside another action must still wait for the other results.
+
 Any string leaving for a person passes one outbound guard first (`outbound.py`): blank,
 whitespace-only and bare placeholders (`[empty]`, `<empty>`, `None`, ...) are refused at
 the channel layer and never stored, traced or recalled.
+
+With local continuity available and enabled, up to four recent owner messages
+from the last day can supply context in the same conversation even without
+matching words. They share the existing context budget. This does not broaden
+a tool search or automatically select an objective.
+A quoted reply or selected objective narrows that scope. An earlier
+standalone draft can supply wording only while its delivery reference and
+access revision still match. A previous report can be quoted but does not
+verify live state or authorize action. Reports can supply inputs to explicit
+equations without verifying the same figures elsewhere in a reply.
+For a conversational follow-up without a live request or external results,
+visible owner figures and dates can support uncited details even if the
+request shares no keywords. Clock readings are checked as whole values.
+The model is asked to respect audience restrictions, but this is not a
+redaction filter. Review drafts before sharing them.
+When checking a reported time, Aether compares the whole clock reading,
+including AM or PM. Equivalent 12-hour and 24-hour times can match, but a
+count alone cannot confirm a time. When a conversion is unsupported the
+existing repair step can keep the owner’s wording instead. This checks a
+reported time, not the date or whether an external deadline is still active.
+
+Whole-number calculations (including exact division) and
+same-day clock differences can be checked against visible owner inputs.
+For sums and differences with multiple whole numbers, every input must
+be supported and the entire expression must balance.
+Verified intermediate results may feed later equations with the same
+citations, not unrelated claims. If a separate closing line repeats a
+calculated value without support, the agent can omit that line and
+recheck the remaining working before delivery. If an itemized answer repeats
+reported amounts, the agent can return just the checked equation rather
+than present those amounts as current facts. This does not verify a live balance.
+If a repair gives only successive operations, the next input and original
+final value can supply proposed results. Every equation must still pass
+the same source and arithmetic checks before delivery.
+For a concise count without a displayed equation, the existing answer repair
+step can supply bounded arithmetic, including rounding a division up. The
+check applies only to that occurrence in the unchanged answer, not to live
+lookups or external sources. It does not validate units, choice of operands
+or the meaning of a number.
 
 #### Workspace
 
@@ -490,6 +584,14 @@ three shipped skills: **follow-ups**, **research**, and **media**.
 
 The same package carries commitment reminders. `path.py` reports which
 urgency-scaled lead is due, and the agent writes the reminder in its own words.
+The reminder turn uses the selected due items, not the general attention
+view, conversation history or recent events. It can write a notice or ask a
+question, not search for more information or carry out a task. The loop
+keeps at most ten leads in one prompt; additional leads stay pending for
+later cycles. Before sending a generated reminder it checks the batch again.
+If a task was closed, the lead has changed or quiet hours now exclude part
+of the batch, the old draft is withheld. The next cycle checks the remaining
+items afresh. A delivery receipt covers a notice, not completion of the tasks.
 Event alerts live in `src/aether/alerts/`; see
 [Alerts and scheduling](#alerts-and-scheduling).
 

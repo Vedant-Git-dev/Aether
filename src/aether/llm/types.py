@@ -92,6 +92,8 @@ class ToolResult:
     status: str = "ok"
     outcome: ToolOutcome | None = None
     pending_ref: int | str | None = None
+    # Local preflight decision only; never part of the model-visible outcome.
+    end_turn: bool = False
 
     def __post_init__(self) -> None:
         if self.outcome is None:

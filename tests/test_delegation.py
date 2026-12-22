@@ -488,7 +488,7 @@ async def test_new_process_resumes_sealed_plan_at_next_check(db):
 
     secret = generate_key_b64()
     access = MemoryAccess(db, Cipher.from_b64(secret))
-    async with access.change(LEGACY):
+    async with access.change(LEGACY.model_copy(update={"continuity": "delegation"})):
         pass
     config = AppConfig()
     config.continuity_ceiling = "delegation"

@@ -24,7 +24,7 @@ pytestmark = pytest.mark.integration
 @pytest.fixture
 async def outputs(db):
     world = await _world(db)
-    async with world.control.access.change(LEGACY):
+    async with world.control.access.change(LEGACY.model_copy(update={"continuity": "local"})):
         pass
     store = WorkStore(world.control.access, enabled=True)
     key = uuid4()
@@ -343,7 +343,7 @@ async def test_restart_in_independent_process_after_saving_draft(db):
 
     secret = generate_key_b64()
     access = MemoryAccess(db, Cipher.from_b64(secret))
-    async with access.change(LEGACY):
+    async with access.change(LEGACY.model_copy(update={"continuity": "local"})):
         pass
     key = uuid4()
     store = WorkStore(access, enabled=True)

@@ -337,7 +337,7 @@ class EventStore:
         if (
             self.learn_threads
             and rev
-            and not preferences.restricted
+            and preferences.allows("learning")
             and not owner_chat
             and stored_payload.get("thread_id")
         ):

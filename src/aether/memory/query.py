@@ -88,6 +88,7 @@ _SEND_TARGET_RE = re.compile(
     r"(it|that|this|them|those|these|then)\b",
     re.I,
 )
+_NEGATED_ACTION_RE = re.compile(r"\b(?:not|never|without|\w+n['’]t)(?:\s+\w+ly)?\s+$", re.I)
 _SAME_PERSON_RE = re.compile(
     r"\b(same\s+person|the\s+sender|that\s+sender|same\s+sender|"
     r"who\s+emailed\s+me|who\s+wrote|who\s+sent)\b",
@@ -206,11 +207,17 @@ def resolve_reference(
             )
         return None, None, None
 
+    # A prohibition is not an unresolved request to deliver something.
+    # Evaluate each mention independently; a later positive request still counts.
+    send_target = any(
+        not _NEGATED_ACTION_RE.search(text, max(0, match.start() - 64), match.start())
+        for match in _SEND_TARGET_RE.finditer(text)
+    )
     task_noun = _TASK_NOUN_RE.search(text)
     # a bare "Assignment?" or a send verb makes the noun a reference; an
     # ordinary sentence ("explain the report") is a search, not a target
     is_reference = bool(
-        _SEND_TARGET_RE.search(text)
+        send_target
         or (
             task_noun
             and (
@@ -224,13 +231,13 @@ def resolve_reference(
         target = _select_target(focus, task_noun.group(0) if task_noun else "")
         if target is not None:
             return target, None, None
-        if _SEND_TARGET_RE.search(text):
+        if send_target:
             # several attachments and no way to pick: ask with their names
             filenames = _attachment_names(focus)
             if len(filenames) > 1:
                 options = " or ".join(filenames[:3])
                 return None, f"Which one — {options}?", None
-        if not _SEND_TARGET_RE.search(text):
+        if not send_target:
             # an information question about the noun: search it, don't ask
             return None, None, None
         # the reference is live but the object has no candidate: ask one
@@ -615,12 +622,20 @@ def _exact_tokens(text: str) -> list[str]:
     return found[:10]
 
 
+def live_lookup(text: str) -> bool:
+    """Explicit lookup of the latest state, not a general time qualifier."""
+    return bool(
+        _LIVE_NOW_RE.search(text)
+        or re.search(r"\b((?<!for )now|current(?:ly)?|refresh|recheck|up.to.date)\b", text, re.I)
+    )
+
+
 def time_intent(text: str) -> str:
     """Route temporal qualifiers independently of topic or connector."""
     if (
-        _LIVE_NOW_RE.search(text)
+        live_lookup(text)
         or _TIME_TODAY_RE.search(text)
-        or re.search(r"\b(now|current(?:ly)?|still|refresh|recheck|up.to.date)\b", text, re.I)
+        or re.search(r"\b(now|still)\b", text, re.I)
     ):
         return "current"
     if _TIME_YESTERDAY_RE.search(text) or re.search(

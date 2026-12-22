@@ -88,9 +88,29 @@ def collect_internal_values(
 
 def strip_values(text: str, values: Iterable[str]) -> str:
     """Remove exact internal values from a fallback reply, longest first."""
-    cleaned = text or ""
-    for value in sorted((v for v in values if v), key=len, reverse=True):
+    if not text:
+        return ""
+    cleaned = text
+    ordered = sorted({v for v in values if v}, key=len, reverse=True)
+    # Only discard a parenthetical when its entire content was citations.
+    # Don't erase ordinary empty parentheses or alter surrounding prose.
+    tags = {v for v in ordered if v.startswith("[") and v.endswith("]")}
+    if tags and "(" in cleaned:
+        parts = cleaned.split("(")
+        for i in range(1, len(parts)):
+            body, closing, tail = parts[i].partition(")")
+            refs = _tags_in(body) & tags
+            if not closing or not refs:
+                parts[i] = "(" + parts[i]
+                continue
+            for ref in refs:
+                body = body.replace(ref, "")
+            parts[i] = (f"({body.strip()})" if body.strip(" ,;\t") else "") + tail
+        cleaned = "".join(parts)
+    for value in ordered:
         cleaned = cleaned.replace(value, "")
+    if cleaned != text:
+        cleaned = "\n".join(line.rstrip() for line in cleaned.split("\n"))
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
     cleaned = re.sub(r"\s+([.,;:!?])", r"\1", cleaned)
     return cleaned.strip()

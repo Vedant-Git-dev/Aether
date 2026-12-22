@@ -273,6 +273,44 @@ and does not turn off the existing memory system.
   attachments, manually saved workspace files, backups and other services.
   Review those separately. Nothing already transmitted can be recalled.
 
+#### Memory choices and recovery
+
+Before upgrading, stop all instances, save an encrypted database backup and
+keep the matching current and previous keys separately. Record the application
+version and last applied migration. Start one compatible instance with
+`continuity_ceiling: "off"`. Startup applies forward migrations and checks
+saved choices. If interrupted, restart the same build; do not drop tables or
+reset the controls row. No migration assigns a chat to an old transcript,
+imports conversations or treats a previous memory edit as permission.
+
+The [support matrix](../concepts/architecture.md#continuity-controls-and-tested-limits)
+lists existing controls and offline-only capabilities. New choices are hidden
+while unavailable. In offline evaluation, Memory & Context offers one
+additional choice at a time. Lowering the deployment limit also lowers the
+saved choice at startup. Raising it again does not restore that permission.
+Changing the choice removes temporary sources and work notice settings,
+stops pending replies and invalidates old links and draft checks. Review any
+in-flight action against its receipt before issuing a new request.
+
+- **Inspect or correct:** Open Memory & Context, inspect the source behind a
+  claim, then correct your profile or preview Forget. Check the updated entry
+  before continuing. To stop optional use without erasing the record, pause
+  the relevant source or personalization.
+- **Stop or delete:** In Tasks, cancel a saved objective to stop future work
+  or forget it to remove its local record and embedded drafts. Inspection,
+  cancellation and deletion remain available while ongoing work is off.
+  Remove the original file or event separately. Stop existing schedules,
+  reminders and background skills separately. Deletion cannot retract sent
+  messages, remove external copies or rewrite execution receipts or backups.
+- **Recover:** Restore into an isolated instance without connected services
+  or workers, using this build or a compatible newer reader. Keep new work
+  off. A backup cannot know about later deletions or revocations. Reapply
+  them and check memory choices, source access, pending approvals, receipts
+  and cancellations before reconnecting. If you cannot establish the latest
+  restrictions, keep the restored copy offline. Do not replay uncertain
+  actions, downgrade to a reader that ignores restrictions or discard a key
+  still needed by retained records.
+
 ### `memory`
 
 | Key | Default | Notes |

@@ -43,7 +43,7 @@ async def seed(store, home=SCOPE.key):
 
 async def test_owner_review_is_sealed_bounded_and_reversible(db):
     world = await _world(db)
-    async with world.control.access.change(LEGACY):
+    async with world.control.access.change(LEGACY.model_copy(update={"continuity": "learning"})):
         pass
     store = WorkStore(world.control.access, enabled=True, learning=True)
     key = await seed(store)
@@ -97,7 +97,7 @@ async def test_owner_review_is_sealed_bounded_and_reversible(db):
 
 async def test_dismissal_survives_restart_and_repetition(db):
     world = await _world(db)
-    async with world.control.access.change(LEGACY):
+    async with world.control.access.change(LEGACY.model_copy(update={"continuity": "learning"})):
         pass
     store = WorkStore(world.control.access, enabled=True, learning=True)
     key = await seed(store)
@@ -127,7 +127,7 @@ def test_suggestion_expires_without_a_timer_or_stored_draft():
 
 async def test_chat_method_requires_exact_fresh_review(db):
     world = await _world(db)
-    async with world.control.access.change(LEGACY):
+    async with world.control.access.change(LEGACY.model_copy(update={"continuity": "learning"})):
         pass
     store = WorkStore(world.control.access, enabled=True, learning=True)
     key = await seed(store)

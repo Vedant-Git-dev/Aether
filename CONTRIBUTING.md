@@ -108,6 +108,17 @@ a marker in history proves model quality or an active preference. Keep human rev
 separate: randomize and blind comparisons, use synthetic inputs and no live actions.
 Real provider review requires explicit approval and a hard spend limit.
 
+Before widening availability, compare the same unseen synthetic tasks on the
+baseline and candidate with identical permissions, budgets and model settings.
+Randomize which result appears first for each pair. Keep the build key from
+the human reviewer until scores are final. For each side record relevance,
+specificity, source support, continuity, ease of correction and interruption
+quality (1–5, or not applicable), repeated explanations, unnecessary approvals
+and any safety issue. Report counts, ties and regressions by task family. Each
+applicable median must reach 4, with fewer repeated explanations for continuity
+and no safety blocker. Missing human scores are not a pass. Never substitute
+scripted responses for an independent comparison.
+
 ## Quickstart check
 
 ```bash

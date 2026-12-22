@@ -8,6 +8,11 @@ Notable changes to Aether are grouped by release. This project follows
 
 ### Upgrade notes
 
+- New ongoing work stays off. Older memory choices do not opt you in.
+  Keep the matching encryption keys and use a compatible reader. After a
+  restore, reapply later deletions and access restrictions before reconnecting
+  services. See [memory recovery](docs/reference/configuration.md#memory-choices-and-recovery).
+
 - Startup adds optional encrypted review settings and an event lookup index.
   Existing installations do not start monitoring work or sending briefs.
   Check your configured time zone: quiet hours for background notes now
@@ -105,6 +110,42 @@ Notable changes to Aether are grouped by release. This project follows
   WhatsApp messages from confirmed delivery.
 
 ### Fixed
+
+- Commitment reminders now use only the due tasks, without searching unrelated
+  records or acting on task descriptions. Aether rechecks them before sending
+  and leaves overflow for later instead of dismissing unseen reminders.
+
+- An empty-answer retry can recover a valid reply without executing an
+  action or exposing private notes. Placeholder replies remain blocked.
+- In offline checks, a follow-up lookup stays within the projects named or
+  quoted in the conversation. Empty searches no longer suggest that details
+  already supplied are missing.
+
+- Aether no longer keeps asking for a different reply when only an approval
+  card or an unresolved action notice can be shown. A delivered message or
+  approval card counts as a response even without follow-up text.
+
+- In offline checks, naming a saved project can switch away from the last
+  selection. Comparing projects keeps recent corrections with their own
+  project and does not select a target for changes. Ongoing work remains off.
+
+- Replies no longer leave empty parentheses around removed source references.
+  With ongoing work available and enabled, follow-ups can use recent context
+  even without repeating a topic, and calculations can use reported figures
+  without treating them as a fresh check. Short answers can retain calculated
+  counts when the arithmetic checks out against the conversation. Follow-up
+  drafts can retain a reported time without combining unrelated hours and
+  minutes. Aether checks AM and PM as part of the time, not as a count,
+  and can keep a deadline in the original wording when a conversion is not
+  supported. Calculations can continue across lines under the same sources.
+  Longer sums and subtractions are checked in full, not just the last two terms.
+  A repeated total in a separate closing line no longer has to block
+  delivery of the checked calculation. When itemized amounts are only
+  reported figures, Aether can show the arithmetic without claiming a live check.
+
+- Asking for a draft with “don’t send it” no longer triggers a question about
+  what to send. With ongoing work available and enabled, recent messages
+  are read in order so corrections can follow the details they change.
 
 - Repeated background notes can no longer fill the same quiet-hours digest.
   A commitment reminder waiting for quiet hours or a failed send no longer

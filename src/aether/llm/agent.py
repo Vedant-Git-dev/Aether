@@ -261,6 +261,10 @@ async def run_tool_loop(
             on_results(batch, results)
         history.append(Message.tool_results(results))
         fit_history(history, limits)
+        if len(batch) == 1 and batch[0].id in blocked and results[0].end_turn:
+            # Keep the refused proposal in history, but never use its text
+            # as a fallback or ask for a rewrite of a settled outcome.
+            return Turn(usage=total), history
         # A terminal outcome tool ends the turn. The caller records the
         # typed outcome from its call record; letting the model keep going
         # would invite a second, differently worded delivery.

@@ -270,9 +270,11 @@ class ProactiveWorker:
             if preferences.restricted:
                 return 0
             with at_revision(rev), use_scope(None, lambda: access.current(rev)):
-                ran = await self._cycle()
+                delegated = preferences.allows("delegation")
+                ran = await self._cycle(delegated=delegated)
                 if (
-                    self._attention
+                    delegated
+                    and self._attention
                     and self._config.continuity_ceiling == "delegation"
                     and self._config.proactive.enabled
                 ):
@@ -282,7 +284,7 @@ class ProactiveWorker:
         with use_scope(None):
             return await self._cycle()
 
-    async def _cycle(self):
+    async def _cycle(self, *, delegated=False):
         if not self._config.proactive.enabled:
             return 0
         day = today()
@@ -299,7 +301,7 @@ class ProactiveWorker:
                 return ran
             ran += await self._dispatch_task(task, day)
 
-        if self._work and self._config.continuity_ceiling == "delegation":
+        if delegated and self._work and self._config.continuity_ceiling == "delegation":
             from .delegation import advance
 
             with use_origin(TurnOrigin(OriginKind.UNPROMPTED, {})):

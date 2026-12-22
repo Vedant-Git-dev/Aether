@@ -1325,7 +1325,7 @@ async def work_choices(request: Request, outputs: bool = False):
     state = request.app.state
     store = state.work
     rev, prefs = await store.access.read()
-    if not store.enabled or not rev or prefs.restricted:
+    if not store.enabled or not rev or not prefs.allows("local"):
         raise HTTPException(409, "Work is paused.")
     options = []
     if not outputs:
@@ -1446,7 +1446,11 @@ async def memory_controls(request: Request):
         raise HTTPException(
             503, "Memory preferences are unavailable. Nothing was enabled."
         ) from exc
-    return {"revision": revision, "preferences": preferences.model_dump()}
+    return {
+        "revision": revision,
+        "preferences": preferences.model_dump(),
+        "ceiling": request.app.state.config.continuity_ceiling,
+    }
 
 
 @router.put("/api/memory/controls")
@@ -1454,7 +1458,13 @@ async def update_memory_controls(request: Request, body: MemoryUpdate):
     if not _authorized(request, None):
         raise HTTPException(401, "Sign in to change memory.")
     try:
-        async with _memory_control(request).access.change(body.preferences, expected=body.revision):
+        access = _memory_control(request).access
+        rev, previous = await access.read()
+        if rev != body.revision or not previous.accepts(
+            body.preferences, request.app.state.config.continuity_ceiling
+        ):
+            raise AccessChanged
+        async with access.change(body.preferences, expected=rev):
             pass
     except AccessChanged as exc:
         raise HTTPException(409, "Memory changed. Refresh and review your choices.") from exc

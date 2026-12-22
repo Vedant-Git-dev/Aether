@@ -655,7 +655,7 @@ def create_app(
         events.learn_threads = app.state.work.learning
         events.access = memory_control.access
         vectors.access = events.access
-        await events.access.read()
+        await events.access.reconcile_ceiling(config.continuity_ceiling)
         await events.access.evidence.cleanup()
         # the proactive worker's task rows — the same audit chain as
         # everything else; the worker and its skills land later in boot

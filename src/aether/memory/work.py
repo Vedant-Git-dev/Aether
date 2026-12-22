@@ -235,7 +235,7 @@ class WorkStore:
             not self.enabled
             or not rev
             or rev != revision()
-            or prefs.restricted
+            or not prefs.allows("local")
             or not home
             or home != read.message.scope.key
             or current_origin().kind != OriginKind.OWNER_MESSAGE
@@ -311,13 +311,13 @@ class WorkStore:
             return target
         return ""
 
-    async def inspect(self, *, home=None, key=None, cursor=None, limit=20):
+    async def inspect(self, *, home=None, key=None, cursor=None, limit=20, expected=None):
         await require_access()
         if in_model_context() and (not home or home != scope_key()):
             raise AccessChanged
         async with self.access.pool.acquire() as conn, conn.transaction():
             rev, prefs = await self.access.read(conn)
-            enabled = bool(self.enabled and rev and not prefs.restricted)
+            enabled = bool(self.enabled and rev and prefs.allows("local"))
             if home is not None and (not home or not enabled or revision() != rev):
                 raise AccessChanged
             rows = await work_rows(
@@ -327,7 +327,13 @@ class WorkStore:
                 item=key,
                 cursor=cursor,
                 limit=limit + 1,
+                keys=list(expected) if expected is not None else None,
             )
+            if expected is not None and (
+                len(rows) != (1 if key else len(expected))
+                or any(row["revision"] != expected[row["id"]] for row in rows)
+            ):
+                raise AccessChanged
             if key and not rows:
                 raise LookupError
             pairs = [(r, self.decode(r, home)) for r in rows[:limit]]
@@ -339,8 +345,13 @@ class WorkStore:
             outcomes = await work_outcomes(
                 conn, self.cipher, {op for _, b in pairs for op in b.get("operations", [])}
             )
-            endpoints = self.endpoints() if self.endpoints and enabled and home is None else {}
-            checking = enabled and delegation.available(self)
+            endpoints = (
+                self.endpoints()
+                if self.endpoints and enabled and prefs.allows("handoff") and home is None
+                else {}
+            )
+            learning = enabled and self.learning and prefs.allows("learning")
+            checking = enabled and prefs.allows("delegation") and delegation.available(self)
             room = 0
             if checking and any(b.get("delegation", {}).get("state") == "ready" for _, b in pairs):
                 from ..counters import DailyCounters
@@ -348,7 +359,8 @@ class WorkStore:
 
                 room = await Budget(DailyCounters(conn), self.config.proactive).exhausted() is None
             for item, (_, body) in zip(items, pairs, strict=True):
-                methods.describe(item, body, self.learning and enabled)
+                if home is None or learning:
+                    methods.describe(item, body, learning)
                 outputs.describe(item, body, enabled, rev, panel=home is None)
                 delegation.describe(
                     item,
@@ -397,7 +409,7 @@ class WorkStore:
         plain = "Saved the change. No action was scheduled."
         async with self.access.pool.acquire() as conn, conn.transaction():
             rev, prefs = await self.access.read(conn)
-            enabled = bool(self.enabled and rev and not prefs.restricted)
+            enabled = bool(self.enabled and rev and prefs.allows("local"))
             if (
                 rev != edit.access_revision
                 or not enabled
@@ -441,8 +453,12 @@ class WorkStore:
                 ):
                     raise AccessChanged
             if action in delegation.ACTIONS:
+                if action != "stop_checks" and not prefs.allows("delegation"):
+                    raise AccessChanged
                 plain = delegation.apply(self, body, status, edit)
             elif action in handoffs.ACTIONS:
+                if action != "revoke_handoff" and not prefs.allows("handoff"):
+                    raise AccessChanged
                 plain = handoffs.apply(
                     self.cipher, key, body, status, edit, self.endpoints() if self.endpoints else {}
                 )
@@ -455,7 +471,9 @@ class WorkStore:
                 if action == "preview_output":
                     return plain
             elif action in methods.REVIEW:
-                plain = methods.review(body, edit, self.learning and enabled)
+                plain = methods.review(
+                    body, edit, self.learning and enabled and prefs.allows("learning")
+                )
             elif action in ("start", "redirect"):
                 if action == "redirect":
                     for field in ("confirmed", "method", "previous_method", "muted"):
@@ -482,7 +500,7 @@ class WorkStore:
                     body["next_step"] = edit.next_step
             elif action in ("progress", "finish"):
                 # Only an explicit owner confirmation; never inferred from a job.
-                if self.learning:
+                if self.learning and prefs.allows("learning"):
                     methods.confirm(body, edit)
                 body.update(progress=edit.note, next_step=edit.next_step)
             elif action == "link":

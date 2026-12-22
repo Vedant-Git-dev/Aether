@@ -21,6 +21,37 @@ const choices = [
   ["connected", "Connected sources", "Accept and use events from linked feeds. WhatsApp history has separate controls."],
 ];
 
+const workLevels = [
+  ["off", "Off"],
+  ["local", "Remember work and temporary sources in each verified chat"],
+  ["learning", "Summarize eligible threads and suggest methods for review"],
+  ["handoff", "Allow reviewed links to another verified chat"],
+  ["delegation", "Allow separately approved draft checks and optional work notices"],
+];
+
+function WorkChoices({ state, onChange, busy }) {
+  const limit = workLevels.findIndex(([key]) => key === state.ceiling);
+  const current = workLevels.findIndex(([key]) => key === state.preferences.continuity);
+  if (limit <= 0 || current < 0) return null;
+  const paused = choices.some(([key]) => key === "private" ? state.preferences[key] : !state.preferences[key]);
+  return (
+    <fieldset className="mt-3" disabled={busy}>
+      <legend className="font-medium">Ongoing work</legend>
+      <p className="my-2 text-ink-3">Each choice includes the ones above it. Applies across your verified chats, without sharing their history. Lowering this choice stops later features but keeps saved work for review and deletion in Tasks.</p>
+      {paused && <p>Paused by your memory choices.</p>}
+      {workLevels.slice(0, limit + 1).map(([key, title], index) => (
+        <label key={key} className="flex items-start gap-3 py-2">
+          <input type="radio" name="work-level" className="mt-1" checked={current === index}
+            disabled={index > current + 1 || (paused && index > current)}
+            onChange={() => onChange("continuity", key)} />
+          {title}
+        </label>
+      ))}
+      <p className="mt-2 text-ink-3">Changing this choice clears temporary sources, stops checks and turns off work notices. Review links and pending actions again.</p>
+    </fieldset>
+  );
+}
+
 function MemoryChoices({ state, onChange, busy }) {
   if (!state) return null;
   return (
@@ -34,6 +65,7 @@ function MemoryChoices({ state, onChange, busy }) {
           <span>{title}<span className="block text-ink-3">{detail}</span></span>
         </label>
       ))}
+      <WorkChoices state={state} onChange={onChange} busy={busy} />
       <p className="mt-2 text-ink-3">Pausing a source limits chat to text without tools. Private chat overrides all other choices. Pausing does not erase records or stop schedules. Changes and forgetting clear temporary context and held replies, stop pending retries and require fresh reviews.</p>
       <p className="mt-2 text-ink-3">Receipts, past approvals, audit records, inactive claims, cancelled promises and activity history can remain. Forgetting does not undo actions or delete external copies.</p>
     </Card>

@@ -152,7 +152,7 @@ async def resolve(store, code):
     )
     async with store.access.pool.acquire() as conn, conn.transaction():
         rev, prefs = await store.access.read(conn)
-        if not rev or rev != revision() or prefs.restricted:
+        if not rev or rev != revision() or not prefs.allows("handoff"):
             raise AccessChanged
         rows = await work_rows(conn, store.owners, None, item=key)
         if not rows or rows[0]["status"] not in ("active", "waiting"):
