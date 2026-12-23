@@ -256,6 +256,22 @@ export default function MemoryPage() {
     [people],
   );
 
+  async function complete(id) {
+    setBusy(`complete:${id}`);
+    setError("");
+    setStatus("");
+    try {
+      const result = await api(`/api/memory/commitments/${id}/complete`, { method: "POST" });
+      setOverview(result.overview);
+      setClaims((rows) => rows.filter((row) => row.kind !== "commitment" || row.id !== id));
+      setStatus("Marked done. The original message is unchanged.");
+    } catch {
+      setError("Could not confirm completion. Refresh and check the open promises.");
+    } finally {
+      setBusy("");
+    }
+  }
+
   async function forget(kind, id) {
     setBusy(`${kind}:${id}`);
     setError("");
@@ -375,6 +391,16 @@ export default function MemoryPage() {
                       </details>}
                       {claim.kind === "evidence" && <p className="text-[12px] text-ink-3">Expires within a day. Forgetting removes all links to this copy, not the original.</p>}
                     </div>
+                    {claim.kind === "commitment" && (
+                      <Button
+                        kind="neutral"
+                        className="ml-auto shrink-0 px-2.5 py-1 text-[12px]"
+                        disabled={Boolean(busy)}
+                        onClick={() => complete(claim.id)}
+                      >
+                        Mark done
+                      </Button>
+                    )}
                     <ForgetControl
                       kind={claim.kind}
                       id={claim.id}

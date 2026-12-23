@@ -8,6 +8,11 @@ Notable changes to Aether are grouped by release. This project follows
 
 ### Upgrade notes
 
+- Private promise suggestions now require newly enriched sent mail with a
+  recognized owner address and sent status. Older messages are not rescanned.
+  Review existing open promises in Memory & Context; use **Mark done** to
+  stop a reminder without deleting its source, or **Forget** to remove it.
+
 - New ongoing work stays off. Older memory choices do not opt you in.
   Keep the matching encryption keys and use a compatible reader. After a
   restore, reapply later deletions and access restrictions before reconnecting
@@ -56,6 +61,9 @@ Notable changes to Aether are grouped by release. This project follows
   No new environment variables are required.
 
 ### Added
+
+- **Mark done** in Memory & Context closes an open promise locally. It
+  does not send a reply, change the original message or finish linked work.
 
 - Prepared private work review in Tasks, with optional daily briefs and
   notices for blocked or time-sensitive draft checks. Owner controls include
@@ -110,6 +118,11 @@ Notable changes to Aether are grouped by release. This project follows
   WhatsApp messages from confirmed delivery.
 
 ### Fixed
+
+- Incoming mail, drafts and quoted history no longer qualify as your promises
+  just because someone wrote in the first person. Private follow-ups recheck
+  the open promise and connected source before notifying you. Dated promises
+  stay on the reminder schedule instead of generating a second suggestion.
 
 - Commitment reminders now use only the due tasks, without searching unrelated
   records or acting on task descriptions. Aether rechecks them before sending

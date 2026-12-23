@@ -22,8 +22,9 @@ import asyncio
 import hashlib
 import json
 import logging
+import unicodedata
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -36,11 +37,19 @@ from ..whatsapp_identity import contact, phone
 from .access import at_revision, revision
 from .commitments import Commitments
 from .crypto import Cipher
-from .enrich import Enricher, ExtractedFact, enrichment_text, heuristic_floor, is_reminder_request
+from .enrich import (
+    Enricher,
+    Enrichment,
+    ExtractedCommitment,
+    ExtractedFact,
+    enrichment_text,
+    heuristic_floor,
+    is_reminder_request,
+)
 from .entities import Entities, Sender, normalize_handle
 from .facts import OWNER_LABELS, Facts
 from .indexes import IndexedEvent, MemoryIndex, decode_event_row, decode_extra
-from .mail import MAIL_KIND, parse_addresses
+from .mail import MAIL_KIND, MAIL_SOURCE, parse_addresses, sent_body
 from .storage import guard_write
 
 if TYPE_CHECKING:
@@ -62,6 +71,49 @@ def canonical_payload(kind: str, payload: dict[str, Any]) -> bytes:
         default=str,
     )
     return blob.encode("utf-8")
+
+
+def _promise_span(words: str, evidence: str) -> str:
+    """Return original, whole words outside quoted speech, allowing case changes."""
+    if not evidence or not words:
+        return ""
+    needle = evidence.casefold()
+
+    def match(passage: str) -> str:
+        folded = passage.casefold()
+        # Case folding can expand characters; never use shifted offsets.
+        if len(folded) != len(passage) or len(needle) != len(evidence):
+            folded, target = passage, evidence
+        else:
+            target = needle
+        start = folded.find(target)
+        while start != -1:
+            end = start + len(target)
+            if (
+                not (start and passage[start - 1].isalnum())
+                and not passage[end : end + 1].isalnum()
+            ):
+                return passage[start:end]
+            start = folded.find(target, start + 1)
+        return ""
+
+    # Keep word-internal apostrophes. Don't join separate passages or
+    # count text after an unmatched opening quote.
+    start = depth = 0
+    for i, char in enumerate(words):
+        category = unicodedata.category(char)
+        if category not in ("Pi", "Pf") and char not in "\"'":
+            continue
+        if i and words[i - 1].isalnum() and words[i + 1 : i + 2].isalnum():
+            continue
+        if not depth and (span := match(words[start:i])):
+            return span
+        if category == "Pi" or (category != "Pf" and not depth):
+            depth += 1
+        elif depth:
+            depth -= 1
+        start = i + 1
+    return "" if depth else match(words[start:])
 
 
 def content_hash(kind: str, payload: dict[str, Any]) -> str:
@@ -334,6 +386,9 @@ class EventStore:
         when = occurred_at or datetime.now(tz=UTC)
         extra = dict(meta or {})
         extra.pop("thread_learning", None)
+        # Only the ingestion boundary can assert owner authorship. Never
+        # accept a promise binding supplied in connector metadata.
+        extra.pop("promise_ids", None)
         if (
             self.learn_threads
             and rev
@@ -513,14 +568,15 @@ class EventStore:
                     str(payload.get("text") or "")
                 )
                 if self._commitments is not None and result.commitments and not reminder:
-                    await self._commitments.add_many(
+                    candidates = await self._supported_commitments(event_id, result)
+                    saved = await self._commitments.add_many(
                         [
                             {
                                 "kind": commitment.kind,
                                 "text": commitment.text,
                                 "due_at": commitment.due_at,
                             }
-                            for commitment in result.commitments
+                            for commitment in candidates
                         ],
                         source_event_id=event_id,
                         counterparty_identity_id=_first(extra.get("entities")),
@@ -529,6 +585,9 @@ class EventStore:
                         document=_document_name(payload),
                         media_id=_int_or_none(payload.get("media_id")),
                     )
+                    undated = [c.id for c in saved if c.kind == "promise" and not c.due_at]
+                    if undated:
+                        extra["promise_ids"] = undated
                 if self._facts is not None and result.facts:
                     await self._consolidate_facts(result.facts, event_id, kind == "chat_message")
                 if result.noise and self._indexer is not None:
@@ -685,6 +744,76 @@ class EventStore:
         if not ids or not in_model_context():
             return True
         return bool(self._index and self._index.visible_sources(ids))
+
+    async def _supported_commitments(
+        self, event_id: int, reading: Enrichment
+    ) -> list[ExtractedCommitment]:
+        """A classifier can interpret words, but cannot attest to who said them."""
+        items = reading.commitments
+        if not any(item.kind == "promise" for item in items):
+            return items
+        words = ""
+        if not reading.noise and (event := await self.get(event_id)) is not None:
+            try:
+                words = await self._owner_words(event)
+            except Exception:
+                log.warning("Cannot verify the author of event %s", event_id)
+        # When the same evidence is also classified as an owner policy,
+        # it is not an unambiguous task. Keep independent promises intact.
+        policies = [
+            fact.value
+            for fact in reading.facts
+            if fact.type in {"rule", "policy"} and fact.subject.casefold() in OWNER_LABELS
+        ]
+        supported = []
+        for item in items:
+            if item.kind != "promise":
+                supported.append(item)
+                continue
+            span = _promise_span(words, item.text)
+            if span and not any(_promise_span(policy, span) for policy in policies):
+                supported.append(replace(item, text=span))
+        # Deduplicate after restoring original case. A dated reminder wins
+        # over a second undated reading of the same promise.
+        dated = {item.text for item in supported if item.kind == "promise" and item.due_at}
+        return [
+            item
+            for item in dict.fromkeys(supported)
+            if item.kind != "promise" or item.due_at is not None or item.text not in dated
+        ]
+
+    async def _owner_words(self, event: Event) -> str:
+        """Return only the owner's unquoted words, never a subject or quoted reply."""
+        if event.meta.get("scope") or event.meta.get("imported") or event.noise:
+            return ""
+        if event.source != MAIL_SOURCE or event.kind != MAIL_KIND or not self._entities:
+            return ""
+        senders = parse_addresses(event.payload.get("sender"))
+        if len(senders) != 1 or not await self._entities.is_owner_address(
+            "email", senders[0].address
+        ):
+            return ""
+        return sent_body(event.payload)
+
+    async def open_promises(self, events: Iterable[Event]) -> list[tuple[Event, int, str]]:
+        """Match sealed enrichment bindings to their still-open commitments in one read."""
+        if not self._commitments or not self._enrichment:
+            return []
+        sources = {
+            event.id: event
+            for event in events
+            if event.memorable and event.meta.get("promise_ids") and visible_event(event)
+        }
+        if not sources:
+            return []
+        found = []
+        for item in await self._commitments.open_promises(list(sources)):
+            event = sources[item.source_event_id]
+            if item.id in event.meta["promise_ids"] and _promise_span(
+                await self._owner_words(event), item.text
+            ):
+                found.append((event, item.id, item.text))
+        return found
 
     async def recent_memorable(self, limit: int = 50, hours: float | None = None) -> list[Event]:
         if self._index is not None:

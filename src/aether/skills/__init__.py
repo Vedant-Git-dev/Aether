@@ -21,6 +21,6 @@ __all__ = [
 ]
 
 
-def build_skills() -> list[Skill]:
+def build_skills(*, connected=None) -> list[Skill]:
     """The registry, in a stable order — the example three."""
-    return [FollowupsSkill(), ResearchSkill(), MediaSkill()]
+    return [FollowupsSkill(connected), ResearchSkill(), MediaSkill()]

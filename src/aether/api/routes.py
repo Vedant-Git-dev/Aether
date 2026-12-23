@@ -1514,6 +1514,18 @@ async def memory_claims(request: Request, limit: int = 50, token: str | None = N
     return {"claims": claims}
 
 
+@router.post("/api/memory/commitments/{commitment_id}/complete")
+async def complete_commitment(request: Request, commitment_id: int) -> dict:
+    if not _authorized(request, None):
+        raise HTTPException(401, "Sign in to manage promises.")
+    if not 0 < commitment_id < 2**63:
+        raise HTTPException(400, "Choose an open promise.")
+    control = _memory_control(request)
+    if not await control.complete_commitment(commitment_id):
+        raise HTTPException(409, "This promise is no longer open. Refresh to see the latest list.")
+    return {"completed": True, "overview": await control.overview()}
+
+
 @router.post("/api/memory/forget")
 async def memory_forget(body: MemoryForgetBody, request: Request, token: str | None = None) -> dict:
     """Forget one item for good. Audited; the tombstone keeps it gone."""

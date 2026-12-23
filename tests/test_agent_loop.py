@@ -1995,6 +1995,17 @@ async def test_replies_to_the_user_never_wait_out_quiet_hours() -> None:
     assert await held_texts(kit.loop) == []
 
 
+async def test_live_suggestions_cannot_be_held_for_later_without_rechecking() -> None:
+    from aether.origin import OriginKind, TurnOrigin
+
+    kit = _quiet_kit(FakeProvider([]))
+    origin = TurnOrigin(OriginKind.UNPROMPTED, {"task_id": 7, "live_suggestion": True})
+    with use_origin(origin):
+        await kit.loop.note_to_user("An open promise")
+    assert await held_texts(kit.loop) == []
+    assert kit.connector.sent == []
+
+
 async def test_held_notes_ship_as_one_message_when_the_window_ends() -> None:
     kit = _quiet_kit(FakeProvider([]))
     await kit.loop.note_to_user("first held")

@@ -181,6 +181,8 @@ async def test_followups_detects_promises_keyed_by_event() -> None:
             3: _event(3, payload={"text": "remind me to call the dentist"}),
         }
     )
+    events.events[1].meta["promise_ids"] = [17]
+    events.promises[17] = events.events[1].payload["text"]
     found = await FollowupsSkill().detect(FakeProfile(), events, None)
     assert [o.key for o in found] == ["followup:1"]
     assert all(o.skill == "followups" for o in found)
@@ -273,8 +275,12 @@ async def test_followups_run_without_an_executor_fails_honestly() -> None:
 
 async def test_followups_revalidate_reads_the_event_back() -> None:
     events = FakeEventStore({5: _event(5, payload={"text": "I'll follow up"})})
-    opp = Opportunity(key="followup:5", skill="followups", label="x", detail={"event_id": 5})
+    events.events[5].meta["promise_ids"] = [21]
+    events.promises[21] = events.events[5].payload["text"]
+    (opp,) = await FollowupsSkill().detect(None, events, None)
     assert await FollowupsSkill().revalidate(opp, None, events) is True
+    events.events.clear()
+    assert not await FollowupsSkill().revalidate(opp, None, events)
     opp = Opportunity(key="followup:9", skill="followups", label="x", detail={"event_id": 9})
     assert await FollowupsSkill().revalidate(opp, None, events) is False
     assert await FollowupsSkill().revalidate(opp, None, None) is False

@@ -51,6 +51,8 @@ class EventReader(Protocol):
 
     async def get(self, event_id: int) -> Any | None: ...
 
+    async def open_promises(self, events: list[Any]) -> list[tuple[Any, int, str]]: ...
+
 
 class Skill(Protocol):
     """Everything the worker orchestrates and the panel explains, in one

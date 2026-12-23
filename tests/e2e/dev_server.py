@@ -1079,7 +1079,7 @@ class FakeMemoryControl:
             "resident_events": len(self.rows),
             "indexed_chunks": 7,
             "active_facts": 1,
-            "open_commitments": 1,
+            "open_commitments": sum(row["kind"] == "commitment" for row in self.claim_rows),
             "active_alerts": 0,
             "semantic_search": {"on": True, "model": "gemini-embedding-001", "note": ""},
             "flags": {"enrichment": False, "query_pipeline": True, "summaries": False},
@@ -1128,6 +1128,13 @@ class FakeMemoryControl:
 
     async def forget_fact(self, fact_id: int):
         return await self._drop("fact", fact_id)
+
+    async def complete_commitment(self, commitment_id: int) -> bool:
+        for row in self.claim_rows:
+            if row["kind"] == "commitment" and row["id"] == commitment_id:
+                self.claim_rows.remove(row)
+                return True
+        return False
 
     async def forget_commitment(self, commitment_id: int):
         return await self._drop("commitment", commitment_id)

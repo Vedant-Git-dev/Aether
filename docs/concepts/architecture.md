@@ -582,6 +582,16 @@ editing, frame extraction, and Groq transcription.
 time, runs skills, stores results, and records verdicts. `src/aether/skills/` holds the
 three shipped skills: **follow-ups**, **research**, and **media**.
 
+Private follow-ups use the existing enrichment reading, not a search for
+first-person phrases. A promise must be supported by the new words in sent
+mail from one recognized owner address. The classifier interprets conditions
+and corrections within the message; open status is tracked separately.
+The worker checks the latest 50 memorable events for encrypted references
+to undated promises. It rechecks the source, connection, evidence and open
+status on recovery and before notification. Quiet hours defer detection;
+private suggestions are not copied into a later digest. A suggestion cannot
+supply a reply address. Unbound older tasks do not resume as outbound work.
+
 The same package carries commitment reminders. `path.py` reports which
 urgency-scaled lead is due, and the agent writes the reminder in its own words.
 The reminder turn uses the selected due items, not the general attention

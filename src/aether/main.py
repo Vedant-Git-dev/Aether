@@ -870,7 +870,7 @@ def create_app(
             work=app.state.work,
             budget=Budget(counters, config.proactive),
             config=config,
-            skills=build_skills(),
+            skills=build_skills(connected=tools.connected_apps),
             events=events,
             workspace=workspace,
             workbench=_run_job,

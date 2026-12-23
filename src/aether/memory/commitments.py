@@ -190,6 +190,17 @@ class Commitments:
         )
         return self._to_commitment(row) if row else None
 
+    async def open_promises(self, event_ids: list[int]) -> list[Commitment]:
+        """Only undated promises are candidates for a private follow-up."""
+        rows = await self._pool.fetch(
+            "SELECT id, kind, status, body_enc, counterparty_identity_id, source_event_id, created_at"
+            " FROM commitments WHERE source_event_id = ANY($1::bigint[])"
+            " AND kind = 'promise' AND status = $2 ORDER BY id",
+            event_ids,
+            OPEN,
+        )
+        return [item for row in rows if (item := self._to_commitment(row)).due_at is None]
+
     async def list_open(self, limit: int = 200) -> list[Commitment]:
         """The open set, soonest due first.
 
@@ -220,17 +231,33 @@ class Commitments:
         found.sort(key=lambda c: (c.due_at is None, c.due_at or c.created_at))
         return found
 
-    async def resolve(self, commitment_id: int, status: str = DONE) -> bool:
+    async def resolve(
+        self, commitment_id: int, status: str = DONE, *, actor: str = "system"
+    ) -> bool:
         """Close one out. Status only — the body is never rewritten, so
         what was promised survives being done."""
         if status not in (DONE, CANCELLED, OPEN):
             raise ValueError(f"unknown commitment status: {status!r}")
-        result = await self._pool.execute(
-            "UPDATE commitments SET status = $1 WHERE id = $2 AND status <> $1",
-            status,
-            commitment_id,
-        )
-        return result.endswith(" 1")
+        async with self._pool.acquire() as conn, conn.transaction():
+            await guard_write(conn)
+            changed = await conn.fetchval(
+                "UPDATE commitments SET status = $1 WHERE id = $2 AND status <> $1"
+                " AND ($1 = 'open' OR status = 'open') RETURNING id",
+                status,
+                commitment_id,
+            )
+            if changed is None:
+                return False
+            pending = await self._audit.enqueue(
+                conn,
+                actor=actor,
+                tool_name="commitment",
+                decision="info",
+                params={"id": commitment_id, "status": status},
+                outcome="Marked a promise done" if status == DONE else "Updated a promise",
+            )
+        await self._audit.append(pending_id=pending)
+        return True
 
     def _to_commitment(self, row: asyncpg.Record) -> Commitment:
         body: dict[str, Any] = {}

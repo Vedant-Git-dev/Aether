@@ -436,6 +436,12 @@ class MemoryControl:
             counts={"facts": 1},
         )
 
+    async def complete_commitment(self, commitment_id: int) -> bool:
+        """Close the local responsibility, not its source or any linked work."""
+        if self._commitments is None:
+            return False
+        return await self._commitments.resolve(commitment_id, actor="owner")
+
     async def forget_commitment(self, commitment_id: int, *, actor: str = "owner") -> ForgetReport:
         if self._commitments is None:
             return ForgetReport(found=False)

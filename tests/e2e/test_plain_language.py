@@ -207,6 +207,14 @@ def test_plain_renderings_against_the_fixture(page, live_server, token) -> None:
     claim.wait_for(state="detached")
     page.get_by_text("Favourite tea: mint").wait_for()
 
+    promise = page.get_by_test_id("memory-claim-commitment-2")
+    promise.get_by_role("button", name="Mark done").click()
+    page.get_by_text("Marked done. The original message is unchanged.").wait_for()
+    promise.wait_for(state="detached")
+    count = page.get_by_text("open promises", exact=True).locator("..")
+    assert count.get_by_text("0", exact=True).is_visible()
+    assert page.get_by_test_id("memory-item-3").is_visible()
+
     evidence = page.get_by_test_id("memory-claim-evidence-3")
     assert "Partial web excerpt: Service starts at noon." in evidence.inner_text()
     evidence.get_by_role("button", name="Forget", exact=True).click()

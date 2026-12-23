@@ -341,7 +341,10 @@ in-flight action against its receipt before issuing a new request.
 
 Memory is inspected and controlled from the panel's **Memory & Context** page:
 the counts, the remembered items (searchable), and the stored claims and
-promises, each with its own Forget control. Forgetting is also a chat tool —
+promises, each with its own Forget control. **Mark done** closes an open
+promise and stops future notices for it without erasing its source, sending
+a message or changing linked work. It does not recall notices already sent.
+Forgetting is also a chat tool —
 "forget that email" — but only the user's own words can trigger it, never an
 email or a polled feed, and it is always audited. A forgotten item's content
 is gone from Aether's own store; provider history, backups and Postgres WAL
@@ -458,6 +461,16 @@ import use a passphrase.
 | `skills` | `[followups, research, media]` | Unknown names are ignored |
 | `reminders_enabled` | `true` | Due reminders, then one overdue escalation (needs `memory.enrichment` to have extracted the commitment) |
 | `poll_jitter` | `0.15` | Share by which poll intervals are spread |
+
+With the worker and `followups` enabled, private suggestions use open,
+undated promises from newly enriched, memorable sent mail. Aether needs
+`memory.enrichment`, a recognized owner email address, a connected mailbox
+and a sent label. A feed limited to incoming mail will not produce these
+suggestions. The worker skips drafts and quoted replies. It does not email
+other people on your behalf. A dated promise uses `reminders_enabled`
+instead, even when private suggestions are enabled. Review misunderstandings
+in **Memory & Context**; a later email does not automatically close an earlier
+promise.
 
 ### `tools`
 

@@ -21,12 +21,14 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 import pytest
+from fakes import FakePersonJudge
 
 from aether.authz.audit import AuditLog
 from aether.config import ContactsConfig, MemoryConfig
 from aether.memory.commitments import Commitments
 from aether.memory.crypto import Cipher, generate_key_b64
 from aether.memory.enrich import Enricher
+from aether.memory.entities import Entities
 from aether.memory.events import EventStore
 from aether.memory.indexes import MemoryIndex
 from aether.memory.views import Views
@@ -61,8 +63,9 @@ class ReadingClassifier:
 def _mail(subject: str, body: str) -> dict:
     return {
         "subject": subject,
-        "sender": "Rahul Sharma <rahul@example.com>",
-        "to": "me@example.com",
+        "sender": "me@example.com",
+        "to": "Rahul Sharma <rahul@example.com>",
+        "label_ids": ["SENT"],
         "cc": "",
         "body": body,
     }
@@ -92,7 +95,13 @@ async def _arm(db, *, enrichment: bool) -> Arm:
     commitments = Commitments(db, cipher, audit)
     classifier = ReadingClassifier()
     events = EventStore(db, cipher, audit, ContactsConfig(), index=index)
+    # The promise must come from an owner identity, not just a first-person string.
+    entities = None
+    if enrichment:
+        entities = Entities(db, cipher, audit, FakePersonJudge([]))
+        await entities.mark_owner_address("email", "me@example.com")
     events.attach_enrichment(
+        entities=entities,
         commitments=commitments,
         enricher=Enricher(classifier, timezone=TIMEZONE),
         enrichment=enrichment,

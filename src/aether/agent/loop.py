@@ -1463,7 +1463,8 @@ class AgentLoop:
             return await self._notify(text, urgent=urgent, channel=channel)
         async with self._note_lock:
             now = datetime.now(UTC)
-            task = current_origin().reference.get("task_id")
+            reference = current_origin().reference
+            task = reference.get("task_id")
             destinations = self._bound_destinations(channel)
             allowed = self._owner_destinations(channel)
             fresh = {
@@ -1475,6 +1476,8 @@ class AgentLoop:
             if not fresh:
                 return None
             if self._quiet_now():
+                if reference.get("live_suggestion"):
+                    return None
                 for name in fresh:
                     await self.hold_note(text, channel=name)
                 return None
