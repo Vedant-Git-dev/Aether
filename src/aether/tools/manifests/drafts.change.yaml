@@ -1,0 +1,7 @@
+id: drafts.change
+legacy: change_draft
+risk: write
+decision: approval
+provenance: owner
+core: false
+summary: Revise or delete one private saved draft after review.

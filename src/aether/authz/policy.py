@@ -223,6 +223,8 @@ class Policy:
                 MCP_WARNING,
             )
         if tool_name in ("config.set", "set_config", "config__set"):
+            if str(params.get("path", "")).strip().lower() in {"proactive.auto_prepare", "proactive"}:
+                return Ruling(Decision.REQUIRE_APPROVAL, "builtin:config-security", "Changing background access to incoming mail needs your approval.")
             if config_root is None:
                 config_root = str(params.get("path", "")).strip().partition(".")[0].lower()
             return self._classify_set_config(config_root, origin)

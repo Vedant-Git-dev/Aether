@@ -523,11 +523,15 @@ class ProactiveConfig(BaseModel):
     # the notification brake for results (quiet hours ride their own budget)
     notify_daily_cap: int = 5
     # which skills the worker may run; names not in the registry are ignored
-    skills: list[str] = Field(default_factory=lambda: ["followups", "research", "media"])
+    skills: list[str] = Field(
+        default_factory=lambda: ["followups", "research", "media", "preparation"]
+    )
     # -- the proactive path (plan.md section 6) --
     # due commitment reminders (24h/2h/15m scaled by urgency, then one
     # overdue). Event alerts live in `alerts` and run on their own switch.
     reminders_enabled: bool = True
+    waiting_review: bool = False
+    auto_prepare: bool = False
     # polling spreads its checks by this share of the interval, so several
     # reconnects never hammer a provider in lockstep
     poll_jitter: float = Field(default=0.15, ge=0.0, le=0.5)

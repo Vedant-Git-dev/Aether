@@ -64,6 +64,7 @@ class ToolOutcome:
     truncated: bool = False
     cursor: str | None = None
     operation_id: str | None = None
+    observations: tuple[str, ...] = field(default=(), repr=False, compare=False)
     passage: Passage | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:

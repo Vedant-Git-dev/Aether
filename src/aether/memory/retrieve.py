@@ -549,6 +549,36 @@ class Retriever:
                             event_ids.append(event_id)
                 structured += 1
 
+        priority_sources = set()
+        if "commitment" in routing.routes and self._views is not None:
+            try:
+                open_items = await self._views.priorities(now=now)
+            except Exception:
+                open_items = []
+                add("- Could not check open commitments. Do not assume there are none.")
+                structured += 1
+            for commitment in open_items:
+                rendered = _commitment_line(commitment, now, zone)
+                source = commitment.source_event_id
+                entry = (
+                    {
+                        "id": source,
+                        "source": "memory",
+                        "kind": "commitment",
+                        "line": f"[related memory — open commitment] {commitment.text}",
+                    }
+                    if source
+                    else None
+                )
+                if not add(f"- {rendered}", entry):
+                    continue
+                structured += 1
+                if source:
+                    priority_sources.add(source)
+                    chunks_by_event.setdefault(source, []).append(rendered)
+                    if source not in event_ids:
+                        event_ids.append(source)
+
         # broad or time-windowed questions get the matching summary before
         # the raw chunks; its source ids ride along so a quote is checkable
         for line, source_ids in await self._summary_lines(routing, now):
@@ -575,11 +605,16 @@ class Retriever:
             add(f"- attention (live, as of {stamp}):")
             structured += 1
             try:
-                items = self._views.pending_attention(now=now, limit=5)
+                items = self._views.pending_attention(now=now, limit=5 + len(priority_sources))
             except Exception:
                 items = []
-            if not items:
-                add("  nothing urgent or due right now")
+                add("  Could not check flagged events. Do not assume there are none.")
+            else:
+                items = [item for item in items if item.event_id not in priority_sources][:5]
+                if not items:
+                    add(
+                        "  No additional flagged events in recent memory. This is not a live app check."
+                    )
             for item in items:
                 rendered = _attention_line(item, now, zone)
                 added = add(
@@ -598,24 +633,6 @@ class Retriever:
                     chunks_by_event.setdefault(item.event_id, []).append(rendered)
                     if item.event_id not in event_ids:
                         event_ids.append(item.event_id)
-                structured += 1
-
-        if "commitment" in routing.routes and self._views is not None:
-            try:
-                open_items = await self._views.commitments_view(limit=5)
-            except Exception:
-                open_items = []
-            if open_items:
-                structured += 1
-            for commitment in open_items:
-                rendered = _commitment_line(commitment, now, zone)
-                added = add(f"- {rendered}")
-                # a promise's line is citable by the event it came from, so
-                # "I promised X [E12]" is checked instead of flagged
-                if added and commitment.source_event_id is not None:
-                    chunks_by_event.setdefault(commitment.source_event_id, []).append(rendered)
-                    if commitment.source_event_id not in event_ids:
-                        event_ids.append(commitment.source_event_id)
                 structured += 1
 
         for candidate in selected:
@@ -746,7 +763,9 @@ def _commitment_line(commitment: Commitment, now: datetime, zone: ZoneInfo) -> s
     if commitment.due_at is not None:
         due = commitment.due_at.astimezone(zone).strftime("%Y-%m-%d %H:%M")
         when = f" — overdue since {due}" if commitment.due_at < now else f" — due {due}"
-    return f"commitment {commitment.id}: {commitment.kind}: {commitment.text}{when}"
+    label = "waiting on someone else" if commitment.kind == "awaiting_reply" else commitment.kind
+    source = f"[E{commitment.source_event_id}] " if commitment.source_event_id else ""
+    return f"{source}open {label}: {commitment.text}{when}"
 
 
 def _sender_label(event: IndexedEvent) -> str:

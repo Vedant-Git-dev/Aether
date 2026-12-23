@@ -25,6 +25,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
+from aether.agent.settings import Directions
 from aether.agent.traces import Trace
 from aether.api import router as api_router
 from aether.authz.approvals import PENDING, Approval
@@ -749,6 +750,13 @@ class FakeEventStore:
 class FakeAgentSettings:
     def __init__(self) -> None:
         self.personality = ""
+        self.directions = Directions(items=[])
+
+    async def responsibilities(self):
+        return self.directions
+
+    async def set_responsibilities(self, directions):
+        self.directions = directions
 
     async def get_personality(self) -> str:
         return self.personality
@@ -1042,7 +1050,12 @@ class FakeMemoryControl:
                     {"id": 3, "plain": "an email from Sam about the Thursday confirmation"}
                 ],
             },
-            {"id": 2, "kind": "commitment", "plain": "promise: send Sam the deck"},
+            {
+                "id": 2,
+                "kind": "commitment",
+                "plain": "promise: send Sam the deck",
+                "update": {"id": 15, "plain": "I sent Sam the deck."},
+            },
         ]
         self.forgotten: list[tuple[str, int]] = []
 
@@ -1128,6 +1141,38 @@ class FakeMemoryControl:
 
     async def forget_fact(self, fact_id: int):
         return await self._drop("fact", fact_id)
+
+    async def current(self, expected):
+        return self.revision == expected
+
+    async def priorities(self, *, now, require_source):
+        from aether.memory.commitments import Commitment
+
+        return [
+            Commitment(
+                row["id"],
+                "promise",
+                "open",
+                "Send Sam the deck",
+                now - timedelta(hours=2),
+                None,
+                3,
+                now,
+            )
+            for row in self.claim_rows
+            if row["kind"] == "commitment"
+        ]
+
+    async def keep_commitment(self, commitment_id: int, update_id: int) -> bool:
+        for row in self.claim_rows:
+            if (
+                row["kind"] == "commitment"
+                and row["id"] == commitment_id
+                and row.get("update", {}).get("id") == update_id
+            ):
+                del row["update"]
+                return True
+        return False
 
     async def complete_commitment(self, commitment_id: int) -> bool:
         for row in self.claim_rows:
@@ -1367,6 +1412,31 @@ class FakeProactiveStore:
 
     def __init__(self, now: datetime) -> None:
         self.rows = [
+            ProactiveTask(
+                id=4,
+                skill="preparation",
+                label="Review connected work",
+                status="done",
+                opportunity_key="preparation:test:slot",
+                opportunity={"version": "test"},
+                plan={
+                    "chats": ["owner", "second"],
+                    "draft_revision": 1,
+                    "delivered": ["owner", "second"],
+                    "step": "Check for changes and prepare work for review",
+                    "summary": "The venue changed.",
+                    "deliverable": "Hi Sam, I’ll meet you in the library.",
+                    "evidence": "“Meet in the library.”",
+                    "follow_up": "Check for a final room number.",
+                },
+                result="Prepared private work.",
+                feedback=None,
+                feedback_note=None,
+                provider=None,
+                day=f"{now:%Y-%m-%d}",
+                created_at=now - timedelta(minutes=10),
+                updated_at=now - timedelta(minutes=9),
+            ),
             ProactiveTask(
                 id=3,
                 skill="research",
@@ -2264,9 +2334,15 @@ def build_app() -> FastAPI:
     app.state.audit = FakeAudit(now)
     app.state.events = FakeEventStore(now)
     app.state.agent = FakeAgent(approvals)
+    from types import SimpleNamespace
+
+    app.state.surfaces = SimpleNamespace(
+        draft_channels=lambda: {"owner": "telegram", "second": "whatsapp"}
+    )
     app.state.agent_settings = FakeAgentSettings()
     app.state.entities = FakeEntities(now)
     app.state.memory_control = FakeMemoryControl(now)
+    app.state.views = app.state.memory_control
     app.state.work = FakeWork()
     app.state.attention = FakeReview(app.state.work)
     alert_engine = FakeAlertEngine(now)

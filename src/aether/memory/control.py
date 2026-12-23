@@ -216,11 +216,14 @@ class MemoryControl:
                     }
                 )
         if self._commitments is not None:
-            for commitment in await self._commitments.list_open(limit=limit):
+            commitments = await self._commitments.list_open(limit=limit)
+            updates = await self._events.promise_updates(commitments)
+            for commitment in commitments:
                 out.append(
                     {
                         "id": commitment.id,
                         "kind": "commitment",
+                        **({"update": updates[commitment.id]} if commitment.id in updates else {}),
                         "plain": _clip(f"{commitment.kind}: {commitment.text}"),
                     }
                 )
@@ -435,6 +438,16 @@ class MemoryControl:
             label=f"Forgot the claim about {_clip(fact.key, 60)}.",
             counts={"facts": 1},
         )
+
+    async def keep_commitment(self, commitment_id: int, update_id: int) -> bool:
+        """Reject only the reviewed inference; never reopen a closed responsibility."""
+        if self._commitments is None or not (item := await self._commitments.get(commitment_id)):
+            return False
+        updates = await self._events.promise_updates([item])
+        if updates.get(item.id, {}).get("id") != update_id:
+            return False
+        await self._events.merge_meta(update_id, {"promise_update": None})
+        return True
 
     async def complete_commitment(self, commitment_id: int) -> bool:
         """Close the local responsibility, not its source or any linked work."""

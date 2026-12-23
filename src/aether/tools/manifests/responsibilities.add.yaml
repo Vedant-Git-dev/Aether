@@ -1,0 +1,7 @@
+id: responsibilities.add
+legacy: add_responsibility
+risk: write
+decision: approval
+provenance: owner
+core: false
+summary: Take on an ongoing responsibility with reviewed sources and private chat delivery.

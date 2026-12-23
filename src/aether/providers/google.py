@@ -951,6 +951,8 @@ _TOOL_LIST = ToolDefinition(
         "required": [],
     },
     handler=list_messages,
+    background_read=True,
+    content_paths=(("messages", "subject"), ("messages", "snippet")),
 )
 
 _TOOL_GET = ToolDefinition(
@@ -964,6 +966,8 @@ _TOOL_GET = ToolDefinition(
         "required": ["message_id"],
     },
     handler=get_message,
+    background_read=True,
+    content_paths=(("messages", "subject"), ("messages", "body")),
 )
 
 _TOOL_SEND = ToolDefinition(
@@ -1065,6 +1069,16 @@ _TOOL_CAL_LIST = ToolDefinition(
         "required": [],
     },
     handler=list_events,
+    background_read=True,
+    content_paths=(
+        ("events", "summary"),
+        ("events", "location"),
+        ("events", "description"),
+        ("events", "start", "dateTime"),
+        ("events", "end", "dateTime"),
+        ("events", "start", "date"),
+        ("events", "end", "date"),
+    ),
     validate=_calendar_fields,
 )
 
@@ -1216,6 +1230,8 @@ _TOOL_DRIVE_LIST = ToolDefinition(
         "required": [],
     },
     handler=list_files,
+    background_read=True,
+    content_paths=(("files", "name"), ("files", "description")),
 )
 
 _TOOL_DRIVE_GET = ToolDefinition(
@@ -1285,6 +1301,8 @@ _TOOL_DOC_READ = ToolDefinition(
         "required": ["document_id"],
     },
     handler=read_document,
+    background_read=True,
+    content_paths=(("document", "title"), ("document", "text")),
 )
 
 _TOOL_DOC_APPEND = ToolDefinition(

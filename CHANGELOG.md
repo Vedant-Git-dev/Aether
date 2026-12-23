@@ -8,6 +8,13 @@ Notable changes to Aether are grouped by release. This project follows
 
 ### Upgrade notes
 
+- Startup adds an optional encrypted field for standing directions. No
+  backfill is needed. Background preparation needs saved directions, the
+  worker and a connected owner chat. Add `preparation` to an explicit
+  `proactive.skills` list if desired. Review messaging settings first:
+  new work goes to **all** available private owner chats. See
+  [setup and limits](docs/reference/configuration.md#standing-directions-and-private-drafts).
+
 - Private promise suggestions now require newly enriched sent mail with a
   recognized owner address and sent status. Older messages are not rescanned.
   Review existing open promises in Memory & Context; use **Mark done** to
@@ -61,6 +68,24 @@ Notable changes to Aether are grouped by release. This project follows
   No new environment variables are required.
 
 ### Added
+
+- **Home** brings decisions, priorities and background status together without
+  adding web chat. Save ongoing responsibilities to have Aether check permitted
+  Google apps and optional approved public searches, compare changing sources
+  and deliver a draft or report with excerpts in private chats. Ask there to
+  retrieve, revise, delete or use the shared draft. Review and delivery use
+  existing authorization controls; feedback alone never sends anything.
+
+- Ask for a morning brief or open **Tasks → Saved priorities**. Review what
+  you owe separately from replies you’re waiting for and mark items done.
+  Optional background checks for replies are off by default; see
+  [background work](docs/reference/configuration.md#proactive). Direct text
+  requests now use an additional reasoning-model call to select relevant
+  context and restrict tools for the turn, adding latency and token use.
+
+- Review possible changes to undated promises in **Memory & Context**.
+  A matching later sent message can pause an optional suggestion. Choose
+  **Still open** to reject the match. Dated reminders are unchanged.
 
 - **Mark done** in Memory & Context closes an open promise locally. It
   does not send a reply, change the original message or finish linked work.
@@ -118,6 +143,16 @@ Notable changes to Aether are grouped by release. This project follows
   WhatsApp messages from confirmed delivery.
 
 ### Fixed
+
+- Daily questions now include open promises even when no events were flagged.
+  Explicit saved-only requests no longer offer app tools. Answer checks can use
+  visible Google document text, message content and meeting descriptions
+  without treating tool metadata or filtered mail as evidence. Canonical
+  thousands separators no longer cause a verified amount to disappear.
+
+- Queued research and file descriptions now recheck their sources before
+  running, including after restart. Removing a topic or replacing, captioning
+  or forgetting a document stops the outdated job.
 
 - Incoming mail, drafts and quoted history no longer qualify as your promises
   just because someone wrote in the first person. Private follow-ups recheck

@@ -331,6 +331,16 @@ SETTINGS_GROUPS: tuple[GroupSpec, ...] = (
                 hint="Remind you before something you owe falls due, and once after it is overdue.",
             ),
             FieldSpec(
+                path="proactive.auto_prepare",
+                label="Prepare work from new mail",
+                hint="With background work on, check new mail and related permitted apps even without saved directions. Keep routine work private and bring decisions to your connected owner chats. Checks share the daily budgets.",
+            ),
+            FieldSpec(
+                path="proactive.waiting_review",
+                label="Review replies you’re waiting for",
+                hint="With background follow-ups on, check saved waiting items two mornings later. Only you get a notice. No one is contacted.",
+            ),
+            FieldSpec(
                 path="proactive.interval_minutes",
                 label="Check interval",
                 hint="How often, in minutes, the background worker looks around.",

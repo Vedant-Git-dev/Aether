@@ -458,9 +458,68 @@ import use a passphrase.
 | `max_tokens_per_day` | `100000` | |
 | `max_sandbox_minutes_per_day` | `20` | |
 | `notify_daily_cap` | `5` | Results delivered per day |
-| `skills` | `[followups, research, media]` | Unknown names are ignored |
+| `skills` | `[followups, research, media, preparation]` | Unknown names are ignored |
+| `waiting_review` | `false` | Optional check-in for undated replies two mornings later |
 | `reminders_enabled` | `true` | Due reminders, then one overdue escalation (needs `memory.enrichment` to have extracted the commitment) |
 | `poll_jitter` | `0.15` | Share by which poll intervals are spread |
+
+#### Standing directions and private drafts
+
+1. Connect a private owner chat and the apps you want Aether to read. Check
+   **Home → Standing directions** for the list of private chats. There is no
+   separate draft destination: **every** ready, enabled, bound owner chat
+   (Telegram, Discord and WhatsApp) is a destination for new prepared work.
+   Disable any unwanted messaging surface before saving directions.
+2. Enable background work in Settings. If you maintain an explicit
+   `proactive.skills` list, include `preparation`. The default worker is off;
+   an enabled worker with no directions, no owner chat or no eligible sources
+   will not run these investigations. Keep Aether running.
+3. On **Home**, choose **Add responsibility**, describe the outcome and
+   choose the sources. For example: “Watch for changes to upcoming project
+   reviews. Compare invitations with new requests and prepare a reply if I
+   need to bring anything.” Save with **Save directions**. Up to eight
+   responsibilities (4,000 characters each) can be active. This is a settings
+   form, not a chat. **Clear and stop** removes the standing directions;
+   it does not erase prior work, disable other skills or retract messages.
+4. **Read permitted connected apps** allows eligible reads across connected
+   Gmail, Google Calendar, Drive and Docs. Turn it off for public-only checks.
+   **Public searches** is optional. Add one exact query per line, up to eight
+   per responsibility, each at most 240 characters. Use public terms only:
+   these lines can be sent to the configured web search provider. The worker
+   cannot invent another query, browse arbitrary links or submit forms. This
+   restriction applies to preparation, not other tools or the independent
+   weekly research skill. Your configured reasoning model receives directions,
+   profile context, previous evidence, feedback and selected source data.
+5. Read finished work and excerpts in your owner chats. Ask “Show the draft
+   for the project review”, “Revise it to include my availability”, “Delete
+   that saved draft” or specify a destination for a send. Revisions and
+   deletions require approval. Sending uses the destination's normal policy
+   and approval path. Check the exact recipient and content before approving.
+   One encrypted saved copy is shared across the original chats. Changes are
+   not edits to existing messages and do not cancel pending sends. Aether
+   does not automatically create a draft in any external app.
+
+**Home** and **Tasks** show delivery status, not a draft library. A separate
+approval may show what you are being asked to change or send. **Useful** and
+**Dismiss** are feedback, not approvals to send. If delivery was partial,
+ask for the saved draft in an originally bound private chat. A replacement
+account does not inherit earlier work. Subject to permissions, each direction
+can be checked once per six-hour local window. Quiet hours, missing connections
+and shared budgets can delay or skip checks. The default limit of three tasks
+per day is shared across all skills, not three per direction. A planned
+reassessment is not an alarm. Use a reminder for a hard deadline.
+
+#### Waiting replies and promises
+
+Enable `proactive.waiting_review` with background work, `followups` and
+memory enrichment for a generic nudge about an undated reply still shown
+in **Tasks → Saved priorities**. It checks after 09:00 in the memory time
+zone on the second calendar day after the item was saved. It requires a
+connected source, respects quiet hours and shares the worker’s budgets.
+There is at most one such check-in per local day, not a message per item.
+Skipped days are not replayed. It neither fetches new mail nor decides that
+a reply is missing. Review the conversation and mark the item done if
+appropriate. The check-in never contacts the other person.
 
 With the worker and `followups` enabled, private suggestions use open,
 undated promises from newly enriched, memorable sent mail. Aether needs
@@ -468,9 +527,16 @@ undated promises from newly enriched, memorable sent mail. Aether needs
 and a sent label. A feed limited to incoming mail will not produce these
 suggestions. The worker skips drafts and quoted replies. It does not email
 other people on your behalf. A dated promise uses `reminders_enabled`
-instead, even when private suggestions are enabled. Review misunderstandings
-in **Memory & Context**; a later email does not automatically close an earlier
-promise.
+instead, even when private suggestions are enabled.
+
+For newly enriched mail, a later sent message may suggest you finished,
+withdrew or handed off the same work. Aether pauses the optional suggestion
+while both messages match in the 50 most recent events. Only a matching
+thread, sender, recipients, action and shared wording qualify. A later
+correction, forgetting the update or an expired match can make a suggestion
+eligible again. This does not cancel a reminder or mark anything done.
+Review the excerpt in **Memory & Context**. Choose **Still open** to reject
+the match, or **Mark done** to close the promise locally. Neither sends a reply.
 
 ### `tools`
 

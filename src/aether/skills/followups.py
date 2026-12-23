@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from ..llm.types import ToolCall
@@ -23,8 +23,26 @@ class FollowupsSkill:
     # The worker must not queue a suggestion for later based on old evidence.
     live_suggestion = True
 
-    def __init__(self, connected: Callable[[], list[str]] | None = None) -> None:
+    def __init__(
+        self,
+        connected: Callable[[], list[str]] | None = None,
+        *,
+        waiting: Callable[[], Awaitable[tuple[str, int] | None]] | None = None,
+    ) -> None:
         self._connected = connected
+        self._waiting = waiting
+
+    async def _review(self) -> Opportunity | None:
+        if self._waiting and (match := await self._waiting()):
+            day, event_id = match
+            return Opportunity(
+                key=f"waiting:{day}",
+                skill=self.name,
+                label="Review replies you’re waiting for",
+                score=4.0,
+                detail={"event_id": event_id, "waiting_review": True},
+            )
+        return None
 
     async def _opportunities(self, events: EventReader, sources: list[Any]) -> list[Opportunity]:
         connected = set(self._connected()) if self._connected else None
@@ -58,7 +76,10 @@ class FollowupsSkill:
     ) -> list[Opportunity]:
         if events is None:
             return []
-        return await self._opportunities(events, await events.recent_memorable(limit=50))
+        found = await self._opportunities(events, await events.recent_memorable(limit=50))
+        if review := await self._review():
+            found.append(review)
+        return found
 
     async def plan(
         self,
@@ -82,6 +103,12 @@ class FollowupsSkill:
         notify: Notify | None = None,
     ) -> RunOutcome:
         detail = task.opportunity
+        if detail.get("waiting_review"):
+            return RunOutcome(
+                summary="You saved a waiting item two days ago. Open Tasks to check whether you still need a reply.",
+                informational=True,
+                suggestion_event=detail["event_id"],
+            )
         text = str(detail.get("promise", ""))
         if not text:
             return RunOutcome(summary="This follow-up is no longer current.", failed=True)
@@ -125,6 +152,11 @@ class FollowupsSkill:
         self, opportunity: Opportunity, profile: ProfileSource | None, events: EventReader | None
     ) -> bool:
         """Never trust a saved address or reuse a stale or unbound claim."""
+        if opportunity.detail.get("waiting_review"):
+            current = await self._review()
+            return bool(
+                current and current.key == opportunity.key and current.detail == opportunity.detail
+            )
         if (
             events is None
             or not opportunity.detail.get("commitment_id")

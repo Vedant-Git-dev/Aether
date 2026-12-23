@@ -788,7 +788,8 @@ class ToolRegistry:
                     if isinstance(filtered, str)
                     else json.dumps({"data": data}, ensure_ascii=False)
                 )
-                outcome = replace(outcome, message=message, data=data)
+                # A content projection from before redaction is no longer evidence.
+                outcome = replace(outcome, message=message, data=data, observations=())
                 if outcome.status == "ok" and not outcome.cursor and data.get("messages") == []:
                     outcome = ToolOutcome.empty(message)
         if tool.kind == "mcp":

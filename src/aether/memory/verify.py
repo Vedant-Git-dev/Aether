@@ -513,12 +513,29 @@ def _numeric_claims(sentence, matches):
             end = match.end()
 
 
+def _ungrouped(value: str) -> str:
+    """Remove only canonical thousands grouping, never decimal precision or leading zeros."""
+    if "," not in value:
+        return value
+    whole, dot, fraction = value.partition(".")
+    digits = whole.replace(",", "")
+    if not digits.isascii() or not digits.isdecimal() or digits.startswith("0"):
+        return value
+    if dot and not fraction.isdecimal():
+        return value
+    groups = whole.split(",")
+    if not 1 <= len(groups[0]) <= 3 or any(len(g) != 3 for g in groups[1:]):
+        return value
+    return digits + dot + fraction
+
+
 def _number_supported(value: str, corpus: str) -> bool:
     if not value[-1].isdecimal() or ":" in value:
         for _, clock in clock_readings(value):
             return clock is not None and any(found == clock for _, found in clock_readings(corpus))
         return False
-    return any(m.group() == value for m in _EXACT_NUMBER_RE.finditer(corpus))
+    normalized = _ungrouped(value)
+    return any(_ungrouped(m.group()) == normalized for m in _EXACT_NUMBER_RE.finditer(corpus))
 
 
 def _quote_supported(quote: str, corpus: str) -> bool:

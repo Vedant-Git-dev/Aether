@@ -1,6 +1,7 @@
 // The work queue: scheduled actions and what the background worker finished.
 import { useEffect, useState } from "react";
 import { useData } from "../store.jsx";
+import Priorities from "../components/Priorities.jsx";
 import WorkReview from "../components/WorkReview.jsx";
 import OngoingWork from "../components/OngoingWork.jsx";
 import ApprovalCard from "../components/ApprovalCard.jsx";
@@ -88,6 +89,7 @@ export default function TasksPage() {
         <Card><NoToken /></Card>
       ) : (
         <>
+          <Priorities onChange={() => setReview(n => n + 1)} />
           <WorkReview key={review} />
           <OngoingWork onChange={() => setReview(n => n + 1)} />
           {approvals.length > 0 && (
@@ -146,7 +148,7 @@ export default function TasksPage() {
                       onClick={() => toast(`${t.label}: ${describeTool(t.payload && t.payload.tool).toLowerCase()}`)}
                       className="cursor-default border-b border-line last:border-b-0 hover:bg-subtle"
                     >
-                      <td className="px-3 py-2 text-ink">{t.label}</td>
+                      <td className="px-3 py-2 text-ink">{plainText(t.label)}</td>
                       <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] tabular-nums text-ink-2">{fmtTime(t.run_at)}</td>
                       <td className={`whitespace-nowrap px-3 py-2 font-medium capitalize ${statusColor(t.status)}`}>{t.status}</td>
                       <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] tabular-nums text-ink-3">{fmtTime(t.created_at)}</td>
@@ -187,10 +189,13 @@ export default function TasksPage() {
                       data-testid="proactive-row"
                       className="border-b border-line last:border-b-0"
                     >
-                      <td className="px-3 py-2 text-ink">{t.label}</td>
+                      <td className="px-3 py-2 text-ink">{plainText(t.label)}</td>
                       <td className="px-3 py-2 text-ink-2">{describeSkill(t.skill)}</td>
                       <td className={`whitespace-nowrap px-3 py-2 font-medium capitalize ${statusColor(t.status)}`}>{t.status}</td>
-                      <td className="max-w-sm px-3 py-2 text-xs text-ink-2">{plainText(t.result)}</td>
+                      <td className="max-w-sm whitespace-pre-wrap break-words px-3 py-2 text-xs text-ink-2">
+                        {t.skill === "preparation" && t.status === "done" && !t.result ? "No new work to review." : plainText(t.result)}
+                        {t.evidence && <details><summary className="cursor-pointer">Source excerpts</summary>{plainText(t.evidence)}</details>}
+                      </td>
                       <td className="px-3 py-2">
                         {t.feedback ? (
                           <div>
@@ -209,7 +214,7 @@ export default function TasksPage() {
                                 disabled={Boolean(busy[t.id])}
                                 onClick={() => decideTask(t.id, v, t.actions?.[v])}
                               >
-                                {VERDICTS[v].label}
+                                {t.skill === "preparation" ? (v === "approve" ? "Useful" : "Dismiss") : VERDICTS[v].label}
                               </Button>
                             ))}
                           </div>

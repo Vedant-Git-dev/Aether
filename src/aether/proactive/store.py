@@ -337,6 +337,106 @@ class ProactiveStore:
         )
         return self._to_task(row) if row else None
 
+    @staticmethod
+    def is_draft(task: ProactiveTask | None, chat: str) -> bool:
+        return bool(
+            chat
+            and task
+            and task.skill == "preparation"
+            and task.status == DONE
+            and task.memory_revision == (revision() or 0)
+            and task.plan
+            and chat in task.plan.get("chats", [])
+            and task.plan.get("deliverable")
+        )
+
+    async def saved_drafts(self, chat: str, before: int | None = None) -> list[ProactiveTask]:
+        # The endpoint belongs inside the sealed plan, never a plaintext index.
+        found = []
+        while len(found) < 6:
+            rows = await self._pool.fetch(
+                f"SELECT {_TASK_COLUMNS} FROM proactive_tasks WHERE skill='preparation' AND status='done'"
+                " AND ($1::bigint IS NULL OR id < $1) ORDER BY id DESC LIMIT 50",
+                before,
+            )
+            for row in rows:
+                task = self._to_task(row)
+                if self.is_draft(task, chat):
+                    found.append(task)
+            if len(rows) < 50:
+                break
+            before = rows[-1]["id"]
+        return found[:6]
+
+    async def take_decision_notice(self, task_id: int) -> ProactiveTask | None:
+        """Reserve one decision before fan-out. Never replay an uncertain send."""
+        async with self._pool.acquire() as conn, conn.transaction():
+            await guard_write(conn)
+            row = await conn.fetchrow(
+                f"SELECT {_TASK_COLUMNS} FROM proactive_tasks WHERE id=$1 FOR UPDATE",task_id
+            )
+            if not row:
+                return None
+            task=self._to_task(row)
+            plan=task.plan or {}
+            if (task.skill!="preparation" or task.status!=DONE or task.feedback
+                or task.memory_revision!=(revision() or 0) or plan.get("draft_revision")!=1
+                or not plan.get("decision") or not plan.pop("decision_pending",False)):
+                return None
+            await conn.execute("UPDATE proactive_tasks SET plan_enc=$1 WHERE id=$2",
+                self._cipher.encrypt_json(plan,aad=_aad("plan_enc",task_id)),task_id)
+            return task
+
+    async def mark_delivered(self, task_id: int, chat: str) -> bool:
+        return await self._update_draft(task_id, chat, None, None)
+
+    async def edit_draft(
+        self, task_id: int, chat: str, expected: int, replacement: str | None
+    ) -> bool:
+        if expected < 1 or (replacement is not None and not 1 <= len(replacement.strip()) <= 8000):
+            return False
+        return await self._update_draft(task_id, chat, expected, replacement)
+
+    async def _update_draft(self, task_id, chat, expected, replacement) -> bool:
+        async with self._pool.acquire() as conn, conn.transaction():
+            await guard_write(conn)
+            row = await conn.fetchrow(
+                f"SELECT {_TASK_COLUMNS} FROM proactive_tasks WHERE id=$1 FOR UPDATE", task_id
+            )
+            if not row:
+                return False
+            task = self._to_task(row)
+            if not self.is_draft(task, chat):
+                return False
+            plan = task.plan
+            if expected is None:
+                delivered = plan.setdefault("delivered", [])
+                if chat not in delivered:
+                    delivered.append(chat)
+            elif plan.get("draft_revision") != expected:
+                return False
+            elif replacement is None:
+                # Retain the fingerprint so an unchanged source cannot recreate the deleted text.
+                plan = {"snapshot": plan.get("snapshot"), "deleted": True}
+            else:
+                plan.pop("decision_pending",None)
+                plan.update(deliverable=replacement.strip(), draft_revision=expected + 1)
+            await conn.execute(
+                "UPDATE proactive_tasks SET plan_enc=$1,updated_at=now() WHERE id=$2",
+                self._cipher.encrypt_json(plan, aad=_aad("plan_enc", task_id)),
+                task_id,
+            )
+            return True
+
+    async def recent_checks(self, skill: str, limit: int = 100) -> list[ProactiveTask]:
+        # Other skills cannot displace this history from the panel's first page.
+        rows = await self._pool.fetch(
+            f"SELECT {_TASK_COLUMNS} FROM proactive_tasks WHERE skill = $1 AND status='done' ORDER BY id DESC LIMIT $2",
+            skill,
+            limit,
+        )
+        return [self._to_task(r) for r in rows]
+
     async def list(self, limit: int = 50, offset: int = 0) -> list[ProactiveTask]:
         """Newest first, any status — the panel's view."""
         rows = await self._pool.fetch(

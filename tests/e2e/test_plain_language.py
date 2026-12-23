@@ -18,6 +18,7 @@ import pytest
 pytestmark = pytest.mark.e2e
 
 PAGES = [
+    "home",
     "activity",
     "tasks",
     "alerts",
@@ -208,6 +209,10 @@ def test_plain_renderings_against_the_fixture(page, live_server, token) -> None:
     page.get_by_text("Favourite tea: mint").wait_for()
 
     promise = page.get_by_test_id("memory-claim-commitment-2")
+    assert "I sent Sam the deck." in promise.inner_text()
+    promise.get_by_role("button", name="Still open").click()
+    page.get_by_text("Kept open. I’ll ignore this update for this promise.").wait_for()
+    assert "I sent Sam the deck." not in promise.inner_text()
     promise.get_by_role("button", name="Mark done").click()
     page.get_by_text("Marked done. The original message is unchanged.").wait_for()
     promise.wait_for(state="detached")
@@ -890,3 +895,56 @@ def test_private_review_and_notice_controls(page, live_server, token):
     _scan(review.inner_text(), "work review")
     click("Stop and clear review")
     review.get_by_text("Review stopped and feedback removed.").wait_for()
+
+
+def test_saved_priorities_close_the_same_promise_as_memory(page, live_server, token):
+    page.add_init_script(f"localStorage.setItem('aether_token', '{token}')")
+    page.goto(f"{live_server}/#/tasks")
+    card = page.get_by_role("region", name="Saved priorities")
+    card.get_by_text("Send Sam the deck", exact=False).wait_for()
+    text = card.inner_text()
+    assert "Overdue since" in text
+    _scan(text, "saved priorities")
+    page.once("dialog", lambda dialog: dialog.accept())
+    card.get_by_role("button", name="Mark done").click()
+    card.get_by_text("No open priorities to show here.").wait_for()
+    card.get_by_role("link").click()
+    page.get_by_text("Claims and promises").wait_for()
+    assert page.get_by_test_id("memory-claim-commitment-2").count() == 0
+
+
+def test_home_reports_private_delivery_without_draft_text(page, live_server, token):
+    page.add_init_script(f"localStorage.setItem('aether_token', '{token}')")
+    page.goto(live_server)
+    page.get_by_text("Your day", exact=True).wait_for()
+    page.get_by_text("Prepared work delivered to all connected private chats.").wait_for()
+    assert "library" not in page.locator("body").inner_text()
+    _scan(page.locator("body").inner_text(), "Home with delivery")
+    page.get_by_role("button", name="Useful", exact=True).click()
+    page.get_by_text("No new work to review.", exact=False).wait_for()
+    page.get_by_role("button", name="Add responsibility").click()
+    page.get_by_label("Responsibility 1").fill("Monitor the river crossing.")
+    page.get_by_text("Private chats: Telegram, WhatsApp").wait_for()
+    page.get_by_label("Read permitted connected apps").uncheck()
+    page.get_by_label("Public searches (optional)").fill("river bulletin")
+    page.get_by_label("Public pages (optional)").fill("https://example.invalid/status")
+    page.get_by_label("Pause this responsibility").check()
+    page.get_by_role("button", name="Add responsibility").click()
+    page.get_by_label("Responsibility 2").fill("Review my incoming invitations.")
+    page.get_by_role("button", name="Save directions").click()
+    page.get_by_text("Directions saved.").wait_for()
+    page.reload()
+    assert page.get_by_label("Public searches (optional)").first.input_value() == "river bulletin"
+    assert not page.get_by_role("combobox").count()
+    assert page.get_by_label("Pause this responsibility").first.is_checked()
+    assert page.get_by_label("Public pages (optional)").first.input_value()=="https://example.invalid/status"
+    assert page.get_by_label("Responsibility 2").input_value() == "Review my incoming invitations."
+    assert not page.get_by_label("Read permitted connected apps").first.is_checked()
+    page.on("dialog", lambda dialog: dialog.accept())
+    page.get_by_role("button", name="Clear and stop").click()
+    page.get_by_text("Directions cleared. Checks stopped.").wait_for()
+    page.goto(f"{live_server}/#/tasks")
+    page.get_by_text(
+        "Prepared work delivered to all connected private chats.", exact=False
+    ).first.wait_for()
+    assert "library" not in page.locator("body").inner_text()

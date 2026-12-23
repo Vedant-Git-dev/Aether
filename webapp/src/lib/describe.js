@@ -170,6 +170,12 @@ const NATIVE_TOOLS = {
   memory_search: "Searching memory",
   inspect_work: "Checking saved work",
   change_work: "Updating saved work",
+  "drafts__inspect": "Checking saved drafts",
+  "responsibilities__add": "Save an ongoing responsibility",
+  add_responsibility: "Save an ongoing responsibility",
+  "drafts__change": "Changing a saved draft",
+  inspect_drafts: "Checking saved drafts",
+  change_draft: "Changing a saved draft",
   "work__inspect": "Checking saved work",
   "work__change": "Updating saved work",
   memory_forget: "Forgetting that memory",
@@ -692,6 +698,7 @@ export function describeToolPattern(pattern) {
 export const SKILL_LABELS = {
   followups: "Following up on something you said",
   research: "Background research",
+  preparation: "Checking your standing directions",
   media: "Notes on a file you shared",
 };
 
@@ -884,4 +891,14 @@ export function describeNotice(item) {
   if (item.notified) return "Notice delivered.";
   if (item.queue_only) return "Listed here only. Separate alerts and reminders keep their own settings.";
   return "Not yet announced.";
+}
+
+
+export function describePriority(item) {
+  const label = plainText(item.plain) || "Saved commitment";
+  if (!item.due) return label;
+  const due = new Date(item.due);
+  if (Number.isNaN(due.getTime())) return label;
+  const stamp = due.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  return `${label} · ${item.overdue ? "Overdue since" : "Due"} ${stamp}`;
 }

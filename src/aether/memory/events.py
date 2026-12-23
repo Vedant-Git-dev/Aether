@@ -35,7 +35,7 @@ from ..config import ContactsConfig
 from ..scope import in_model_context, require_access, scope_key, visible_event
 from ..whatsapp_identity import contact, phone
 from .access import at_revision, revision
-from .commitments import Commitments
+from .commitments import OPEN, Commitment, Commitments
 from .crypto import Cipher
 from .enrich import (
     Enricher,
@@ -203,6 +203,47 @@ class IngestResult:
     stored: bool
     reason: str  # "new" | "duplicate" | "filtered:contacts"
     event_id: int | None = None
+
+
+def _matching_update(messages: list[Event | IndexedEvent], item: Commitment) -> str:
+    """Require a unique, consecutive pair of sent messages in the same conversation."""
+    latest, original = messages[:2]
+    update = latest.meta.get("promise_update")
+    if (
+        not isinstance(update, list)
+        or len(update) != 3
+        or not all(isinstance(part, str) and part for part in update)
+        or latest.meta.get("promise_ids")
+        or original.meta.get("promise_ids") != [item.id]
+        or latest.occurred_at <= original.occurred_at
+        or not original.payload.get("message_id")
+        or not latest.payload.get("message_id")
+        or original.payload["message_id"] == latest.payload["message_id"]
+    ):
+        return ""
+
+    def addresses(event, field):
+        return {entry.address.casefold() for entry in parse_addresses(event.payload.get(field))}
+
+    if not addresses(original, "to") or any(
+        addresses(original, field) != addresses(latest, field) for field in ("sender", "to", "cc")
+    ):
+        return ""
+    action, subject, evidence = update
+    if original.meta.get("promise_action") != action:
+        return ""
+    if not _promise_span(item.text, subject) or not _promise_span(evidence, subject):
+        return ""
+    if not _promise_span(sent_body(original.payload), item.text):
+        return ""
+    # Do not assume the newest of several promises about the same object won.
+    if any(
+        earlier.occurred_at == original.occurred_at
+        or (earlier.meta.get("promise_ids") and _promise_span(sent_body(earlier.payload), subject))
+        for earlier in messages[2:]
+    ):
+        return ""
+    return _promise_span(sent_body(latest.payload), evidence)
 
 
 def event_text(event: Event) -> str:
@@ -389,6 +430,8 @@ class EventStore:
         # Only the ingestion boundary can assert owner authorship. Never
         # accept a promise binding supplied in connector metadata.
         extra.pop("promise_ids", None)
+        extra.pop("promise_update", None)
+        extra.pop("promise_action", None)
         if (
             self.learn_threads
             and rev
@@ -555,7 +598,10 @@ class EventStore:
         if self._enricher is not None and self._enrichment:
             try:
                 result = await self._enricher.enrich(
-                    enrichment_text(kind, payload), occurred_at=occurred_at
+                    enrichment_text(kind, payload),
+                    occurred_at=occurred_at,
+                    sent_mail=kind == MAIL_KIND
+                    and bool(payload.get("thread_id") and sent_body(payload)),
                 )
             except Exception:
                 log.warning("enrichment failed for event %s", event_id, exc_info=True)
@@ -588,6 +634,18 @@ class EventStore:
                     undated = [c.id for c in saved if c.kind == "promise" and not c.due_at]
                     if undated:
                         extra["promise_ids"] = undated
+                        if result.promise_action:
+                            extra["promise_action"] = result.promise_action
+                if result.promise_update and self._commitments is not None:
+                    action, subject, evidence = result.promise_update
+                    try:
+                        event = await self.get(event_id)
+                        words = await self._owner_words(event) if event else ""
+                        span = _promise_span(words, evidence)
+                        if span and _promise_span(span, subject):
+                            extra["promise_update"] = [action, subject, span]
+                    except Exception:
+                        log.warning("Could not verify a possible update in event %s", event_id)
                 if self._facts is not None and result.facts:
                     await self._consolidate_facts(result.facts, event_id, kind == "chat_message")
                 if result.noise and self._indexer is not None:
@@ -782,7 +840,7 @@ class EventStore:
             if item.kind != "promise" or item.due_at is not None or item.text not in dated
         ]
 
-    async def _owner_words(self, event: Event) -> str:
+    async def _owner_words(self, event: Event | IndexedEvent) -> str:
         """Return only the owner's unquoted words, never a subject or quoted reply."""
         if event.meta.get("scope") or event.meta.get("imported") or event.noise:
             return ""
@@ -794,6 +852,50 @@ class EventStore:
         ):
             return ""
         return sent_body(event.payload)
+
+    async def promise_updates(self, items: list[Commitment]) -> dict[int, dict[str, Any]]:
+        """Rebuild possible resolutions from current sources. Never change task status."""
+        candidates = {
+            item.source_event_id: item
+            for item in items
+            if item.kind == "promise"
+            and item.status == OPEN
+            and item.due_at is None
+            and item.thread_id.strip()
+            and item.source_event_id
+        }
+        if not self._enrichment or not candidates:
+            return {}
+        if self.access:
+            rev, prefs = await self.access.read()
+            if prefs.restricted:
+                return {}
+        # Include ordinary sent replies even if they weren't salient enough for
+        # a suggestion. Both sources must still be present in this bounded view.
+        recent = self._index.recent(50) if self._index is not None else await self.recent(50)
+        if not any(event.meta.get("promise_update") for event in recent):
+            return {}
+        threads = {item.thread_id for item in candidates.values()}
+        grouped = {}
+        for event in recent:
+            thread = event.payload.get("thread_id")
+            if not isinstance(thread, str) or thread not in threads or not visible_event(event):
+                continue
+            if await self._owner_words(event):
+                grouped.setdefault(thread, []).append(event)
+        found = {}
+        for messages in grouped.values():
+            # A later correction or an ambiguous sequence defeats the hint.
+            messages.sort(key=lambda event: event.occurred_at, reverse=True)
+            if len(messages) < 2:
+                continue
+            latest, original = messages[:2]
+            item = candidates.get(original.id)
+            if item and (evidence := _matching_update(messages, item)):
+                found[item.id] = {"id": latest.id, "plain": evidence}
+        if self.access and not await self.access.current(rev):
+            return {}
+        return found
 
     async def open_promises(self, events: Iterable[Event]) -> list[tuple[Event, int, str]]:
         """Match sealed enrichment bindings to their still-open commitments in one read."""
@@ -807,7 +909,11 @@ class EventStore:
         if not sources:
             return []
         found = []
-        for item in await self._commitments.open_promises(list(sources)):
+        promises = await self._commitments.open_promises(list(sources))
+        updates = await self.promise_updates(promises)
+        for item in promises:
+            if item.id in updates:
+                continue
             event = sources[item.source_event_id]
             if item.id in event.meta["promise_ids"] and _promise_span(
                 await self._owner_words(event), item.text

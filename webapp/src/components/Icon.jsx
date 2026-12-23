@@ -1,6 +1,7 @@
 // Line-art icon set ported verbatim from the old panel — stroke-only SVGs
 // that inherit currentColor, so every semantic text color just works.
 const ICONS = {
+  home: <path d="M3 10 12 3l9 7v11h-6v-7H9v7H3z"/>,
   activity: <path d="M3 12h4l2.5-7 5 14 2.5-7H21"/>,
   audit: <><rect x="4" y="3" width="16" height="18" rx="1.5"/><path d="M8 8h8M8 12h8M8 16h5"/></>,
   traces: <><circle cx="5" cy="5" r="2"/><circle cx="5" cy="12" r="2"/><circle cx="5" cy="19" r="2"/><path d="M9.5 5H19M9.5 12h6.5M9.5 19H19"/></>,

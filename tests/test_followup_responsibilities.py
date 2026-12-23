@@ -1,5 +1,6 @@
 """Owner attribution and lifecycle at the ingest-to-worker boundary."""
 
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
@@ -44,7 +45,7 @@ async def followups(db):
     async def notify(note):
         notes.append(note)
 
-    def boot(*, connected=None, index=None):
+    def boot(*, connected=None, index=None, waiting=None):
         events = EventStore(db, cipher, audit, config.contacts, index=index)
         events.attach_enrichment(
             entities=entities,
@@ -56,7 +57,7 @@ async def followups(db):
             store=store,
             config=config,
             events=events,
-            skills=[FollowupsSkill(connected)],
+            skills=[FollowupsSkill(connected, waiting=waiting)],
             budget=Budget(DailyCounters(db), config.proactive),
             notify=notify,
             executor=executor,
@@ -75,12 +76,20 @@ async def followups(db):
         active=True,
         noise=False,
         labels=("SENT",),
+        thread="t",
+        recipient=None,
+        update=None,
+        when=None,
+        action="deliver",
     ):
         classifier.classify.return_value = {
-            "commitments": [{"kind": "promise", "text": evidence or text, "due": due}]
+            "commitments": [
+                {"kind": "promise", "text": evidence or text, "due": due, "action": action}
+            ]
             if active
             else [],
             "noise": noise,
+            "promise_update": update,
         }
         (mail,) = split_mail(
             {
@@ -88,9 +97,9 @@ async def followups(db):
                     "messages": [
                         {
                             "id": str(classifier.classify.await_count + 1),
-                            "thread_id": "t",
+                            "thread_id": thread,
                             "sender": sender,
-                            "to": OTHER if sender == OWNER else OWNER,
+                            "to": recipient or (OTHER if sender == OWNER else OWNER),
                             "body": text,
                             "label_ids": list(labels) if labels is not None else None,
                         }
@@ -103,6 +112,7 @@ async def followups(db):
             kind=MAIL_KIND,
             payload=mail.payload,
             meta={"scope": scope} if scope else None,
+            occurred_at=when,
         )
         assert result.stored
         await events.update_salience(result.event_id, 8, True)
@@ -488,3 +498,198 @@ async def test_rule_misread_as_a_promise_does_not_hide_an_independent_task(follo
     assert item.text == PROMISE
     assert await boot()[1].cycle() == 1
     assert len(notes) == 1 and PROMISE in notes[0]
+
+
+def _update(text, topic="the prints", action="deliver"):
+    return {"evidence": text, "subject": topic, "action": action}
+
+
+def _panel(events, commitments):
+    return MemoryControl(
+        pool=events._pool,
+        cipher=events._cipher,
+        audit=events._audit,
+        events=events,
+        index=events._index or MemoryIndex(),
+        lexical=LexicalIndex(),
+        commitments=commitments,
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I have delivered the prints.",
+        "I cancelled delivery of the prints.",
+        "Pia has taken over delivering the prints for me.",
+    ],
+)
+async def test_later_owner_update_defers_only_optional_suggestion_until_review(followups, text):
+    ingest, boot, commitments, store, notes, classifier = followups
+    await ingest(PROMISE)
+    later = await ingest(text, active=False, update=_update(text))
+    events, worker = boot()
+    assert await worker.cycle() == 0
+    assert not notes and not await store.list()
+    (item,) = await commitments.list_open()
+    panel = _panel(events, commitments)
+    (claim,) = await panel.claims()
+    assert claim["update"] == {"id": later, "plain": text}
+    assert classifier.classify.await_count == 2
+    assert PROMISE not in classifier.classify.await_args.args[0]
+    assert (await panel.forget_event(later)).found
+    assert "update" not in (await panel.claims())[0]
+    assert await boot()[1].cycle() == 1
+    assert len(notes) == 1 and PROMISE in notes[0]
+    assert await panel.complete_commitment(item.id)
+    assert not await panel.claims()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"sender": OTHER},
+        {"thread": "another"},
+        {"thread": ""},
+        {"recipient": "elsewhere@example.test"},
+        {"labels": ["DRAFT"]},
+        {"scope": "private"},
+        {"noise": True},
+        {"text": "> I delivered the prints."},
+        {"text": "Someone said “I delivered the prints.”"},
+        {"text": "I delivered the scans."},
+        {"update": {"subject": "prints"}},
+        {"update": _update("I delivered the prints.", "print")},
+        {"update": _update("I delivered the prints.", "the scans")},
+        {
+            "text": "I delivered the scans.",
+            "update": _update("I delivered the scans.", "the scans"),
+        },
+    ],
+)
+async def test_unrelated_or_unverifiable_update_cannot_hide_open_work(followups, change):
+    ingest, boot, commitments, _, notes, _ = followups
+    await ingest(PROMISE)
+    text = "I delivered the prints."
+    await ingest(**({"text": text, "active": False, "update": _update(text)} | change))
+    events, worker = boot()
+    assert "update" not in (await _panel(events, commitments).claims())[0]
+    assert await worker.cycle() == 1 and len(notes) == 1
+
+
+async def test_update_between_claim_and_notice_stops_stale_delivery(followups, monkeypatch):
+    ingest, boot, commitments, _, notes, _ = followups
+    await ingest(PROMISE)
+    _, worker = boot()
+    reserve = worker._budget.reserve_notice
+
+    async def finish(day):
+        result = await reserve(day)
+        text = "I delivered the prints."
+        await ingest(text, active=False, update=_update(text))
+        return result
+
+    monkeypatch.setattr(worker._budget, "reserve_notice", finish)
+    assert await worker.cycle() == 1
+    assert not notes and len(await commitments.list_open()) == 1
+
+
+async def test_only_owner_can_reject_current_update_and_rejection_survives_restart(followups):
+    from test_api_routes import _app, _client
+
+    ingest, boot, commitments, _, notes, _ = followups
+    await ingest(PROMISE)
+    text = "I delivered the prints."
+    later = await ingest(text, active=False, update=_update(text))
+    (item,) = await commitments.list_open()
+    events, _ = boot(index=MemoryIndex())
+    await events._index.rebuild(events._pool, events._cipher)
+    control = _panel(events, commitments)
+    url = f"/api/memory/commitments/{item.id}/keep/"
+    auth = {"x-aether-token": "secret"}
+    async with _client(_app(None, memory_control=control)) as client:
+        assert (await client.post(url + str(later))).status_code == 401
+        assert (await client.post(url + "0", headers=auth)).status_code == 400
+        assert (await client.post(url + str(later + 1), headers=auth)).status_code == 409
+        claims = await client.get("/api/memory/claims", headers=auth)
+        assert claims.json()["claims"][0]["update"] == {"id": later, "plain": text}
+        assert (await client.post(url + str(later), headers=auth)).json() == {"kept": True}
+        assert (await client.post(url + str(later), headers=auth)).status_code == 409
+        assert "update" not in (await control.claims())[0]
+    assert (await events.get(later)).payload["body"] == text
+    assert await boot()[1].cycle() == 1 and len(notes) == 1
+
+
+async def test_ambiguous_update_does_not_select_between_similar_promises(followups):
+    ingest, boot, commitments, _, notes, _ = followups
+    await ingest(PROMISE)
+    await ingest("I will frame the prints.")
+    text = "I delivered the prints."
+    await ingest(text, active=False, update=_update(text))
+    events, worker = boot()
+    assert all("update" not in row for row in await _panel(events, commitments).claims())
+    assert await worker.cycle() == 2 and len(notes) == 2
+
+
+@pytest.mark.parametrize("delta", [-1, 0, 1])
+async def test_message_order_not_poll_order_and_no_guess_at_equal_times(followups, delta):
+    ingest, boot, commitments, _, _, _ = followups
+    now = datetime.now(UTC)
+    text = "I delivered the prints."
+    await ingest(text, active=False, update=_update(text), when=now + timedelta(minutes=delta))
+    await ingest(PROMISE, when=now)
+    events, worker = boot()
+    assert ("update" in (await _panel(events, commitments).claims())[0]) == (delta > 0)
+    assert await worker.cycle() == int(delta <= 0)
+
+
+async def test_newer_owner_correction_invalidates_pending_update(followups):
+    ingest, boot, commitments, _, notes, _ = followups
+    await ingest(PROMISE)
+    text = "I delivered the prints."
+    later = await ingest(text, active=False, update=_update(text))
+    (item,) = await commitments.list_open()
+    events, worker = boot()
+    panel = _panel(events, commitments)
+    assert "update" in (await panel.claims())[0]
+    await ingest("Correction: those were the wrong ones.", active=False)
+    assert not await panel.keep_commitment(item.id, later)
+    assert "update" not in (await panel.claims())[0]
+    assert await worker.cycle() == 1 and len(notes) == 1
+
+
+async def test_inferred_update_never_silences_a_dated_reminder(followups):
+    from aether.proactive.path import ProactivePath
+
+    ingest, boot, commitments, _, _, _ = followups
+    await ingest(PROMISE + " Tomorrow.", due="tomorrow")
+    text = "I delivered the prints."
+    await ingest(text, active=False, update=_update(text))
+    events, worker = boot()
+    (item,) = await commitments.list_open()
+    assert "update" not in (await _panel(events, commitments).claims())[0]
+    path = ProactivePath(config=worker._config, commitments=commitments)
+    assert await path.tick(item.due_at)
+
+
+@pytest.mark.parametrize(
+    "first,second", [("ship", "pack"), (None, "ship"), ("ship", ""), ("ship", 42)]
+)
+async def test_shared_subject_without_matching_action_never_hides_work(followups, first, second):
+    ingest, boot, commitments, _, notes, _ = followups
+    await ingest("I will ship the parcel.", action=first)
+    text = "I packed the parcel."
+    await ingest(text, active=False, update=_update(text, "the parcel", second))
+    events, worker = boot()
+    assert "update" not in (await _panel(events, commitments).claims())[0]
+    assert await worker.cycle() == 1 and len(notes) == 1
+
+
+async def test_waiting_notice_is_once_per_local_day_across_restarts(followups):
+    _, boot, _, store, notes, _ = followups
+    waiting = AsyncMock(return_value=("2026-12-23", 10))
+    assert await boot(waiting=waiting)[1].cycle() == 1
+    waiting.return_value = ("2026-12-23", 11)
+    assert await boot(waiting=waiting)[1].cycle() == 0
+    assert len(notes) == 1 and "Open Tasks" in notes[0]
+    assert len(await store.list()) == 1

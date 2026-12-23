@@ -111,6 +111,7 @@ class QueryPipeline:
         exclude_event_ids: set[int] | None = None,
         owner_addresses: set[str] | None = None,
         force_attention: bool = False,
+        include_commitments: bool = False,
         budget_chars: int | None = None,
         fact_chars: int | None = None,
     ) -> PipelineResult:
@@ -125,6 +126,12 @@ class QueryPipeline:
                 routes=("attention",) + routing.routes,
                 filters=replace(routing.filters, urgency_min=max(1, routing.filters.urgency_min)),
             )
+        if (
+            (include_commitments or "attention" in routing.routes)
+            and "commitment" not in routing.routes
+            and not routing.resolved
+        ):
+            routing = replace(routing, routes=("commitment",) + routing.routes)
         routing = rewrite(routing, focus, entity_names=entity_names, cache=self._rewrite_cache)
 
         if not routing.routes or routing.routes == ("chat",):

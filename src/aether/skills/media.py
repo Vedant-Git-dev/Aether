@@ -18,6 +18,7 @@ from typing import Any
 
 from ..proactive.store import Opportunity, ProactiveTask
 from ..proactive.worker import RunOutcome
+from ..scope import visible_event
 from ..workbench.base import (
     BACKGROUND,
     LABEL,
@@ -40,6 +41,25 @@ _SCRIPT = (
 )
 
 
+def _document(event: Any) -> dict[str, Any] | None:
+    if (
+        event is None
+        or event.kind != "shared_doc"
+        or not event.memorable
+        or event.meta.get("scope")
+        or not visible_event(event)
+    ):
+        return None
+    payload = event.payload
+    if not isinstance(payload, dict) or payload.get("caption"):
+        return None
+    filename = str(payload.get("filename") or "").strip()
+    text = str(payload.get("text") or "").strip()
+    if not filename or not text:
+        return None
+    return {"event_id": event.id, "filename": filename, "text": text[:2000]}
+
+
 class MediaSkill:
     name: str = "media"
     description: str = "Describe a shared file that never got a note"
@@ -53,23 +73,16 @@ class MediaSkill:
             return []
         found: list[Opportunity] = []
         for event in await events.recent_memorable(limit=50):
-            if getattr(event, "kind", "") != "shared_doc":
-                continue
-            payload = getattr(event, "payload", None)
-            if not isinstance(payload, dict):
-                continue
-            filename = str(payload.get("filename", "")).strip()
-            text = str(payload.get("text", "")).strip()
-            if not filename or not text or payload.get("caption"):
-                # nothing to describe, or the file came with its own note
+            detail = _document(event)
+            if not detail:
                 continue
             found.append(
                 Opportunity(
                     key=f"media:{event.id}",
                     skill=self.name,
-                    label=f"describe the shared file {filename[:40]}",
+                    label=f"describe the shared file {detail['filename'][:40]}",
                     score=3.0,
-                    detail={"event_id": event.id, "filename": filename, "text": text[:2000]},
+                    detail=detail,
                 )
             )
         return found
@@ -124,12 +137,9 @@ class MediaSkill:
     async def revalidate(
         self, opportunity: Opportunity, profile: ProfileSource | None, events: EventReader | None
     ) -> bool:
-        """The file still has to be in memory when an approval fires — a
-        file that vanished has nothing left to describe."""
+        """Do not dispatch a saved excerpt after its source changed or disappeared."""
         if events is None:
             return False
         event = await events.get(int(opportunity.detail.get("event_id", 0)))
-        if event is None:
-            return False
-        payload = getattr(event, "payload", None)
-        return isinstance(payload, dict) and bool(payload.get("filename"))
+        current = _document(event)
+        return bool(current and all(current.get(k) == v for k, v in opportunity.detail.items()))

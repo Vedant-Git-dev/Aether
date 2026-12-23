@@ -50,3 +50,24 @@ async def test_a_different_key_cannot_decrypt_another_owners_row(db) -> None:
     await settings.set_personality("only readable with the right key")
     wrong_key = AgentSettings(db, Cipher.from_b64(generate_key_b64()))
     assert await wrong_key.get_personality() == ""  # decrypt fails closed, not loudly
+
+
+@pytest.mark.integration
+async def test_directions_roundtrip_clear_and_do_not_change_personality(db):
+    from aether.agent.settings import Directions, Responsibility
+
+    settings = _make_settings(db)
+    await settings.set_personality("Keep replies short")
+    assert not (await settings.responsibilities()).items
+    goals = Directions(
+        items=[
+            Responsibility(text="Confidential objective", apps=False, searches=["public report"])
+        ]
+    )
+    await settings.set_responsibilities(goals)
+    assert await settings.responsibilities() == goals
+    blob = await db.fetchval("SELECT responsibilities_enc FROM agent_settings WHERE id=1")
+    assert b"Confidential" not in blob and b"public report" not in blob
+    await settings.set_responsibilities(Directions(items=[]))
+    assert await db.fetchval("SELECT responsibilities_enc FROM agent_settings WHERE id=1") is None
+    assert await settings.get_personality() == "Keep replies short"

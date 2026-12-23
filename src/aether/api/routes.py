@@ -15,7 +15,7 @@ import hmac
 import json
 import logging
 import secrets
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -24,6 +24,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
 from .. import restart
+from ..agent.settings import Directions
 from ..agent.tools import describe_call, whatsapp_action, with_plain_event
 from ..agent.traces import panel_payload
 from ..apps_catalog import CATALOG, recipe_for
@@ -37,7 +38,7 @@ from ..origin import panel_action
 from ..proactive import DONE
 from ..proactive.attention import ReviewChange
 from ..providers.types import ProviderError
-from ..scope import AccessChanged
+from ..scope import AccessChanged, use_scope
 from ..settings_catalog import ALL_FIELD_PATHS, credential_for, settings_feed
 from ..whatsapp_identity import contact, phone
 from ..workspace import SecretRejected, WorkspaceEntry, WorkspaceWriteError, parse_entries
@@ -48,7 +49,15 @@ log = logging.getLogger("aether.api")
 
 async def _no_memory_cache(request: Request, response: Response):
     if request.url.path.startswith(
-        ("/api/memory", "/api/traces", "/api/profile", "/api/workspace", "/api/work")
+        (
+            "/api/memory",
+            "/api/traces",
+            "/api/profile",
+            "/api/workspace",
+            "/api/work",
+            "/api/settings/responsibilities",
+            "/api/proactive/tasks",
+        )
     ):
         response.headers["Cache-Control"] = "no-store"
 
@@ -1027,6 +1036,40 @@ async def set_personality(
     return {"ok": True, "text": saved}
 
 
+@router.get("/api/settings/responsibilities")
+async def get_responsibilities(request: Request, token: str | None = None) -> dict:
+    if not _authorized(request, token):
+        raise HTTPException(status_code=401, detail="bad or missing token")
+    state = request.app.state
+    settings = getattr(state, "agent_settings", None)
+    if not settings or not hasattr(settings, "responsibilities"):
+        raise HTTPException(status_code=503, detail="Standing directions are unavailable.")
+    config = state.config.proactive
+    surfaces = getattr(state, "surfaces", None)
+    return {
+        "items": (await settings.responsibilities()).items,
+        "channels": sorted(surfaces.draft_channels().values()) if surfaces else [],
+        "enabled": config.enabled and "preparation" in config.skills,
+        "automatic": config.auto_prepare,
+        "task_limit":config.max_tasks_per_day,
+        "notice_limit":config.notify_daily_cap,
+        "interval_minutes":config.interval_minutes,
+    }
+
+
+@router.put("/api/settings/responsibilities")
+async def put_responsibilities(
+    body: Directions, request: Request, token: str | None = None
+) -> dict:
+    if not _authorized(request, token):
+        raise HTTPException(status_code=401, detail="bad or missing token")
+    settings = getattr(request.app.state, "agent_settings", None)
+    if not settings or not hasattr(settings, "set_responsibilities"):
+        raise HTTPException(status_code=503, detail="Standing directions are unavailable.")
+    await settings.set_responsibilities(body)
+    return await get_responsibilities(request, token)
+
+
 @router.get("/api/settings/apps")
 async def apps_feed(request: Request, token: str | None = None) -> dict:
     """Read-only view of what's actually connected: the native messaging
@@ -1514,6 +1557,17 @@ async def memory_claims(request: Request, limit: int = 50, token: str | None = N
     return {"claims": claims}
 
 
+@router.post("/api/memory/commitments/{commitment_id}/keep/{update_id}")
+async def keep_commitment(request: Request, commitment_id: int, update_id: int) -> dict:
+    if not _authorized(request, None):
+        raise HTTPException(401, "Sign in to manage promises.")
+    if not all(0 < value < 2**63 for value in (commitment_id, update_id)):
+        raise HTTPException(400, "Choose an open promise and its update.")
+    if not await _memory_control(request).keep_commitment(commitment_id, update_id):
+        raise HTTPException(409, "That update is no longer current. Refresh to review the promise.")
+    return {"kept": True}
+
+
 @router.post("/api/memory/commitments/{commitment_id}/complete")
 async def complete_commitment(request: Request, commitment_id: int) -> dict:
     if not _authorized(request, None):
@@ -1552,6 +1606,44 @@ async def memory_forget(body: MemoryForgetBody, request: Request, token: str | N
         "forgot": True,
         "note": report.note,
         "overview": await control.overview(),
+    }
+
+
+@router.get("/api/tasks/priorities")
+async def task_priorities(request: Request, response: Response):
+    """An on-demand owner-wide view. Do not republish chat-local material."""
+    headers = {"Cache-Control": "no-store"}
+    response.headers.update(headers)
+    if not _authorized(request, None):
+        raise HTTPException(401, "Sign in to review priorities.", headers=headers)
+    try:
+        access = _memory_control(request).access
+        revision, prefs = await access.read()
+        if prefs.restricted:
+            return {"paused": True, "items": []}
+        now = datetime.now(UTC)
+        with use_scope(None):
+            rows = await request.app.state.views.priorities(now=now, require_source=True)
+        if not await access.current(revision):
+            raise AccessChanged
+    except AccessChanged as exc:
+        raise HTTPException(
+            409, "Memory changed. Refresh your priorities.", headers=headers
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(503, "Could not check your priorities.", headers=headers) from exc
+    return {
+        "paused": False,
+        "items": [
+            {
+                "id": row.id,
+                "plain": row.text[:240],
+                "waiting": row.kind == "awaiting_reply",
+                "overdue": bool(row.due_at and row.due_at < now),
+                "due": row.due_at,
+            }
+            for row in rows
+        ],
     }
 
 
@@ -1699,6 +1791,8 @@ _WORKSPACE_FILES = ("identity", "soul", "agents", "user", "memory")
 # the verdict buttons a finished row offers — the same options the chat
 # surfaces got, decided in one place so the panel can't drift from them
 def _verdict_options(task) -> list[str]:
+    if task.skill == "preparation" and (not task.result or (task.plan or {}).get("deleted")):
+        return []
     if task.status == "waiting" and not (task.plan or {}).get("approval_id"):
         return []
     if task.status not in (DONE, "waiting") or task.feedback is not None:
@@ -1708,6 +1802,30 @@ def _verdict_options(task) -> list[str]:
         if (task.plan or {}).get("approval_id") is not None
         else ["approve", "discard"]
     )
+
+
+def _task_status(task):
+    # Never return the private review, including results saved by earlier versions.
+    if task.skill != "preparation":
+        return task.result
+    if task.status == "failed":
+        return "The check could not finish. Check your connections and directions."
+    if task.status != DONE or not task.result:
+        return None
+    plan = task.plan or {}
+    if plan.get("deleted"):
+        return "Private draft deleted."
+    if plan.get("decision_pending") and not task.feedback:
+        return "A decision is waiting for private delivery. You can ask for the draft in a connected chat."
+    if plan.get("kept_private"):
+        return "Prepared quietly. Ask for your saved work in a connected private chat."
+    targets = set(plan.get("chats", []))
+    delivered = targets.intersection(plan.get("delivered", []))
+    if delivered and delivered == targets:
+        return "Prepared work delivered to all connected private chats."
+    if delivered:
+        return f"Delivery confirmed in {len(delivered)} of {len(targets)} private chats. Ask for the draft in a connected chat."
+    return "Delivery not confirmed. Ask for your saved draft in a connected private chat."
 
 
 @router.get("/api/proactive/tasks")
@@ -1731,7 +1849,7 @@ async def proactive_tasks_feed(
                 "skill": t.skill,
                 "label": t.label,
                 "status": t.status,
-                "result": t.result,
+                "result": _task_status(t),
                 "feedback": t.feedback,
                 "feedback_note": t.feedback_note,
                 "provider": t.provider,

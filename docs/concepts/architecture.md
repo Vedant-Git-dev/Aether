@@ -592,6 +592,24 @@ status on recovery and before notification. Quiet hours defer detection;
 private suggestions are not copied into a later digest. A suggestion cannot
 supply a reply address. Unbound older tasks do not resume as outbound work.
 
+For new sent mail with a thread, the same classification turn can identify
+an action and a possible completion, cancellation or handoff. It receives no
+earlier mail. Aether reconstructs a possible match from the latest 50 events,
+including ordinary replies. It checks the two most recent eligible messages
+sent by the owner in that thread, their order, different message IDs, matching
+sender and recipients, the same action and an object named verbatim in both.
+Ambiguous or missing evidence leaves the suggestion eligible. Both messages
+must remain available. The match can pause only a private suggestion; it
+cannot close the promise, alter a deadline or authorize work. Memory & Context
+shows the later wording. **Still open** drops the inference from the later
+message's encrypted metadata, not the message. No historical backfill.
+
+Before dispatch, including after a restart, each skill rechecks its source.
+Research requires the same confirmed topic, including changes beyond the
+200-character query. Document jobs require the same permitted, memorable,
+uncaptioned file and the same excerpt. These checks do not grant permission
+to use a tool or replace the approval check.
+
 The same package carries commitment reminders. `path.py` reports which
 urgency-scaled lead is due, and the agent writes the reminder in its own words.
 The reminder turn uses the selected due items, not the general attention
@@ -727,6 +745,99 @@ when a check is being retried.
 ---
 
 ## Data flow
+
+### From standing directions to a private draft
+
+[Standing directions](../reference/configuration.md#standing-directions-and-private-drafts)
+are encrypted separately from chat personality. They do not enable the
+separate ongoing-work feature. The production background worker schedules
+preparation alongside existing skills. Each responsibility gets a fingerprint
+of its instructions, profile context, source choices, tool definitions and
+connected accounts. Claim keys include the local six-hour window. The worker
+favors less recently checked directions and revalidates access before reading
+and delivering. No new process, table or model credentials are required.
+
+The reasoning model selects reads dynamically from the eligible registry.
+Only opted-in, allowed read operations are offered. The executor checks again,
+including exact public query membership. Provider definitions project visible
+source fields for verification. Changed or filtered mail cannot contribute its
+original text. A second, tool-free turn checks proposed work against those
+excerpts and can correct or withhold it. Every citation must occur literally
+in an eligible read. This is not a guarantee of truth: search snippets can
+be incomplete and both turns can make mistakes.
+
+The encrypted task plan holds the observation fingerprint, open question,
+optional reassessment time, quotes and any usable output. Later checks compare
+fresh observations with the most recent successful check. Identical reads
+normally stay silent; a due question allows reassessment. Failed checks do not
+replace a successful baseline. Previous evidence and owner feedback inform
+later investigations but cannot authorize actions. A restart can recover
+queued work and past findings; it does not resume a model mid-generation.
+
+Private delivery uses the original owner account and chat keys, checking each
+endpoint separately and recording individual confirmations. A lost chat does
+not trigger a group broadcast. The shared version in encrypted task storage
+is read by current scope and memory revision. The index contains summaries,
+not draft bodies. An approved local change locks the row and checks its
+revision so a delayed decision cannot overwrite later work. Deletion retains
+only a tombstone and the observation fingerprint in the plan. Delivery history,
+chat messages and separately queued approvals are independent records.
+
+With `GEMINI_API_KEY` exported, run `python tests/eval_preparation.py` for
+three simulated days plus conflicting public reports, and add `--drafts` for
+private retrieval and approval requests. Only the model is remote. These
+checks exercise synthetic reads, not real app authentication or delivery.
+Separate database tests exercise the worker, restart, scope and approved edits.
+
+### Personal brief and follow-through
+
+Ask “Give me my morning brief” for a synthesis of open obligations, replies
+owed to you, and relevant calendar and mail when available. “Use only saved
+tasks and promises” withholds external tools for that turn. Asking to write a draft here keeps changes to
+other apps off the table while allowing requested reads. **Tasks → Saved priorities**
+is an on-demand read of saved work, not an assertion that the inbox is clear.
+Use **Mark done** to close the local item without changing its source. Review
+possible completion evidence in **Memory** before deciding.
+
+On a new direct text request, the configured reasoning model makes one extra
+small planning call before retrieval. It sees the current request, not inbox
+content. The validated plan selects context and limits tool discovery for the
+whole turn, including retries. The default is read-only. A change needs a destination outside the reply,
+a matching quote from the owner, and normal authorization.
+Malformed plans fall back to saved context. This adds latency and model usage;
+the model can misinterpret requests. Forwarded messages, isolated chats and
+background ticks do not take this planning path.
+
+Chat, Tasks and the optional waiting check share `Views.priorities`, not a
+second planner database. Within the newest 50 open records, decryption and
+source visibility precede ranking. Overdue and due-today items come first,
+then urgent items. Up to six are shown, reserving space for a waiting reply.
+The panel requires an authenticated, current memory revision and a visible
+owner-wide source; it omits chat-local and unavailable sources. Chat follows
+its own scope. The retrieval budget goes to commitments before other event
+hits; the same source is not repeated as a flagged event. The background
+worker rechecks eligibility before a generic notice and claims a local-day
+key through its existing store. No second notification scheduler is needed.
+
+**Design references.** [OpenAI Dots](https://openai.com/index/bringing-dots-to-more-people-in-chatgpt/),
+[Claude Duet](https://claude.com/product/claude-duet) and the
+[Gemini agent](https://blog.google/innovation-and-ai/products/gemini-app/new-gemini-agent)
+describe continuous assistance, proactive review and cross-app execution.
+These are public interaction patterns, not specifications of proprietary
+internals. Aether already has a durable worker, encrypted memory, scoped
+retrieval and approval gates. The gap was connecting them at the point of
+decision: a live check could displace saved priorities, while an undated
+reply could disappear behind deadlines. There is still no universal remote
+browser takeover or always-on cloud runtime; the host must stay running.
+
+**Live exercise.** With a Gemini key exported as `GEMINI_API_KEY`, run
+`python tests/eval_personal.py` (append `--alternate` for paraphrases or
+case names such as `brief docs` for a subset).
+Optional `G1` through `G4` distribute independent cases. Only the model is
+remote. Each trial uses synthetic events, isolated state, local Google tool
+handlers and simulated approvals. The checks cover reply content and tool
+behavior, not every possible wording, timing, real provider integration or
+cross-session durability. Rerun because model answers can vary.
 
 ```mermaid
 sequenceDiagram

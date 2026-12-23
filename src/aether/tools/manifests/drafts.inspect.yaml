@@ -1,0 +1,8 @@
+id: drafts.inspect
+legacy: inspect_drafts
+risk: read
+mode: live
+decision: allow
+provenance: owner
+core: false
+summary: Find saved drafts and prepared reports in this private chat.

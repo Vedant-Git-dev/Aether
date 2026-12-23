@@ -365,7 +365,7 @@ SEALED_COLUMNS: dict[str, frozenset[str]] = {
         {"params_enc", "rules_matched_enc", "note_enc", "telegram_card_enc"}
     ),
     "scheduled_actions": frozenset({"payload_enc", "meta_enc"}),
-    "agent_settings": frozenset({"personality_enc"}),
+    "agent_settings": frozenset({"personality_enc", "responsibilities_enc"}),
     "routines": _ROUTINE_SEALED_COLUMNS,
     "routines_legacy": _ROUTINE_SEALED_COLUMNS,
     "decision_traces": frozenset({"label_enc", "trace_enc"}),

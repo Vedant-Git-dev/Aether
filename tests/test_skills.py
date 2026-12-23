@@ -440,3 +440,73 @@ def test_the_registry_names_match_the_configured_skill_list() -> None:
         assert skill.description
         assert skill.declared_actions
         assert skill.sensitivity in (ORDINARY, "sensitive")
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "change", ["current", "withdrawn", "captioned", "replaced", "forgotten", "private"]
+)
+async def test_recovered_initiative_uses_only_current_source(db, change):
+    from aether.authz.audit import AuditLog
+    from aether.config import AppConfig
+    from aether.counters import DailyCounters, today
+    from aether.memory.crypto import Cipher, generate_key_b64
+    from aether.proactive import Budget, ProactiveStore, ProactiveWorker
+
+    cfg = AppConfig(proactive=ProactiveConfig(enabled=True))
+    store = ProactiveStore(db, Cipher.from_b64(generate_key_b64()), AuditLog(db))
+    topic = "estuary restoration"
+    profile = FakeProfile([topic])
+    file = _event(
+        1,
+        source="panel",
+        kind="shared_doc",
+        payload={"filename": "survey.pdf", "text": "original words"},
+    )
+    events = FakeEventStore({file.id: file})
+    runner = FakeRunner()
+    executor = ScriptedExecutor({"web_search": ToolOutcome.empty("Nothing visible.")})
+    skills = [ResearchSkill(), MediaSkill()]
+    for skill in skills:
+        (opp,) = await skill.detect(profile, events, None)
+        await store.claim(
+            skill=opp.skill, key=opp.key, label=opp.label, opportunity=opp.detail, day=today()
+        )
+    if change == "withdrawn":
+        profile.entries.clear()
+    if change == "forgotten":
+        events.events.clear()
+    if change == "replaced":
+        file.payload["text"] = "replacement words"
+    if change == "captioned":
+        file.payload["caption"] = "Already reviewed."
+    if change == "private":
+        file.meta["scope"] = "private"
+
+    def boot():
+        return ProactiveWorker(
+            config=cfg,
+            store=store,
+            budget=Budget(DailyCounters(db), cfg.proactive),
+            skills=skills,
+            events=events,
+            workspace=profile,
+            workbench=runner,
+            executor=executor,
+        )
+
+    await boot().cycle()
+    await boot().cycle()
+    assert len(executor.calls) == int(change != "withdrawn")
+    assert len(runner.specs) == int(change in ("current", "withdrawn"))
+    assert len(await store.list()) == 2
+
+
+async def test_research_revalidates_beyond_the_query_limit_without_sending_more():
+    topic = "wetland restoration " * 12 + "north"
+    skill = ResearchSkill()
+    profile = FakeProfile([topic])
+    (opp,) = await skill.detect(profile, None, None)
+    assert await skill.revalidate(opp, profile, None)
+    assert (await skill.plan(opp, profile, None))["query"] == topic[:200]
+    assert not await skill.revalidate(opp, FakeProfile([topic.replace("north", "south")]), None)

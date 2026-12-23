@@ -256,6 +256,24 @@ export default function MemoryPage() {
     [people],
   );
 
+  async function keepOpen({ id, update }) {
+    setBusy(`keep:${id}`);
+    setError("");
+    setStatus("");
+    try {
+      await api(`/api/memory/commitments/${id}/keep/${update.id}`, { method: "POST" });
+      setClaims((rows) => rows.map((row) =>
+        row.kind === "commitment" && row.id === id && row.update?.id === update.id
+          ? { ...row, update: null } : row,
+      ));
+      setStatus("Kept open. I’ll ignore this update for this promise.");
+    } catch {
+      setError("Could not confirm that change. Refresh and review the promise.");
+    } finally {
+      setBusy("");
+    }
+  }
+
   async function complete(id) {
     setBusy(`complete:${id}`);
     setError("");
@@ -386,6 +404,13 @@ export default function MemoryPage() {
                         {describeClaimKind(claim.kind)}
                       </p>
                       <p className="whitespace-pre-wrap break-words text-[13px] text-ink">{plainText(claim.plain)}</p>
+                      {claim.kind === "commitment" && claim.update && (
+                        <div className="mt-2 text-[12px] text-ink-3">
+                          <p>Private suggestion paused. In a later message you wrote:</p>
+                          <blockquote className="my-1 whitespace-pre-wrap break-words text-ink">{plainText(claim.update.plain)}</blockquote>
+                          <Button kind="neutral" disabled={Boolean(busy)} onClick={() => keepOpen(claim)}>Still open</Button>
+                        </div>
+                      )}
                       {claim.sources?.length > 0 && <details><summary>Original items behind this summary</summary>
                         {claim.sources.map(source => <p key={source.id}>{plainText(source.plain)}</p>)}
                       </details>}
