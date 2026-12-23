@@ -114,6 +114,76 @@ can require clarification before acting. Source references are checked again
 on retry and before delivery. These checks neither grant permission nor change
 which operations need approval.
 
+#### Continuity controls and tested limits
+
+**Availability:** The deployment limit is off in this build. Existing memory,
+profile, reminders and scheduling controls still apply. New ongoing work is
+restricted to offline evaluation pending blind human review. There is no
+supported configuration override to unlock it. See [memory choices](../reference/configuration.md#memory-choices-and-recovery)
+for upgrade and recovery instructions.
+
+The following matrix distinguishes existing features from offline checks.
+The latter use disposable Postgres, synthetic sources and model doubles.
+Each wider choice needs a separate owner decision in Memory & Context.
+No choice approves a tool, adds a linked account or increases a budget.
+
+| Capability | Control and limit | Regression test |
+| --- | --- | --- |
+| Existing private text | Select Private chat before sending on Telegram or Discord. Turn it off to resume normal chat. | `test_private_mode_before_commands_attachments_and_timeout` |
+| Existing corrections | Review a claim in Memory & Context; edit or remove its standing profile entry. A local exception is not a standing change. | `test_owner_correction_reaches_next_turn_without_relearning_exception` |
+| Offline: ongoing work | Turn off ongoing work to stop scoped continuity. Forget individual temporary sources in Memory & Context. Web passages expire within 24 hours; up to 4 KiB each, three per exchange, 64 per chat, 512 total or 2 MiB, whichever binds first. | `test_recover_omitted_passage_without_project` |
+| Offline: versions | Review, select or remove versions in Tasks. Up to eight outputs with eight versions each; text drafts up to 8 KiB. Export is a separate, single-use review. | `test_review_binds_content_version_destination_and_consumes_once` |
+| Offline: methods | Review or remove in Tasks. Reduce to ongoing work to stop learning. Only eligible new thread messages feed automatic digests. | `test_owner_review_is_sealed_bounded_and_reversible` |
+| Offline: handoff | Revoke in Tasks or reduce to methods. One verified private destination, 15 minutes, at most 1,800 bytes of objective and optional text. No transcript or authority transfer. | `test_verified_handoff_is_transient_and_returns_to_original_work` |
+| Offline: draft checks | Start or stop in Tasks. One to three local checks on one reviewed version, lasting at most 72 hours. No general autonomous execution. | `test_owner_control_wins_over_worker_checkpoint` |
+| Offline: attention | Review privately in Tasks. Briefs and interruptions require separate choices. Mute, snooze or stop review. Reduce to handoff to withdraw all new background work. | `test_withdrawing_delegation_stops_checks_and_notices_until_new_review` |
+
+On Linux x86-64 with Python 3.14, the fixed offline replay matched 78 of
+94 scenarios (22 of 26 held out), versus 68 of 94 on the frozen baseline.
+The vector-only fallback matched 77 of 94 versus 67. With summaries and
+vectors simulated, warm time to the first model request was under 1 ms at
+the 95th percentile in two local runs (10 warmups, 100 samples each). This
+excludes startup, network and real provider time. The replay does not wire
+in the encrypted controls: its weakest group, private chat, matched 0 of 4.
+The separate database tests cover private ingestion and withdrawal. The
+seven-day worker simulation produced seven briefs, seven decision notices
+and fourteen requested reminders without duplicate delivery. These are
+regression observations, not evidence of answer quality or live performance.
+
+#### Source support and recovery
+
+Searchable means an authorized search can use the existing record. A reference
+points to a separately controlled record; a live check needs the original source.
+These are upper bounds, not permission to collect. New objective links, temporary
+sources and automatic continuity are still restricted to offline checks.
+
+| Source | Supported use and limits |
+| --- | --- |
+| Telegram and Discord | Searchable scoped owner requests. Delivered replies can anchor a follow-up, not prove a claim. Private interactions, unbound history and forwarded instructions are excluded from new work recording. |
+| WhatsApp | Separate private search under the current link and chat permissions. No generic transcript, excerpt or objective capture. |
+| Owner notes, facts, commitments, summaries and saved objectives | Searchable within their existing permissions. Objectives reference promises, jobs, approvals and files; a summary is not independent proof. |
+| Workspace files | Searchable; an exact version can be referenced until edited or removed. No second file copy. |
+| Connected mail, calendars, documents, feeds and other indexed events | Searchable where already imported and allowed. Current state needs a live check. Unindexed connector responses, remote tools and searches are live only. |
+| Web | Search results are live only. Eligible public plain text can supply a time-limited historical excerpt. Signed links, credentials and unreviewed results are excluded. |
+| Attachments, images, audio and screen captures | Existing permitted descriptions and extracted text can be searchable. Original files use their native references and lifetimes. No new generic capture of private media or raw screen or audio data. |
+| Drafts, generated media, reports and workbench outputs | Reference only where the original store provides a link. Otherwise reopen through the original app. |
+| Settings, available tools, account permissions and volatile values | Live only for current answers and actions. Secrets are excluded. |
+| Alerts, reminders, scheduled and background runs, approvals, actions and deliveries | Check the authoritative status or receipt. No replay from trace text, model notes, tool arguments or temporary page cursors. |
+
+For a selected objective the offline reader keeps up to 16 recent operation
+references. It checks decisions and receipts together when reopening work,
+including after a restart. Missing or expired records cannot confirm success.
+An action can succeed even if the answer never arrives. An unanswered question
+is not consent, and a receipt never finishes the objective by itself. An
+interrupted write without confirmation needs review, not an automatic resend.
+Forgetting the objective removes the links, not the execution records.
+
+In these checks, reply **Why did you use this?** to a recent answer or open
+its decision trace to see which sources were included and why. This describes
+available context, not private reasoning. Use Memory & Context to remove a
+temporary source. A failed scoped answer is not resent from a saved copy that
+might now be out of date.
+
 Conversation focus no longer defaults to the first open promise. A unique
 named match, or a continuation of a still-visible match, can supply the
 reference. A delivery in a different chat is not a valid reply target.
@@ -130,11 +200,23 @@ reproduces the table. Without it, exact matching remains available.
 **Saved objectives are disabled for collection and use in this build.**
 There is no opt-in setting yet. Startup creates an empty encrypted store;
 ordinary questions never create objectives. Offline checks use the Tasks
-panel and reviewed chat changes. The panel is the owner's management view;
+panel and direct owner chat changes. The panel is the owner's management view;
 a chat can only inspect its own work. A revision conflict requires a fresh
 review. The sealed working set holds up to five recent objectives and eight
 reply references per conversation. Automatic selection expires after a day;
 an older reply must still match a delivered reference and an eligible item.
+
+In offline checks, a matching project name can switch away from a previous
+selection. A verified reply stays with its original work. A comparison can
+include up to three matching active or waiting objectives from the same
+conversation, with up to four recent linked owner messages from the last
+day. Aether asks for a narrower choice if the comparison does not fit.
+Follow-up work inspections for a named project, comparison or quoted reply
+stay within those records at the same revisions. A general request can still
+list other work in this conversation. An empty follow-up search means no
+additional records were found, not that the earlier context is absent.
+Aether checks all included revisions before delivery. A comparison does not
+select a project, apply a method or attach an action to any of them.
 
 The work record is not a queue. References to promises, background jobs,
 approvals and files neither copy their contents nor extend their lifetime.
@@ -143,6 +225,55 @@ keeps the record and does not reverse effects. Forgetting removes the record,
 clears temporary context and stops pending reply retries; separate messages,
 linked records, approvals, receipts and backups may remain. The authenticated
 panel can inspect, cancel and forget existing work even with collection off.
+
+**Output review is also disabled in this build.** In offline trials, Tasks
+keeps up to eight named outputs per objective and eight versions per output.
+An original text draft (up to 8 KiB of UTF-8) lives inside the encrypted work
+record. On a panel objective the owner may instead reference an accessible
+generated or edited image or video (up to 16 MiB), or a completed text job
+(up to 64 KiB sealed). The picker checks the latest 30 records of each type.
+Files and job results stay in their original stores. A missing, changed or
+unconfirmed source blocks review and export. Chat can propose a draft or
+revision for owner approval in the original conversation. It sees names and
+revision requests, not stored draft bodies. Chat outputs and references become
+unavailable when memory access changes.
+
+Open versions side by side in Tasks. Selecting an older version preserves
+history; the next revision branches from that selection. Requesting changes
+blocks downloads until a replacement or another selection, without starting a
+job. Review the selected version and approve a download to this browser only.
+The server rechecks the exact bytes, destination, source access and objective
+revision. A review cannot be reused after a change or download. If interrupted,
+check the browser before reviewing again. No recipient or external send is
+authorized. Removing an output deletes its versions and request, not original
+sources, separate approvals, backups or downloaded copies. Forgetting the
+objective also removes its outputs. Removing outputs remains available while
+collection is off.
+
+**Private handoffs are disabled in this build.** In offline trials, open an
+active or waiting objective in Tasks and choose **Prepare handoff**. Start a
+private conversation on each enrolled chat first. Choose another verified
+owner chat, review the objective alone or with one selected text draft (1,800
+UTF-8 bytes total), and allow access for 15 minutes. Only include original
+text you intend to share. A pending revision request blocks sharing that draft.
+Titles, other versions, progress, chat history, imported messages, files, job
+results, approvals and tools are not included. WhatsApp is not eligible.
+
+Copy the reference over a secure connection and paste it in the chosen private
+Telegram or Discord chat. Nothing is pushed to other chats. The reference
+alone displays the reviewed text without a model call. Append a question to
+ask the current model for a suggestion. Use the reference each time, without
+quoting, forwarding or attaching files. This does not move conversation focus,
+create a new profile or save edits. Review and save revisions in Tasks.
+
+Tasks shows the destination, scope and expiry. Choose **Remove handoff** to
+end access, then **Select** to return to the original work. Editing the work,
+changing memory access, unlinking or restarting also ends access. The sealed
+reference stays in the objective until removed or replaced by a work change.
+The receiving chat cannot list linked objectives. Aether keeps an inbound
+receipt, not a searchable exchange, model trace or queued answer. Revocation
+cannot retract text already transmitted, including copies kept by the clipboard,
+messaging service, device notifications or model provider.
 
 Tool results are typed (`src/aether/tools/result.py`): `ok`, `empty`, `refused`,
 `pending`, `unavailable` or `error`, plus the plain sentence the model reads. Code
@@ -332,14 +463,112 @@ notice — it is never left looking unanswered for a later tick to pick up. A me
 this?" check. Only keyed blind tokens and the status word are plaintext; the failure
 reason and the outbound id are sealed.
 
+A delivered message or approval card settles the incoming message even if the
+model adds no text. When the model proposes a final reply on its own after a
+pending, partial or unconfirmed result, the loop records the refusal and stops
+without requesting another completion. Only the existing approval card or the
+status notice reaches the owner, never an unsupported claim of success. A reply
+proposed alongside another action must still wait for the other results.
+
 Any string leaving for a person passes one outbound guard first (`outbound.py`): blank,
 whitespace-only and bare placeholders (`[empty]`, `<empty>`, `None`, ...) are refused at
 the channel layer and never stored, traced or recalled.
+
+With local continuity available and enabled, up to four recent owner messages
+from the last day can supply context in the same conversation even without
+matching words. They share the existing context budget. This does not broaden
+a tool search or automatically select an objective.
+A quoted reply or selected objective narrows that scope. An earlier
+standalone draft can supply wording only while its delivery reference and
+access revision still match. A previous report can be quoted but does not
+verify live state or authorize action. Reports can supply inputs to explicit
+equations without verifying the same figures elsewhere in a reply.
+For a conversational follow-up without a live request or external results,
+visible owner figures and dates can support uncited details even if the
+request shares no keywords. Clock readings are checked as whole values.
+The model is asked to respect audience restrictions, but this is not a
+redaction filter. Review drafts before sharing them.
+When checking a reported time, Aether compares the whole clock reading,
+including AM or PM. Equivalent 12-hour and 24-hour times can match, but a
+count alone cannot confirm a time. When a conversion is unsupported the
+existing repair step can keep the owner’s wording instead. This checks a
+reported time, not the date or whether an external deadline is still active.
+
+Whole-number calculations (including exact division) and
+same-day clock differences can be checked against visible owner inputs.
+For sums and differences with multiple whole numbers, every input must
+be supported and the entire expression must balance.
+Verified intermediate results may feed later equations with the same
+citations, not unrelated claims. If a separate closing line repeats a
+calculated value without support, the agent can omit that line and
+recheck the remaining working before delivery. If an itemized answer repeats
+reported amounts, the agent can return just the checked equation rather
+than present those amounts as current facts. This does not verify a live balance.
+If a repair gives only successive operations, the next input and original
+final value can supply proposed results. Every equation must still pass
+the same source and arithmetic checks before delivery.
+For a concise count without a displayed equation, the existing answer repair
+step can supply bounded arithmetic, including rounding a division up. The
+check applies only to that occurrence in the unchanged answer, not to live
+lookups or external sources. It does not validate units, choice of operands
+or the meaning of a number.
 
 #### Workspace
 
 `src/aether/workspace/` is a separate, smaller Markdown layer for identity, tone,
 preferences, and curated memory. It is not the event store.
+
+**Correcting standing knowledge.** Open Memory & Context to see profile entries,
+suggestions and recent claims with their available source descriptions. Edit or
+remove an entry, dismiss a suggestion, or correct a claim in your own words.
+When replacing an existing preference, select that entry. Refresh after a
+conflicting edit. These controls remain available while personalization is paused.
+In a verified, unrestricted owner chat that supports profile edits, send
+`/profile Tone: concise` to set or replace the named preference. Use the same
+label and a colon followed by a space. For free-form entries or ambiguous
+matches, use the panel. A request for one reply is not a profile edit.
+
+Current instructions take priority over selected work constraints, which take
+priority over profile defaults. Only the owner can confirm suggestions. Extracted
+claims, including those from previously trusted sources, do not supply instructions,
+identity or permission. Older claims without a verified origin need review. General
+notes written by the agent are searchable data, not automatic profile instructions.
+No extra model call or automatic learning from old conversations is enabled.
+
+A correction closes the old value and records its replacement in the encrypted
+workspace. Original sources, superseded entries, execution records and copies
+already sent may remain. Remove the source separately to forget it. Exact retired
+entries are blocked on restore; review older exports before importing them.
+Corrections stop queued answers and withdraw earlier generated replies from
+context because those replies may reflect the old profile. They do not cancel
+work or rewrite confirmed progress. Source-backed briefs are assembled on demand.
+
+### Thread summaries and reviewed methods
+
+The summary worker checks the latest 400 records. A thread refresh uses at most
+80 eligible original records, not its last summary. It compares source IDs with
+the newest covered event, then replaces the encrypted summary only if the
+version it read is still current. Forgetting a source removes dependent
+summaries. Forgetting just a summary suppresses regeneration for that period.
+Recent thread summaries and their source labels appear in **Memory & Context**.
+Use the original records for exact values, not a summary.
+
+**Learning from saved work is not enabled in this build.** The restricted
+implementation keeps up to eight distinct confirmed results per objective,
+linked to their original work revisions. Two within 30 days can suggest a
+checklist in **Tasks**. Drafts are calculated on demand, not stored separately.
+Dismissal mutes the suggestion for that objective. Redirecting it clears the
+checklist history and method versions. Nothing rewrites the workspace.
+
+The owner can edit purpose, steps, checks, exclusions and scope before
+accepting, restore the previous version, or remove both. The default scope is
+one objective. Broader reuse requires identical, nonempty success criteria in
+the same conversation. Only a single matching active or completed objective qualifies. A scoped
+keyed token limits lookup to explicitly shared guides. A selected active objective's own
+method takes precedence. Current instructions and constraints override methods.
+A method is planning context, never evidence, a tool grant, a job or permission
+to act. Forgetting the work also removes its guide, not external copies, prior
+approval records or execution history.
 
 ### Media
 
@@ -353,13 +582,122 @@ editing, frame extraction, and Groq transcription.
 time, runs skills, stores results, and records verdicts. `src/aether/skills/` holds the
 three shipped skills: **follow-ups**, **research**, and **media**.
 
+Private follow-ups use the existing enrichment reading, not a search for
+first-person phrases. A promise must be supported by the new words in sent
+mail from one recognized owner address. The classifier interprets conditions
+and corrections within the message; open status is tracked separately.
+The worker checks the latest 50 memorable events for encrypted references
+to undated promises. It rechecks the source, connection, evidence and open
+status on recovery and before notification. Quiet hours defer detection;
+private suggestions are not copied into a later digest. A suggestion cannot
+supply a reply address. Unbound older tasks do not resume as outbound work.
+
+For new sent mail with a thread, the same classification turn can identify
+an action and a possible completion, cancellation or handoff. It receives no
+earlier mail. Aether reconstructs a possible match from the latest 50 events,
+including ordinary replies. It checks the two most recent eligible messages
+sent by the owner in that thread, their order, different message IDs, matching
+sender and recipients, the same action and an object named verbatim in both.
+Ambiguous or missing evidence leaves the suggestion eligible. Both messages
+must remain available. The match can pause only a private suggestion; it
+cannot close the promise, alter a deadline or authorize work. Memory & Context
+shows the later wording. **Still open** drops the inference from the later
+message's encrypted metadata, not the message. No historical backfill.
+
+Before dispatch, including after a restart, each skill rechecks its source.
+Research requires the same confirmed topic, including changes beyond the
+200-character query. Document jobs require the same permitted, memorable,
+uncaptioned file and the same excerpt. These checks do not grant permission
+to use a tool or replace the approval check.
+
 The same package carries commitment reminders. `path.py` reports which
 urgency-scaled lead is due, and the agent writes the reminder in its own words.
+The reminder turn uses the selected due items, not the general attention
+view, conversation history or recent events. It can write a notice or ask a
+question, not search for more information or carry out a task. The loop
+keeps at most ten leads in one prompt; additional leads stay pending for
+later cycles. Before sending a generated reminder it checks the batch again.
+If a task was closed, the lead has changed or quiet hours now exclude part
+of the batch, the old draft is withheld. The next cycle checks the remaining
+items afresh. A delivery receipt covers a notice, not completion of the tasks.
 Event alerts live in `src/aether/alerts/`; see
 [Alerts and scheduling](#alerts-and-scheduling).
 
 `src/aether/workbench/` routes sandbox jobs across Modal, Vercel, and a GitHub Actions
 batch queue. Routing is code; the model is not consulted.
+
+#### Delegated draft checks
+
+**Disabled in this build.** In offline trials, open an active objective in
+Tasks and choose **Plan draft checks**. Pick one selected text draft and
+version, set a time limit of 1–72 hours, and choose one to three requirements:
+include an exact phrase, exclude an exact phrase, or stay within a word count.
+Phrases are case-sensitive, trimmed at the edges, and counted without overlap.
+Words are separated by whitespace. A reviewed suggestion from the original
+private chat only fills in the plan. Only **Start reviewed checks** in Tasks
+authorizes the worker. Other methods and inputs are not supported.
+
+The worker checks one requirement per cycle in that order. It stops at a
+mismatch, an unverified result, the deadline, or the end of the list. Each
+attempt uses one shared daily task slot, at most three per plan. A full daily
+budget waits without extending the deadline. No model, sandbox, network call,
+notification or approval is available to this skill. A local measurement is
+verified against the selected bytes. The reservation and result commit together
+in the encrypted work revision and daily counters. An interrupted transaction
+can repeat local computation, not a committed charge or result. The readiness
+flag is a lookup hint, not permission. This is not a retry mechanism for
+external actions.
+
+Refresh Tasks to inspect results and remaining limits. Choose review after
+each check to require **Continue checks** between steps. **Pause** suspends
+the work; **Resume** alone never restarts checks. Continue separately without
+renewing the deadline. **Stop checks** withdraws the plan. Redirecting,
+changing the input or otherwise editing work ends pending checks. A check
+already committing may appear in the history. Turning off the background
+worker pauses all checks and other worker tasks. Changes to memory access or
+the original chat session require fresh review. Panel-originated plans can
+survive a restart. Replacing a checklist, removing its draft or forgetting
+the work removes the saved results; daily totals and separate records remain.
+Passing checks never completes the objective or authorizes a download.
+
+#### Private work review
+
+**Disabled in this build.** Offline trials require the delegation ceiling,
+active memory permissions and the background worker. **Start private review**
+in Tasks shows a queue without sending anything. Refresh to see current
+changes. It covers the 32 most recently updated active or waiting objectives
+created in Tasks and up to 64 linked open promises from available owner-wide
+sources. It excludes chat objectives, imported chats and handoffs. Marking a
+change reviewed or dismissing it hides that version without approving any
+work. Snooze hides it for an hour. A second consecutive dismissal mutes the
+category until unmuted. Muting only affects optional work notices.
+
+Choose one verified private chat and save notice settings separately. At the
+first eligible worker cycle from the selected local hour, the optional daily
+brief groups new changes, including waiting work and completed checks.
+Separate interruptions are limited to checks needing a decision or queued
+with at most two hours left. A simultaneous brief includes those changes
+instead of announcing them twice. The chat receives a reason to open Tasks,
+not work titles, draft text, promises or counts. Details are rebuilt from
+current sources in Tasks; resolved or unavailable entries disappear. There is
+no model call, new polling service or delivery time guarantee.
+
+Quiet hours, the shared daily worker notice limit and source access apply again
+at release. No rendered brief is stored for retry. A missing receipt leaves an
+unconfirmed entry, not an automatic resend. A reconnect or restart requires
+choosing the destination again. Dated promises and changes already covered by
+an alert or follow-up skill appear only in the queue. Optional worker follow-up
+suggestions stay in Tasks during review. Separately requested alerts, reminders,
+approvals and schedules are independent. Ordinary unsolicited notes also have a
+short repeat check (128 fingerprints per process for up to two days); this is
+not a guarantee of exactly-once delivery by an external service.
+
+Turning off the worker pauses notices. **Stop and clear review** or a memory
+access revision clears the sealed settings, feedback and up to 256 change
+markers (64 KiB total) in the existing memory controls. When full, new notices
+stop until cleared. Restarting review can show current work again. Saved work,
+prior messages, daily counts and other operational records remain. Clearing
+review does not cancel delegated checks; stop them separately.
 
 ### Alerts and scheduling
 
@@ -407,6 +745,100 @@ when a check is being retried.
 ---
 
 ## Data flow
+
+### From ongoing responsibilities to a private draft
+
+[Ongoing responsibilities](../reference/configuration.md#ongoing-responsibilities-and-private-drafts)
+are encrypted separately from chat personality. They do not enable the
+separate ongoing-work feature. The production background worker schedules
+preparation alongside existing skills. Each responsibility gets a fingerprint
+of its instructions, profile context, source choices, tool definitions and
+connected accounts. Claim keys include the local six-hour window. The worker
+favors less recently checked directions and revalidates access before reading
+and delivering. No new process, table or model credentials are required.
+
+The reasoning model selects reads dynamically from the eligible registry.
+Only opted-in, allowed read operations are offered. The executor checks again,
+including exact membership in the list of public topics and their permitted
+refinements. Private content cannot expand the list. Provider definitions project visible
+source fields for verification. Changed or filtered mail cannot contribute its
+original text. A second, tool-free turn checks proposed work against those
+excerpts and can correct or withhold it. Every citation must occur literally
+in an eligible read. This is not a guarantee of truth: search snippets can
+be incomplete and both turns can make mistakes.
+
+The encrypted task plan holds the observation fingerprint, open question,
+optional reassessment time, quotes and any usable output. Later checks compare
+fresh observations with the most recent successful check. Identical reads
+normally stay silent; a due question allows reassessment. Failed checks do not
+replace a successful baseline. Previous evidence and owner feedback inform
+later investigations but cannot authorize actions. A restart can recover
+queued work and past findings; it does not resume a model mid-generation.
+
+Private delivery uses the original owner account and chat keys, checking each
+endpoint separately and recording individual confirmations. A lost chat does
+not trigger a group broadcast. The shared version in encrypted task storage
+is read by current scope and memory revision. The index contains summaries,
+not draft bodies. A revision keeps the previous five versions. Changes lock the row and
+check its revision so a delayed decision cannot overwrite later work. Deletion retains
+only a tombstone and the observation fingerprint in the plan. Delivery history,
+chat messages and separately queued approvals are independent records.
+
+With `GEMINI_API_KEY` exported, run `python tests/eval_preparation.py` for
+three simulated days plus conflicting public reports, and add `--drafts` for
+private retrieval and approval requests. Only the model is remote. These
+checks exercise synthetic reads, not real app authentication or delivery.
+Separate database tests exercise the worker, restart, scope and approved edits.
+
+### Personal brief and follow-through
+
+Ask “Give me my morning brief” for a synthesis of open obligations, replies
+owed to you, and relevant calendar and mail when available. “Use only saved
+tasks and promises” withholds external tools for that turn. Asking to write a draft here keeps changes to
+other apps off the table while allowing requested reads. **Tasks → Saved priorities**
+is an on-demand read of saved work, not an assertion that the inbox is clear.
+Use **Mark done** to close the local item without changing its source. Review
+possible completion evidence in **Memory** before deciding.
+
+On a new direct text request, the configured reasoning model makes one extra
+small planning call before retrieval. It sees the current request, not inbox
+content. The validated plan selects context and limits tool discovery for the
+whole turn, including retries. The default is read-only. A change needs a destination outside the reply,
+a matching quote from the owner, and normal authorization.
+Malformed plans fall back to saved context. This adds latency and model usage;
+the model can misinterpret requests. Forwarded messages, isolated chats and
+background ticks do not take this planning path.
+
+Chat, Tasks and the optional waiting check share `Views.priorities`, not a
+second planner database. Within the newest 50 open records, decryption and
+source visibility precede ranking. Overdue and due-today items come first,
+then urgent items. Up to six are shown, reserving space for a waiting reply.
+The panel requires an authenticated, current memory revision and a visible
+owner-wide source; it omits chat-local and unavailable sources. Chat follows
+its own scope. The retrieval budget goes to commitments before other event
+hits; the same source is not repeated as a flagged event. The background
+worker rechecks eligibility before a generic notice and claims a local-day
+key through its existing store. No second notification scheduler is needed.
+
+**Design references.** [OpenAI Dots](https://openai.com/index/bringing-dots-to-more-people-in-chatgpt/),
+[Claude Duet](https://claude.com/product/claude-duet) and the
+[Gemini agent](https://blog.google/innovation-and-ai/products/gemini-app/new-gemini-agent)
+describe continuous assistance, proactive review and cross-app execution.
+These are public interaction patterns, not specifications of proprietary
+internals. Aether already has a durable worker, encrypted memory, scoped
+retrieval and approval gates. The gap was connecting them at the point of
+decision: a live check could displace saved priorities, while an undated
+reply could disappear behind deadlines. There is still no universal remote
+browser takeover or always-on cloud runtime; the host must stay running.
+
+**Live exercise.** With a Gemini key exported as `GEMINI_API_KEY`, run
+`python tests/eval_personal.py` (append `--alternate` for paraphrases or
+case names such as `brief docs` for a subset).
+Optional `G1` through `G4` distribute independent cases. Only the model is
+remote. Each trial uses synthetic events, isolated state, local Google tool
+handlers and simulated approvals. The checks cover reply content and tool
+behavior, not every possible wording, timing, real provider integration or
+cross-session durability. Rerun because model answers can vary.
 
 ```mermaid
 sequenceDiagram

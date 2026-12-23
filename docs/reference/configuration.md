@@ -231,7 +231,6 @@ authz:
 | `max_stalled_rounds` | `1` | Consecutive rounds with no new inputs, outcomes, cursors or evidence before Aether requests a final answer |
 | `daily_surface_cap` | `20` | Maximum of today's events included in the prompt context |
 | `turn_timeout_seconds` | `600` | One reply's hard ceiling |
-| `max_searches_per_day` | `25` | Shared by chat and background work |
 | `quiet_hours` | empty | `"23:00-08:00"`, local time, wraps midnight |
 
 ### Owner memory choices
@@ -273,13 +272,51 @@ and does not turn off the existing memory system.
   attachments, manually saved workspace files, backups and other services.
   Review those separately. Nothing already transmitted can be recalled.
 
+#### Memory choices and recovery
+
+Before upgrading, stop all instances, save an encrypted database backup and
+keep the matching current and previous keys separately. Record the application
+version and last applied migration. Start one compatible instance with
+`continuity_ceiling: "off"`. Startup applies forward migrations and checks
+saved choices. If interrupted, restart the same build; do not drop tables or
+reset the controls row. No migration assigns a chat to an old transcript,
+imports conversations or treats a previous memory edit as permission.
+
+The [support matrix](../concepts/architecture.md#continuity-controls-and-tested-limits)
+lists existing controls and offline-only capabilities. New choices are hidden
+while unavailable. In offline evaluation, Memory & Context offers one
+additional choice at a time. Lowering the deployment limit also lowers the
+saved choice at startup. Raising it again does not restore that permission.
+Changing the choice removes temporary sources and work notice settings,
+stops pending replies and invalidates old links and draft checks. Review any
+in-flight action against its receipt before issuing a new request.
+
+- **Inspect or correct:** Open Memory & Context, inspect the source behind a
+  claim, then correct your profile or preview Forget. Check the updated entry
+  before continuing. To stop optional use without erasing the record, pause
+  the relevant source or personalization.
+- **Stop or delete:** In Tasks, cancel a saved objective to stop future work
+  or forget it to remove its local record and embedded drafts. Inspection,
+  cancellation and deletion remain available while ongoing work is off.
+  Remove the original file or event separately. Stop existing schedules,
+  reminders and background skills separately. Deletion cannot retract sent
+  messages, remove external copies or rewrite execution receipts or backups.
+- **Recover:** Restore into an isolated instance without connected services
+  or workers, using this build or a compatible newer reader. Keep new work
+  off. A backup cannot know about later deletions or revocations. Reapply
+  them and check memory choices, source access, pending approvals, receipts
+  and cancellations before reconnecting. If you cannot establish the latest
+  restrictions, keep the restored copy offline. Do not replay uncertain
+  actions, downgrade to a reader that ignores restrictions or discard a key
+  still needed by retained records.
+
 ### `memory`
 
 | Key | Default | Notes |
 | --- | --- | --- |
 | `query_pipeline` | `true` | The routed retrieval pipeline (route, lexical + structured + optional vector, fuse, gate, cite); `false` keeps the vector-only recall |
 | `enrichment` | `true` | Model classification at write time (urgency, deadlines, commitments, summary); the deterministic floor always runs. It also extracts candidate facts |
-| `summaries` | `false` | Opt-in model-written thread, daily and weekly summaries |
+| `summaries` | `false` | Opt-in model-written thread, daily and weekly summaries. At most 24 attempts per configured local day, including failed calls. Separate from proactive task limits |
 | `summary_thread_messages` | `10` | New messages before a thread summary refreshes |
 | `core_facts_chars` | `1500` | Character budget for the always-on facts block |
 | `hot_events` | `2000` | Resident event index size; lower it on a small host |
@@ -303,7 +340,10 @@ and does not turn off the existing memory system.
 
 Memory is inspected and controlled from the panel's **Memory & Context** page:
 the counts, the remembered items (searchable), and the stored claims and
-promises, each with its own Forget control. Forgetting is also a chat tool —
+promises, each with its own Forget control. **Mark done** closes an open
+promise and stops future notices for it without erasing its source, sending
+a message or changing linked work. It does not recall notices already sent.
+Forgetting is also a chat tool —
 "forget that email" — but only the user's own words can trigger it, never an
 email or a polled feed, and it is always audited. A forgotten item's content
 is gone from Aether's own store; provider history, backups and Postgres WAL
@@ -329,10 +369,13 @@ A list. Each entry has:
 | `transport.env` | `{}` | Values may reference secrets as `$NAME` |
 | `transport.url` | none | For HTTP |
 | `transport.headers` | `{}` | Values may reference secrets as `$NAME` |
+| `trusted_reads` | `{}` | Map a reviewed read-only tool name (without server prefix) to its exact revision. |
 | `poll_tools` | `[]` | `{tool, args, every_minutes}` |
 | `enabled` | `true` | |
 
 > [!NOTE]
+> Automatic reads only apply to direct owner chats. Verify the server and tool independently before pinning. Use the connection’s `revision(name)` value for the reviewed declaration; this includes the configured transport. A new declaration, a transport change, or removing the pin restores review. The tool must advertise read-only behavior without a destructive hint. This is not a sandbox: a dishonest server can lie about its behavior.
+>
 > The legacy MCP entry named `composio` is ignored at boot.
 
 ### `messaging`
@@ -398,7 +441,7 @@ senders.
 | `path` | `aether-workspace` | One-time import source; the files then live in Postgres |
 | `encrypted` | `true` | Retained for older config files; the database store always seals |
 
-**Files:** `IDENTITY.md`, `SOUL.md`, `AGENTS.md`, `USER.md`, `MEMORY.md`, and
+**Files:** `IDENTITY.md`, `SOUL.md`, `AGENTS.md`, `USER.md`, `MEMORY.md`, `RESEARCH.md` (searchable, not trusted context), and
 `memory/YYYY-MM-DD.md`.
 
 Each file is one sealed row in `workspace_files`, bound to its row id, with a keyed
@@ -417,9 +460,92 @@ import use a passphrase.
 | `max_tokens_per_day` | `100000` | |
 | `max_sandbox_minutes_per_day` | `20` | |
 | `notify_daily_cap` | `5` | Results delivered per day |
-| `skills` | `[followups, research, media]` | Unknown names are ignored |
+| `skills` | `[followups, research, media, preparation]` | Unknown names are ignored |
 | `reminders_enabled` | `true` | Due reminders, then one overdue escalation (needs `memory.enrichment` to have extracted the commitment) |
 | `poll_jitter` | `0.15` | Share by which poll intervals are spread |
+
+#### Ongoing responsibilities and private drafts
+
+1. Connect a private owner chat and the apps you want Aether to read. Check
+   **Home → Ongoing responsibilities** for the list of private chats. There is no
+   separate draft destination: **every** ready, enabled, bound owner chat
+   (Telegram, Discord and WhatsApp) is a destination for new prepared work.
+   Disable any unwanted messaging surface before enabling Background work.
+2. Enable background work in Settings. If you maintain an explicit
+   `proactive.skills` list, include `preparation`. The default worker is off;
+   once enabled, Aether checks eligible incoming mail even with no ongoing
+   responsibilities. Relevant content goes to your configured model. Routine mail
+   drafts stay private; decisions can reach your connected owner chats. Turn
+   off Background work to stop these checks. Keep Aether running.
+3. On **Home**, choose **Add responsibility**, describe the outcome and
+   choose the sources. For example: “Watch for changes to upcoming project
+   reviews. Compare invitations with new requests and prepare a reply if I
+   need to bring anything.” Save with **Save responsibilities**. Up to eight
+   responsibilities (4,000 characters each) can be active. This is a settings
+   form, not a chat. **Clear responsibilities** removes the ongoing responsibilities;
+   it does not erase prior work, disable other skills or retract messages.
+4. **Read permitted connected apps** allows eligible reads across connected
+   Gmail, Google Calendar, Drive and Docs. Turn it off for public-only checks.
+   **Public searches** is optional. Add one public topic per line, up to eight
+   per responsibility, each at most 240 characters. Alternatively, ask in a
+   private owner chat to keep researching a public topic. Aether saves the responsibility
+   and chooses reusable search terms without an extra approval. Use public
+   topics only: the worker can send these terms to Tavily and append “latest
+   news”, “official updates” or “evidence”. No other query text can be added
+   from mail or documents. Aether has no daily search quota; provider charges,
+   authorization rules and background budgets still apply. The worker
+   cannot browse arbitrary links or submit forms. This
+   restriction applies to preparation, not other tools or the independent
+   weekly research skill. Your configured reasoning model receives directions,
+   profile context, previous evidence, feedback and selected source data.
+5. Read finished work and excerpts in your owner chats. Ask “Show the draft
+   for the project review”, “Revise it to include my availability”, “Delete
+   that saved draft” or specify a destination for a send. Revisions run directly and keep the five previous
+   versions. Deletion requires approval. Sending uses the destination's normal policy
+   and approval path. Check the exact recipient and content before approving.
+   One encrypted saved copy is shared across the original chats. Changes are
+   not edits to existing messages and do not cancel pending sends. Aether
+   can create a Gmail draft directly on your request. Background mail
+   preparation alone does not write to Gmail.
+
+**Home** and **Tasks** show delivery status, not a draft library. A separate
+approval may show what you are being asked to change or send. **Useful** and
+**Dismiss** are feedback, not approvals to send. If delivery was partial,
+ask for the saved draft in an originally bound private chat. A replacement
+account does not inherit earlier work. Subject to permissions, each direction
+can be checked once per six-hour local window. Quiet hours, missing connections
+and shared budgets can delay or skip checks. The default limit of three tasks
+per day is shared across all skills, not three per direction. A planned
+reassessment is not an alarm. Use a reminder for a hard deadline.
+
+#### Waiting replies and promises
+
+Background work includes a generic nudge (with `followups` and memory
+enrichment) about an undated reply still shown
+in **Tasks → Saved priorities**. It checks after 09:00 in the memory time
+zone on the second calendar day after the item was saved. It requires a
+connected source, respects quiet hours and shares the worker’s budgets.
+There is at most one such check-in per local day, not a message per item.
+Skipped days are not replayed. It neither fetches new mail nor decides that
+a reply is missing. Review the conversation and mark the item done if
+appropriate. The check-in never contacts the other person.
+
+With the worker and `followups` enabled, private suggestions use open,
+undated promises from newly enriched, memorable sent mail. Aether needs
+`memory.enrichment`, a recognized owner email address, a connected mailbox
+and a sent label. A feed limited to incoming mail will not produce these
+suggestions. The worker skips drafts and quoted replies. It does not email
+other people on your behalf. A dated promise uses `reminders_enabled`
+instead, even when private suggestions are enabled.
+
+For newly enriched mail, a later sent message may suggest you finished,
+withdrew or handed off the same work. Aether pauses the optional suggestion
+while both messages match in the 50 most recent events. Only a matching
+thread, sender, recipients, action and shared wording qualify. A later
+correction, forgetting the update or an expired match can make a suggestion
+eligible again. This does not cancel a reminder or mark anything done.
+Review the excerpt in **Memory & Context**. Choose **Still open** to reject
+the match, or **Mark done** to close the promise locally. Neither sends a reply.
 
 ### `tools`
 

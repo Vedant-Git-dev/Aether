@@ -6,8 +6,8 @@
 # Every field is marked REQUIRED or optional with its default. Structure
 # only: agent cadence, thresholds and budgets default in code.
 
-# New continuity features remain disabled. Existing memory controls are
-# available in the authenticated Memory & Context panel.
+# Only "off" is supported. This deployment limit does not disable existing
+# memory or grant consent. Review choices in Memory & Context after restore.
 continuity_ceiling: "off"
 
 llm:

@@ -170,6 +170,12 @@ const NATIVE_TOOLS = {
   memory_search: "Searching memory",
   inspect_work: "Checking saved work",
   change_work: "Updating saved work",
+  "drafts__inspect": "Checking saved drafts",
+  "responsibilities__add": "Save an ongoing responsibility",
+  add_responsibility: "Save an ongoing responsibility",
+  "drafts__change": "Changing a saved draft",
+  inspect_drafts: "Checking saved drafts",
+  change_draft: "Changing a saved draft",
   "work__inspect": "Checking saved work",
   "work__change": "Updating saved work",
   memory_forget: "Forgetting that memory",
@@ -692,6 +698,7 @@ export function describeToolPattern(pattern) {
 export const SKILL_LABELS = {
   followups: "Following up on something you said",
   research: "Background research",
+  preparation: "Checking mail and ongoing responsibilities",
   media: "Notes on a file you shared",
 };
 
@@ -862,12 +869,36 @@ export function describeResult(result, limit) {
 }
 
 const WORK_ACTIONS = {
+  delegate: "Plan draft checks", continue_checks: "Continue checks", stop_checks: "Stop checks", propose_checks: "Suggest draft checks",
+  preview_handoff: "Prepare handoff", handoff: "Review handoff", revoke_handoff: "Remove handoff",
   start: "Start work", select: "Select", rename: "Rename", redirect: "Redirect",
   progress: "Confirm progress", wait: "Mark waiting", pause: "Pause", resume: "Resume",
   cancel: "Cancel work", finish: "Accept and finish", reopen: "Reopen", archive: "Archive",
+  add_output: "Add output", revise_output: "Save revision", request_revision: "Request changes",
+  select_output: "Select this version", remove_output: "Remove output",
   link: "Link a reference", forget: "Forget work",
+  accept_method: "Review and accept", revise_method: "Edit method", restore_method: "Restore previous method",
+  remove_method: "Remove method", reject_method: "Dismiss suggestion",
+  local: "Only this objective", matching: "Same conversation and identical success criteria",
 };
 
 export function describeWork(action) {
   return WORK_ACTIONS[action] || humanize(action);
+}
+
+export function describeNotice(item) {
+  if (item.uncertain) return "Delivery unconfirmed. No automatic retry.";
+  if (item.notified) return "Notice delivered.";
+  if (item.queue_only) return "Listed here only. Separate alerts and reminders keep their own settings.";
+  return "Not yet announced.";
+}
+
+
+export function describePriority(item) {
+  const label = plainText(item.plain) || "Saved commitment";
+  if (!item.due) return label;
+  const due = new Date(item.due);
+  if (Number.isNaN(due.getTime())) return label;
+  const stamp = due.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  return `${label} · ${item.overdue ? "Overdue since" : "Due"} ${stamp}`;
 }

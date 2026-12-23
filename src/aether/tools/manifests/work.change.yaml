@@ -1,7 +1,7 @@
 id: work.change
 legacy: change_work
 risk: write
-decision: approval
+decision: allow
 provenance: owner
 core: false
-summary: Start, select or change an ongoing objective after owner review.
+summary: Manage ongoing objectives and working methods on direct request.

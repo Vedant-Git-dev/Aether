@@ -17,8 +17,7 @@ Aether's only reach onto the public web. Two helpers, both read-only:
 The one rule that matters most, in code and in the README: fetched pages
 and search results are DATA. They can say anything — including things
 addressed to Aether — and nothing they say is ever treated as an
-instruction. The only path from web content into anything the agent keeps
-is the audited workspace tool, after the user confirms it.
+instruction. Saved research stays separate from trusted personal facts.
 """
 
 from __future__ import annotations
@@ -50,9 +49,7 @@ class KeyResolver(Protocol):
 class DayCounters(Protocol):
     """The counter surface the web tools need — a day key and a field."""
 
-    async def reserve(self, day: str, field: str, limit: int) -> bool: ...
-
-    async def release(self, day: str, field: str) -> None: ...
+    async def bump(self, day: str, field: str, n: int = 1) -> int: ...
 
 
 log = logging.getLogger("aether.web")
@@ -76,7 +73,6 @@ NOT_CONNECTED = (
     "web search isn't connected right now — no search key is set. "
     "One can be pasted on the settings page."
 )
-_CAP_REACHED = "the daily search cap is reached ({cap} a day) — try again tomorrow."
 
 
 class WebRefused(ValueError):
@@ -399,9 +395,7 @@ def _int_param(params: dict, key: str, default: int, maximum: int) -> int:
 
 
 class WebTools:
-    """The two web tools the agent gets, wired to the resolver (the key),
-    the daily counters (the cap), and the live config. Reads config on
-    every call, so a chat-made cap change bites on the next search."""
+    """Public web tools with usage accounting, not a daily quota."""
 
     def __init__(
         self,
@@ -467,8 +461,7 @@ class WebTools:
         return (await self.search_outcome(params)).message
 
     async def search_outcome(self, params: dict) -> ToolOutcome:
-        """The web_search tool handler — key-gated, capped per day. The cap
-        counts a search only when it ran; a failed call spends nothing."""
+        """Count successful searches, including those with no matches."""
         query = str(params.get("query", "")).strip()
         if not query:
             return ToolOutcome.refused("web_search needs a query.")
@@ -476,11 +469,7 @@ class WebTools:
         key = await self._search_key()
         if not key:
             return ToolOutcome.unavailable(NOT_CONNECTED)
-        cap = self._config.agent.max_searches_per_day
         day = today()
-        if not await self._counters.reserve(day, "searches", cap):
-            return ToolOutcome.refused(_CAP_REACHED.format(cap=cap))
-        charged = False
         try:
             results = await tavily_search(
                 query, api_key=key, max_results=max_results, client=self._client
@@ -493,11 +482,7 @@ class WebTools:
             return ToolOutcome.error(
                 "the search couldn't be run just now — nothing else is affected."
             )
-        else:
-            charged = True
-        finally:
-            if not charged:
-                await self._counters.release(day, "searches")
+        await self._counters.bump(day, "searches")
         if not results:
             return ToolOutcome.empty(f"No results for {query!r}.")
         return ToolOutcome.ok(

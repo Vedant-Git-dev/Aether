@@ -91,6 +91,7 @@ from .proactive import (
     ProactiveStore,
     ProactiveWorker,
 )
+from .proactive.attention import Attention
 from .providers.catalog import PROVIDERS
 from .providers.crypto import TokenKeyError, TokenKeyring
 from .providers.oauth import OAuthEngine
@@ -257,7 +258,7 @@ def create_app(
         app.state.config = config
 
         # --- daily counters + the web tools ---------------------------------
-        # counts only (search cap today, the proactive budgets later) and
+        # counts only (search totals, the proactive budgets later) and
         # the hardened fetch/search pair — both live on the resolver, so
         # a key pasted after boot connects without a restart.
         counters = DailyCounters(pool)
@@ -551,6 +552,7 @@ def create_app(
         enricher = (
             Enricher(
                 LLMClassifier(judge_provider),
+                sent_classifier=LLMClassifier(judge_provider, sent_mail=True),
                 timezone=config.memory.default_timezone,
             )
             if judge_provider is not None
@@ -619,6 +621,8 @@ def create_app(
             events=events,
             summaries=summaries,
             summarizer=summarizer,
+            counters=counters,
+            learning=config.continuity_ceiling in ("learning", "handoff", "delegation"),
             memory=config.memory,
             timezone=config.memory.default_timezone,
         )
@@ -644,11 +648,15 @@ def create_app(
         )
         app.state.memory_control = memory_control
         app.state.work = WorkStore(
-            memory_control.access, enabled=config.continuity_ceiling == "local"
+            memory_control.access,
+            config=config,
+            enabled=config.continuity_ceiling in ("local", "learning", "handoff", "delegation"),
+            learning=config.continuity_ceiling in ("learning", "handoff", "delegation"),
         )
+        events.learn_threads = app.state.work.learning
         events.access = memory_control.access
         vectors.access = events.access
-        await events.access.read()
+        await events.access.reconcile_ceiling(config.continuity_ceiling)
         await events.access.evidence.cleanup()
         # the proactive worker's task rows — the same audit chain as
         # everything else; the worker and its skills land later in boot
@@ -697,6 +705,7 @@ def create_app(
         app.state.surfaces = surfaces
         agent = AgentLoop(
             providers=providers,
+            planner=providers.for_role("reasoning") if providers else None,
             tools=tools,
             policy=policy,
             approvals=approvals,
@@ -825,6 +834,8 @@ def create_app(
             alerts=alert_engine,
             memory_control=memory_control,
             work=app.state.work,
+            drafts=proactive_store,
+            directions=agent_settings,
         )
         await tools.refresh_connections()
         log.info("native tools registered: %d", native)
@@ -854,17 +865,41 @@ def create_app(
         async def _notify_proactive(text: str) -> None:
             await agent.note_to_user(text)
 
-        proactive_worker = ProactiveWorker(
+        async def _waiting_review():
+            if not config.proactive.enabled or not config.memory.enrichment:
+                return None
+            return await views.waiting_review(connected=tools.connected_apps())
+
+        app.state.attention = Attention(
+            app.state.work, surfaces.send_to_user, connected=tools.connected_apps
+        )
+        from .skills.preparation import PreparationSkill
+
+        preparation = PreparationSkill(
+            channels=surfaces.draft_channels,
+            config=config,
+            settings=agent_settings,
+            provider=providers.for_role("reasoning") if providers else None,
+            registry=tools,
             store=proactive_store,
+            workspace=workspace,
+        )
+        proactive_worker = ProactiveWorker(
+            attention=app.state.attention,
+            store=proactive_store,
+            work=app.state.work,
             budget=Budget(counters, config.proactive),
             config=config,
-            skills=build_skills(),
+            skills=build_skills(
+                connected=tools.connected_apps, waiting=_waiting_review, preparation=preparation
+            ),
             events=events,
             workspace=workspace,
             workbench=_run_job,
             executor=agent.execute_tool,
             registry=tools,
             notify=_notify_proactive,
+            deliver_draft=surfaces.deliver_draft,
             pause=_pause_proactive,
             approvals=approvals,
             carry_out=agent.decide,
@@ -874,6 +909,7 @@ def create_app(
         # the panel's verdict buttons reach the worker's own decide path —
         # the same one the chat surfaces' buttons take
         app.state.proactive_worker = proactive_worker
+        agent.on_new_mail = proactive_worker.new_mail
 
         app.state.whatsapp.attach_memory(events, media_store, app.state.attachments, budget=budget)
         connectors = build_messaging_connectors(

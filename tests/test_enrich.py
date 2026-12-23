@@ -530,3 +530,20 @@ def test_trimming_the_hot_set_drops_the_entity_links() -> None:
     index._trim(2)
 
     assert [event.id for event in index.events_for_entity(4)] == [5, 4]
+
+
+async def test_update_contract_only_applies_to_sent_mail_without_extra_turns():
+    reply = '{"promise_update":{"action":"send","evidence":"I sent the parcel.","subject":"the parcel"}}'
+    provider = _StubProvider(reply)
+    reader = Enricher(
+        LLMClassifier(provider), sent_classifier=LLMClassifier(provider, sent_mail=True)
+    )
+    for sent in (False, True):
+        reading = await reader.enrich("I sent the parcel.", occurred_at=EVENT_AT, sent_mail=sent)
+        assert reading.promise_update == (
+            ("send", "the parcel", "I sent the parcel.") if sent else None
+        )
+    assert len(provider.calls) == 2
+    assert provider.calls[0][0] == LLMClassifier.PROMPT
+    assert "promise_update" in provider.calls[1][0]
+    assert all(not tools for _, _, tools in provider.calls)

@@ -25,6 +25,8 @@ from typing import Any
 import asyncpg
 
 from ..authz.audit import AuditLog
+from ..scope import owner_source
+from .access import at_revision
 from .commitments import CANCELLED
 from .crypto import Cipher
 from .events import Event, EventStore
@@ -33,7 +35,7 @@ from .indexes import MemoryIndex
 from .lexical import LexicalIndex
 from .mail import MAIL_KIND, parse_addresses
 from .storage import MemoryAccess
-from .summaries import DAILY, WEEKLY, Summaries
+from .summaries import DAILY, THREAD, WEEKLY, Summaries
 
 log = logging.getLogger("aether.memory.control")
 
@@ -183,40 +185,110 @@ class MemoryControl:
         """The active claims and open promises, each with its own Forget."""
         out: list[dict[str, Any]] = []
         if self._facts is not None:
-            for fact in await self._facts.active(limit=limit):
-                who = fact.subject or ("you" if fact.subject_identity_id is not None else "")
-                plain = f"{who} — {fact.key}: {fact.value}" if who else f"{fact.key}: {fact.value}"
-                out.append({"id": fact.id, "kind": "fact", "plain": _clip(plain)})
+            facts = await self._facts.review(limit)
+            sources = {}
+            ids = {i for fact in facts for i in fact.provenance}
+            if ids:
+                rows = await self._pool.fetch(
+                    "SELECT id,payload_enc,meta_enc,created_at FROM events WHERE id=ANY($1::bigint[]) AND NOT EXISTS (SELECT 1 FROM whatsapp_messages WHERE event_id=events.id)",
+                    list(ids),
+                )
+                sources = {row["id"]: describe_event(self._events._to_event(row)) for row in rows}
+            for fact in facts:
+                who = fact.subject or "Unknown subject"
+                label = (
+                    "Confirmed fact"
+                    if fact.origin == "statement" and fact.status == "active"
+                    else "Needs review"
+                )
+                if fact.origin == "outside":
+                    label += " · Outside claim"
+                elif fact.origin == "inference":
+                    label += " · Possible pattern"
+                out.append(
+                    {
+                        "id": fact.id,
+                        "kind": "fact",
+                        "plain": f"{label}: {who} — {fact.key}: {fact.value}",
+                        "sources": [
+                            {"id": i, "plain": sources[i]} for i in fact.provenance if i in sources
+                        ],
+                    }
+                )
         if self._commitments is not None:
-            for commitment in await self._commitments.list_open(limit=limit):
+            commitments = await self._commitments.list_open(limit=limit)
+            updates = await self._events.promise_updates(commitments)
+            for commitment in commitments:
                 out.append(
                     {
                         "id": commitment.id,
                         "kind": "commitment",
+                        **({"update": updates[commitment.id]} if commitment.id in updates else {}),
                         "plain": _clip(f"{commitment.kind}: {commitment.text}"),
                     }
                 )
         if self._summaries is not None:
-            for kind in (DAILY, WEEKLY):
+            for kind in (DAILY, WEEKLY, THREAD):
                 try:
-                    rows = await self._summaries.recent(kind, limit=limit)
+                    rows = await self._summaries.recent(
+                        kind, limit=min(limit, 10) if kind == THREAD else limit
+                    )
                 except Exception:
                     rows = []
-                for summary in rows:
-                    out.append(
-                        {
-                            "id": summary.id,
-                            "kind": "summary",
-                            "plain": _clip(f"{kind} summary: {summary.text}"),
-                        }
+                sources = {}
+                if kind == THREAD and rows:
+                    ids = {i for row in rows for i in row.source_event_ids}
+                    originals = await self._pool.fetch(
+                        "SELECT id,payload_enc,meta_enc,created_at FROM events WHERE id=ANY($1::bigint[]) AND NOT EXISTS (SELECT 1 FROM whatsapp_messages WHERE event_id=events.id)",
+                        list(ids),
                     )
+                    for row in originals:
+                        event = self._events._to_event(row)
+                        if owner_source(event.source, event.kind) and not event.meta.get("scope"):
+                            sources[event.id] = describe_event(event)
+                for summary in rows:
+                    if kind == THREAD and (
+                        not summary.source_event_ids
+                        or not sources.keys() >= set(summary.source_event_ids)
+                    ):
+                        continue
+                    item = {
+                        "id": summary.id,
+                        "kind": "summary",
+                        "plain": _clip(f"{kind} summary: {summary.text}"),
+                    }
+                    if kind == THREAD:
+                        item["sources"] = [
+                            {"id": i, "plain": sources[i]} for i in summary.source_event_ids
+                        ]
+                    out.append(item)
         out.extend(await self.access.evidence.inspect())
         return out
+
+    async def revise_profile(self, workspace, *, expected, version, position, text, claim=None):
+        if not text and (position is None or claim is not None):
+            raise ValueError("Choose a profile entry to remove.")
+        async with self.access.change(expected=expected, invalidate=True, profile=True) as conn:
+            if claim is not None:
+                await self._facts.resolve(conn, claim)
+            with at_revision(expected + 1):
+                await workspace.revise(
+                    conn, version=version, position=position, text=text, claim=claim
+                )
+        await self._audit.append(
+            actor="owner",
+            tool_name="profile",
+            decision="allow",
+            params={"claim": claim},
+            outcome="Updated the owner profile." if text else "Removed a profile entry.",
+        )
 
     async def overview(self) -> dict[str, Any]:
         """The status line: how much is resident, what is on, how search works."""
         counts = await self._pool.fetchrow("""SELECT (SELECT count(*) FROM memory_chunks) AS chunks,
-            (SELECT COALESCE(sum(octet_length(body_enc)),0) FROM work_items) AS work_bytes,
+            (SELECT COALESCE(sum(octet_length(body_enc)),0) FROM summaries) AS summary_bytes,
+            (SELECT COALESCE(sum(octet_length(body_enc)),0) FROM work_items) +
+            COALESCE((SELECT octet_length(attention_enc) FROM memory_access WHERE id=1),0) AS work_bytes,
             COALESCE(sum(octet_length(body_enc)+32*cardinality(exchange_tokens)),0) AS evidence_bytes
             FROM work_evidence WHERE expires_at>clock_timestamp()""")
         facts = 0
@@ -241,6 +313,7 @@ class MemoryControl:
         return {
             "resident_events": len(self._index),
             "indexed_chunks": counts["chunks"],
+            "summary_bytes": counts["summary_bytes"],
             "work_bytes": counts["work_bytes"],
             "temporary_source_bytes": counts["evidence_bytes"],
             "active_facts": facts,
@@ -365,6 +438,22 @@ class MemoryControl:
             label=f"Forgot the claim about {_clip(fact.key, 60)}.",
             counts={"facts": 1},
         )
+
+    async def keep_commitment(self, commitment_id: int, update_id: int) -> bool:
+        """Reject only the reviewed inference; never reopen a closed responsibility."""
+        if self._commitments is None or not (item := await self._commitments.get(commitment_id)):
+            return False
+        updates = await self._events.promise_updates([item])
+        if updates.get(item.id, {}).get("id") != update_id:
+            return False
+        await self._events.merge_meta(update_id, {"promise_update": None})
+        return True
+
+    async def complete_commitment(self, commitment_id: int) -> bool:
+        """Close the local responsibility, not its source or any linked work."""
+        if self._commitments is None:
+            return False
+        return await self._commitments.resolve(commitment_id, actor="owner")
 
     async def forget_commitment(self, commitment_id: int, *, actor: str = "owner") -> ForgetReport:
         if self._commitments is None:

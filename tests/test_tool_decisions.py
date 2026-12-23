@@ -326,3 +326,16 @@ async def test_approved_observation_recovery_is_single_use(db):
     await kit.loop.execute_decision(card.id, APPROVED)
     handler.assert_not_awaited()
     assert not await db.fetchval("SELECT count(*) FROM write_operations")
+
+
+def test_reconnected_schema_shapes_never_carry_over_constraints():
+    from aether.tools.model import model_from_schema
+
+    shape = {"properties": {"quantity": {"type": "integer"}}, "required": ["quantity"]}
+    model = model_from_schema("catalog.order", shape)
+    assert model_from_schema("catalog.order", shape) is model
+    assert model_from_schema("catalog.order", dict(shape, required=[])) is not model
+    assert (
+        model_from_schema("catalog.order", dict(shape, properties={"quantity": {"type": "string"}}))
+        is not model
+    )

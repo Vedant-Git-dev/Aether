@@ -3,10 +3,8 @@
 A skill is deterministic code the worker runs in phases: it DETECTS
 opportunities from memory and the profile, PLANS one task in a few
 plain fields, RUNS it with the tools the policy allows, and
-REVALIDATES before anything the user approved actually fires. The model
-is never in this loop — detection and planning are code, and the only
-judgment a skill makes is the honest kind: a score and a plain-words
-label.
+REVALIDATES before anything the user approved actually fires. Detection and initial planning are code. Preparation can delegate
+investigation to the model behind a narrower provider read gate.
 
 The phases gate tools in code, not in prompts. detect and plan receive
 an executor that only accepts reads — the worker wraps it before
@@ -15,9 +13,8 @@ the full executor, where the policy still parks anything outbound for
 approval. A skill that tries to make a change while planning is refused
 in plain words before the policy is even asked.
 
-These three skills are examples of the shape, deliberately small:
-they demonstrate each seam (a parked send, a web lookup kept as a note,
-a sandbox job) without pretending to more judgment than code has.
+The preparation skill offers only permitted observations from the registry.
+Its draft is a private result, not permission for a subsequent send.
 """
 
 from __future__ import annotations
@@ -50,6 +47,8 @@ class EventReader(Protocol):
     async def recent_memorable(self, limit: int = 50, hours: float | None = None) -> list[Any]: ...
 
     async def get(self, event_id: int) -> Any | None: ...
+
+    async def open_promises(self, events: list[Any]) -> list[tuple[Any, int, str]]: ...
 
 
 class Skill(Protocol):

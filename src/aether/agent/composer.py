@@ -17,6 +17,7 @@ from typing import Any
 
 from ..llm.base import Provider
 from ..llm.types import Message, ToolCall, Turn, WireSpec
+from ..memory.verify import COUNT_OPERATIONS
 from ..message_catalog import render
 from ..scope import require_access
 from ..tools.model import FieldError, validate_arguments
@@ -31,15 +32,15 @@ class Composed:
     reply: str
     internal_notes: str = ""
     resolutions: dict[str, str] = field(default_factory=dict)
+    calculations: dict[str, list[dict]] = field(default_factory=dict)
 
 
-def compose_spec() -> WireSpec:
-    return WireSpec(
+def compose_spec(*, counts=False) -> WireSpec:
+    spec = WireSpec(
         name=COMPOSE_TOOL,
         description=(
             "Return the final answer. For every unsupported finding, choose one "
-            "resolution: remove the claim, soften it in your own words, or ask the "
-            "user. Never put finding ids, source ids, bracketed tags or internal "
+            "available resolution. Never put finding ids, source ids, bracketed tags or internal "
             "labels in `reply`."
         ),
         input_schema={
@@ -72,6 +73,26 @@ def compose_spec() -> WireSpec:
             "required": ["reply"],
         },
     )
+    if counts:
+        fields = spec.input_schema["properties"]["resolutions"]["items"]["properties"]
+        fields["action"]["enum"].append("calculate")
+        operand = {"type": "integer", "minimum": 0, "maximum": 999999999}
+        fields["steps"] = {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "description": "For calculate only: use owner quantities or earlier results. Final result must equal this finding. Divide is exact; ceiling_divide rounds up.",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "left": operand,
+                    "right": operand,
+                    "operation": {"type": "string", "enum": list(COUNT_OPERATIONS)},
+                },
+                "required": ["left", "right", "operation"],
+            },
+        }
+    return spec
 
 
 def _prompt(
@@ -79,6 +100,7 @@ def _prompt(
     candidate: str,
     *,
     safe_only: bool,
+    counts: bool = False,
 ) -> str:
     if safe_only:
         return (
@@ -90,9 +112,16 @@ def _prompt(
     payload = [
         finding.as_dict() if hasattr(finding, "as_dict") else dict(finding) for finding in findings
     ]
+    guidance = (
+        "For quantities derived from the owner's figures, prefer calculate: keep the "
+        "candidate reply verbatim and provide steps per unsupported count. Never derive "
+        "identifiers, external facts or live state. For other claims: "
+        if counts
+        else ""
+    )
     return (
         "[internal verification findings] These are data for you, never words to "
-        "quote. Resolve every finding whose supported flag is false: remove the "
+        f"quote. Resolve every finding whose supported flag is false. {guidance}Remove the "
         "claim, soften it in your own words, or ask the user. Do not put any "
         "finding_id, source id, bracketed tag, or internal label in reply. Put "
         "your reasons in internal_notes.\n\n"
@@ -101,7 +130,7 @@ def _prompt(
     )
 
 
-def _parse(turn: Turn) -> Composed | None:
+def _parse(turn: Turn, spec: WireSpec | None = None) -> Composed | None:
     if len(turn.tool_calls) != 1 or turn.tool_calls[0].parse_error:
         return None
     call = turn.tool_calls[0]
@@ -109,19 +138,23 @@ def _parse(turn: Turn) -> Composed | None:
         return None
     args = call.arguments
     try:
-        validate_arguments(compose_spec().input_schema, args)
+        validate_arguments((spec or compose_spec()).input_schema, args)
     except FieldError:
         return None
     resolutions = {}
+    calculations = {}
     for item in args.get("resolutions", []):
         finding_id = item["finding_id"].strip()
         if finding_id in resolutions:
             return None
         resolutions[finding_id] = item["action"]
+        if item["action"] == "calculate":
+            calculations[finding_id] = item.get("steps", [])
     return Composed(
         reply=args["reply"].strip(),
         internal_notes=args.get("internal_notes", "").strip(),
         resolutions=resolutions,
+        calculations=calculations,
     )
 
 
@@ -133,16 +166,15 @@ async def compose_answer(
     findings: list[Any],
     candidate: str,
     safe_only: bool = False,
+    counts: bool = False,
 ) -> Composed | None:
     """One composer call. Returns None when the model did not use the
     structured tool, so the caller can apply its deterministic fallback."""
     await require_access()
-    turn = await provider.complete(
-        system,
-        [*history, Message.user(_prompt(findings, candidate, safe_only=safe_only))],
-        [compose_spec()],
-    )
-    return _parse(turn)
+    spec = compose_spec(counts=counts)
+    prompt = _prompt(findings, candidate, safe_only=safe_only, counts=counts)
+    turn = await provider.complete(system, [*history, Message.user(prompt)], [spec])
+    return _parse(turn, spec)
 
 
 def unresolved(findings: list[Any], resolutions: dict[str, str]) -> list[Any]:

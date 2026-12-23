@@ -170,7 +170,12 @@ class ContextBuilder:
             log.warning("could not read the disputed facts", exc_info=True)
             return []
         if disputed and isinstance(self._store, EventStore):
-            disputed = [fact for fact in disputed if self._store.visible_sources(fact.provenance)]
+            # Never put the words of an outside claim into a model instruction.
+            disputed = [
+                fact
+                for fact in disputed
+                if fact.origin == "statement" and self._store.visible_sources(fact.provenance)
+            ]
         if not disputed:
             return []
         questions = [self._facts.question_text(fact) for fact in disputed]

@@ -49,7 +49,7 @@ async def test_focus_requires_a_matching_commitment(case):
 @pytest.fixture
 async def work(db):
     world = await _world(db)
-    async with world.control.access.change(LEGACY):
+    async with world.control.access.change(LEGACY.model_copy(update={"continuity": "delegation"})):
         pass
     return WorkStore(world.control.access, enabled=True), world
 
@@ -75,11 +75,20 @@ async def test_work_upgrade_recovery_and_rotation(db):
     one, two = uuid4(), uuid4()
     with pytest.raises(AccessChanged):
         await store.change(one, start("Marker"))
-    async with access.change(LEGACY):
+    async with access.change(LEGACY.model_copy(update={"continuity": "delegation"})):
         pass
     for key in (one, two):
         await store.change(key, start("Marker"))
     await db.execute(migration)
+    upgrade = Path("src/aether/migrations/042_reviewed_methods.sql").read_text()
+    await db.execute(upgrade.rsplit("CREATE INDEX", 1)[0])
+    await db.execute(upgrade)
+    assert not await db.fetchval("SELECT count(method_token) FROM work_items")
+    routing = Path("src/aether/migrations/043_delegated_work.sql").read_text()
+    await db.execute(routing.split(";")[0])
+    await db.execute(routing)
+    await db.execute(routing)
+    assert not await db.fetchval("SELECT count(*) FROM work_items WHERE delegated")
     assert not await run_migrations(db) and not await schema_violations(db)
     row = await db.fetchrow("SELECT * FROM work_items WHERE id=$1", one)
     assert row["key_version"] == "k1" and b"Marker" not in row["body_enc"]
@@ -261,7 +270,10 @@ async def test_scoped_receipts_survive_restart_and_model_switch(db, work):
 
 
 @pytest.mark.integration
-async def test_chat_change_requires_fresh_approval(db, work):
+async def test_direct_chat_change_runs_but_custom_review_still_checks_revision(db, work):
+    from aether.authz.policy import Policy
+    from aether.config import AuthzRule
+
     store, world = work
     kit = _chat(world, db, None)
     loop = kit.loop
@@ -287,13 +299,12 @@ async def test_chat_change_requires_fresh_approval(db, work):
         trace = []
         result = await loop._execute(call, trace=trace)
         assert "Marker" not in str(trace)
-        assert result.status == "pending", result.content
-        assert not (await store.inspect(home=SCOPE.key))["items"]
-    await loop.decide(result.pending_ref, "approve")
+        assert result.status == "ok", result.content
+        assert not result.pending_ref
     item = (await store.inspect())["items"][0]
     assert item["title"] == "Marker"
     assert "Marker" not in str(kit.events.ingested)
-    assert (await loop._approvals.get(result.pending_ref)).params == args
+    loop._policy = Policy([AuthzRule(tool_pattern=r"work.*change", decision="approve")])
     with (
         at_revision(1),
         use_scope(SCOPE),

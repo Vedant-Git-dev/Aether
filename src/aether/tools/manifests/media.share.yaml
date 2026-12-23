@@ -3,7 +3,7 @@ id: media.share
 legacy: share_media
 risk: external
 decision: allow
-provenance: none
+provenance: owner
 core: false
-summary: Ask to send a stored file by ID and kind to the requesting owner chat.
+summary: Send a stored file by ID and kind to the requesting owner chat.
 mode: effect

@@ -41,6 +41,15 @@ class Budget:
         self._counters = counters
         self._config = config
 
+    async def reserve_task(self, conn, day: str) -> bool:
+        """Reserve one shared task slot. Tokens and sandbox time are separate."""
+        from ..counters import DailyCounters
+
+        counters = DailyCounters(conn)
+        if await Budget(counters, self._config).exhausted(day):
+            return False
+        return await counters.reserve(day, "tasks", self._config.max_tasks_per_day)
+
     async def room(self, day: str | None = None) -> int:
         """How many more tasks may run today — zero the moment any budget
         is spent (fail-safe: a cycle never starts a task it can't pay
@@ -62,6 +71,14 @@ class Budget:
         if seconds >= self._config.max_sandbox_minutes_per_day * 60:
             return "today's sandbox time"
         return None
+
+    async def reserve_notice(self, day):
+        if reserve := getattr(self._counters, "reserve", None):
+            return await reserve(day, "notifications", self._config.notify_daily_cap)
+        if not await self.notify_room(day):
+            return False
+        await self.charge(day, notifications=1)
+        return True
 
     async def notify_room(self, day: str | None = None) -> bool:
         """True when today's result-notification cap still has room — the

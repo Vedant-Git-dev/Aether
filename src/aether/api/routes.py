@@ -15,7 +15,7 @@ import hmac
 import json
 import logging
 import secrets
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -24,6 +24,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 
 from .. import restart
+from ..agent.settings import Directions
 from ..agent.tools import describe_call, whatsapp_action, with_plain_event
 from ..agent.traces import panel_payload
 from ..apps_catalog import CATALOG, recipe_for
@@ -31,11 +32,13 @@ from ..config import is_legacy_composio_server
 from ..connectors.whatsapp.pairing import PairError
 from ..memory.access import MemoryPreferences
 from ..memory.crypto import CryptoError
+from ..memory.storage import OutputUnavailable
 from ..memory.work import WorkChange
 from ..origin import panel_action
 from ..proactive import DONE
+from ..proactive.attention import ReviewChange
 from ..providers.types import ProviderError
-from ..scope import AccessChanged
+from ..scope import AccessChanged, use_scope
 from ..settings_catalog import ALL_FIELD_PATHS, credential_for, settings_feed
 from ..whatsapp_identity import contact, phone
 from ..workspace import SecretRejected, WorkspaceEntry, WorkspaceWriteError, parse_entries
@@ -46,7 +49,15 @@ log = logging.getLogger("aether.api")
 
 async def _no_memory_cache(request: Request, response: Response):
     if request.url.path.startswith(
-        ("/api/memory", "/api/traces", "/api/profile", "/api/workspace", "/api/work")
+        (
+            "/api/memory",
+            "/api/traces",
+            "/api/profile",
+            "/api/workspace",
+            "/api/work",
+            "/api/settings/responsibilities",
+            "/api/proactive/tasks",
+        )
     ):
         response.headers["Cache-Control"] = "no-store"
 
@@ -1025,6 +1036,39 @@ async def set_personality(
     return {"ok": True, "text": saved}
 
 
+@router.get("/api/settings/responsibilities")
+async def get_responsibilities(request: Request, token: str | None = None) -> dict:
+    if not _authorized(request, token):
+        raise HTTPException(status_code=401, detail="bad or missing token")
+    state = request.app.state
+    settings = getattr(state, "agent_settings", None)
+    if not settings or not hasattr(settings, "responsibilities"):
+        raise HTTPException(status_code=503, detail="Ongoing responsibilities are unavailable.")
+    config = state.config.proactive
+    surfaces = getattr(state, "surfaces", None)
+    return {
+        "items": (await settings.responsibilities()).items,
+        "channels": sorted(surfaces.draft_channels().values()) if surfaces else [],
+        "enabled": config.enabled and "preparation" in config.skills,
+        "task_limit": config.max_tasks_per_day,
+        "notice_limit": config.notify_daily_cap,
+        "interval_minutes": config.interval_minutes,
+    }
+
+
+@router.put("/api/settings/responsibilities")
+async def put_responsibilities(
+    body: Directions, request: Request, token: str | None = None
+) -> dict:
+    if not _authorized(request, token):
+        raise HTTPException(status_code=401, detail="bad or missing token")
+    settings = getattr(request.app.state, "agent_settings", None)
+    if not settings or not hasattr(settings, "set_responsibilities"):
+        raise HTTPException(status_code=503, detail="Ongoing responsibilities are unavailable.")
+    await settings.set_responsibilities(body)
+    return await get_responsibilities(request, token)
+
+
 @router.get("/api/settings/apps")
 async def apps_feed(request: Request, token: str | None = None) -> dict:
     """Read-only view of what's actually connected: the native messaging
@@ -1261,14 +1305,33 @@ async def _work(request, *, key=None, change=None, **options):
         raise HTTPException(401, "Sign in to manage work.", headers=headers)
     try:
         store = request.app.state.work
-        if change and change.action == "link":
-            options = await work_choices(request)
+        if change and change.kind and change.action in ("link", "add_output", "revise_output"):
+            options = await work_choices(request, outputs=change.action != "link")
             if not any(
                 o["kind"] == change.kind and o["id"] == change.reference for o in options["choices"]
             ):
                 raise LookupError
         if change:
-            return await store.change(key, change)
+            result = await store.change(key, change)
+            if change.action == "preview_handoff" and not await store.access.current(
+                change.access_revision
+            ):
+                raise AccessChanged
+            if change.action in ("preview_output", "download_output"):
+                if not await store.access.current(change.access_revision):
+                    raise AccessChanged
+                headers.update(
+                    {
+                        "X-Content-Type-Options": "nosniff",
+                        "Content-Security-Policy": "sandbox; default-src 'none'",
+                    }
+                )
+                if change.action == "preview_output":
+                    headers["X-Output-Review"] = result["review"]
+                else:
+                    headers["Content-Disposition"] = 'attachment; filename="output"'
+                return Response(result["data"], media_type=result["mime"], headers=headers)
+            return result
         return await store.inspect(key=key, **options)
     except AccessChanged:
         raise HTTPException(
@@ -1276,6 +1339,8 @@ async def _work(request, *, key=None, change=None, **options):
         ) from None
     except LookupError:
         raise HTTPException(404, "That work is no longer available.", headers=headers) from None
+    except OutputUnavailable as exc:
+        raise HTTPException(409, str(exc), headers=headers) from None
     except ValueError:
         raise HTTPException(
             400, "Check the details and confirm any outstanding decision.", headers=headers
@@ -1294,7 +1359,7 @@ async def list_work(request: Request, cursor: UUID | None = None):
 
 
 @router.get("/api/work/choices")
-async def work_choices(request: Request):
+async def work_choices(request: Request, outputs: bool = False):
     # Resolve labels on demand from the same owner views. Never pin a file
     # or save a copy of a source's contents on the objective.
     if not _authorized(request, None):
@@ -1302,22 +1367,30 @@ async def work_choices(request: Request):
     state = request.app.state
     store = state.work
     rev, prefs = await store.access.read()
-    if not store.enabled or not rev or prefs.restricted:
+    if not store.enabled or not rev or not prefs.allows("local"):
         raise HTTPException(409, "Work is paused.")
     options = []
-    for row in await state.views.commitments_view(limit=30):
-        options.append({"kind": "commitment", "id": row.id, "plain": "Promise: " + row.text[:140]})
+    if not outputs:
+        for row in await state.views.commitments_view(limit=30):
+            options.append(
+                {"kind": "commitment", "id": row.id, "plain": "Promise: " + row.text[:140]}
+            )
     for row in await state.proactive_store.list(limit=30):
+        if outputs and (row.memory_revision != rev or row.media_id is not None):
+            continue
         options.append({"kind": "job", "id": row.id, "plain": "Background job: " + row.label})
-    for row in await state.approvals.list_pending(limit=30):
-        options.append(
-            {
-                "kind": "approval",
-                "id": row.id,
-                "plain": "Approval: " + describe_call(row.tool_name, row.params),
-            }
-        )
+    if not outputs:
+        for row in await state.approvals.list_pending(limit=30):
+            options.append(
+                {
+                    "kind": "approval",
+                    "id": row.id,
+                    "plain": "Approval: " + describe_call(row.tool_name, row.params),
+                }
+            )
     for row in await state.media_store.recent(limit=30):
+        if outputs and (row.origin not in ("edit", "generated") or row.size > 16 * 1024**2):
+            continue
         options.append(
             {
                 "kind": "artifact",
@@ -1330,6 +1403,30 @@ async def work_choices(request: Request):
     return {"choices": options}
 
 
+async def _attention(request, change=None):
+    headers = {"Cache-Control": "no-store"}
+    if not _authorized(request, None):
+        raise HTTPException(401, "Sign in to review work.", headers=headers)
+    try:
+        return await request.app.state.attention.review(change)
+    except AccessChanged:
+        raise HTTPException(
+            409, "Refresh and check the latest review queue.", headers=headers
+        ) from None
+    except Exception:
+        raise HTTPException(503, "Could not verify the review queue.", headers=headers) from None
+
+
+@router.get("/api/work/review")
+async def review_queue(request: Request):
+    return await _attention(request)
+
+
+@router.post("/api/work/review")
+async def review_change(request: Request, body: ReviewChange):
+    return await _attention(request, body)
+
+
 @router.get("/api/work/{key}")
 async def inspect_work(request: Request, key: UUID):
     return await _work(request, key=key)
@@ -1338,6 +1435,47 @@ async def inspect_work(request: Request, key: UUID):
 @router.post("/api/work/{key}")
 async def change_work(request: Request, key: UUID, body: WorkChange):
     return await _work(request, key=key, change=body)
+
+
+class ProfileRevision(BaseModel, extra="forbid", strict=True):
+    expected: int = Field(ge=0)
+    version: str = Field(min_length=1, max_length=128)
+    position: int | None = Field(default=None, ge=0)
+    text: str = Field(max_length=500)
+    claim: int | None = Field(default=None, gt=0)
+
+
+@router.get("/api/memory/profile")
+async def memory_profile(request: Request):
+    if not _authorized(request, None):
+        raise HTTPException(401, "Sign in to review your profile.")
+    workspace = getattr(request.app.state, "workspace", None)
+    if not workspace:
+        return None
+    expected, _ = await _memory_control(request).access.read()
+    return {"expected": expected, **await workspace.knowledge()}
+
+
+@router.put("/api/memory/profile")
+async def revise_profile(request: Request, body: ProfileRevision):
+    if not _authorized(request, None):
+        raise HTTPException(401, "Sign in to change your profile.")
+    workspace = getattr(request.app.state, "workspace", None)
+    if not workspace:
+        raise HTTPException(503, "Your workspace is unavailable.")
+    try:
+        await _memory_control(request).revise_profile(workspace, **body.model_dump())
+    except AccessChanged as exc:
+        raise HTTPException(409, "Memory changed. Refresh before editing again.") from exc
+    except ValueError as exc:
+        raise HTTPException(
+            422, "Review the entry. Use a single line without credentials or duplicate settings."
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            503, "Could not verify your profile. Refresh before editing again."
+        ) from exc
+    return await memory_profile(request)
 
 
 @router.get("/api/memory/controls")
@@ -1350,7 +1488,11 @@ async def memory_controls(request: Request):
         raise HTTPException(
             503, "Memory preferences are unavailable. Nothing was enabled."
         ) from exc
-    return {"revision": revision, "preferences": preferences.model_dump()}
+    return {
+        "revision": revision,
+        "preferences": preferences.model_dump(),
+        "ceiling": request.app.state.config.continuity_ceiling,
+    }
 
 
 @router.put("/api/memory/controls")
@@ -1358,7 +1500,13 @@ async def update_memory_controls(request: Request, body: MemoryUpdate):
     if not _authorized(request, None):
         raise HTTPException(401, "Sign in to change memory.")
     try:
-        async with _memory_control(request).access.change(body.preferences, expected=body.revision):
+        access = _memory_control(request).access
+        rev, previous = await access.read()
+        if rev != body.revision or not previous.accepts(
+            body.preferences, request.app.state.config.continuity_ceiling
+        ):
+            raise AccessChanged
+        async with access.change(body.preferences, expected=rev):
             pass
     except AccessChanged as exc:
         raise HTTPException(409, "Memory changed. Refresh and review your choices.") from exc
@@ -1408,6 +1556,29 @@ async def memory_claims(request: Request, limit: int = 50, token: str | None = N
     return {"claims": claims}
 
 
+@router.post("/api/memory/commitments/{commitment_id}/keep/{update_id}")
+async def keep_commitment(request: Request, commitment_id: int, update_id: int) -> dict:
+    if not _authorized(request, None):
+        raise HTTPException(401, "Sign in to manage promises.")
+    if not all(0 < value < 2**63 for value in (commitment_id, update_id)):
+        raise HTTPException(400, "Choose an open promise and its update.")
+    if not await _memory_control(request).keep_commitment(commitment_id, update_id):
+        raise HTTPException(409, "That update is no longer current. Refresh to review the promise.")
+    return {"kept": True}
+
+
+@router.post("/api/memory/commitments/{commitment_id}/complete")
+async def complete_commitment(request: Request, commitment_id: int) -> dict:
+    if not _authorized(request, None):
+        raise HTTPException(401, "Sign in to manage promises.")
+    if not 0 < commitment_id < 2**63:
+        raise HTTPException(400, "Choose an open promise.")
+    control = _memory_control(request)
+    if not await control.complete_commitment(commitment_id):
+        raise HTTPException(409, "This promise is no longer open. Refresh to see the latest list.")
+    return {"completed": True, "overview": await control.overview()}
+
+
 @router.post("/api/memory/forget")
 async def memory_forget(body: MemoryForgetBody, request: Request, token: str | None = None) -> dict:
     """Forget one item for good. Audited; the tombstone keeps it gone."""
@@ -1434,6 +1605,44 @@ async def memory_forget(body: MemoryForgetBody, request: Request, token: str | N
         "forgot": True,
         "note": report.note,
         "overview": await control.overview(),
+    }
+
+
+@router.get("/api/tasks/priorities")
+async def task_priorities(request: Request, response: Response):
+    """An on-demand owner-wide view. Do not republish chat-local material."""
+    headers = {"Cache-Control": "no-store"}
+    response.headers.update(headers)
+    if not _authorized(request, None):
+        raise HTTPException(401, "Sign in to review priorities.", headers=headers)
+    try:
+        access = _memory_control(request).access
+        revision, prefs = await access.read()
+        if prefs.restricted:
+            return {"paused": True, "items": []}
+        now = datetime.now(UTC)
+        with use_scope(None):
+            rows = await request.app.state.views.priorities(now=now, require_source=True)
+        if not await access.current(revision):
+            raise AccessChanged
+    except AccessChanged as exc:
+        raise HTTPException(
+            409, "Memory changed. Refresh your priorities.", headers=headers
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(503, "Could not check your priorities.", headers=headers) from exc
+    return {
+        "paused": False,
+        "items": [
+            {
+                "id": row.id,
+                "plain": row.text[:240],
+                "waiting": row.kind == "awaiting_reply",
+                "overdue": bool(row.due_at and row.due_at < now),
+                "due": row.due_at,
+            }
+            for row in rows
+        ],
     }
 
 
@@ -1581,6 +1790,8 @@ _WORKSPACE_FILES = ("identity", "soul", "agents", "user", "memory")
 # the verdict buttons a finished row offers — the same options the chat
 # surfaces got, decided in one place so the panel can't drift from them
 def _verdict_options(task) -> list[str]:
+    if task.skill == "preparation" and (not task.result or (task.plan or {}).get("deleted")):
+        return []
     if task.status == "waiting" and not (task.plan or {}).get("approval_id"):
         return []
     if task.status not in (DONE, "waiting") or task.feedback is not None:
@@ -1590,6 +1801,30 @@ def _verdict_options(task) -> list[str]:
         if (task.plan or {}).get("approval_id") is not None
         else ["approve", "discard"]
     )
+
+
+def _task_status(task):
+    # Never return the private review, including results saved by earlier versions.
+    if task.skill != "preparation":
+        return task.result
+    if task.status == "failed":
+        return "The check could not finish. Check your connections and directions."
+    if task.status != DONE or not task.result:
+        return None
+    plan = task.plan or {}
+    if plan.get("deleted"):
+        return "Private draft deleted."
+    if plan.get("decision_pending") and not task.feedback:
+        return "A decision is waiting for private delivery. You can ask for the draft in a connected chat."
+    if plan.get("kept_private"):
+        return "Prepared quietly. Ask for your saved work in a connected private chat."
+    targets = set(plan.get("chats", []))
+    delivered = targets.intersection(plan.get("delivered", []))
+    if delivered and delivered == targets:
+        return "Prepared work delivered to all connected private chats."
+    if delivered:
+        return f"Delivery confirmed in {len(delivered)} of {len(targets)} private chats. Ask for the draft in a connected chat."
+    return "Delivery not confirmed. Ask for your saved draft in a connected private chat."
 
 
 @router.get("/api/proactive/tasks")
@@ -1613,7 +1848,7 @@ async def proactive_tasks_feed(
                 "skill": t.skill,
                 "label": t.label,
                 "status": t.status,
-                "result": t.result,
+                "result": _task_status(t),
                 "feedback": t.feedback,
                 "feedback_note": t.feedback_note,
                 "provider": t.provider,

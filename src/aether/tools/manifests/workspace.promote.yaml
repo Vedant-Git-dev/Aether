@@ -3,6 +3,6 @@ id: workspace.promote
 legacy: workspace_promote
 risk: write
 decision: allow
-provenance: none
+provenance: owner
 core: false
 summary: Move an existing daily note into memory using its date and entry ID.

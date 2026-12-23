@@ -261,10 +261,6 @@ class AgentConfig(BaseModel):
     # silence. Long enough that a legitimate long tool (a sandbox job
     # runs up to workbench.job_timeout_minutes) never trips it.
     turn_timeout_seconds: float = 600.0
-    # the web search tool's own brake — shared by chat and the background
-    # worker, counted per day, so the free search allowance can't be
-    # burned in one afternoon
-    max_searches_per_day: int = 25
     # the interruption budget: unprompted commentary waits out this window
     # (local time, wraps midnight) unless an observation scores at/above the
     # urgent threshold. Replies to the user never wait.
@@ -386,6 +382,7 @@ class PollTool(BaseModel):
 
 class MCPServerConfig(BaseModel):
     name: str
+    trusted_reads: dict[str, str] = Field(default_factory=dict)
     transport: TransportConfig = Field(default_factory=TransportConfig)
     poll_tools: list[PollTool] = Field(default_factory=list)
     enabled: bool = True
@@ -523,7 +520,9 @@ class ProactiveConfig(BaseModel):
     # the notification brake for results (quiet hours ride their own budget)
     notify_daily_cap: int = 5
     # which skills the worker may run; names not in the registry are ignored
-    skills: list[str] = Field(default_factory=lambda: ["followups", "research", "media"])
+    skills: list[str] = Field(
+        default_factory=lambda: ["followups", "research", "media", "preparation"]
+    )
     # -- the proactive path (plan.md section 6) --
     # due commitment reminders (24h/2h/15m scaled by urgency, then one
     # overdue). Event alerts live in `alerts` and run on their own switch.

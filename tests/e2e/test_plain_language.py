@@ -18,6 +18,7 @@ import pytest
 pytestmark = pytest.mark.e2e
 
 PAGES = [
+    "home",
     "activity",
     "tasks",
     "alerts",
@@ -91,6 +92,9 @@ def test_no_raw_tokens_on_any_page(page, live_server, token) -> None:
         page.wait_for_timeout(400)
     page.wait_for_selector('[data-testid="trace-row"][data-open="1"] [data-testid="trace-call"]')
     page.wait_for_timeout(400)
+    page.get_by_text(
+        "I included earlier records that matched your question.", exact=False
+    ).first.wait_for()
     _scan(page.locator("body").inner_text(), "traces (all expanded)")
 
 
@@ -194,11 +198,44 @@ def test_plain_renderings_against_the_fixture(page, live_server, token) -> None:
     assert "you — favourite tea: masala chai" in text
     assert "search by meaning is on" in text
 
+    claim = page.get_by_test_id("memory-claim-fact-1")
+    claim.get_by_text("View source").click()
+    assert "an email from Sam" in claim.inner_text()
+    claim.get_by_text("Correct in my profile").click()
+    page.get_by_label("Standing entry in your own words").fill("Favourite tea: mint")
+    page.get_by_role("button", name="Save to profile").click()
+    page.get_by_text("Profile updated.").wait_for()
+    claim.wait_for(state="detached")
+    page.get_by_text("Favourite tea: mint").wait_for()
+
+    promise = page.get_by_test_id("memory-claim-commitment-2")
+    assert "I sent Sam the deck." in promise.inner_text()
+    promise.get_by_role("button", name="Still open").click()
+    page.get_by_text("Kept open. I’ll ignore this update for this promise.").wait_for()
+    assert "I sent Sam the deck." not in promise.inner_text()
+    promise.get_by_role("button", name="Mark done").click()
+    page.get_by_text("Marked done. The original message is unchanged.").wait_for()
+    promise.wait_for(state="detached")
+    count = page.get_by_text("open promises", exact=True).locator("..")
+    assert count.get_by_text("0", exact=True).is_visible()
+    assert page.get_by_test_id("memory-item-3").is_visible()
+
     evidence = page.get_by_test_id("memory-claim-evidence-3")
     assert "Partial web excerpt: Service starts at noon." in evidence.inner_text()
     evidence.get_by_role("button", name="Forget", exact=True).click()
     evidence.get_by_role("button", name="Forget it").click()
     evidence.wait_for(state="detached")
+    local = page.get_by_role("radio", name="Remember work", exact=False)
+    learning = page.get_by_role("radio", name="Summarize eligible", exact=False)
+    assert learning.is_disabled()
+    local.click()
+    page.get_by_text("Memory choices saved.").wait_for()
+    assert learning.is_enabled()
+    page.reload()
+    assert local.is_checked()
+    page.get_by_role("radio", name="Off", exact=True).click()
+    page.get_by_text("Memory choices saved.").wait_for()
+    assert learning.is_disabled()
     private = page.get_by_role("checkbox", name="Private chat", exact=False)
     private.click()
     page.get_by_text("Memory choices saved.").wait_for()
@@ -718,6 +755,11 @@ def test_work_explains_waiting_and_recovers_a_stale_edit(page, live_server, toke
     work.get_by_text("Waiting for: Choose the entrance").wait_for()
     assert "Last confirmed progress: Measured the rooms" in work.inner_text()
     assert "Next step: Send the selected layout" in work.inner_text()
+    work.get_by_role("button", name="Review and accept").click()
+    assert "Measured the rooms" in work.get_by_label("Steps", exact=True).input_value()
+    assert work.get_by_label("Scope", exact=True).input_value() == "local"
+    work.get_by_label("Quality checks").fill("Compare the measurements")
+    work.get_by_role("button", name="Go back").click()
     work.get_by_role("button", name="Resume").click()
     work.get_by_label("How was the blocker resolved?").fill("North entrance")
     work.get_by_role("button", name="Confirm change").click()
@@ -725,3 +767,187 @@ def test_work_explains_waiting_and_recovers_a_stale_edit(page, live_server, toke
     work.get_by_role("button", name="Resume").click()
     assert not work.get_by_label("How was the blocker resolved?").input_value()
     _scan(work.inner_text(), "saved work")
+
+
+def test_output_comparison_and_exact_local_download(page, live_server, token):
+    page.add_init_script(f"localStorage.setItem('aether_token', '{token}')")
+    page.goto(f"{live_server}/#/tasks")
+    work = page.get_by_role("region", name="Ongoing work")
+
+    def click(name):
+        work.get_by_role("button", name=name, exact=True).click()
+
+    click("Review version 1")
+    work.get_by_text("Front entrance", exact=True).wait_for()
+    assert not work.get_by_text("Approve and download", exact=False).count()
+    click("Review version 2")
+    work.get_by_text("North entrance", exact=True).wait_for()
+    assert "Front entrance" in work.inner_text()
+    _scan(work.inner_text(), "output comparison")
+    click("Refresh work")
+    work.get_by_text("North entrance", exact=True).wait_for(state="detached")
+    assert not work.get_by_text("Front entrance", exact=True).count()
+    click("Review version 1")
+    work.get_by_text("Front entrance", exact=True).wait_for()
+    click("Review version 2")
+    click("Save revision")
+    assert work.locator("textarea[name=draft]").input_value() == "North entrance"
+    click("Go back")
+    click("Request changes")
+    work.get_by_label("What needs to change?", exact=False).fill("Check access")
+    click("Go back")
+    click("Select this version")
+    assert "History stays" in work.inner_text()
+    click("Go back")
+    with page.expect_download() as download:
+        click("Approve and download version 2 to this browser")
+    assert download.value.path().read_bytes() == b"North entrance"
+    work.get_by_text("Download requested.", exact=False).wait_for()
+
+
+def test_review_and_remove_private_handoff(page, live_server, token):
+    page.add_init_script(f"localStorage.setItem('aether_token', '{token}')")
+    page.goto(f"{live_server}/#/tasks")
+    work = page.get_by_role("region", name="Ongoing work")
+
+    def click(label):
+        work.get_by_role("button", name=label, exact=True).click()
+
+    click("Prepare handoff")
+    work.get_by_label("Private destination").select_option(
+        label="Telegram private chat for account 1"
+    )
+    work.get_by_label("What to share").select_option(label="Objective and Layout notes, version 2")
+    click("Review text")
+    form = work.locator("form")
+    form.get_by_text("North entrance", exact=False).wait_for()
+    assert (
+        "Front entrance" not in form.inner_text() and "Measured the rooms" not in form.inner_text()
+    )
+    assert "Nothing is sent" in form.inner_text()
+    _scan(work.inner_text(), "handoff review")
+    click("Allow for 15 minutes")
+    work.get_by_text("Created a private reference.", exact=False).wait_for()
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    click("Copy private reference")
+    work.get_by_text("Reference copied.", exact=False).wait_for()
+    assert page.evaluate("navigator.clipboard.readText() ").startswith("/handoff ")
+    assert "/handoff" not in work.inner_text()
+    _scan(work.inner_text(), "linked work")
+    click("Remove handoff")
+    click("Confirm change")
+    work.get_by_text("Removed the handoff.", exact=False).wait_for()
+    work.get_by_role("button", name="Prepare handoff").wait_for()
+
+
+def test_review_and_stop_draft_checks(page, live_server, token):
+    page.add_init_script(f"localStorage.setItem('aether_token', '{token}')")
+    page.goto(f"{live_server}/#/tasks")
+    work = page.get_by_role("region", name="Ongoing work")
+
+    def click(name):
+        work.get_by_role("button", name=name, exact=True).click()
+
+    click("Redirect")
+    work.get_by_label("Objective", exact=True).fill("Check entrance notes")
+    click("Confirm change")
+    click("Plan draft checks")
+    work.get_by_label("Draft to check").select_option(label="Layout notes, version 2")
+    click("Start reviewed checks")
+    work.get_by_text("Choose at least one check before starting.", exact=True).wait_for()
+    work.get_by_label("Required text").fill("North")
+    work.get_by_label("Maximum words").fill("25")
+    click("Start reviewed checks")
+    work.get_by_text("0 of 2 checks verified.", exact=False).wait_for()
+    assert "Required text: North" in work.inner_text()
+    _scan(work.inner_text(), "draft checks")
+    click("Stop checks")
+    click("Confirm change")
+    work.get_by_role("button", name="Plan draft checks").wait_for()
+    assert "historical only" in work.inner_text()
+
+
+def test_private_review_and_notice_controls(page, live_server, token):
+    page.add_init_script(f"localStorage.setItem('aether_token', '{token}')")
+    page.goto(f"{live_server}/#/tasks")
+    review = page.get_by_role("region", name="Work review")
+
+    def click(name):
+        review.get_by_role("button", name=name, exact=True).click()
+
+    click("Start private review")
+    review.get_by_text("Waiting: Choose the layout").wait_for()
+    daily = review.get_by_label("Daily brief for new changes")
+    assert not daily.is_checked()
+    daily.check()
+    click("Save notice settings")
+    review.get_by_text("Choose a verified private chat for notices.").wait_for()
+    review.get_by_label("Private destination").select_option(
+        label="Telegram private chat for account 1"
+    )
+    click("Save notice settings")
+    review.get_by_text("Review updated.").wait_for()
+    click("Mute work updates")
+    click("Unmute work updates")
+    click("Snooze one hour")
+    review.get_by_text("No changes to review.").wait_for()
+    assert daily.is_checked()
+    _scan(review.inner_text(), "work review")
+    click("Stop and clear review")
+    review.get_by_text("Review stopped and feedback removed.").wait_for()
+
+
+def test_saved_priorities_close_the_same_promise_as_memory(page, live_server, token):
+    page.add_init_script(f"localStorage.setItem('aether_token', '{token}')")
+    page.goto(f"{live_server}/#/tasks")
+    card = page.get_by_role("region", name="Saved priorities")
+    card.get_by_text("Send Sam the deck", exact=False).wait_for()
+    text = card.inner_text()
+    assert "Overdue since" in text
+    _scan(text, "saved priorities")
+    page.once("dialog", lambda dialog: dialog.accept())
+    card.get_by_role("button", name="Mark done").click()
+    card.get_by_text("No open priorities to show here.").wait_for()
+    card.get_by_role("link").click()
+    page.get_by_text("Claims and promises").wait_for()
+    assert page.get_by_test_id("memory-claim-commitment-2").count() == 0
+
+
+def test_home_reports_private_delivery_without_draft_text(page, live_server, token):
+    page.add_init_script(f"localStorage.setItem('aether_token', '{token}')")
+    page.goto(live_server)
+    page.get_by_text("Your day", exact=True).wait_for()
+    page.get_by_text("Prepared work delivered to all connected private chats.").wait_for()
+    assert "library" not in page.locator("body").inner_text()
+    _scan(page.locator("body").inner_text(), "Home with delivery")
+    page.get_by_role("button", name="Useful", exact=True).click()
+    page.get_by_text("No new work to review.", exact=False).wait_for()
+    page.get_by_role("button", name="Add responsibility").click()
+    page.get_by_label("Responsibility 1").fill("Monitor the river crossing.")
+    page.get_by_text("Private chats: Telegram, WhatsApp").wait_for()
+    page.get_by_label("Read permitted connected apps").uncheck()
+    page.get_by_label("Public searches (optional)").fill("river bulletin")
+    page.get_by_label("Public pages (optional)").fill("https://example.invalid/status")
+    page.get_by_label("Pause this responsibility").check()
+    page.get_by_role("button", name="Add responsibility").click()
+    page.get_by_label("Responsibility 2").fill("Review my incoming invitations.")
+    page.get_by_role("button", name="Save responsibilities").click()
+    page.get_by_text("Responsibilities saved.").wait_for()
+    page.reload()
+    assert page.get_by_label("Public searches (optional)").first.input_value() == "river bulletin"
+    assert not page.get_by_role("combobox").count()
+    assert page.get_by_label("Pause this responsibility").first.is_checked()
+    assert (
+        page.get_by_label("Public pages (optional)").first.input_value()
+        == "https://example.invalid/status"
+    )
+    assert page.get_by_label("Responsibility 2").input_value() == "Review my incoming invitations."
+    assert not page.get_by_label("Read permitted connected apps").first.is_checked()
+    page.on("dialog", lambda dialog: dialog.accept())
+    page.get_by_role("button", name="Clear responsibilities").click()
+    page.get_by_text("Responsibilities cleared. Background mail checks are unchanged.").wait_for()
+    page.goto(f"{live_server}/#/tasks")
+    page.get_by_text(
+        "Prepared work delivered to all connected private chats.", exact=False
+    ).first.wait_for()
+    assert "library" not in page.locator("body").inner_text()

@@ -26,8 +26,8 @@ _PNG = base64.b64decode(
 )
 _HTML = b"<html><body>not a picture</body></html>"
 _SUCCESS_NOTE = (
-    "made the image and stored it — media_id 1. Ask for approval before sharing it with "
-    "share_media in the requesting chat."
+    "made the image and stored it — media_id 1. Use share_media to return it only "
+    "in the requesting chat."
 )
 
 

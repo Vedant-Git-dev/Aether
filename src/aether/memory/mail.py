@@ -191,6 +191,19 @@ def _format_list(raw: Any, owners: Any) -> list[str]:
     ]
 
 
+def sent_body(payload: dict[str, Any]) -> str:
+    """Only the new body; a draft or received copy is not sent mail.
+
+    A From header alone does not authenticate authorship. A feed that
+    omits the sent marker cannot establish a personal undertaking.
+    """
+    labels = payload.get("label_ids")
+    if not isinstance(labels, list) or "SENT" not in labels or "DRAFT" in labels:
+        return ""
+    body = payload.get("body")
+    return strip_quoted(body, keep_empty_quote=False) if isinstance(body, str) else ""
+
+
 def render_mail_event(
     payload: dict[str, Any],
     *,
@@ -242,12 +255,12 @@ _QUOTE_STARTS = (
 )
 
 
-def strip_quoted(body: str) -> str:
+def strip_quoted(body: str, *, keep_empty_quote: bool = True) -> str:
     """A mail body with its quoted replies removed.
 
     Everything from the first quote marker on is dropped, and every line
     that is itself a quote marker (`> ...`) goes with it. A body that is
-    *entirely* a quote keeps its text rather than becoming empty — a reply
+    *entirely* a quote keeps its text by default for display — a reply
     with nothing new in it is still a message that arrived.
     """
     lines = (body or "").splitlines()
@@ -263,6 +276,6 @@ def strip_quoted(body: str) -> str:
             break
         kept.append(line)
     head = "\n".join(kept if kept else lines[:cut]).strip()
-    if head:
+    if head or not keep_empty_quote:
         return head
     return (body or "").strip()

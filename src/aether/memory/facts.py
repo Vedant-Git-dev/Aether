@@ -16,8 +16,7 @@ fact is compared with the active claims for its (subject, key) and becomes one
 of ADD, IGNORE, SUPERSEDE or DISPUTED. A superseded claim is never overwritten —
 its ``valid_until`` is set and its status changes, so the history stays. A fact
 arriving from untrusted content cannot establish a reserved claim (identity,
-contacts, policy, watches); it is held disputed and asked about once, on a
-human turn.
+contacts, policy, watches); it is held disputed for owner review.
 
 The store is read whole-active into memory: facts are curated and few, so the
 core-facts block ranks them in process rather than asking Postgres to sort a
@@ -26,7 +25,6 @@ column it is not allowed to read.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
 from dataclasses import dataclass
@@ -66,6 +64,7 @@ IDENTITY = "identity"
 CONTACT = "contact"
 POLICY = "policy"
 
+OWNER_LABELS = frozenset({"user", "me", "i", "owner", "myself"})
 TYPES = (FACT, PREFERENCE, RULE, IDENTITY, CONTACT, POLICY)
 DURABLE_TYPES = (PREFERENCE, RULE, IDENTITY, CONTACT, POLICY)
 
@@ -144,6 +143,7 @@ class Fact:
     trusted: bool
     created_at: datetime
     asked: bool = False
+    origin: str = "legacy"
 
     def is_valid(self, now: datetime) -> bool:
         if self.status != ACTIVE:
@@ -180,9 +180,6 @@ class Facts:
         self._cipher = cipher
         self._audit = audit
         self._max_active = max_active
-        # one writer at a time, so a read-modify-write consolidation cannot
-        # race another enrichment task into two active claims for one key
-        self._lock = asyncio.Lock()
 
     def _token(self, subject_identity_id: int | None, subject: str, key: str) -> bytes:
         """The equality key: the resolved identity when there is one, and the
@@ -205,6 +202,7 @@ class Facts:
         type: str = FACT,
         provenance: list[int] | tuple[int, ...] = (),
         trusted: bool = True,
+        inferred: bool = False,
         confidence: float = 1.0,
         valid_from: datetime | None = None,
         actor: str = "system",
@@ -228,86 +226,65 @@ class Facts:
         claim_type = raw_type if raw_type in TYPES else FACT
         token = self._token(subject_identity_id, clean_subject, clean_key)
         provenance_ids = tuple(dict.fromkeys(int(event_id) for event_id in provenance))
-        reserved = is_reserved_key(clean_key)
-
-        async with self._lock:
-            existing = await self._matching(token)
-            active = [fact for fact in existing if fact.status == ACTIVE]
-            # an untrusted source may not establish a reserved claim
-            if reserved and not trusted:
-                fact = await self._insert(
-                    subject_identity_id,
-                    clean_subject,
-                    clean_key,
-                    clean_value,
-                    claim_type,
-                    DISPUTED,
-                    provenance_ids,
-                    trusted,
-                    confidence,
-                    valid_from or now,
-                    None,
-                )
-                await self._audit_outcome(
-                    actor, DISPUTES, fact, "an untrusted claim was held disputed"
-                )
-                return Consolidation(DISPUTES, fact)
-
-            same = [fact for fact in active if normalize_value(fact.value) == value_key]
-            if same:
-                return Consolidation(IGNORED, same[0])
-            same_disputed = [
-                fact
-                for fact in existing
-                if fact.status == DISPUTED and normalize_value(fact.value) == value_key
-            ]
-            if same_disputed:
-                return Consolidation(IGNORED, same_disputed[0])
-
-            if active and not trusted:
-                # external content that contradicts what is already known is
-                # never silently applied — it is asked about once
-                fact = await self._insert(
-                    subject_identity_id,
-                    clean_subject,
-                    clean_key,
-                    clean_value,
-                    claim_type,
-                    DISPUTED,
-                    provenance_ids,
-                    trusted,
-                    confidence,
-                    valid_from or now,
-                    None,
-                )
-                await self._audit_outcome(actor, DISPUTES, fact, "an external claim conflicted")
-                return Consolidation(DISPUTES, fact)
-
-            if active:
-                await self._supersede(active, now)
+        # Classifier output is never a direct assertion, including output
+        # extracted from the owner's own words. Keep legacy observations
+        # inspectable without treating them as a confirmed profile.
+        origin = "inference" if inferred else "statement" if trusted else "outside"
+        protected = (
+            claim_type in DURABLE_TYPES
+            or is_reserved_key(clean_key)
+            or clean_subject.lower() in OWNER_LABELS
+        )
+        async with self._pool.acquire() as conn, conn.transaction():
+            await guard_write(conn)
+            # Serialize even an empty slot across processes. Do not hold the
+            # connection during audit (which has its own transaction).
+            await conn.execute(
+                "SELECT pg_advisory_xact_lock($1)", int.from_bytes(token[:8], signed=True)
+            )
+            existing = await self._matching(token, conn)
+            active = [f for f in existing if f.status == ACTIVE]
+            for f in existing:
+                if normalize_value(f.value) != value_key:
+                    continue
+                if f.status in (FORGOTTEN, SUPERSEDED):
+                    if not trusted or inferred or set(provenance_ids).intersection(f.provenance):
+                        return Consolidation(REFUSED)
+                elif not trusted or inferred or (f.status == ACTIVE and f.origin == "statement"):
+                    return Consolidation(IGNORED, f)
+            # An unscoped conversation can retain an observation for inspection,
+            # never a rule or identity. Scoped conversations bypass extraction.
+            provisional = (
+                inferred and claim_type in (FACT, PREFERENCE) and not is_reserved_key(clean_key)
+            )
+            disputed = (not trusted or inferred) and (
+                bool(active) or (protected and not provisional)
+            )
+            if not disputed and trusted and not inferred:
+                await self._end(conn, [f for f in existing if f.status in (ACTIVE, DISPUTED)], now)
             fact = await self._insert(
+                conn,
                 subject_identity_id,
                 clean_subject,
                 clean_key,
                 clean_value,
                 claim_type,
-                ACTIVE,
+                DISPUTED if disputed else ACTIVE,
                 provenance_ids,
-                trusted,
+                trusted and not inferred,
                 confidence,
                 valid_from or now,
                 None,
+                origin,
             )
-            if fact is None:
-                return Consolidation(REFUSED)
-            outcome = SUPERSEDES if active else ADDED
-            await self._audit_outcome(actor, outcome, fact, "")
-            return Consolidation(outcome, fact)
+            outcome = DISPUTES if disputed else SUPERSEDES if active else ADDED
+        await self._audit_outcome(actor, outcome, fact, "")
+        return Consolidation(outcome, fact)
 
-    async def _matching(self, token: bytes) -> list[Fact]:
-        rows = await self._pool.fetch(
+    async def _matching(self, token: bytes, conn) -> list[Fact]:
+        rows = await conn.fetch(
             "SELECT id, subject_identity_id, status, body_enc, created_at FROM facts"
-            " WHERE key_token = $1 ORDER BY id DESC",
+            " WHERE key_token = $1 ORDER BY id DESC FOR UPDATE",
             token,
         )
         out: list[Fact] = []
@@ -319,6 +296,7 @@ class Facts:
 
     async def _insert(
         self,
+        conn,
         subject_identity_id: int | None,
         subject: str,
         key: str,
@@ -330,8 +308,10 @@ class Facts:
         confidence: float,
         valid_from: datetime,
         valid_until: datetime | None,
-    ) -> Fact | None:
+        origin: str,
+    ) -> Fact:
         body = {
+            "origin": origin,
             "subject": subject,
             "key": key,
             "value": value,
@@ -344,30 +324,22 @@ class Facts:
             "asked": False,
         }
         token = self._token(subject_identity_id, subject, key)
-        try:
-            async with self._pool.acquire() as conn, conn.transaction():
-                await guard_write(conn)
-                row = await conn.fetchrow(
-                    "INSERT INTO facts (subject_identity_id, key_token, status,"
-                    " body_enc, key_version) VALUES ($1, $2, $3, $4, $5)"
-                    " RETURNING id, created_at",
-                    subject_identity_id,
-                    token,
-                    status,
-                    b"",  # placeholder until the id exists; replaced below, same transaction
-                    self._cipher.key_id,
-                )
-                fact_id = row["id"]
-                await conn.execute(
-                    "UPDATE facts SET body_enc = $1 WHERE id = $2",
-                    self._cipher.encrypt_json(body, aad=_aad(fact_id)),
-                    fact_id,
-                )
-        except asyncpg.UniqueViolationError:
-            # a concurrent writer won the active slot; treat this candidate as
-            # already represented rather than failing the enrichment task
-            log.info("a fact for one key was already active — candidate dropped")
-            return None
+        row = await conn.fetchrow(
+            "INSERT INTO facts (subject_identity_id, key_token, status,"
+            " body_enc, key_version) VALUES ($1, $2, $3, $4, $5)"
+            " RETURNING id, created_at",
+            subject_identity_id,
+            token,
+            status,
+            b"",  # placeholder until the id exists; replaced below, same transaction
+            self._cipher.key_id,
+        )
+        fact_id = row["id"]
+        await conn.execute(
+            "UPDATE facts SET body_enc = $1 WHERE id = $2",
+            self._cipher.encrypt_json(body, aad=_aad(fact_id)),
+            fact_id,
+        )
         return Fact(
             id=fact_id,
             subject_identity_id=subject_identity_id,
@@ -382,24 +354,45 @@ class Facts:
             confidence=body["confidence"],
             trusted=trusted,
             created_at=row["created_at"],
+            origin=origin,
         )
 
-    async def _supersede(self, facts: list[Fact], now: datetime) -> None:
-        """End the active claims without touching their words — the row keeps
-        what was believed and gains an end of validity."""
-        async with self._pool.acquire() as conn, conn.transaction():
-            await guard_write(conn)
-            for fact in facts:
-                await conn.execute(
-                    "UPDATE facts SET status = $1, body_enc = $2 WHERE id = $3 AND status = $4",
-                    SUPERSEDED,
-                    self._cipher.encrypt_json(
-                        _fact_body(fact, valid_until=now),
-                        aad=_aad(fact.id),
-                    ),
-                    fact.id,
-                    ACTIVE,
-                )
+    async def _end(self, conn, facts, now):
+        if facts:
+            await conn.executemany(
+                "UPDATE facts SET status='superseded',body_enc=$1,key_version=$2 WHERE id=$3 AND status IN ('active','disputed')",
+                [
+                    (
+                        self._cipher.encrypt_json(_fact_body(f, valid_until=now), _aad(f.id)),
+                        self._cipher.key_id,
+                        f.id,
+                    )
+                    for f in facts
+                ],
+            )
+
+    async def resolve(self, conn, fact_id: int):
+        """Close the reviewed slot; the owner's replacement lives only in the workspace."""
+        token = await conn.fetchval("SELECT key_token FROM facts WHERE id=$1", fact_id)
+        if not token:
+            raise ValueError
+        rows = await self._matching(token, conn)
+        live = [f for f in rows if f.status in (ACTIVE, DISPUTED)]
+        if not any(f.id == fact_id for f in live):
+            raise ValueError
+        await self._end(conn, live, datetime.now(UTC))
+
+    async def review(self, limit):
+        rows = await self._pool.fetch(
+            "SELECT id, subject_identity_id, status, body_enc, created_at FROM facts WHERE status IN ('active','disputed') ORDER BY id DESC LIMIT $1",
+            limit,
+        )
+        now = datetime.now(UTC)
+        return [
+            f
+            for row in rows
+            if (f := self._to_fact(row)) and (f.status == DISPUTED or f.is_valid(now))
+        ]
 
     async def forget(self, fact_id: int) -> bool:
         """End one claim for good: it leaves every read, and the row keeps
@@ -438,7 +431,9 @@ class Facts:
             if (fact := self._to_fact(row)) is not None and event_id in fact.provenance
         ]
         if targeted:
-            await self._supersede(targeted, now)
+            async with self._pool.acquire() as conn, conn.transaction():
+                await guard_write(conn)
+                await self._end(conn, targeted, now)
         return len(targeted)
 
     async def _audit_outcome(self, actor: str, outcome: str, fact: Fact | None, note: str) -> None:
@@ -514,23 +509,13 @@ class Facts:
             if fact is None or fact.asked:
                 continue
             await self._pool.execute(
-                "UPDATE facts SET body_enc = $1 WHERE id = $2",
+                "UPDATE facts SET body_enc=$1,key_version=$3 WHERE id=$2 AND status='disputed'",
                 self._cipher.encrypt_json(
-                    {
-                        "subject": fact.subject,
-                        "key": fact.key,
-                        "value": fact.value,
-                        "type": fact.type,
-                        "valid_from": fact.valid_from.isoformat(),
-                        "valid_until": fact.valid_until.isoformat() if fact.valid_until else None,
-                        "provenance": list(fact.provenance),
-                        "confidence": fact.confidence,
-                        "trusted": fact.trusted,
-                        "asked": True,
-                    },
+                    {**_fact_body(fact, valid_until=fact.valid_until), "asked": True},
                     aad=_aad(fact.id),
                 ),
                 fact_id,
+                self._cipher.key_id,
             )
 
     def question_text(self, fact: Fact) -> str:
@@ -564,6 +549,7 @@ class Facts:
             trusted=bool(body.get("trusted", True)),
             created_at=row["created_at"],
             asked=bool(body.get("asked", False)),
+            origin=body.get("origin", "legacy"),
         )
 
 
@@ -581,6 +567,7 @@ def _fact_body(fact: Fact, *, valid_until: datetime | None) -> dict[str, Any]:
         "confidence": fact.confidence,
         "trusted": fact.trusted,
         "asked": fact.asked,
+        "origin": fact.origin,
     }
 
 

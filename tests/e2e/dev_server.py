@@ -25,6 +25,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
+from aether.agent.settings import Directions
 from aether.agent.traces import Trace
 from aether.api import router as api_router
 from aether.authz.approvals import PENDING, Approval
@@ -57,13 +58,15 @@ from aether.connectors.whatsapp.protocol import (
     Status,
 )
 from aether.connectors.whatsapp.store import DEVICE, Lease
+from aether.memory import delegation, handoffs, methods, outputs
+from aether.memory.crypto import Cipher, generate_key_b64
 from aether.memory.entities import Entity, EntityNote
 from aether.memory.events import Event
-from aether.memory.work import describe_work
-from aether.proactive import ProactiveTask
+from aether.memory.work import WorkChange, describe_work
+from aether.proactive import ProactiveTask, attention
 from aether.providers.types import ConnectResult, ProviderConnection
 from aether.scheduler.jobs import ScheduledAction
-from aether.scope import AccessChanged
+from aether.scope import AccessChanged, RecallScope
 from aether.workspace import WorkspaceEntry
 
 WEB_DIR = Path(__file__).resolve().parents[2] / "src" / "aether" / "web"
@@ -747,6 +750,13 @@ class FakeEventStore:
 class FakeAgentSettings:
     def __init__(self) -> None:
         self.personality = ""
+        self.directions = Directions(items=[])
+
+    async def responsibilities(self):
+        return self.directions
+
+    async def set_responsibilities(self, directions):
+        self.directions = directions
 
     async def get_personality(self) -> str:
         return self.personality
@@ -865,10 +875,54 @@ class FakeAlertStore:
         return self.engine.rows[offset : offset + limit]
 
 
+class FakeReview:
+    def __init__(self, work):
+        self.work = work
+        self.state = {}
+
+    async def review(self, edit=None):
+        routes = attention.choices(self.work)
+        target = "a" * 64
+        item = {
+            "target": target,
+            "kind": "update",
+            "title": "Entrance plan",
+            "plain": "Waiting: Choose the layout",
+            "notified": False,
+            "uncertain": False,
+            "brief": False,
+            "queue_only": False,
+        }
+        if edit:
+            attention.change(self.state, edit, [item], routes, datetime.now(UTC))
+        items = [item] if self.state and target not in self.state["marks"] else []
+        return attention.describe(self.state, 1, routes, items, True, "Asia/Kolkata")
+
+
 class FakeWork:
+    async def current(self, expected):
+        return expected == 1
+
+    def __init__(self):
+        self.access = self
+        self.cipher = Cipher.from_b64(generate_key_b64())
+        self.source = RecallScope("discord", "2", "fake", "2", "1")
+        self.endpoints = lambda: {
+            "telegram": (RecallScope("telegram", "1", "fake", "1", "1"), "test"),
+            "discord": (self.source, "test"),
+        }
+        self.body = {"home": self.source.key}
+        self.revision = 4
+        self.status = "waiting"
+        self.config = AppConfig()
+        self.config.continuity_ceiling = "delegation"
+        self.config.proactive.enabled = True
+        self.config.proactive.skills = ["draft_review"]
+        self.enabled = True
+
     async def inspect(self, **options):
         body = {
-            "home": "chat",
+            "home": self.source.key,
             "title": "Review the floor plan",
             "objective": "Approve a layout",
             "progress": "Measured the rooms",
@@ -876,7 +930,51 @@ class FakeWork:
             "blocker": "Choose the entrance",
             "links": [],
         }
-        item = describe_work("a743ee42-c610-41d7-89a7-9c14ecaf413e", 2, "waiting", body, {}, True)
+        if self.status == "active":
+            body.update(
+                {
+                    field: self.body[field]
+                    for field in ("objective", "success", "constraints", "next_step", "blocker")
+                }
+            )
+        if "delegation" in self.body:
+            body["delegation"] = self.body["delegation"]
+        item = describe_work(
+            "a743ee42-c610-41d7-89a7-9c14ecaf413e", self.revision, self.status, body, {}, True
+        )
+        body["confirmed"] = [
+            {"revision": i, "note": note, "time": datetime.now(UTC).timestamp()}
+            for i, note in enumerate(("Checked the scale", "Measured the rooms"), 2)
+        ]
+        if self.status == "active":
+            body.pop("confirmed", None)
+        methods.describe(item, body, True)
+        if "handoff" in self.body:
+            body["handoff"] = self.body["handoff"]
+        self.body = body
+        for change in [
+            WorkChange(
+                action="add_output",
+                title="Layout notes",
+                draft="Front entrance",
+                revision=1,
+                access_revision=1,
+            ),
+            WorkChange(
+                action="revise_output",
+                output=2,
+                version=1,
+                draft="North entrance",
+                revision=2,
+                access_revision=1,
+            ),
+        ]:
+            await outputs.apply(
+                None, self.cipher, item["id"], body, self.status, change, panel=False
+            )
+        outputs.describe(item, body, True, 1, panel=True)
+        delegation.describe(item, body, "test", 1, panel=True, room=3)
+        handoffs.describe(item, body, self.endpoints(), 1)
         return {
             "items": [dict(item, selected=False)],
             "enabled": True,
@@ -885,6 +983,38 @@ class FakeWork:
         }
 
     async def change(self, key, edit):
+        if edit.action in delegation.ACTIONS or edit.action == "redirect":
+            edit.validate_action()
+            if edit.revision != self.revision:
+                raise AccessChanged
+            if edit.action == "redirect":
+                self.status = "active"
+                self.body.update(
+                    objective=edit.objective,
+                    success=edit.success,
+                    constraints=edit.constraints,
+                    next_step=edit.next_step,
+                    blocker="",
+                )
+                plain = "Saved the change. No action was scheduled."
+            else:
+                plain = delegation.apply(self, self.body, self.status, edit)
+            self.revision += 1
+            return {"id": str(key), "revision": self.revision, "plain": plain}
+        if edit.action in handoffs.ACTIONS:
+            edit.validate_action()
+            if edit.revision != self.revision:
+                raise AccessChanged
+            plain = handoffs.apply(self.cipher, key, self.body, self.status, edit, self.endpoints())
+            if edit.action == "preview_handoff":
+                return plain
+            self.revision += 1
+            return {"id": str(key), "revision": self.revision, "plain": plain}
+        if edit.action in ("preview_output", "download_output"):
+            edit.validate_action()
+            return await outputs.apply(
+                None, self.cipher, key, self.body, self.status, edit, panel=True
+            )
         # Another tab edited the work before this request arrived.
         raise AccessChanged
 
@@ -912,8 +1042,20 @@ class FakeMemoryControl:
         ]
         self.claim_rows = [
             {"id": 3, "kind": "evidence", "plain": "Partial web excerpt: Service starts at noon."},
-            {"id": 1, "kind": "fact", "plain": "you — favourite tea: masala chai"},
-            {"id": 2, "kind": "commitment", "plain": "promise: send Sam the deck"},
+            {
+                "id": 1,
+                "kind": "fact",
+                "plain": "Needs review · Outside claim: you — favourite tea: masala chai",
+                "sources": [
+                    {"id": 3, "plain": "an email from Sam about the Thursday confirmation"}
+                ],
+            },
+            {
+                "id": 2,
+                "kind": "commitment",
+                "plain": "promise: send Sam the deck",
+                "update": {"id": 15, "plain": "I sent Sam the deck."},
+            },
         ]
         self.forgotten: list[tuple[str, int]] = []
 
@@ -950,7 +1092,7 @@ class FakeMemoryControl:
             "resident_events": len(self.rows),
             "indexed_chunks": 7,
             "active_facts": 1,
-            "open_commitments": 1,
+            "open_commitments": sum(row["kind"] == "commitment" for row in self.claim_rows),
             "active_alerts": 0,
             "semantic_search": {"on": True, "model": "gemini-embedding-001", "note": ""},
             "flags": {"enrichment": False, "query_pipeline": True, "summaries": False},
@@ -961,6 +1103,15 @@ class FakeMemoryControl:
             needle = query.lower()
             return [row for row in self.rows if needle in row["plain"].lower()][:limit]
         return self.rows[:limit]
+
+    async def revise_profile(self, workspace, *, expected, version, position, text, claim):
+        assert expected == self.revision and version == str(workspace.version)
+        workspace.profile_rows = [
+            {"position": 0, "plain": text, "pending": False, "source": "Your workspace"}
+        ]
+        workspace.version += 1
+        self.revision += 1
+        self.claim_rows = [r for r in self.claim_rows if r["kind"] != "fact" or r["id"] != claim]
 
     async def claims(self, *, limit: int = 50) -> list[dict]:
         return self.claim_rows[:limit]
@@ -990,6 +1141,45 @@ class FakeMemoryControl:
 
     async def forget_fact(self, fact_id: int):
         return await self._drop("fact", fact_id)
+
+    async def current(self, expected):
+        return self.revision == expected
+
+    async def priorities(self, *, now, require_source):
+        from aether.memory.commitments import Commitment
+
+        return [
+            Commitment(
+                row["id"],
+                "promise",
+                "open",
+                "Send Sam the deck",
+                now - timedelta(hours=2),
+                None,
+                3,
+                now,
+            )
+            for row in self.claim_rows
+            if row["kind"] == "commitment"
+        ]
+
+    async def keep_commitment(self, commitment_id: int, update_id: int) -> bool:
+        for row in self.claim_rows:
+            if (
+                row["kind"] == "commitment"
+                and row["id"] == commitment_id
+                and row.get("update", {}).get("id") == update_id
+            ):
+                del row["update"]
+                return True
+        return False
+
+    async def complete_commitment(self, commitment_id: int) -> bool:
+        for row in self.claim_rows:
+            if row["kind"] == "commitment" and row["id"] == commitment_id:
+                self.claim_rows.remove(row)
+                return True
+        return False
 
     async def forget_commitment(self, commitment_id: int):
         return await self._drop("commitment", commitment_id)
@@ -1118,6 +1308,7 @@ class FakeTraces:
                 # the real _trace_label: the text of the message that drove the turn
                 label="can you confirm thursday at 4?",
                 payload={
+                    "sources": "I included earlier records that matched your question.",
                     "trigger": {
                         "messages": [
                             {
@@ -1221,6 +1412,31 @@ class FakeProactiveStore:
 
     def __init__(self, now: datetime) -> None:
         self.rows = [
+            ProactiveTask(
+                id=4,
+                skill="preparation",
+                label="Review connected work",
+                status="done",
+                opportunity_key="preparation:test:slot",
+                opportunity={"version": "test"},
+                plan={
+                    "chats": ["owner", "second"],
+                    "draft_revision": 1,
+                    "delivered": ["owner", "second"],
+                    "step": "Check for changes and prepare work for review",
+                    "summary": "The venue changed.",
+                    "deliverable": "Hi Sam, I’ll meet you in the library.",
+                    "evidence": "“Meet in the library.”",
+                    "follow_up": "Check for a final room number.",
+                },
+                result="Prepared private work.",
+                feedback=None,
+                feedback_note=None,
+                provider=None,
+                day=f"{now:%Y-%m-%d}",
+                created_at=now - timedelta(minutes=10),
+                updated_at=now - timedelta(minutes=9),
+            ),
             ProactiveTask(
                 id=3,
                 skill="research",
@@ -1374,6 +1590,12 @@ class FakeWorkspace:
 
     async def pending_profile(self) -> list[WorkspaceEntry]:
         return [e for e in self.entries if e.status == "pending"]
+
+    version = 0
+    profile_rows = []
+
+    async def knowledge(self):
+        return {"version": str(self.version), "entries": self.profile_rows}
 
     async def confirm_profile(self, entry_ids: list[str]) -> int:
         confirmed = 0
@@ -2104,6 +2326,7 @@ def build_app() -> FastAPI:
             ),
         ],
     )
+    config.continuity_ceiling = "delegation"
     app.state.config = config
     approvals = FakeApprovals(now)
     app.state.approvals = approvals
@@ -2111,10 +2334,17 @@ def build_app() -> FastAPI:
     app.state.audit = FakeAudit(now)
     app.state.events = FakeEventStore(now)
     app.state.agent = FakeAgent(approvals)
+    from types import SimpleNamespace
+
+    app.state.surfaces = SimpleNamespace(
+        draft_channels=lambda: {"owner": "telegram", "second": "whatsapp"}
+    )
     app.state.agent_settings = FakeAgentSettings()
     app.state.entities = FakeEntities(now)
     app.state.memory_control = FakeMemoryControl(now)
+    app.state.views = app.state.memory_control
     app.state.work = FakeWork()
+    app.state.attention = FakeReview(app.state.work)
     alert_engine = FakeAlertEngine(now)
     app.state.alerts = alert_engine
     app.state.alerts_store = FakeAlertStore(alert_engine)

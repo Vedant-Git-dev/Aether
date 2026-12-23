@@ -345,3 +345,45 @@ def test_search_scores_token_overlap_not_substrings() -> None:
     found = [s.wire_name for s in registry.search("calendar events")]
     assert found[0] == "hub__calendar_list_events"  # both tokens hit
     assert "hub__gmail_send_email" not in found
+
+
+async def test_filtered_provider_content_cannot_survive_as_verification_evidence():
+    registry = ToolRegistry()
+    registry.attach_mail_filter(
+        MailAllowlist(
+            ContactsConfig(
+                mode="enforce",
+                gmail=AppContacts(
+                    allowlist=[ContactRule(platform="gmail", handle="allowed@example.invalid")]
+                ),
+            ),
+            FakeAudit(),
+        )
+    )
+
+    async def messages(params):
+        raw = {
+            "successful": True,
+            "data": {
+                "messages": [
+                    {"sender": "allowed@example.invalid", "subject": "visible"},
+                    {"sender": "other@example.invalid", "subject": "hidden"},
+                ]
+            },
+        }
+        return ToolOutcome("ok", json.dumps(raw), observations=("visible", "hidden"))
+
+    registry.add_provider(
+        WireSpec(
+            name="gmail__list_messages",
+            description="Read mail",
+            input_schema={"type": "object", "properties": {}},
+        ),
+        messages,
+        effect="read",
+        source="gmail",
+        auth_mode="oauth",
+    )
+    outcome = await registry.execute_outcome("gmail__list_messages", {})
+    assert "visible" in outcome.message and "hidden" not in outcome.message
+    assert not outcome.observations

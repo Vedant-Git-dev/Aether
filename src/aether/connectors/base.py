@@ -166,6 +166,7 @@ class MessagingConnector:
 
     name = ""
     chat_ready = True
+    handoff_session = ""  # Only verified private transports opt in during start.
 
     def __init__(
         self,

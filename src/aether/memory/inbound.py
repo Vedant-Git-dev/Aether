@@ -236,25 +236,21 @@ class DbInboundStates:
     ) -> None:
         if status not in _STATUSES:
             raise ValueError(f"unknown inbound status: {status!r}")
+        # The first terminal transition owns both sealed fields. A late failure
+        # or duplicate receipt must not change the outcome of a settled turn.
         await self._pool.execute(
-            "UPDATE inbound_messages SET status = $1, updated_at = now()"
-            " WHERE id = $2 AND status = $3",
+            "UPDATE inbound_messages SET status=$1, updated_at=now(), reason_enc=$4, outcome_enc=$5"
+            " WHERE id=$2 AND status=$3",
             status,
             inbound_id,
             RECEIVED,
+            self._cipher.encrypt_text(reason, aad=self._aad("reason_enc", inbound_id))
+            if reason
+            else None,
+            self._cipher.encrypt_text(outcome, aad=self._aad("outcome_enc", inbound_id))
+            if outcome
+            else None,
         )
-        if reason:
-            await self._pool.execute(
-                "UPDATE inbound_messages SET reason_enc = $1 WHERE id = $2",
-                self._cipher.encrypt_text(reason, aad=self._aad("reason_enc", inbound_id)),
-                inbound_id,
-            )
-        if outcome:
-            await self._pool.execute(
-                "UPDATE inbound_messages SET outcome_enc = $1 WHERE id = $2",
-                self._cipher.encrypt_text(outcome, aad=self._aad("outcome_enc", inbound_id)),
-                inbound_id,
-            )
 
     def _aad(self, column: str, inbound_id: int) -> str:
         return f"inbound_messages:{column}:{inbound_id}"

@@ -47,6 +47,13 @@ class TurnOrigin:
         """Only the owner's words and an approved card may change their setup."""
         return self.kind in _MUTATING_KINDS
 
+    @property
+    def private_change_requested(self) -> bool:
+        """Require the owner's message record or a previously approved action."""
+        return self.kind == OriginKind.APPROVED_CALL or (
+            self.kind == OriginKind.OWNER_MESSAGE and bool(self.reference.get("message_ids"))
+        )
+
     def payload(self) -> dict[str, Any]:
         """What the store seals on the row: the kind and the reference."""
         return {"kind": str(self.kind), "reference": dict(self.reference)}

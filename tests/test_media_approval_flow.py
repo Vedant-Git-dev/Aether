@@ -169,7 +169,7 @@ async def test_proactive_file_proposal_never_reaches_transport():
     assert result.is_error and not surface.sends
 
 
-async def test_reviewed_file_only_goes_to_original_chat():
+async def test_requested_file_only_goes_to_original_chat():
     from test_native_tools import NativeKit, RecordingSurfaces
 
     from aether.origin import owner_message, use_origin
@@ -179,6 +179,8 @@ async def test_reviewed_file_only_goes_to_original_chat():
     kit = LoopKit(None)
     destination = RecordingSurfaces()
     destination.name = "telegram"
+    kit.loop._config.messaging.telegram.enabled = True
+    destination.approval_destination = kit.connector.approval_destination = [1, 1]
     destination.account_binding = kit.connector.account_binding
     fanout = SurfaceFanout([destination])
     fanout.messaging = kit.loop._config.messaging
@@ -189,14 +191,14 @@ async def test_reviewed_file_only_goes_to_original_chat():
     scope = kit.loop._surfaces.endpoint(kit.connector)
     with use_scope(scope), use_origin(owner_message({"surface": "telegram"})):
         result = await kit.loop.execute_tool(call)
-    assert result.status == "pending"
-    assert not destination.sends
-    approval = kit.approvals.created[0]
-    assert approval.review["fields"]["destination"] == "telegram"
-    approval.status = "approved"
-    await kit.loop.execute_decision(approval.id, "approved")
+    assert result.status == "ok", result.content
+    assert not kit.approvals.created
     assert [item["attachment"].data for item in destination.sends] == [_MP4]
-    assert kit.traces.created[-1]["payload"]["receipt"]["chat_refs"] == {"telegram": "r1"}
+    assert result.outcome.receipt["chat_refs"] == {"telegram": "r1"}
+    destination.account_binding = ("replacement", "1")
+    with use_scope(scope), use_origin(owner_message({"surface": "telegram"})):
+        assert (await kit.loop.execute_tool(call)).is_error
+    assert len(destination.sends) == 1
 
 
 async def test_background_result_does_not_upload_a_private_file():

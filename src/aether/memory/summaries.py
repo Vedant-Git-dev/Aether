@@ -10,13 +10,14 @@ plaintext; the text and the source event ids are sealed and bound to the row.
 The store upserts in place, so refreshing a thread after N new messages is one
 statement that never piles up duplicates.
 
-Generation is a model call and rides `memory.summaries`, off by default. The
+Optional model generation rides `memory.summaries`, off by default. The
 summarizer is given the already-rendered event lines and returns plain text;
 its failure costs the summary, never the turn.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -79,6 +80,8 @@ class LLMSummarizer:
         if self._provider is None or not items:
             return ""
         text = "\n".join(f"- {item}" for item in items if item)
+        if kind == THREAD:
+            period = "recent messages"  # remote routing identifiers stay local
         turn = await self._provider.complete(
             self.PROMPT, [Message.user(f"({kind} {period})\n{text}")], tools=[]
         )
@@ -114,6 +117,8 @@ class Summaries:
         source_event_ids: list[int] | tuple[int, ...] = (),
         *,
         now: datetime | None = None,
+        expected: datetime | None = None,
+        refresh: bool = False,
     ) -> Summary | None:
         """Write one summary, replacing the row for the same (kind, period).
         An empty text is a bug upstream, not a row."""
@@ -138,12 +143,17 @@ class Summaries:
                 " ON CONFLICT (kind, period_token) DO UPDATE SET"
                 " body_enc = EXCLUDED.body_enc, key_version = EXCLUDED.key_version,"
                 " created_at = now()"
+                " WHERE NOT $5::boolean OR summaries.created_at=$6"
                 " RETURNING id, created_at",
                 kind,
                 token,
                 b"",  # placeholder until the id exists; replaced below, same transaction
                 self._cipher.key_id,
+                refresh,
+                expected,
             )
+            if not row:
+                return None
             summary_id = row["id"]
             await conn.execute(
                 "UPDATE summaries SET body_enc = $1 WHERE id = $2",
@@ -159,6 +169,56 @@ class Summaries:
             as_of=now,
             created_at=row["created_at"],
         )
+
+    async def blocked(self, kind, periods):
+        markers = {tag: period for period in periods for tag in self.markers(kind, period)}
+        if not markers:
+            return set()
+        rows = await self._pool.fetch(
+            "SELECT dedup_mac FROM forgotten_events WHERE dedup_mac=ANY($1::bytea[])", list(markers)
+        )
+        return {markers[row["dedup_mac"]] for row in rows}
+
+    async def prune_threads(self, cursor):
+        """Bound recovery of orphaned digests; normal forgetting is transactional."""
+        async with self._pool.acquire() as conn, conn.transaction():
+            await guard_write(conn)
+            rows = await conn.fetch(
+                "SELECT id,kind,body_enc,created_at FROM summaries WHERE kind=$1 AND id>$2 ORDER BY id LIMIT 16 FOR UPDATE",
+                THREAD,
+                cursor,
+            )
+            if not rows:
+                return 0
+            summaries = [summary for row in rows if (summary := self._to_summary(row))]
+            ids = {i for summary in summaries for i in summary.source_event_ids}
+            present = {
+                row["id"]
+                for row in await conn.fetch(
+                    "SELECT id FROM events WHERE id=ANY($1::bigint[]) AND NOT EXISTS (SELECT 1 FROM whatsapp_messages WHERE event_id=events.id)",
+                    list(ids),
+                )
+            }
+            stale = [
+                summary.id
+                for summary in summaries
+                if not present.issuperset(summary.source_event_ids)
+            ]
+            if stale:
+                await conn.execute("DELETE FROM summaries WHERE id=ANY($1::bigint[])", stale)
+            return rows[-1]["id"]
+
+    async def existing(self, kind, periods):
+        tokens = [self._token(kind, period) for period in periods]
+        if not tokens:
+            return {}
+        rows = await self._pool.fetch(
+            "SELECT id, kind, period_token, body_enc, created_at FROM summaries"
+            " WHERE kind=$1 AND period_token=ANY($2::bytea[])",
+            kind,
+            tokens,
+        )
+        return {item.period: item for row in rows if (item := self._to_summary(row))}
 
     async def get(self, kind: str, period: str) -> Summary | None:
         row = await self._pool.fetchrow(
@@ -240,7 +300,13 @@ class SummaryJob:
         memory: Any,
         timezone: str = "Asia/Kolkata",
         clock: Any = None,
+        learning=False,
+        counters=None,
     ) -> None:
+        self._learning = learning
+        self._cursor = 0
+        self._next_cleanup = None
+        self._counters = counters
         self._events = events
         self._summaries = summaries
         self._summarizer = summarizer
@@ -250,18 +316,25 @@ class SummaryJob:
 
     async def tick(self, now: datetime | None = None) -> int:
         """Write at most one due summary. Returns how many were written."""
-        if self._summarizer is None or not getattr(self._memory, "summaries", False):
+        model = self._summarizer is not None and getattr(self._memory, "summaries", False)
+        access = getattr(self._events, "access", None)
+        if not model and not (access and self._learning):
             return 0
-        if access := getattr(self._events, "access", None):
+        rev = None
+        learning = False
+        if access:
             rev, preferences = await access.read()
-            if preferences.restricted:
+            learning = bool(self._learning and rev and preferences.allows("learning"))
+            if preferences.restricted or not learning and not model:
                 return 0
-            with at_revision(rev):
-                return await self._write_due(now)
-        return await self._write_due(now)
+        with at_revision(rev):
+            now = now or self._clock()
+            if learning and (not self._next_cleanup or self._next_cleanup <= now):
+                self._cursor = await self._summaries.prune_threads(self._cursor)
+                self._next_cleanup = now + timedelta(hours=1)
+            return await self._write_due(now, model, access, learning)
 
-    async def _write_due(self, now):
-        now = now or self._clock()
+    async def _write_due(self, now, model, access, learning):
         try:
             recent = [
                 e
@@ -269,83 +342,114 @@ class SummaryJob:
                 if owner_source(e.source, e.kind) and not e.meta.get("scope")
             ]
         except Exception:
-            log.warning("could not read events for a summary", exc_info=True)
+            log.warning("Could not read events for a summary.")
             return 0
         if not recent:
             return 0
-
-        for due in (
-            await self._thread_candidate(recent),
-            await self._daily_candidate(recent, now),
-            await self._weekly_candidate(recent, now),
+        due = await self._thread_candidate(recent, learning)
+        if not due and model:
+            due = await self._daily_candidate(
+                recent, now, learning
+            ) or await self._weekly_candidate(recent, now, learning)
+        if not due:
+            return 0
+        kind, period, items, ids, expected = due
+        if access and (
+            await self._summaries.suppressed(kind, period) or not await access.current(revision())
         ):
-            if due is None:
-                continue
-            kind, period, items, source_ids = due
-            if access := getattr(self._events, "access", None):
-                if await self._summaries.suppressed(kind, period):
-                    continue
-                if not await access.current(revision()):
-                    return 0
+            return 0
+        # A deterministic digest contains only complete, distinct original lines.
+        # Never send an earlier synthesis back into the summarizer.
+        text = ""
+        if learning and kind == THREAD:
+            text = "Recent changes: "
+            for line in dict.fromkeys(reversed(items)):
+                if len(text) + len(line) + 3 <= MAX_SUMMARY_CHARS:
+                    text += line + " · "
+            text = text.removesuffix(" · ")
+        if model and (
+            not access
+            or self._counters
+            and await self._counters.reserve(day_key(now, self._timezone), "summary_calls", 24)
+        ):
+            if access and not await access.current(revision()):
+                return 0
             try:
-                text = await self._summarizer.summarize(kind, period, items)
+                text = await self._summarizer.summarize(kind, period, items) or text
             except Exception:
-                log.warning("summarizer failed for %s %s", kind, period, exc_info=True)
-                return 0
-            if not text:
-                return 0
-            written = await self._summaries.upsert(kind, period, text, source_ids, now=now)
-            return 1 if written is not None else 0
-        return 0
+                log.warning("Optional synthesis unavailable.")
+        if not text:
+            return 0
+        written = await self._summaries.upsert(
+            kind, period, text, ids, now=now, expected=expected, refresh=True
+        )
+        return int(written is not None)
 
-    async def _thread_candidate(self, recent: list[Any]):
+    async def _thread_candidate(self, recent, learning):
         threshold = max(1, int(getattr(self._memory, "summary_thread_messages", 10)))
-        groups: dict[str, list[Any]] = {}
+        groups = {}
         for event in recent:
             thread = _thread_of(event)
-            if thread:
-                groups.setdefault(thread, []).append(event)
+            if not thread or event.noise or (learning and not event.meta.get("thread_learning")):
+                continue
+            if getattr(self._events, "access", None):
+                # Do not combine equal remote IDs from unrelated feeds.
+                thread = json.dumps([event.source, event.meta.get("account"), thread])
+            groups.setdefault(thread, {})[event.id] = event
+        groups = {k: v for k, v in groups.items() if len(v) >= max(self.MIN_LINES, threshold)}
+        existing = await self._summaries.existing(THREAD, groups)
+        old_periods = {key: _thread_of(next(iter(group.values()))) for key, group in groups.items()}
+        blocked = await self._summaries.blocked(THREAD, set(groups) | set(old_periods.values()))
         for thread, events in groups.items():
-            if len(events) < max(self.MIN_LINES, threshold):
+            if thread in blocked or old_periods[thread] in blocked:
                 continue
-            existing = await self._summaries.get(THREAD, thread)
-            seen = set(existing.source_event_ids) if existing is not None else set()
-            fresh = [event for event in events if event.id not in seen]
-            if existing is not None and len(fresh) < threshold:
+            previous = existing.get(thread)
+            watermark = max(previous.source_event_ids, default=0) if previous else 0
+            ordered = [events[i] for i in sorted(events)]
+            items, ids = _render_lines(ordered, original=learning)
+            if len(ids) < self.MIN_LINES or sum(i > watermark for i in ids) < threshold:
                 continue
-            items, ids = _render_lines(fresh or events)
-            if len(items) >= self.MIN_LINES:
-                return THREAD, thread, items[: self.MAX_LINES], ids
+            return (
+                THREAD,
+                thread,
+                items[-self.MAX_LINES :],
+                ids[-self.MAX_LINES :],
+                previous.created_at if previous else None,
+            )
         return None
 
-    async def _daily_candidate(self, recent: list[Any], now: datetime):
+    async def _daily_candidate(self, recent: list[Any], now: datetime, learning):
         groups: dict[str, list[Any]] = {}
         for event in recent:
             groups.setdefault(day_key(event.occurred_at, self._timezone), []).append(event)
         yesterday = day_key(now - timedelta(days=1), self._timezone)
+        existing = await self._summaries.existing(DAILY, groups)
+        blocked = await self._summaries.blocked(DAILY, groups)
         for day in sorted(groups, reverse=True):
             if day == day_key(now, self._timezone):
                 continue  # today is still being written
             if day != yesterday and len(groups[day]) < 3:
                 continue
-            if await self._summaries.get(DAILY, day) is not None:
+            if day in existing or day in blocked:
                 continue
-            items, ids = _render_lines(groups[day])
+            items, ids = _render_lines(groups[day], original=learning)
             if len(items) >= self.MIN_LINES:
-                return DAILY, day, items[: self.MAX_LINES], ids
+                return DAILY, day, items[: self.MAX_LINES], ids[: self.MAX_LINES], None
         return None
 
-    async def _weekly_candidate(self, recent: list[Any], now: datetime):
+    async def _weekly_candidate(self, recent: list[Any], now: datetime, learning):
         previous = week_key(now - timedelta(days=7), self._timezone)
-        if await self._summaries.get(WEEKLY, previous) is not None:
+        if await self._summaries.get(
+            WEEKLY, previous
+        ) is not None or await self._summaries.suppressed(WEEKLY, previous):
             return None
         events = [
             event for event in recent if week_key(event.occurred_at, self._timezone) == previous
         ]
-        items, ids = _render_lines(events)
+        items, ids = _render_lines(events, original=learning)
         if len(items) < self.MIN_LINES:
             return None
-        return WEEKLY, previous, items[: self.MAX_LINES], ids
+        return WEEKLY, previous, items[: self.MAX_LINES], ids[: self.MAX_LINES], None
 
 
 def _thread_of(event: Any) -> str:
@@ -355,13 +459,13 @@ def _thread_of(event: Any) -> str:
     return str(payload.get("thread_id") or "").strip()
 
 
-def _render_lines(events: list[Any]) -> tuple[list[str], list[int]]:
+def _render_lines(events: list[Any], *, original=False) -> tuple[list[str], list[int]]:
     lines: list[str] = []
     ids: list[int] = []
     for event in events:
         if getattr(event, "noise", False):
             continue
-        line = _event_line(event)
+        line = _event_line(event, original)
         if not line:
             continue
         lines.append(line)
@@ -369,17 +473,25 @@ def _render_lines(events: list[Any]) -> tuple[list[str], list[int]]:
     return lines, ids
 
 
-def _event_line(event: Any) -> str:
+def _event_line(event: Any, original: bool) -> str:
     summary = str(getattr(event, "summary", "") or "").strip()
-    if summary:
-        return summary
     payload = getattr(event, "payload", None)
     if not isinstance(payload, dict):
         return ""
-    for key in ("subject", "snippet", "text", "caption", "filename"):
+    if not original and summary:
+        return summary[:400]
+    fields = (
+        ("snippet", "text", "body", "caption", "subject", "filename")
+        if original
+        else ("subject", "snippet", "text", "caption", "filename")
+    )
+    for key in fields:
         value = payload.get(key)
         if isinstance(value, str) and value.strip():
-            return value.strip()[:200]
+            if not original:
+                return value.strip()[:200]
+            if len(value.strip()) <= 400:
+                return value.strip()
     return ""
 
 

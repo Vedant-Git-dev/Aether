@@ -50,7 +50,8 @@ async def test_search_visibility_tracks_connection():
         msg = replace(msg, message_id=str(i + 1))
         kit.loop.submit_message(msg)
         await kit.loop._tick()
-        system = kit.loop._providers.for_role("reasoning").calls[-1][0]
+        system, _, offered = kit.loop._providers.for_role("reasoning").calls[-1]
+        assert ("web__search" in {tool.name for tool in offered}) == bool(key)
         assert ("web__search" in system) == bool(key)
         assert (kit.tools.resolve("web.search").spec.summary in system) == bool(key)
         assert "Unavailable actions" not in system
@@ -101,19 +102,40 @@ async def test_search_authorization(rule, expected):
 
     kit, _ = chat(
         [
-            call("tools__load", ids=["web__search"]),
-            call("web__search", query="latest news"),
+            call("web__search", query="latest news", _plain="Checking today’s headlines"),
             Turn(text="Done"),
         ],
         "synthetic",
         handler=handler,
         rules=[AuthzRule(tool_pattern="web__search", decision=rule)] if rule else [],
     )
-    kit.loop.submit_message(_msg("Search for the latest news"))
+    kit.loop._planner = FakeProvider(
+        [Turn(text='{"destination":"conversation","lookup":true,"context":"ordinary","change":""}')]
+    )
+    kit.loop.submit_message(_msg("What’s in the news today?"))
     await kit.loop._tick()
     assert kit.traces.created[-1]["payload"]["calls"][-1]["status"] == expected
     assert requests == (["api.tavily.com"] if expected == "ok" else [])
     assert len(kit.approvals.created) == int(expected == "pending")
+
+
+async def test_connected_search_withheld_for_saved_only_question():
+    kit, _ = chat([Turn(text="There’s no update in the notes.")], "synthetic")
+    await kit.tools.refresh_connections()
+    assert kit.tools.available("web.search")
+    kit.loop._planner = FakeProvider(
+        [
+            Turn(
+                text='{"destination":"conversation","lookup":false,"context":"ordinary","change":""}'
+            )
+        ]
+    )
+    kit.loop.submit_message(_msg("Using only my notes, what’s new today?"))
+    await kit.loop._tick()
+    system, _, offered = kit.loop._providers.for_role("reasoning").calls[0]
+    assert "web__search" not in system
+    assert "web__search" not in {tool.name for tool in offered}
+    assert not kit.approvals.created
 
 
 @pytest.mark.integration

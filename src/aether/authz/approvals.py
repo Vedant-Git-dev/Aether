@@ -333,6 +333,13 @@ class Approvals:
                 {**binding, "approval_id": approval_id}, aad=f"write_operations:binding_enc:{op}"
             ),
         )
+        # A work edit already carries its own expected revision. It must not
+        # invalidate itself, or be attached to a different selected objective.
+        from ..memory.recall import current_read
+
+        read = current_read()
+        if read and read.work_revision and binding["action"] != "work.change":
+            await read.work.link_operation(conn, read, op)
         return op
 
     async def claim_allowed(self, binding: dict, *, delivery=None) -> int | ToolOutcome:

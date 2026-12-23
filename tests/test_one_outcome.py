@@ -12,11 +12,14 @@ this file covers only the one-outcome contract the fixes added.
 
 from __future__ import annotations
 
+import pytest
 from fakes import FakeProvider
 from test_agent_loop import LoopKit, _msg
 
 from aether.connectors.base import ConnectorUnavailableError
-from aether.llm.types import ToolCall, Turn, WireSpec
+from aether.llm.types import ToolCall, Turn, Usage, WireSpec
+from aether.memory.inbound import ANSWERED, FAILED
+from aether.message_catalog import render
 from aether.tools.result import ToolOutcome
 
 
@@ -376,3 +379,154 @@ async def test_blank_terminal_blocks_sibling_write():
     await kit.loop._tick()
     assert kit.connector.sent == ["correct details"]
     assert [c["id"] for c in kit.traces.created[-1]["payload"]["calls"]] == ["s", "t"]
+
+
+@pytest.mark.parametrize("status", ["pending", "uncertain", "partial"])
+async def test_final_after_unresolved_result_stops_without_another_completion(status):
+    provider = FakeProvider(
+        [
+            Turn(tool_calls=[ToolCall("action", "note_entity")], usage=Usage(input_tokens=10)),
+            Turn(
+                text="Done.",
+                tool_calls=[ToolCall("final", "message__send", {"text": "Done."})],
+                usage=Usage(input_tokens=20),
+            ),
+            Turn(text="Everything worked."),
+        ]
+    )
+    kit = LoopKit(provider)
+    kit.loop._config.agent.max_tool_iterations = 2
+    kit.add_tool("note_entity", ToolOutcome(status, "Not confirmed."))
+    kit.loop.submit_message(_msg("Remember this."))
+    await kit.loop._tick()
+    assert len(provider.calls) == 2
+    assert kit.executed == [("note_entity", {})]
+    assert kit.connector.sent == [render(f"results.{status}")]
+    trace = kit.traces.created[-1]["payload"]
+    assert trace["usage"]["input_tokens"] == 30
+    assert trace["calls"][-1]["status"] == "refused"
+    assert (await kit.loop._inbound_states.recent())[0].status == FAILED
+
+
+async def test_approval_is_the_only_outcome_even_when_model_tries_to_ask_again():
+    provider = FakeProvider(
+        [
+            Turn(tool_calls=[ToolCall("action", "mail__send_message", {"to": "a@b.c"})]),
+            Turn(tool_calls=[ToolCall("final", "message__ask", {"question": "Should I send it?"})]),
+            Turn(text="Please confirm."),
+        ]
+    )
+    kit = LoopKit(provider)
+    kit.add_tool("mail__send_message")
+    kit.loop.submit_message(_msg("Email a@b.c"))
+    await kit.loop._tick()
+    assert len(provider.calls) == 2
+    assert len(kit.connector.approvals_presented) == 1
+    assert not kit.executed and not kit.connector.sent
+    assert (await kit.loop._inbound_states.recent())[0].status == ANSWERED
+
+
+async def test_invalid_final_without_unresolved_action_can_still_be_corrected():
+    provider = FakeProvider(
+        [
+            Turn(tool_calls=[ToolCall("bad", "message__send", {"text": " "})]),
+            Turn(
+                tool_calls=[
+                    ToolCall("good", "message__send", {"text": "The revised date is Monday."})
+                ]
+            ),
+        ]
+    )
+    kit = LoopKit(provider)
+    kit.loop.submit_message(_msg("When is the meeting?"))
+    await kit.loop._tick()
+    assert len(provider.calls) == 2
+    assert kit.connector.sent == ["The revised date is Monday."]
+
+
+async def test_resumed_unconfirmed_action_cannot_turn_into_a_success():
+    from test_turn_hygiene import FlakyProvider, _due_now, _rate_limited
+
+    provider = FlakyProvider(
+        [
+            Turn(tool_calls=[ToolCall("action", "note_entity")]),
+            Turn(tool_calls=[ToolCall("final", "message__send", {"text": "Saved."})]),
+        ],
+        [None, _rate_limited()],
+    )
+    kit = LoopKit(provider)
+    kit.add_tool("note_entity", ToolOutcome.uncertain())
+    kit.loop.submit_message(_msg("Remember this."))
+    await kit.loop._tick()
+    _due_now(kit)
+    await kit.loop._tick()
+    assert kit.executed == [("note_entity", {})]
+    assert len(provider.calls) == 2
+    assert kit.connector.sent[-1] == render("results.uncertain")
+    assert "Saved." not in kit.connector.sent
+    assert (await kit.loop._inbound_states.recent())[0].status == FAILED
+
+
+async def test_tool_delivery_without_follow_up_still_settles_the_inbound():
+    provider = FakeProvider(
+        [
+            Turn(tool_calls=[ToolCall("send", "send_chat_message", {"text": "Here it is."})]),
+            Turn(text=""),
+        ]
+    )
+    kit = LoopKit(provider)
+    kit.add_send_chat_message()
+    kit.loop.submit_message(_msg("Show me."))
+    await kit.loop._tick()
+    assert kit.connector.sent == ["Here it is."]
+    assert (await kit.loop._inbound_states.recent())[0].status == ANSWERED
+
+
+async def test_empty_retry_may_return_one_validated_reply_without_executing_tools():
+    provider = FakeProvider(
+        [
+            Turn(tool_calls=[ToolCall("empty", "message__send", {"text": "None"})]),
+            Turn(
+                tool_calls=[
+                    ToolCall(
+                        "retry",
+                        "message__send",
+                        {
+                            "text": "No decisions are pending.",
+                            "internal_notes": "Not for delivery.",
+                        },
+                    )
+                ]
+            ),
+        ]
+    )
+    kit = LoopKit(provider)
+    kit.loop.submit_message(_msg("Anything pending?"))
+    await kit.loop._tick()
+    assert len(provider.calls) == 2 and not provider.calls[-1][2]
+    assert not kit.executed
+    assert kit.connector.sent == ["No decisions are pending."]
+    assert (await kit.loop._inbound_states.recent())[0].status == ANSWERED
+
+
+@pytest.mark.parametrize(
+    "calls",
+    [
+        [ToolCall("retry", "message__send", {"text": "Not confirmed."}, parse_error="Invalid")],
+        [ToolCall("retry", "message__send", {"text": 123})],
+        [ToolCall("retry", "message__send", {"text": "None"})],
+        [ToolCall("action", "note_entity", {"text": "Saved."})],
+        [ToolCall("retry", "message__send", {"text": "Saved."}), ToolCall("action", "note_entity")],
+    ],
+)
+async def test_empty_retry_does_not_execute_or_trust_malformed_or_mixed_calls(calls):
+    from aether.agent.tools import EMPTY_REPLY
+
+    provider = FakeProvider([Turn(text=""), Turn(tool_calls=calls)])
+    kit = LoopKit(provider)
+    kit.add_tool("note_entity")
+    kit.loop.submit_message(_msg("Anything pending?"))
+    await kit.loop._tick()
+    assert not kit.executed and not kit.connector.approvals_presented
+    assert kit.connector.sent == [EMPTY_REPLY]
+    assert (await kit.loop._inbound_states.recent())[0].status == FAILED

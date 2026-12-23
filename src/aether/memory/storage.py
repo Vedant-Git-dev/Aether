@@ -22,7 +22,7 @@ from typing import Any
 import asyncpg
 
 from ..scope import AccessChanged, require_access
-from .access import LEGACY, MemoryPreferences, revision
+from .access import LEGACY, LEVELS, Continuity, MemoryPreferences, revision
 from .allowlist import (
     IDENTIFIER_RE,
     KEY_VERSION,
@@ -256,8 +256,23 @@ async def older_chunk_rows(pool: asyncpg.Pool, before_id: int, limit: int) -> li
 @asynccontextmanager
 async def workspace_transaction(pool):
     async with pool.acquire() as conn, conn.transaction():
+        await guard_write(conn)
         await conn.execute("LOCK TABLE workspace_files IN SHARE ROW EXCLUSIVE MODE")
         yield conn
+
+
+async def profile_retired(conn, tags):
+    return await conn.fetchval(
+        "SELECT EXISTS(SELECT 1 FROM forgotten_events WHERE dedup_mac=ANY($1::bytea[]))", tags
+    )
+
+
+async def retire_profile(conn, marker, source):
+    await conn.execute(
+        "INSERT INTO forgotten_events (dedup_mac,source_token) VALUES ($1,$2) ON CONFLICT DO NOTHING",
+        marker,
+        source,
+    )
 
 
 async def workspace_row(pool: asyncpg.Pool, token: bytes) -> asyncpg.Record | None:
@@ -670,6 +685,13 @@ class MemoryAccess:
         self.cipher = cipher
         self.evidence = EvidenceStore(self)
 
+    async def reconcile_ceiling(self, ceiling: Continuity) -> None:
+        """Persist reductions before starting readers. Never restore consent on upgrade."""
+        rev, prefs = await self.read()
+        if LEVELS.index(prefs.continuity) > LEVELS.index(ceiling):
+            async with self.change(prefs.model_copy(update={"continuity": ceiling}), expected=rev):
+                pass
+
     async def read(self, conn=None):
         row = await (conn or self.pool).fetchrow(
             "SELECT revision, controls_enc FROM memory_access WHERE id=1"
@@ -694,7 +716,7 @@ class MemoryAccess:
             return False
 
     @asynccontextmanager
-    async def change(self, preferences=None, *, expected=None, invalidate=False):
+    async def change(self, preferences=None, *, expected=None, invalidate=False, profile=False):
         """Publish the revision and the whole cleanup in one transaction.
 
         No retry queue to drain after a crash. Unattributed derived caches
@@ -711,12 +733,19 @@ class MemoryAccess:
                 new.model_dump(), aad=f"memory_access:controls_enc:1:{rev + 1}"
             )
             await conn.execute(
-                "UPDATE memory_access SET revision=revision+1, controls_enc=$1,key_version=$2 WHERE id=1",
+                "UPDATE memory_access SET revision=revision+1, controls_enc=$1,key_version=$2, attention_enc=NULL,attention_key_version=NULL WHERE id=1",
                 blob,
                 self.cipher.key_id,
             )
+            if profile:
+                # Work, attachments and owner choices are primary records.
+                # Only generated offers and live replies used the old profile.
+                await conn.execute("LOCK TABLE workspace_files IN SHARE ROW EXCLUSIVE MODE")
+                await self._retire_profile_context(conn)
+            else:
+                await conn.execute("DELETE FROM focus; DELETE FROM conclusions")
             await conn.execute(
-                "DELETE FROM focus; DELETE FROM conclusions; DELETE FROM held_notes; UPDATE deliveries SET status='abandoned' WHERE status IN ('failed','queued')"
+                "DELETE FROM held_notes; UPDATE deliveries SET status='abandoned' WHERE status IN ('failed','queued')"
             )
             if new != old:
                 await conn.execute("DELETE FROM work_evidence")
@@ -727,6 +756,30 @@ class MemoryAccess:
                     "UPDATE chat_messages SET scope_token=NULL WHERE direction='out' AND scope_token IS NOT NULL"
                 )
             yield conn
+
+    async def _retire_profile_context(self, conn):
+        changes = []
+        async for row in conn.cursor("SELECT chat_ref_token,state_enc FROM focus FOR UPDATE"):
+            token = row["chat_ref_token"]
+            aad = f"focus:state_enc:{token.hex()}"
+            body = self.cipher.decrypt_json(row["state_enc"], aad)
+            if body.get("last_offer"):
+                body["last_offer"] = None
+                changes.append((self.cipher.encrypt_json(body, aad), self.cipher.key_id, token))
+        if changes:
+            await conn.executemany(
+                "UPDATE focus SET state_enc=$1,key_version=$2 WHERE chat_ref_token=$3", changes
+            )
+        stale = []
+        async for row in conn.cursor("SELECT key_token,value_enc FROM conclusions FOR UPDATE"):
+            token = row["key_token"]
+            body = self.cipher.decrypt_json(
+                row["value_enc"], f"conclusions:value_enc:{token.hex()}"
+            )
+            if body.get("source") == "live":
+                stale.append(token)
+        if stale:
+            await conn.execute("DELETE FROM conclusions WHERE key_token=ANY($1::bytea[])", stale)
 
     async def pause_sources(self):
         rev, controls = await self.read()
@@ -806,7 +859,7 @@ class EvidenceStore:
         identity = token("evidence.passage", digest(body))
         async with self.access.pool.acquire() as conn, conn.transaction():
             rev, prefs = await self.access.read(conn)
-            if rev != revision() or prefs.restricted:
+            if rev != revision() or not prefs.allows("local"):
                 return None
             await self.cleanup(conn)
             workspace_id = None
@@ -891,7 +944,7 @@ class EvidenceStore:
             return []
         await require_access()
         rev, prefs = await self.access.read()
-        if rev != revision() or prefs.restricted:
+        if rev != revision() or not prefs.allows("local"):
             raise AccessChanged
         token = self.cipher.blind_token
         links = {token("evidence.exchange", scope.key + x): x for x in exchanges if x}
@@ -927,7 +980,7 @@ class EvidenceStore:
         await require_access()
         return found
 
-    async def valid(self, ids, work):
+    async def valid(self, ids, work, method=None):
         """A write removes workspace references in the same transaction as the edit."""
         from ..scope import scope_key
 
@@ -937,13 +990,18 @@ class EvidenceStore:
             """SELECT
             (SELECT count(*) FROM work_evidence WHERE scope_token=$1 AND key_version=$2
               AND id=ANY($3::bigint[]) AND expires_at>clock_timestamp())=$4
-            AND ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM work_items WHERE id=$5
-              AND revision=$6 AND status IN ('active','waiting')))""",
+            AND NOT EXISTS (SELECT 1 FROM unnest($5::uuid[], $6::bigint[]) AS expected(id, revision)
+              WHERE NOT EXISTS (SELECT 1 FROM work_items w WHERE w.id=expected.id
+                AND w.revision=expected.revision AND w.status IN ('active','waiting')))
+            AND ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM work_items WHERE id=$7
+              AND revision=$8 AND status IN ('active','completed')))""",
             self.cipher.blind_token("evidence.scope", scope_key()),
             self.cipher.key_id,
             list(ids),
             len(ids),
-            *(work or (None, None)),
+            [key for key, _ in work],
+            [version for _, version in work],
+            *(method or (None, None)),
         )
 
     async def inspect(self, *, exchange=None, spec=None):
@@ -968,7 +1026,7 @@ class EvidenceStore:
                 return []
             await require_access()
             rev, preferences = await self.access.read()
-            if rev != revision() or preferences.restricted:
+            if rev != revision() or not preferences.allows("local"):
                 return []
             rows = await self.access.pool.fetch(
                 """SELECT id,body_enc FROM work_evidence WHERE scope_token=$1
@@ -1012,6 +1070,26 @@ class EvidenceStore:
         return result
 
 
+async def current_work(pool, key, work_revision, access_revision):
+    """Both revisions in one snapshot, without reading the sealed body again."""
+    return await pool.fetchval(
+        """SELECT EXISTS(SELECT 1 FROM work_items w, memory_access a
+            WHERE w.id=$1 AND w.revision=$2 AND a.id=1 AND a.revision=$3)""",
+        key,
+        work_revision,
+        access_revision,
+    )
+
+
+async def claim_delegated(conn, owners):
+    # Same lock order as owner edits: access, work, then the day's counter.
+    return await conn.fetchrow(
+        """SELECT * FROM work_items WHERE delegated AND owner_token=ANY($1::bytea[])
+           ORDER BY updated_at,id LIMIT 1 FOR UPDATE SKIP LOCKED""",
+        owners,
+    )
+
+
 async def work_rows(conn, owners, homes, *, item=None, cursor=None, limit=1, keys=None):
     return await conn.fetch(
         """SELECT * FROM work_items WHERE owner_token=ANY($1::bytea[])
@@ -1027,13 +1105,31 @@ async def work_rows(conn, owners, homes, *, item=None, cursor=None, limit=1, key
     )
 
 
+def method_tags(cipher, body):
+    return cipher.dedup_tags(
+        b"aether:method:criteria:" + body["home"].encode() + b"\x00" + body["success"].encode()
+    )
+
+
 async def write_work(conn, cipher, key, owner, home, status, expected, body):
+    # Any unrelated revision ends dispatch, including a foreground operation.
+    plan = body.get("delegation")
+    if (
+        plan
+        and plan["state"] in ("ready", "paused", "review", "proposed")
+        and plan["revision"] != expected + 1
+    ):
+        plan["state"] = "stopped"
+    ready = bool(plan and status == "active" and plan["state"] == "ready")
     # The caller holds the access row through the focus change and read-back.
     blob = cipher.encrypt_json(body, f"work_items:body_enc:{key}:{expected + 1}:{status}")
     if expected:
+        token = None
+        if body.get("method", {}).get("reach") == "matching" and status in ("active", "completed"):
+            token = method_tags(cipher, body)[0]
         return await conn.fetchrow(
             """UPDATE work_items SET owner_token=$2,scope_token=$3,
-            status=$4,key_version=$5,body_enc=$6,revision=revision+1,updated_at=clock_timestamp()
+            status=$4,key_version=$5,body_enc=$6,revision=revision+1,updated_at=clock_timestamp(),method_token=$8,delegated=$9
             WHERE id=$1 AND revision=$7 RETURNING *""",
             key,
             owner,
@@ -1042,6 +1138,8 @@ async def write_work(conn, cipher, key, owner, home, status, expected, body):
             cipher.key_id,
             blob,
             expected,
+            token,
+            ready,
         )
     return await conn.fetchrow(
         """INSERT INTO work_items
@@ -1081,3 +1179,164 @@ async def work_links(conn, refs):
         ],
     )
     return {(r["kind"], r["id"]): r["status"] for r in rows}
+
+
+async def work_outcomes(conn, cipher, operations):
+    """Project authoritative states in one batch, never receipt contents or arguments."""
+    if not operations:
+        return {}
+    rows = await conn.fetch(
+        """SELECT w.id,w.status,w.receipt_enc,a.status AS decision,
+        w.expires_at <= clock_timestamp() AS expired FROM write_operations w
+        LEFT JOIN pending_approvals a ON a.id=w.approval_id WHERE w.id=ANY($1::bigint[])""",
+        list(operations),
+    )
+    results = dict.fromkeys(operations, "Action record unavailable. Check before repeating it.")
+    for row in rows:
+        op = row["id"]
+        status = row["status"]
+        if row["decision"] == "denied":
+            results[op] = "You declined this action."
+        elif row["expired"] or row["decision"] == "expired":
+            results[op] = "Action record expired. Check before repeating it."
+        elif status == "ok" and row["receipt_enc"]:
+            try:
+                receipt = cipher.decrypt_json(
+                    row["receipt_enc"], aad=f"write_operations:receipt_enc:{op}"
+                )
+            except CryptoError:
+                continue
+            if receipt.get("status") == "ok" and receipt.get("receipt"):
+                results[op] = "Action confirmed by a receipt."
+        elif row["decision"] == "failed":
+            results[op] = "The approved action could not run."
+        elif status == "reserved" and row["decision"] == "pending":
+            results[op] = "Waiting for your decision."
+        elif status in ("pending", "queued", "typing", "canceling", "reserved"):
+            results[op] = "Action pending. Do not repeat it."
+        elif status == "partial":
+            results[op] = "Action partly completed. Check before continuing."
+        elif status in ("refused", "unavailable", "error"):
+            results[op] = "Action did not succeed."
+        else:
+            results[op] = "Action unconfirmed. Check before repeating it."
+    return results
+
+
+async def method_sources(conn, owners, homes, tags):
+    return await conn.fetch(
+        """SELECT * FROM work_items WHERE owner_token=ANY($1::bytea[])
+        AND scope_token=ANY($2::bytea[]) AND status IN ('active','completed')
+        AND method_token=ANY($3::bytea[]) LIMIT 2""",
+        owners,
+        homes,
+        tags,
+    )
+
+
+class OutputUnavailable(ValueError):
+    """Only fixed, owner-readable reasons may leave the store."""
+
+
+async def output_source(conn, cipher, kind, ref, rev):
+    """Resolve one panel-owned output under the same lock as its review."""
+    from ..media.store import MediaStore, sniff_media_type
+
+    missing = "The file expired, changed or is no longer accessible."
+    try:
+        if kind == "artifact":
+            row = await conn.fetchrow(
+                """SELECT meta_enc,bytes_enc FROM media_blobs WHERE id=$1
+                AND size<=16777216 AND NOT EXISTS (SELECT 1 FROM whatsapp_messages WHERE media_id=$1)
+                FOR SHARE""",
+                ref,
+            )
+            if not row:
+                raise OutputUnavailable(missing)
+            meta = cipher.decrypt_json(row["meta_enc"], f"media_blobs:meta_enc:{ref}")
+            if meta.get("origin") not in ("generated", "edit") or not MediaStore._visible(meta):
+                raise OutputUnavailable(missing)
+            data = cipher.decrypt_bytes(row["bytes_enc"], f"media:bytes_enc:{ref}")
+            mime = sniff_media_type(data)
+            if not mime.startswith(("image/", "video/")):
+                raise OutputUnavailable(missing)
+            return data, mime
+        if kind != "job":
+            raise AccessChanged
+        row = await conn.fetchrow(
+            """SELECT status,meta_enc,result_enc FROM proactive_tasks
+            WHERE id=$1 AND media_id IS NULL AND COALESCE(octet_length(result_enc),0)<=65536 FOR SHARE""",
+            ref,
+        )
+        if (
+            not row
+            or not row["meta_enc"]
+            or cipher.decrypt_json(row["meta_enc"], f"proactive_tasks:meta_enc:{ref}").get(
+                "memory_revision"
+            )
+            != rev
+        ):
+            raise OutputUnavailable("This job result is unavailable or access changed.")
+        if row["status"] != "done" or not row["result_enc"]:
+            raise OutputUnavailable(
+                "The job has no confirmed result. Check its progress before trying again."
+            )
+        text = cipher.decrypt_text(row["result_enc"], f"proactive_tasks:result_enc:{ref}")
+        if not text.strip():
+            raise OutputUnavailable("The job returned no text.")
+        return text.encode(), "text/plain"
+    except CryptoError:
+        raise OutputUnavailable("The original output cannot be opened.") from None
+
+
+async def attention_state(conn, cipher, rev):
+    # Caller serializes with work edits and revocation via MemoryAccess.read(conn).
+    blob = await conn.fetchval("SELECT attention_enc FROM memory_access WHERE id=1")
+    if blob is not None:
+        return cipher.decrypt_json(blob, f"memory_access:attention_enc:1:{rev}")
+    return {}
+
+
+async def save_attention(conn, cipher, rev, state):
+    blob = cipher.encrypt_json(state, f"memory_access:attention_enc:1:{rev}") if state else None
+    if blob and len(blob) > 65536:
+        raise AccessChanged
+    await conn.execute(
+        "UPDATE memory_access SET attention_enc=$1,attention_key_version=$2 WHERE id=1",
+        blob,
+        cipher.key_id if blob else None,
+    )
+
+
+async def attention_work(conn, store):
+    return await conn.fetch(
+        """SELECT * FROM work_items WHERE owner_token=ANY($1::bytea[])
+        AND scope_token=ANY($2::bytea[]) AND status IN ('active','waiting')
+        ORDER BY updated_at DESC,id LIMIT 32""",
+        store.owners,
+        store.homes("owner-panel"),
+    )
+
+
+async def attention_promises(conn, ids):
+    # Only live, owner-linked sources. A queued, held, retrying or delivered alert
+    # already owns its event, independently of the notification's wording.
+    if not ids:
+        return []
+    return await conn.fetch(
+        """SELECT c.*,e.meta_enc,
+        EXISTS(SELECT 1 FROM alert_notifications a WHERE a.event_id=e.id) AS alerted,
+        EXISTS(SELECT 1 FROM commitment_reminders r WHERE r.commitment_id=c.id) AS reminded
+        FROM commitments c JOIN events e ON e.id=c.source_event_id
+        WHERE c.id=ANY($1::bigint[]) AND c.status='open'
+        ORDER BY c.id DESC LIMIT 64""",
+        list(ids),
+    )
+
+
+async def event_announced(conn, event_id):
+    return await conn.fetchval(
+        """SELECT EXISTS(SELECT 1 FROM alert_notifications WHERE event_id=$1)
+        OR EXISTS(SELECT 1 FROM commitments c JOIN commitment_reminders r ON r.commitment_id=c.id WHERE c.source_event_id=$1)""",
+        event_id,
+    )

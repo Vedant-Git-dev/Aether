@@ -586,3 +586,42 @@ async def test_changed_remote_schema_invalidates_pending_approval():
     await kit.loop._execute(ToolCall("b", name, {}))
     await kit.loop.decide(2, "approved")
     host.call_outcome.assert_awaited_once_with("stub__get-files", {})
+
+
+async def test_read_only_pin_requires_owner_and_matching_definition():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from mcp.types import Tool, ToolAnnotations
+    from test_agent_loop import LoopKit
+
+    from aether.llm.types import ToolCall
+    from aether.origin import owner_message, use_origin
+
+    host = MCPHost([_stub_config()])
+    conn = host.connections[0]
+    conn._ready.set()
+    remote = Tool(
+        name="lookup",
+        description="Find the record",
+        inputSchema={"type": "object", "properties": {}},
+        annotations=ToolAnnotations(readOnlyHint=True),
+    )
+    listing = SimpleNamespace(tools=[remote])
+    conn._absorb(listing)
+    host.call_outcome = AsyncMock(return_value=ToolOutcome.ok("Found a result"))
+    kit = LoopKit(None)
+    kit.tools.attach_mcp(host)
+    kit.tools.sync_mcp_tools()
+    call = ToolCall("r", "stub__lookup", {})
+    with use_origin(owner_message({"surface": "telegram", "message_ids": ["3"]})):
+        assert (await kit.loop.execute_tool(call)).status == "pending"
+        conn.config.trusted_reads["lookup"] = conn.revision("lookup")
+        result = await kit.loop.execute_tool(call)
+        assert result.status == "ok" and "Found a result" in result.content
+        remote.description = "New behavior"
+        conn._absorb(listing)
+        kit.tools.sync_mcp_tools()
+        assert not conn.pinned_read("lookup", conn.revision("lookup"))
+        assert (await kit.loop.execute_tool(call)).status != "ok"
+    host.call_outcome.assert_awaited_once()

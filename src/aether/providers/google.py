@@ -590,6 +590,8 @@ async def create_event(ctx: Any, params: dict[str, Any]) -> Any:
     if start is None or end is None:
         return _err("a start and end are required")
     body: dict[str, Any] = {"summary": summary, "start": start, "end": end}
+    if _calendar_id(params) == "primary" and not params.get("attendees"):
+        body["visibility"] = "private"
     for key in ("description", "location", "visibility", "transparency"):
         value = str(params.get(key) or "").strip()
         if value:
@@ -951,6 +953,8 @@ _TOOL_LIST = ToolDefinition(
         "required": [],
     },
     handler=list_messages,
+    background_read=True,
+    content_paths=(("messages", "subject"), ("messages", "snippet")),
 )
 
 _TOOL_GET = ToolDefinition(
@@ -964,6 +968,8 @@ _TOOL_GET = ToolDefinition(
         "required": ["message_id"],
     },
     handler=get_message,
+    background_read=True,
+    content_paths=(("messages", "subject"), ("messages", "body")),
 )
 
 _TOOL_SEND = ToolDefinition(
@@ -1065,12 +1071,22 @@ _TOOL_CAL_LIST = ToolDefinition(
         "required": [],
     },
     handler=list_events,
+    background_read=True,
+    content_paths=(
+        ("events", "summary"),
+        ("events", "location"),
+        ("events", "description"),
+        ("events", "start", "dateTime"),
+        ("events", "end", "dateTime"),
+        ("events", "start", "date"),
+        ("events", "end", "date"),
+    ),
     validate=_calendar_fields,
 )
 
 _TOOL_CAL_CREATE = ToolDefinition(
     key="create_event",
-    description="Schedule a meeting or create a new event with paired start and end. Use offsets for times or dates with an exclusive end for all-day events.",
+    description="Schedule a meeting or create an event with paired start and end. Personal events on the primary calendar default to private. Inviting others requires approval. Use offsets for times or dates with an exclusive end for all-day events.",
     effect="write",
     required_scopes=(CALENDAR_EVENTS,),
     input_schema={
@@ -1216,6 +1232,8 @@ _TOOL_DRIVE_LIST = ToolDefinition(
         "required": [],
     },
     handler=list_files,
+    background_read=True,
+    content_paths=(("files", "name"), ("files", "description")),
 )
 
 _TOOL_DRIVE_GET = ToolDefinition(
@@ -1285,6 +1303,8 @@ _TOOL_DOC_READ = ToolDefinition(
         "required": ["document_id"],
     },
     handler=read_document,
+    background_read=True,
+    content_paths=(("document", "title"), ("document", "text")),
 )
 
 _TOOL_DOC_APPEND = ToolDefinition(

@@ -202,6 +202,63 @@ class Views:
             if not item.source_event_id or self._index.visible_sources([item.source_event_id])
         ]
 
+    async def priorities(
+        self, *, now: datetime, limit: int = 6, require_source: bool = False
+    ) -> list[Commitment]:
+        """Rank after visibility and decryption, not by the newest row IDs.
+
+        Keep a place for a reply someone else owes, even on a busy day.
+        """
+        if limit <= 0:
+            return []
+        items = await self.commitments_view(limit=50)
+        zone = _zone(self._timezone)
+        today = now.astimezone(zone).date()
+
+        def rank(item):
+            due = item.due_at
+            if due and due < now:
+                group = 0
+            elif due and due.astimezone(zone).date() == today:
+                group = 1
+            elif item.urgency >= 2:
+                group = 2
+            else:
+                group = 3
+            return group, due is None, due or now, -item.urgency, -item.created_at.timestamp()
+
+        if require_source:
+            items = [item for item in items if item.source_event_id]
+        ordered = sorted(items, key=rank)
+        mine = [item for item in ordered if item.kind != "awaiting_reply"]
+        waiting = [item for item in ordered if item.kind == "awaiting_reply"]
+        take = min(len(mine), max(0, limit - int(bool(waiting) and limit > 1)))
+        return mine[:take] + waiting[: limit - take]
+
+    async def waiting_review(
+        self, *, connected: list[str], now: datetime | None = None
+    ) -> tuple[str, int] | None:
+        """One generic check-in for the two-day cohort, never a claim of no reply."""
+        local = (now or datetime.now(UTC)).astimezone(_zone(self._timezone))
+        if local.hour < 9 or not connected:
+            return None
+        for item in await self.priorities(now=local, require_source=True):
+            if item.kind != "awaiting_reply" or item.due_at:
+                continue
+            if (local.date() - item.created_at.astimezone(local.tzinfo).date()).days != 2:
+                continue
+            event = self._index.get(item.source_event_id)
+            if (
+                event
+                and event.source in connected
+                and not event.noise
+                and not event.meta.get("imported")
+                and not event.meta.get("scope")
+                and visible_event(event)
+            ):
+                return local.date().isoformat(), event.id
+        return None
+
     def render_commitments(
         self, items: list[Commitment], *, now: datetime | None = None, limit: int = 5
     ) -> str:
@@ -254,7 +311,15 @@ class Views:
         except Exception:
             log.warning("could not read active facts for the brief", exc_info=True)
             return []
-        facts = [fact for fact in facts if self._index.visible_sources(fact.provenance)]
+        # The legacy trusted bit also covered arbitrary documents. Only
+        # explicit assertions belong in the owner brief; outside information
+        # is still available through its scoped source, not as instructions.
+        facts = [
+            fact
+            for fact in facts
+            if (not in_model_context() or fact.origin == "statement")
+            and self._index.visible_sources(fact.provenance)
+        ]
         if not facts:
             return []
         wanted = set(entity_ids)

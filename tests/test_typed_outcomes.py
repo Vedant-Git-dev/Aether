@@ -335,7 +335,7 @@ async def test_proactive_private_note_skips_unenrolled_destination():
     assert not other.sent
 
 
-async def test_explicit_search_rule_and_generation_wait_for_review():
+async def test_explicit_search_and_generation_rules_wait_for_review():
     from test_media_generate import generator
     from test_native_tools import NativeKit
     from test_web_tools import FakeCounters, FakeResolver, tools
@@ -343,7 +343,9 @@ async def test_explicit_search_rule_and_generation_wait_for_review():
     from aether.config import AuthzRule
 
     requests = []
-    kit = LoopKit(None, rules=[AuthzRule(tool_pattern="web__search", decision="approve")])
+    kit = LoopKit(
+        None, rules=[AuthzRule(tool_pattern="web__search|media__generate", decision="approve")]
+    )
     kit.loop._tools = NativeKit(
         web=tools(FakeResolver("fake"), FakeCounters(), requests.append),
         generator=generator(handler=requests.append),
@@ -356,3 +358,20 @@ async def test_explicit_search_rule_and_generation_wait_for_review():
         "Tavily",
         "pollinations",
     ]
+
+
+async def test_direct_image_generation_runs_without_a_second_prompt():
+    import httpx
+    from test_media_generate import _PNG, generator
+    from test_native_tools import NativeKit
+
+    from aether.origin import owner_message, use_origin
+
+    kit = LoopKit(None)
+    kit.loop._tools = NativeKit(
+        generator=generator(handler=lambda request: httpx.Response(200, content=_PNG))
+    ).registry
+    with use_origin(owner_message({"surface": "telegram", "message_ids": ["2"]})):
+        result = await kit.loop.execute_tool(ToolCall("a", "media__generate", {"prompt": "a tree"}))
+    assert result.status == "ok", result.content
+    assert not kit.approvals.created

@@ -1,67 +1,84 @@
-"""Turn first-person promises into a reply draft or a single private note."""
+"""Suggest a private follow-up for a still-open, source-backed owner promise."""
 
 from __future__ import annotations
 
-import re
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from ..llm.types import ToolCall
-from ..memory.enrich import is_reminder_request
 from ..proactive.store import Opportunity, ProactiveTask
 from ..proactive.worker import RunOutcome
 from ..workbench.base import SENSITIVE
 from .base import EventReader, Executor, Notify, ProfileSource, Runner
 
-_PROMISE = re.compile(r"\bi(?:['’]ll|\s+will)\s+(?!not\b)\w+", re.I)
 _REPLY_TOOLS = {"gmail": "gmail__send_email"}
-
-
-def _text_of(payload: Any) -> str:
-    if isinstance(payload, dict):
-        for key in ("text", "body", "snippet", "caption"):
-            value = payload.get(key)
-            if isinstance(value, str) and value.strip():
-                return value.strip()
-    return ""
 
 
 class FollowupsSkill:
     name: str = "followups"
-    description: str = "Spot promises you made and draft the follow-up"
+    description: str = "Remind you privately about open promises you made"
     declared_actions: tuple[str, ...] = ("send a reply", "send you a reminder")
     sensitivity: str = SENSITIVE  # its work can leave Aether, so it says so
+
+    # The worker must not queue a suggestion for later based on old evidence.
+    live_suggestion = True
+
+    def __init__(
+        self,
+        connected: Callable[[], list[str]] | None = None,
+        *,
+        waiting: Callable[[], Awaitable[tuple[str, int] | None]] | None = None,
+    ) -> None:
+        self._connected = connected
+        self._waiting = waiting
+
+    async def _review(self) -> Opportunity | None:
+        if self._waiting and (match := await self._waiting()):
+            day, event_id = match
+            return Opportunity(
+                key=f"waiting:{day}",
+                skill=self.name,
+                label="Review replies you’re waiting for",
+                score=4.0,
+                detail={"event_id": event_id, "waiting_review": True},
+            )
+        return None
+
+    async def _opportunities(self, events: EventReader, sources: list[Any]) -> list[Opportunity]:
+        connected = set(self._connected()) if self._connected else None
+        found = []
+        for event, commitment_id, text in await events.open_promises(sources):
+            if connected is not None and event.source not in connected:
+                continue
+            # Keep the original key for the first promise so a previously
+            # claimed event cannot acquire a second notice after an upgrade.
+            key = f"followup:{event.id}"
+            if commitment_id != event.meta["promise_ids"][0]:
+                key += f":{commitment_id}"
+            found.append(
+                Opportunity(
+                    key=key,
+                    skill=self.name,
+                    label=f"follow up on: {text[:60]}",
+                    score=5.0,
+                    detail={
+                        "event_id": event.id,
+                        "commitment_id": commitment_id,
+                        "promise": text,
+                        "source": event.source,
+                    },
+                )
+            )
+        return found
 
     async def detect(
         self, profile: ProfileSource | None, events: EventReader | None, executor: Executor | None
     ) -> list[Opportunity]:
         if events is None:
             return []
-        found: list[Opportunity] = []
-        for event in await events.recent_memorable(limit=50):
-            text = _text_of(getattr(event, "payload", None))
-            if is_reminder_request(text) or not _PROMISE.search(text):
-                continue
-            payload = getattr(event, "payload", {}) or {}
-            sender = payload.get("_sender") if isinstance(payload, dict) else None
-            address = ""
-            if isinstance(sender, dict):
-                handle = str(sender.get("handle", ""))
-                if "@" in handle:
-                    address = handle
-            found.append(
-                Opportunity(
-                    key=f"followup:{event.id}",
-                    skill=self.name,
-                    label=f"follow up on: {text[:60]}",
-                    score=5.0,
-                    detail={
-                        "event_id": event.id,
-                        "promise": text[:400],
-                        "source": str(getattr(event, "source", "")),
-                        "address": address,
-                    },
-                )
-            )
+        found = await self._opportunities(events, await events.recent_memorable(limit=50))
+        if review := await self._review():
+            found.append(review)
         return found
 
     async def plan(
@@ -71,6 +88,8 @@ class FollowupsSkill:
         executor: Executor | None,
     ) -> dict[str, Any]:
         text = str(opportunity.detail.get("promise", ""))
+        if not opportunity.detail.get("address"):
+            return {"step": "remind you privately"}
         return {
             "step": "draft the reply",
             "draft": f"Following up on what you mentioned — {text[:200]}",
@@ -84,8 +103,14 @@ class FollowupsSkill:
         notify: Notify | None = None,
     ) -> RunOutcome:
         detail = task.opportunity
+        if detail.get("waiting_review"):
+            return RunOutcome(
+                summary="You saved a waiting item two days ago. Open Tasks to check whether you still need a reply.",
+                informational=True,
+                suggestion_event=detail["event_id"],
+            )
         text = str(detail.get("promise", ""))
-        if not text or is_reminder_request(text):
+        if not text:
             return RunOutcome(summary="This follow-up is no longer current.", failed=True)
         draft = f"Following up on what you mentioned — {text[:200]}"
         tool = _REPLY_TOOLS.get(str(detail.get("source", "")))
@@ -117,14 +142,31 @@ class FollowupsSkill:
             if reply.status != "ok" or not reply.outcome.receipt:
                 return RunOutcome(summary=reply.content, failed=True)
             return RunOutcome(summary="I sent the follow-up reply.", informational=True)
-        return RunOutcome(summary=f"You said you’d do this: {text[:200]}", informational=True)
+        return RunOutcome(
+            summary=f"You said you’d do this: {text[:200]}",
+            informational=True,
+            suggestion_event=detail.get("event_id"),
+        )
 
     async def revalidate(
         self, opportunity: Opportunity, profile: ProfileSource | None, events: EventReader | None
     ) -> bool:
-        """The promise still has to be in memory when an approval fires —
-        an event that vanished means the thread moved on without us."""
-        if events is None:
+        """Never trust a saved address or reuse a stale or unbound claim."""
+        if opportunity.detail.get("waiting_review"):
+            current = await self._review()
+            return bool(
+                current and current.key == opportunity.key and current.detail == opportunity.detail
+            )
+        if (
+            events is None
+            or not opportunity.detail.get("commitment_id")
+            or not opportunity.detail.get("event_id")
+        ):
             return False
-        event = await events.get(int(opportunity.detail.get("event_id", 0)))
-        return event is not None
+        event = await events.get(int(opportunity.detail["event_id"]))
+        if event is None:
+            return False
+        return any(
+            candidate.key == opportunity.key and candidate.detail == opportunity.detail
+            for candidate in await self._opportunities(events, [event])
+        )

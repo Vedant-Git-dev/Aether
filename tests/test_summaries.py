@@ -204,3 +204,181 @@ async def test_generation_is_off_unless_enabled(db) -> None:
 
     assert await job.tick(NOW) == 0
     assert summarizer.calls == []
+
+
+@pytest.mark.integration
+async def test_refresh_keeps_sources_and_does_not_recycle_old_messages(db):
+    store = _store(db)
+    events = [_event(i, NOW, thread_id="t", summary=str(i)) for i in range(1, 3)]
+    model = StubSummarizer()
+    job = SummaryJob(
+        events=FakeEvents(events),
+        summaries=store,
+        summarizer=model,
+        memory=SimpleNamespace(summaries=True, summary_thread_messages=2),
+    )
+    assert await job.tick(NOW) == 1
+    events.extend(_event(i, NOW, thread_id="t", summary=str(i)) for i in range(3, 5))
+    assert await job.tick(NOW) == 1
+    assert (await store.get(THREAD, "t")).source_event_ids == (1, 2, 3, 4)
+    assert await job.tick(NOW) == 0
+    assert len(model.calls) == 2
+
+
+@pytest.mark.integration
+async def test_reserved_synthesis_upgrade_and_concurrent_cap(db):
+    import asyncio
+    from pathlib import Path
+
+    from aether.counters import DailyCounters
+    from aether.memory.db import run_migrations
+    from aether.memory.storage import schema_violations
+
+    migration = Path("src/aether/migrations/042_reviewed_methods.sql").read_text()
+    counters = DailyCounters(db)
+    await counters.bump("2026-11-03", "tasks")
+    await db.execute("ALTER TABLE daily_counters DROP COLUMN summary_calls")
+    await db.execute(migration)
+    await db.execute(migration)
+    assert not await run_migrations(db) and not await schema_violations(db)
+    assert await counters.value("2026-11-03", "tasks") == 1
+    assert (
+        sum(
+            await asyncio.gather(
+                *(counters.reserve("2026-11-03", "summary_calls", 1) for _ in range(3))
+            )
+        )
+        == 1
+    )
+
+
+@pytest.mark.integration
+async def test_thread_digest_uses_originals_only_respects_pause_and_forgetting(db):
+    from test_memory_control import _world
+
+    from aether.counters import DailyCounters
+    from aether.memory.access import LEGACY
+
+    world = await _world(db)
+    access = world.control.access
+    world.events.access = access
+    model = StubSummarizer()
+    settings = SimpleNamespace(summaries=False, summary_thread_messages=2)
+    counters = DailyCounters(db)
+
+    def restart():
+        return SummaryJob(
+            events=world.events,
+            summaries=world.summaries,
+            summarizer=model,
+            memory=settings,
+            counters=counters,
+            learning=True,
+        )
+
+    async def ingest(text, source="mail", **meta):
+        result = await world.events.ingest(
+            source=source,
+            kind="mail",
+            payload={"thread_id": "private thread", "text": text},
+            occurred_at=NOW,
+            meta=meta,
+        )
+        await world.vectors.wait_idle()
+        return result.event_id
+
+    await ingest("before opt in", thread_learning=True)
+    world.events.learn_threads = True
+    async with access.change(LEGACY.model_copy(update={"continuity": "learning"})):
+        pass
+    await ingest("other feed", "calendar")
+    await ingest("scoped item", scope="different")
+    one = await ingest("Original 001.20", summary="recursive text")
+    assert not await restart().tick(NOW)
+    two = await ingest("Correction: 004.00")
+    assert await restart().tick(NOW) == 1
+    assert not await restart().tick(NOW) and not model.calls
+    (row,) = await world.summaries.recent(THREAD)
+    assert (
+        row.source_event_ids == (one, two)
+        and row.text == "Recent changes: Correction: 004.00 · Original 001.20"
+    )
+    assert b"Original" not in await db.fetchval("SELECT body_enc FROM summaries")
+    assert (await world.events.get(one)).payload["text"] == "Original 001.20"
+    claim = next(c for c in await world.control.claims() if c["kind"] == "summary")
+    assert [s["id"] for s in claim["sources"]] == [one, two]
+    async with access.change(LEGACY.model_copy(update={"private": True})):
+        pass
+    await ingest("during pause")
+    assert not await restart().tick(NOW)
+    async with access.change(LEGACY.model_copy(update={"continuity": "learning"})):
+        pass
+    await ingest("Updated 12")
+    assert not await restart().tick(NOW)
+    await ingest("Updated 13")
+    assert await restart().tick(NOW)
+    assert "during pause" not in (await world.summaries.by_id(row.id)).text
+    assert (await world.control.forget_event(one)).found
+    assert not await world.summaries.by_id(row.id)
+    assert await restart().tick(NOW) == 1
+    (latest,) = await world.summaries.recent(THREAD)
+    assert "001.20" not in latest.text
+    assert (await world.control.forget_summary(latest.id)).found
+    assert not await restart().tick(NOW)
+
+
+@pytest.mark.integration
+async def test_large_thread_rolls_forward_once_and_does_not_charge_again(db):
+    from aether.counters import DailyCounters
+    from aether.memory.access import LEGACY
+    from aether.memory.storage import MemoryAccess
+
+    store = _store(db)
+    events = FakeEvents([_event(i, NOW, thread_id="t") for i in range(110, 0, -1)])
+    for event in events.events:
+        event.payload["text"] = str(event.id)
+        event.meta["thread_learning"] = True
+    events.access = MemoryAccess(db, store._cipher)
+    async with events.access.change(LEGACY.model_copy(update={"continuity": "learning"})):
+        pass
+    counters = DailyCounters(db)
+    await counters.bump("2026-11-03", "summary_calls", 23)
+    model = StubSummarizer()
+    job = SummaryJob(
+        events=events,
+        summaries=store,
+        summarizer=model,
+        memory=SimpleNamespace(summaries=True, summary_thread_messages=2),
+        learning=True,
+        counters=counters,
+    )
+    assert await job.tick(NOW) == 1
+    assert not await job.tick(NOW)
+    (current,) = await store.recent(THREAD)
+    assert current.source_event_ids == tuple(range(31, 111))
+    assert model.calls[0][-1] == [str(i) for i in current.source_event_ids]
+    for i in (111, 112):
+        event = _event(i, NOW, thread_id="t")
+        event.payload["text"] = str(i)
+        event.meta["thread_learning"] = True
+        events.events.insert(0, event)
+    assert await job.tick(NOW) == 1 and len(model.calls) == 1
+    assert (await store.by_id(current.id)).text.startswith("Recent changes: 112")
+    assert not await store.upsert(
+        THREAD, current.period, "stale", expected=current.created_at, refresh=True
+    )
+    assert not await job.tick(NOW)
+
+
+@pytest.mark.integration
+async def test_interrupted_orphan_cleanup_is_bounded_and_repeatable(db):
+    store = _store(db)
+    for i in range(18):
+        await store.upsert(THREAD, str(i), "Outdated", [i + 1])
+    await store.upsert(DAILY, "untouched", "Independent")
+    await store.prune_threads(0)
+    assert len(await store.recent(THREAD)) == 2
+    restart = Summaries(db, store._cipher)
+    await restart.prune_threads(0)
+    assert not await restart.recent(THREAD)
+    assert await restart.prune_threads(0) == 0 and await restart.get(DAILY, "untouched")

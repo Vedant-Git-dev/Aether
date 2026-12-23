@@ -7,6 +7,7 @@ import Sidebar from "./components/Sidebar.jsx";
 import Topbar from "./components/Topbar.jsx";
 import { useHashRoute } from "./hooks/useHashRoute.js";
 import { hasToken } from "./lib/api.js";
+import Home from "./pages/Home.jsx";
 import SettingsPage from "./pages/Settings.jsx";
 import ActivityPage from "./pages/Activity.jsx";
 import TracesPage from "./pages/Traces.jsx";
@@ -21,6 +22,7 @@ import ContactsPage from "./pages/Contacts.jsx";
 const COLLAPSE_KEY = "aether_sidebar_collapsed";
 
 const PAGES = {
+  home: { title: "Home", el: Home },
   activity: { title: "Live Activity", el: ActivityPage },
   tasks: { title: "Tasks", el: TasksPage },
   alerts: { title: "Alerts", el: AlertsPage },

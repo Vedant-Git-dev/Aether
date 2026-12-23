@@ -43,11 +43,14 @@ from rapidfuzz import fuzz
 from ..memory.crypto import Cipher, CryptoError
 from ..memory.storage import (
     delete_workspace_file,
+    profile_retired,
+    retire_profile,
     upsert_workspace_file,
     workspace_row,
     workspace_rows,
     workspace_transaction,
 )
+from ..scope import AccessChanged, in_model_context
 
 log = logging.getLogger("aether.workspace")
 
@@ -60,7 +63,7 @@ _ENTRY_RE = re.compile(r"^- (?P<text>.*) <!-- (?P<meta>[^<>]*?) -->\s*$")
 _META_RE = re.compile(r"(\w+):(\S+)")
 _KNOWN_META = {"id", "source", "at", "status", "confidence"}
 
-VALID_KINDS = ("preference", "fact", "daily", "profile")
+VALID_KINDS = ("preference", "fact", "daily", "profile", "research")
 
 # key=value assignments and well-known token shapes — "Secrets/API keys must
 # never be written into memory files" is enforced here, not just documented.
@@ -224,6 +227,7 @@ _FILE_BY_KEY = {
     "agents": "AGENTS.md",
     "user": "USER.md",
     "memory": "MEMORY.md",
+    "research": "RESEARCH.md",
     "bootstrap": "BOOTSTRAP.md",
 }
 
@@ -375,14 +379,31 @@ def _section_entries(content: str, heading: str) -> list[WorkspaceEntry]:
     return out
 
 
-def _drop_pending(content: str) -> str:
-    """Entries the user hasn't confirmed yet never reach the prompt as if
-    they were facts — a pending line stays in the file (the tools can see
-    and supersede it) but contributes nothing to context_block."""
+def profile_key(text: str) -> str:
+    key, sep, value = text.partition(": ")
+    return " ".join(key.casefold().split()) if sep and value.strip() else ""
+
+
+def check_profile(text):
+    if not text.strip() or len(text) > 500 or len(text.splitlines()) != 1:
+        raise ValueError("Use one short line of plain text.")
+    if looks_like_secret(text) or re.search(
+        r"\b(password|passwd|secret|api[ _-]?key|bearer|access[ _-]?token|private key|seed phrase)\b",
+        text,
+        re.I,
+    ):
+        raise SecretRejected("Do not save credentials in your profile.")
+
+
+def _drop_pending(content: str, *, curated_only=False) -> str:
+    """Keep pending suggestions and historical values out of model input."""
     out = []
     for line in content.splitlines():
         entry = _parse_entry(line)
-        if entry is not None and entry.status in ("pending", "superseded"):
+        if entry is not None and (
+            entry.status in ("pending", "superseded")
+            or (curated_only and entry.source == "agent" and entry.status != "confirmed")
+        ):
             continue
         out.append(line)
     return "\n".join(out)
@@ -524,7 +545,12 @@ class Workspace:
                 raise SecretRejected(
                     f"{name} looks like it contains a secret or API key — import refused"
                 )
-            await self._put(name, content)
+            if name == "USER.md":
+                async with workspace_transaction(self._pool) as conn:
+                    await self._check_restore(conn, content)
+                    await self._put(name, content, conn=conn)
+            else:
+                await self._put(name, content)
             written += 1
         return written
 
@@ -554,9 +580,11 @@ class Workspace:
     async def read(self, file: str, *, date_str: str | None = None) -> str:
         """Raw file content (provenance comments kept) — "" if missing or
         no longer decryptable. `file` is one of
-        identity/soul/agents/user/memory/bootstrap/daily; `daily` needs
+        identity/soul/agents/user/memory/research/bootstrap/daily; `daily` needs
         `date_str` (YYYY-MM-DD), defaulting to today."""
         name = self.resolve_name(file, date_str)
+        if name == "USER.md" and in_model_context():
+            return _drop_pending(await self._user_for_review())
         return await self._read_name(name) if name is not None else ""
 
     async def entries(self, file: str, *, date_str: str | None = None) -> list[WorkspaceEntry]:
@@ -570,17 +598,38 @@ class Workspace:
         contributes nothing rather than breaking the turn."""
         sections: list[str] = []
         used = 0
-        for filename, heading in _CONTEXT_FILES:
+        # Keep the owner's entries ahead of a potentially large instruction
+        # file when the scoped allocator can only fit part of the workspace.
+        files = (
+            sorted(_CONTEXT_FILES, key=lambda pair: pair[0] != "USER.md")
+            if in_model_context()
+            else _CONTEXT_FILES
+        )
+        for filename, heading in files:
             content = (
                 await self._user_for_review()
                 if filename == "USER.md"
                 else await self._read_name(filename)
             )
-            body = _strip_provenance(_drop_pending(content)).strip()
+            body = _strip_provenance(
+                _drop_pending(content, curated_only=filename == "MEMORY.md" and in_model_context())
+            ).strip()
+            if filename == "USER.md" and in_model_context():
+                # Keep complete entries, newest corrections first, even for a
+                # large profile. Never cut a value to fit the prompt.
+                body = "\n".join(line for line in body.splitlines() if line.strip())
             if not body:
                 continue
             block = f"## {heading} ({filename})\n{body}"
             if used + len(block) > _CONTEXT_BUDGET_CHARS:
+                if filename == "USER.md" and in_model_context():
+                    chunks = []
+                    for line in block.splitlines():
+                        if used + len(line) + 1 > _CONTEXT_BUDGET_CHARS:
+                            break
+                        chunks.append(line)
+                        used += len(line) + 1
+                    sections.append("\n".join(chunks))
                 break
             sections.append(block)
             used += len(block)
@@ -622,10 +671,17 @@ class Workspace:
         if looks_like_secret(text) or looks_like_secret(category or ""):
             raise SecretRejected("that looks like a secret or API key — refusing to store it")
 
+        if in_model_context() and source == "agent":
+            text = " ".join(text.splitlines())
+            if category:
+                category = " ".join(category.splitlines())
+                if kind == "fact":
+                    category = "Notes"
         entry_id = _new_id()
         status = "active"
         if kind in ("profile", "preference"):
             text = " ".join(text.splitlines())
+            check_profile(text)
             if source != "user":
                 status = "pending"
                 supersedes = None
@@ -640,27 +696,41 @@ class Workspace:
             confidence=confidence,
         )
 
-        if kind == "profile":
-            content = await self._read_name("USER.md") or _USER_DEFAULT
-            if supersedes:
-                content = _set_entry_status(
-                    content,
-                    set(supersedes),
-                    "superseded",
-                    from_statuses=frozenset({"active", "pending"}),
+        if kind in ("profile", "preference"):
+            async with workspace_transaction(self._pool) as conn:
+                content = await self._read_name("USER.md", conn=conn) or _USER_DEFAULT
+                if source == "agent":
+                    await self._check_restore(conn, line)
+                    for e in parse_entries(content):
+                        if (
+                            e.id
+                            and e.status != "superseded"
+                            and e.text.casefold() == text.casefold()
+                        ):
+                            return e.id
+                if supersedes:
+                    content = _set_entry_status(
+                        content,
+                        set(supersedes),
+                        "superseded",
+                        from_statuses=frozenset({"active", "pending", "confirmed"}),
+                    )
+                content = _append_under_heading(
+                    content, "Profile" if kind == "profile" else "Preferences", line
                 )
-            content = _append_under_heading(content, "Profile", line)
-            await self._put("USER.md", content)
-        elif kind == "preference":
-            content = await self._read_name("USER.md") or _USER_DEFAULT
-            if supersedes:
-                content = _set_entry_status(content, set(supersedes), "superseded")
-            content = _append_under_heading(content, "Preferences", line)
-            await self._put("USER.md", content)
+                await self._put("USER.md", content, conn=conn)
         elif kind == "fact":
             content = await self._read_name("MEMORY.md") or _MEMORY_DEFAULT
             content = _append_under_heading(content, (category or "Notes").strip(), line)
             await self._put("MEMORY.md", content)
+        elif kind == "research":
+            # Searchable evidence only. Never part of the trusted context or promotable daily log.
+            async with workspace_transaction(self._pool) as conn:
+                notes = (
+                    await self._read_name("RESEARCH.md", conn=conn)
+                    or "# Unverified public research"
+                )
+                await self._put("RESEARCH.md", notes.rstrip() + "\n" + line + "\n", conn=conn)
         else:  # daily
             day = when or datetime.now(UTC).date()
             name = f"memory/{day.isoformat()}.md"
@@ -677,9 +747,114 @@ class Workspace:
         content = await self._read_name("USER.md")
         return [e for e in _section_entries(content, "Profile") if e.status == "confirmed"]
 
-    async def _user_for_review(self) -> str:
+    def _profile_version(self, content):
+        return self._cipher.blind_token("workspace", "profile-version:" + content).hex()
+
+    async def knowledge(self):
+        content = await self._user_for_review()
+        return {
+            "version": self._profile_version(content),
+            "entries": [
+                {
+                    "position": i,
+                    "plain": e.text,
+                    "pending": e.status == "pending",
+                    "source": "Your correction"
+                    if e.extra.get("replaces")
+                    else "Suggested by Aether"
+                    if e.status == "pending"
+                    else "Your workspace",
+                }
+                for i, e in enumerate(parse_entries(content))
+                if e.status in ("active", "confirmed", "pending")
+            ],
+        }
+
+    def _markers(self, text):
+        return self._cipher.dedup_tags(
+            b"profile-entry:" + " ".join(text.casefold().split()).encode()
+        )
+
+    async def _check_restore(self, conn, content):
+        tags = [
+            token
+            for e in parse_entries(content)
+            if e.status != "superseded"
+            for token in self._markers(e.text)
+        ]
+        if tags and await profile_retired(conn, tags):
+            raise ValueError(
+                "The profile includes an old or dismissed entry. Review it before restoring."
+            )
+
+    async def revise(self, conn, *, version, position, text, claim=None):
+        # The access revision fences an in-flight answer; the file version
+        # also covers ordinary appends which do not change access.
+        content = await self._user_for_review(conn=conn)
+        if version != self._profile_version(content):
+            raise AccessChanged
+        entries = parse_entries(content)
+        if position is not None and (
+            not 0 <= position < len(entries)
+            or entries[position].status not in ("active", "confirmed", "pending")
+        ):
+            raise AccessChanged
+        if text:
+            check_profile(text)
+            if any(
+                i != position
+                and e.status in ("active", "confirmed")
+                and (
+                    (profile_key(text) and profile_key(e.text) == profile_key(text))
+                    or e.text.casefold() == text.casefold()
+                )
+                for i, e in enumerate(entries)
+            ):
+                raise ValueError("Edit the matching profile entry instead.")
+        if position is not None:
+            previous = entries[position]
+            lines = content.splitlines()
+            offset = [i for i, line in enumerate(lines) if line.strip().startswith("- ")][position]
+            if text:
+                lines[offset] = _format_entry(
+                    previous.text,
+                    entry_id=previous.id or _new_id(),
+                    source=previous.source,
+                    at=previous.at or _now_iso(),
+                    status="superseded",
+                    extra={**previous.extra, "until": _now_iso()},
+                )
+            else:
+                del lines[offset]
+            content = "\n".join(lines) + "\n"
+            if not text or previous.text.casefold() != text.casefold():
+                await retire_profile(conn, self._markers(previous.text)[0], self._token("USER.md"))
+        if text:
+            extra = {}
+            if position is not None:
+                extra["replaces"] = previous.id or "manual"
+            if claim:
+                extra["claim"] = str(claim)
+            line = _format_entry(
+                text,
+                entry_id=_new_id(),
+                source="user",
+                at=_now_iso(),
+                status="confirmed",
+                extra=extra,
+            )
+            # Keep the latest explicit correction in the first complete section.
+            lines = content.splitlines()
+            if "## Profile" in lines:
+                lines.insert(lines.index("## Profile") + 1, line)
+            else:
+                lines[:0] = ["## Profile", line, ""]
+            content = "\n".join(lines) + "\n"
+        await self._put("USER.md", content, conn=conn)
+
+    async def _user_for_review(self, *, conn=None) -> str:
         """Older inferred preferences were stored as active without confirmation."""
-        content = await self._read_name("USER.md")
+        content = await self._read_name("USER.md", conn=conn)
         inferred = {
             e.id
             for e in parse_entries(content)
@@ -700,18 +875,31 @@ class Workspace:
         ids = {i for i in entry_ids if i}
         if not ids:
             return 0
-        content = await self._user_for_review()
-        if not content:
-            return 0
-        targets = {e.id for e in parse_entries(content) if e.status == "pending"}
-        targets &= ids
-        if not targets:
-            return 0
-        await self._put(
-            "USER.md",
-            _set_entry_status(content, targets, "confirmed", from_statuses=frozenset({"pending"})),
-        )
-        return len(targets)
+        async with workspace_transaction(self._pool) as conn:
+            content = await self._user_for_review(conn=conn)
+            entries = parse_entries(content)
+            keys = {profile_key(e.text) for e in entries if e.status in ("confirmed", "active")}
+            targets = set()
+            for e in entries:
+                if e.status == "pending" and e.id in ids:
+                    try:
+                        check_profile(e.text)
+                    except ValueError:
+                        continue
+                    key = profile_key(e.text)
+                    if key and key in keys:
+                        continue
+                    keys.add(key)
+                    targets.add(e.id)
+            if targets:
+                await self._put(
+                    "USER.md",
+                    _set_entry_status(
+                        content, targets, "confirmed", from_statuses=frozenset({"pending"})
+                    ),
+                    conn=conn,
+                )
+            return len(targets)
 
     async def promote(self, date_str: str, entry_id: str, *, category: str | None = None) -> bool:
         """Copy one active daily entry into MEMORY.md, carrying its
@@ -736,6 +924,9 @@ class Workspace:
             return False
         if looks_like_secret(found.text) or looks_like_secret(category or ""):
             raise SecretRejected("refusing to promote a secret")
+        if in_model_context():
+            check_profile(found.text)
+            category = "Notes"
         await self._put(daily_name, _set_entry_status(content, {entry_id}, "promoted"), conn=conn)
 
         mem_content = await self._read_name("MEMORY.md", conn=conn) or _MEMORY_DEFAULT
@@ -762,7 +953,12 @@ class Workspace:
             raise ValueError(f"file must be one of {_EDITABLE_KEYS}, got {file!r}")
         if looks_like_secret(text):
             raise SecretRejected("that looks like a secret or API key — refusing to store it")
-        await self._put(_FILE_BY_KEY[key], text)
+        if key == "user":
+            async with workspace_transaction(self._pool) as conn:
+                await self._check_restore(conn, text)
+                await self._put("USER.md", text, conn=conn)
+        else:
+            await self._put(_FILE_BY_KEY[key], text)
 
     # -- search -----------------------------------------------------------
 
@@ -776,7 +972,11 @@ class Workspace:
             return []
         scored: list[tuple[float, WorkspaceHit]] = []
         for name in await self._names():
-            content = await self._read_name(name)
+            content = (
+                _drop_pending(await self._user_for_review())
+                if name == "USER.md" and in_model_context()
+                else await self._read_name(name)
+            )
             if not content:
                 continue
             for raw_line in content.splitlines():

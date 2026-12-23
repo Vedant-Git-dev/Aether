@@ -4,6 +4,6 @@ legacy: web_search
 risk: read
 decision: allow
 provenance: none
-core: false
+core: true
 summary: Search the web for current information.
 background: true

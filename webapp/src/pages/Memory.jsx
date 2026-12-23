@@ -3,6 +3,7 @@
 // page shows (the `plain` field); nothing internal — an id, an event kind, a
 // raw timestamp — is rendered. The context graph below is unchanged.
 import { useEffect, useMemo, useState } from "react";
+import ProfileReview from "../components/ProfileReview.jsx";
 import PageHead from "../components/PageHead.jsx";
 import { Card, Button, Field, Loading } from "../components/ui.jsx";
 import EmptyState, { NoToken } from "../components/EmptyState.jsx";
@@ -20,6 +21,37 @@ const choices = [
   ["connected", "Connected sources", "Accept and use events from linked feeds. WhatsApp history has separate controls."],
 ];
 
+const workLevels = [
+  ["off", "Off"],
+  ["local", "Remember work and temporary sources in each verified chat"],
+  ["learning", "Summarize eligible threads and suggest methods for review"],
+  ["handoff", "Allow reviewed links to another verified chat"],
+  ["delegation", "Allow separately approved draft checks and optional work notices"],
+];
+
+function WorkChoices({ state, onChange, busy }) {
+  const limit = workLevels.findIndex(([key]) => key === state.ceiling);
+  const current = workLevels.findIndex(([key]) => key === state.preferences.continuity);
+  if (limit <= 0 || current < 0) return null;
+  const paused = choices.some(([key]) => key === "private" ? state.preferences[key] : !state.preferences[key]);
+  return (
+    <fieldset className="mt-3" disabled={busy}>
+      <legend className="font-medium">Ongoing work</legend>
+      <p className="my-2 text-ink-3">Each choice includes the ones above it. Applies across your verified chats, without sharing their history. Lowering this choice stops later features but keeps saved work for review and deletion in Tasks.</p>
+      {paused && <p>Paused by your memory choices.</p>}
+      {workLevels.slice(0, limit + 1).map(([key, title], index) => (
+        <label key={key} className="flex items-start gap-3 py-2">
+          <input type="radio" name="work-level" className="mt-1" checked={current === index}
+            disabled={index > current + 1 || (paused && index > current)}
+            onChange={() => onChange("continuity", key)} />
+          {title}
+        </label>
+      ))}
+      <p className="mt-2 text-ink-3">Changing this choice clears temporary sources, stops checks and turns off work notices. Review links and pending actions again.</p>
+    </fieldset>
+  );
+}
+
 function MemoryChoices({ state, onChange, busy }) {
   if (!state) return null;
   return (
@@ -33,6 +65,7 @@ function MemoryChoices({ state, onChange, busy }) {
           <span>{title}<span className="block text-ink-3">{detail}</span></span>
         </label>
       ))}
+      <WorkChoices state={state} onChange={onChange} busy={busy} />
       <p className="mt-2 text-ink-3">Pausing a source limits chat to text without tools. Private chat overrides all other choices. Pausing does not erase records or stop schedules. Changes and forgetting clear temporary context and held replies, stop pending retries and require fresh reviews.</p>
       <p className="mt-2 text-ink-3">Receipts, past approvals, audit records, inactive claims, cancelled promises and activity history can remain. Forgetting does not undo actions or delete external copies.</p>
     </Card>
@@ -127,6 +160,32 @@ export default function MemoryPage() {
   const [controls, setControls] = useState(null);
   const [status, setStatus] = useState("");
 
+  const [profile, setProfile] = useState(null);
+  const otherClaims = claims.filter((claim) => claim.kind !== "fact");
+
+  async function saveProfile(edit) {
+    setBusy("profile");
+    setStatus("");
+    setError("");
+    try {
+      const result = await api("/api/memory/profile", {
+        method: "PUT", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ expected: profile.expected, version: profile.version, ...edit }),
+      });
+      setProfile(result);
+      setControls(await api("/api/memory/controls"));
+      setClaims((await api("/api/memory/claims")).claims);
+      setOverview(await api("/api/memory/overview"));
+      setStatus("Profile updated.");
+      return true;
+    } catch (e) {
+      setError(e.message);
+      return false;
+    } finally {
+      setBusy("");
+    }
+  }
+
   async function change(key, value) {
     setBusy("controls");
     setError("");
@@ -137,6 +196,7 @@ export default function MemoryPage() {
         body: JSON.stringify({ ...controls, preferences: { ...controls.preferences, [key]: value } }),
       });
       setControls(result);
+      setProfile(await api("/api/memory/profile"));
       setClaims((await api("/api/memory/claims")).claims);
       setStatus(result.preferences[key] === value ? "Memory choices saved." : "Memory changed. Review your choices.");
     } catch {
@@ -166,8 +226,10 @@ export default function MemoryPage() {
       api("/api/memory/items"),
       api("/api/memory/claims"),
       api("/api/memory/controls"),
+      api("/api/memory/profile"),
     ])
-      .then(([o, i, c, choices]) => {
+      .then(([o, i, c, choices, profile]) => {
+        if (alive) setProfile(profile);
         if (alive) setControls(choices);
         if (!alive) return;
         setOverview(o);
@@ -194,6 +256,40 @@ export default function MemoryPage() {
     [people],
   );
 
+  async function keepOpen({ id, update }) {
+    setBusy(`keep:${id}`);
+    setError("");
+    setStatus("");
+    try {
+      await api(`/api/memory/commitments/${id}/keep/${update.id}`, { method: "POST" });
+      setClaims((rows) => rows.map((row) =>
+        row.kind === "commitment" && row.id === id && row.update?.id === update.id
+          ? { ...row, update: null } : row,
+      ));
+      setStatus("Kept open. I’ll ignore this update for this promise.");
+    } catch {
+      setError("Could not confirm that change. Refresh and review the promise.");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function complete(id) {
+    setBusy(`complete:${id}`);
+    setError("");
+    setStatus("");
+    try {
+      const result = await api(`/api/memory/commitments/${id}/complete`, { method: "POST" });
+      setOverview(result.overview);
+      setClaims((rows) => rows.filter((row) => row.kind !== "commitment" || row.id !== id));
+      setStatus("Marked done. The original message is unchanged.");
+    } catch {
+      setError("Could not confirm completion. Refresh and check the open promises.");
+    } finally {
+      setBusy("");
+    }
+  }
+
   async function forget(kind, id) {
     setBusy(`${kind}:${id}`);
     setError("");
@@ -206,6 +302,7 @@ export default function MemoryPage() {
       if (result.overview) setOverview(result.overview);
       setStatus("Forgot the selected item.");
       setControls(await api("/api/memory/controls"));
+      setProfile(await api("/api/memory/profile"));
       if (kind === "event") setClaims((await api("/api/memory/claims")).claims);
       if (kind === "event") setItems((rows) => rows.filter((row) => row.id !== id));
       else setClaims((rows) => rows.filter((row) => !(row.id === id && row.kind === kind)));
@@ -289,11 +386,14 @@ export default function MemoryPage() {
             )}
           </Card>
 
-          {claims.length > 0 && (
+          <ProfileReview key={`${profile?.expected}:${profile?.version}`} profile={profile}
+            claims={claims.filter((claim) => claim.kind === "fact")} busy={Boolean(busy)} onSave={saveProfile}
+            onForget={(claim) => <ForgetControl kind="fact" id={claim.id} busy={busy === `fact:${claim.id}`} onForget={(id) => forget("fact", id)} />} />
+          {otherClaims.length > 0 && (
             <Card className="mb-4 p-5">
               <h2 className="mb-3 text-[13px] font-medium text-ink">Claims and promises</h2>
               <ul className="divide-y divide-[var(--aether-hairline)]">
-                {claims.map((claim) => (
+                {otherClaims.map((claim) => (
                   <li
                     key={`${claim.kind}:${claim.id}`}
                     data-testid={`memory-claim-${claim.kind}-${claim.id}`}
@@ -304,8 +404,28 @@ export default function MemoryPage() {
                         {describeClaimKind(claim.kind)}
                       </p>
                       <p className="whitespace-pre-wrap break-words text-[13px] text-ink">{plainText(claim.plain)}</p>
+                      {claim.kind === "commitment" && claim.update && (
+                        <div className="mt-2 text-[12px] text-ink-3">
+                          <p>Private suggestion paused. In a later message you wrote:</p>
+                          <blockquote className="my-1 whitespace-pre-wrap break-words text-ink">{plainText(claim.update.plain)}</blockquote>
+                          <Button kind="neutral" disabled={Boolean(busy)} onClick={() => keepOpen(claim)}>Still open</Button>
+                        </div>
+                      )}
+                      {claim.sources?.length > 0 && <details><summary>Original items behind this summary</summary>
+                        {claim.sources.map(source => <p key={source.id}>{plainText(source.plain)}</p>)}
+                      </details>}
                       {claim.kind === "evidence" && <p className="text-[12px] text-ink-3">Expires within a day. Forgetting removes all links to this copy, not the original.</p>}
                     </div>
+                    {claim.kind === "commitment" && (
+                      <Button
+                        kind="neutral"
+                        className="ml-auto shrink-0 px-2.5 py-1 text-[12px]"
+                        disabled={Boolean(busy)}
+                        onClick={() => complete(claim.id)}
+                      >
+                        Mark done
+                      </Button>
+                    )}
                     <ForgetControl
                       kind={claim.kind}
                       id={claim.id}

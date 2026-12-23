@@ -40,6 +40,13 @@ who initiated the call and whether the action requires the panel. When it refuse
 a preliminary allow or approval request, the trace keeps both decisions. The
 audit records the refusal.
 
+Direct owner requests can establish responsibilities, revise private drafts,
+manage objectives and working methods, promote a daily note, finish setup or
+reopen an image without a second confirmation. A proposal to check a draft
+does not start monitoring it. Deleting a saved draft, taking a screenshot,
+rewriting identity and saving a new permanent fact still require review.
+Inferred profile information and preferences remain pending until confirmed.
+
 1. **Your rules.** Each rule matches `tool_pattern` against the registered names
    of the tool and optionally matches `param_pattern` against the canonical JSON
    of the parameters. Settings paths are resolved before matching.
@@ -56,18 +63,19 @@ audit records the refusal.
    and the boot audit (`tools.manifest_audit`, default `enforce`) refuses to start with
    one, so production never reaches that path.
 4. **Provider effects.** Direct app tools declare `read`, `write`, or `destructive`.
-   Reads run. Writes and destructive actions park. A missing or unknown effect falls
-   through to the fail-safe.
-5. **Legacy internal names.** For a tool with no manifest — an MCP tool, or a stored
-   name from before the manifest migration — names that touch only Aether's own state
+   Reads run. In owner chat, creating Gmail drafts and private events without
+   attendees on the primary calendar also runs directly. Invitations, other
+   calendar changes, sends and destructive actions still park by default.
+   MCP calls require review except for [pinned reads](../reference/configuration.md#mcp_servers).
+5. **Legacy internal names.** For a tool with no manifest — a stored name from before the manifest migration — names that touch only Aether's own state
    are allowed: `memory_*`, `note_entity`, `schedule_action`, `request_screen_capture`,
    `look_at_media`, `share_media`, `edit_video`, `get_pending_approvals`,
    `send_chat_message`, the alert tools, `explain_decision`, `verify_integrity`,
    `get_config`, and `workspace_*`.
 6. **Web research.** `web_fetch` and `web_search` are allowed. They only read.
 7. **Image generation.** `generate_image` is allowed. The prompt reaches the image
-   provider, and the result is a stored file. Sending it anywhere is a separate call
-   that parks.
+   provider, and the result is a stored file. Returning that file to the requesting private owner chat is
+   a separate automatic call. Sending to others still requires review.
 8. **Risky verbs.** A name containing `send`, `reply`, `forward`, `post`, `publish`,
    `delete`, `remove`, `cancel`, `pay`, `transfer`, `invite`, `book`, or `create` parks.
    The verb must start a word inside the name, so `resend` and `facebook` do not match.

@@ -3,7 +3,7 @@ id: media.view
 legacy: look_at_media
 risk: external
 decision: allow
-provenance: none
+provenance: owner
 core: false
 summary: Look again at a stored image.
 mode: live

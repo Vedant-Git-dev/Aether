@@ -8,9 +8,11 @@ declares what it needs and how one action is performed.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
+
+from ..tools.result import ToolOutcome
 
 if TYPE_CHECKING:
     from .runtime import ProviderContext
@@ -43,6 +45,38 @@ class ToolDefinition:
     revision: str = ""
     validate: Callable[[dict[str, Any]], None] | None = None
     review: Callable[[ProviderContext, dict[str, Any]], Awaitable[dict[str, Any]]] | None = None
+
+    background_read: bool = False
+
+    # Paths into the provider's public data, never request arguments or receipts.
+    content_paths: tuple[tuple[str, ...], ...] = ()
+
+    def outcome(self, raw: Any) -> ToolOutcome:
+        result = ToolOutcome.coerce(raw)
+        if (
+            not self.content_paths
+            or self.effect != "read"
+            or result.status != "ok"
+            or not isinstance(raw, dict)
+            or raw.get("successful") is not True
+        ):
+            return result
+
+        def values(node, path):
+            if isinstance(node, list):
+                for item in node:
+                    yield from values(item, path)
+            elif path and isinstance(node, dict):
+                yield from values(node.get(path[0]), path[1:])
+            elif not path and isinstance(node, str) and node.strip():
+                yield node
+
+        return replace(
+            result,
+            observations=tuple(
+                value for path in self.content_paths for value in values(raw.get("data"), path)
+            ),
+        )
 
 
 @dataclass(frozen=True)

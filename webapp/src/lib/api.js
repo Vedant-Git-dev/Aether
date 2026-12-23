@@ -8,7 +8,7 @@ export const token = () => localStorage.getItem(TOKEN_KEY) || "";
 export const hasToken = () => Boolean(token());
 
 export async function api(path, opts) {
-  const { headers, ...rest } = opts || {};
+  const { headers, binary, ...rest } = opts || {};
   const method = String(rest.method || "GET").toUpperCase();
   const known = method === "GET" ? ETAGS.get(path) : "";
   const res = await fetch(path, {
@@ -30,6 +30,7 @@ export async function api(path, opts) {
   const etag = res.headers.get("ETag");
   if (etag && method === "GET") ETAGS.set(path, etag);
   if (res.status === 204) return null;
+  if (binary) return { blob: await res.blob(), review: res.headers.get("X-Output-Review") };
   return res.json();
 }
 

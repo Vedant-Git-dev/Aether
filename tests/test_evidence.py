@@ -51,7 +51,7 @@ def test_sensitive_and_unbounded_results_are_not_passages():
 async def test_shadow_turn_and_owner_inspection(db, monkeypatch, enabled):
     world = await _world(db)
     access = world.control.access
-    async with access.change(LEGACY):
+    async with access.change(LEGACY.model_copy(update={"continuity": "local"})):
         pass
     workspace = Workspace(db, cipher=access.cipher)
     await workspace.write_raw("identity", "workspace-marker")
@@ -139,7 +139,7 @@ async def test_upgrade_retries_quota_and_invalidation(db):
     await db.execute(migration)
     assert not await run_migrations(db) and not await schema_violations(db)
     access = MemoryAccess(db, Cipher(b"a" * 32))
-    async with access.change(LEGACY):
+    async with access.change(LEGACY.model_copy(update={"continuity": "local"})):
         pass
 
     async def save(i, *, exchange="same", quota=2**21, url=URL):
@@ -177,7 +177,7 @@ async def test_upgrade_retries_quota_and_invalidation(db):
 @pytest.mark.integration
 async def test_only_reviewed_scoped_successes_can_be_saved(db):
     access = MemoryAccess(db, Cipher(b"a" * 32))
-    async with access.change(LEGACY):
+    async with access.change(LEGACY.model_copy(update={"continuity": "local"})):
         pass
 
     async def save(result, spec=SPEC):
@@ -204,7 +204,7 @@ async def test_scoped_inspection_after_restart_and_source_forget(db):
 
     world = await _world(db)
     access = world.control.access
-    async with access.change(LEGACY):
+    async with access.change(LEGACY.model_copy(update={"continuity": "local"})):
         pass
     with use_scope(SCOPE), at_revision(1), use_origin(owner_message({"message_ids": ["a"]})):
         event = await world.events.ingest(
@@ -234,7 +234,7 @@ async def test_scoped_inspection_after_restart_and_source_forget(db):
 @pytest.mark.integration
 async def test_owner_byte_cap_across_conversations(db):
     access = MemoryAccess(db, Cipher(b"a" * 32))
-    async with access.change(LEGACY):
+    async with access.change(LEGACY.model_copy(update={"continuity": "local"})):
         pass
     with at_revision(1):
         for i in range(510):

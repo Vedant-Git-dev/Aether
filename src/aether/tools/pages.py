@@ -6,6 +6,7 @@ import json
 import secrets
 import time
 from dataclasses import asdict, replace
+from functools import cached_property
 
 from ..config import AgentConfig
 from ..llm.base import ProviderError
@@ -75,9 +76,13 @@ def _splitter(outcome):
 class ResultPages:
     def __init__(self, limits: AgentConfig):
         self.limits = limits
-        self.cipher = Cipher(secrets.token_bytes(KEY_BYTES))
         self.reads: dict[str, tuple[float, ToolOutcome]] = {}
         self.remaining: dict[str, tuple[float, bytes]] = {}
+
+    @cached_property
+    def cipher(self):
+        # Only an actual remainder needs a key, always local to this turn.
+        return Cipher(secrets.token_bytes(KEY_BYTES))
 
     def lookup(self, key: str, refresh: bool) -> ToolOutcome | None:
         hit = self.reads.pop(key, None)
@@ -94,6 +99,8 @@ class ResultPages:
 
     def prune(self, history):
         # Never resurrect content removed by the history budget.
+        if not self.reads:
+            return
         visible = {id(r.outcome) for m in history if m.role == "tool" for r in m.blocks}
         self.reads = {k: v for k, v in self.reads.items() if id(v[1]) in visible}
 

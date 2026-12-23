@@ -7,8 +7,12 @@ old installation's existing features; it grants no new collection rights.
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+from typing import Literal, get_args
 
 from pydantic import BaseModel, ConfigDict
+
+Continuity = Literal["off", "local", "learning", "handoff", "delegation"]
+LEVELS = get_args(Continuity)
 
 
 class MemoryPreferences(BaseModel):
@@ -18,6 +22,23 @@ class MemoryPreferences(BaseModel):
     personalization: bool
     connected: bool
     private: bool
+    continuity: Continuity = "off"
+
+    def allows(self, level: Continuity) -> bool:
+        return not self.restricted and LEVELS.index(self.continuity) >= LEVELS.index(level)
+
+    def accepts(self, new: "MemoryPreferences", ceiling: Continuity) -> bool:
+        """Narrow freely. Widen one step, never as part of another edit."""
+        target = LEVELS.index(new.continuity)
+        current = LEVELS.index(self.continuity)
+        return target <= LEVELS.index(ceiling) and (
+            target <= current
+            or (
+                target == current + 1
+                and not self.restricted
+                and self.model_copy(update={"continuity": new.continuity}) == new
+            )
+        )
 
     @property
     def restricted(self):

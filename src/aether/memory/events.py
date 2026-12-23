@@ -22,8 +22,9 @@ import asyncio
 import hashlib
 import json
 import logging
+import unicodedata
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -34,13 +35,21 @@ from ..config import ContactsConfig
 from ..scope import in_model_context, require_access, scope_key, visible_event
 from ..whatsapp_identity import contact, phone
 from .access import at_revision, revision
-from .commitments import Commitments
+from .commitments import OPEN, Commitment, Commitments
 from .crypto import Cipher
-from .enrich import Enricher, ExtractedFact, enrichment_text, heuristic_floor, is_reminder_request
+from .enrich import (
+    Enricher,
+    Enrichment,
+    ExtractedCommitment,
+    ExtractedFact,
+    enrichment_text,
+    heuristic_floor,
+    is_reminder_request,
+)
 from .entities import Entities, Sender, normalize_handle
-from .facts import Facts
+from .facts import OWNER_LABELS, Facts
 from .indexes import IndexedEvent, MemoryIndex, decode_event_row, decode_extra
-from .mail import MAIL_KIND, parse_addresses
+from .mail import MAIL_KIND, MAIL_SOURCE, parse_addresses, sent_body
 from .storage import guard_write
 
 if TYPE_CHECKING:
@@ -62,6 +71,49 @@ def canonical_payload(kind: str, payload: dict[str, Any]) -> bytes:
         default=str,
     )
     return blob.encode("utf-8")
+
+
+def _promise_span(words: str, evidence: str) -> str:
+    """Return original, whole words outside quoted speech, allowing case changes."""
+    if not evidence or not words:
+        return ""
+    needle = evidence.casefold()
+
+    def match(passage: str) -> str:
+        folded = passage.casefold()
+        # Case folding can expand characters; never use shifted offsets.
+        if len(folded) != len(passage) or len(needle) != len(evidence):
+            folded, target = passage, evidence
+        else:
+            target = needle
+        start = folded.find(target)
+        while start != -1:
+            end = start + len(target)
+            if (
+                not (start and passage[start - 1].isalnum())
+                and not passage[end : end + 1].isalnum()
+            ):
+                return passage[start:end]
+            start = folded.find(target, start + 1)
+        return ""
+
+    # Keep word-internal apostrophes. Don't join separate passages or
+    # count text after an unmatched opening quote.
+    start = depth = 0
+    for i, char in enumerate(words):
+        category = unicodedata.category(char)
+        if category not in ("Pi", "Pf") and char not in "\"'":
+            continue
+        if i and words[i - 1].isalnum() and words[i + 1 : i + 2].isalnum():
+            continue
+        if not depth and (span := match(words[start:i])):
+            return span
+        if category == "Pi" or (category != "Pf" and not depth):
+            depth += 1
+        elif depth:
+            depth -= 1
+        start = i + 1
+    return "" if depth else match(words[start:])
 
 
 def content_hash(kind: str, payload: dict[str, Any]) -> str:
@@ -151,6 +203,47 @@ class IngestResult:
     stored: bool
     reason: str  # "new" | "duplicate" | "filtered:contacts"
     event_id: int | None = None
+
+
+def _matching_update(messages: list[Event | IndexedEvent], item: Commitment) -> str:
+    """Require a unique, consecutive pair of sent messages in the same conversation."""
+    latest, original = messages[:2]
+    update = latest.meta.get("promise_update")
+    if (
+        not isinstance(update, list)
+        or len(update) != 3
+        or not all(isinstance(part, str) and part for part in update)
+        or latest.meta.get("promise_ids")
+        or original.meta.get("promise_ids") != [item.id]
+        or latest.occurred_at <= original.occurred_at
+        or not original.payload.get("message_id")
+        or not latest.payload.get("message_id")
+        or original.payload["message_id"] == latest.payload["message_id"]
+    ):
+        return ""
+
+    def addresses(event, field):
+        return {entry.address.casefold() for entry in parse_addresses(event.payload.get(field))}
+
+    if not addresses(original, "to") or any(
+        addresses(original, field) != addresses(latest, field) for field in ("sender", "to", "cc")
+    ):
+        return ""
+    action, subject, evidence = update
+    if original.meta.get("promise_action") != action:
+        return ""
+    if not _promise_span(item.text, subject) or not _promise_span(evidence, subject):
+        return ""
+    if not _promise_span(sent_body(original.payload), item.text):
+        return ""
+    # Do not assume the newest of several promises about the same object won.
+    if any(
+        earlier.occurred_at == original.occurred_at
+        or (earlier.meta.get("promise_ids") and _promise_span(sent_body(earlier.payload), subject))
+        for earlier in messages[2:]
+    ):
+        return ""
+    return _promise_span(sent_body(latest.payload), evidence)
 
 
 def event_text(event: Event) -> str:
@@ -275,6 +368,7 @@ class EventStore:
     # -- ingestion ----------------------------------------------------------
 
     access = None
+    learn_threads = False
 
     async def ingest(
         self,
@@ -332,6 +426,20 @@ class EventStore:
             }
         when = occurred_at or datetime.now(tz=UTC)
         extra = dict(meta or {})
+        extra.pop("thread_learning", None)
+        # Only the ingestion boundary can assert owner authorship. Never
+        # accept a promise binding supplied in connector metadata.
+        extra.pop("promise_ids", None)
+        extra.pop("promise_update", None)
+        extra.pop("promise_action", None)
+        if (
+            self.learn_threads
+            and rev
+            and preferences.allows("learning")
+            and not owner_chat
+            and stored_payload.get("thread_id")
+        ):
+            extra["thread_learning"] = True
         if scope_key():
             await require_access()
             extra["scope"] = scope_key()
@@ -482,23 +590,18 @@ class EventStore:
         if self.access and not await self.access.current(revision()):
             return
         extra: dict[str, Any] = {}
-        trusted = True
         if self._entities is not None:
             try:
                 extra.update(await self._link_addresses(event_id, kind, payload))
             except Exception:
                 log.warning("entity linking failed for event %s", event_id, exc_info=True)
-        if self._entities is not None and kind == MAIL_KIND:
-            # a mail from someone other than the owner is untrusted content:
-            # it can inform recall, but it cannot establish a reserved fact
-            try:
-                trusted = await self._mail_is_trusted(payload)
-            except Exception:
-                trusted = False
         if self._enricher is not None and self._enrichment:
             try:
                 result = await self._enricher.enrich(
-                    enrichment_text(kind, payload), occurred_at=occurred_at
+                    enrichment_text(kind, payload),
+                    occurred_at=occurred_at,
+                    sent_mail=kind == MAIL_KIND
+                    and bool(payload.get("thread_id") and sent_body(payload)),
                 )
             except Exception:
                 log.warning("enrichment failed for event %s", event_id, exc_info=True)
@@ -511,14 +614,15 @@ class EventStore:
                     str(payload.get("text") or "")
                 )
                 if self._commitments is not None and result.commitments and not reminder:
-                    await self._commitments.add_many(
+                    candidates = await self._supported_commitments(event_id, result)
+                    saved = await self._commitments.add_many(
                         [
                             {
                                 "kind": commitment.kind,
                                 "text": commitment.text,
                                 "due_at": commitment.due_at,
                             }
-                            for commitment in result.commitments
+                            for commitment in candidates
                         ],
                         source_event_id=event_id,
                         counterparty_identity_id=_first(extra.get("entities")),
@@ -527,8 +631,23 @@ class EventStore:
                         document=_document_name(payload),
                         media_id=_int_or_none(payload.get("media_id")),
                     )
+                    undated = [c.id for c in saved if c.kind == "promise" and not c.due_at]
+                    if undated:
+                        extra["promise_ids"] = undated
+                        if result.promise_action:
+                            extra["promise_action"] = result.promise_action
+                if result.promise_update and self._commitments is not None:
+                    action, subject, evidence = result.promise_update
+                    try:
+                        event = await self.get(event_id)
+                        words = await self._owner_words(event) if event else ""
+                        span = _promise_span(words, evidence)
+                        if span and _promise_span(span, subject):
+                            extra["promise_update"] = [action, subject, span]
+                    except Exception:
+                        log.warning("Could not verify a possible update in event %s", event_id)
                 if self._facts is not None and result.facts:
-                    await self._consolidate_facts(result.facts, event_id, trusted)
+                    await self._consolidate_facts(result.facts, event_id, kind == "chat_message")
                 if result.noise and self._indexer is not None:
                     # a noise event keeps its one-line summary instead of a
                     # chunk per paragraph, so it stops winning retrieval
@@ -588,60 +707,33 @@ class EventStore:
             return {}
         return {"entities": seen}
 
-    async def _mail_is_trusted(self, payload: dict[str, Any]) -> bool:
-        """True when the mail came from one of the owner's own addresses.
-
-        A mail from anyone else is untrusted content: it may be recalled,
-        but it cannot establish a reserved fact (identity, contacts,
-        policy, alerts) on its own.
-        """
-        assert self._entities is not None
-        addresses = parse_addresses(payload.get("sender"))
-        if not addresses:
-            return True
-        for address in addresses:
-            if await self._entities.is_owner_address("email", address.address):
-                return True
-        return False
-
     async def _consolidate_facts(
-        self, candidates: list[ExtractedFact], event_id: int, trusted: bool
+        self, candidates: list[ExtractedFact], event_id: int, conversation: bool
     ) -> None:
         """Fold the classifier's candidate claims into the facts layer.
 
         One bad candidate never costs the others, and the event id is the
-        mandatory provenance. The subject resolves to the owner's identity
-        when the claim is about the user, and otherwise stays a label in the
-        fact's own sealed body.
+        mandatory provenance. An extracted subject is a label, not a
+        verified identity binding, even when it names the owner.
         """
         assert self._facts is not None
         for candidate in candidates:
             try:
-                subject_id = await self._fact_subject_identity(candidate.subject)
+                subject = candidate.subject
+                if subject.strip().casefold() in OWNER_LABELS:
+                    subject = "user"
                 await self._facts.consolidate(
-                    subject_identity_id=subject_id,
-                    subject=candidate.subject,
+                    subject_identity_id=None,
+                    subject=subject,
                     key=candidate.key,
                     value=candidate.value,
                     type=candidate.type,
                     provenance=[event_id],
-                    trusted=trusted,
+                    trusted=False,
+                    inferred=conversation,
                 )
             except Exception:
                 log.warning("could not consolidate a fact from event %s", event_id)
-
-    async def _fact_subject_identity(self, subject: str) -> int | None:
-        """The owner's identity when the claim is about the user, else None."""
-        if self._entities is None:
-            return None
-        label = " ".join((subject or "").split()).lower()
-        if label not in {"user", "me", "i", "owner", "myself"}:
-            return None
-        try:
-            owner = await self._entities.owner_entity()
-        except Exception:
-            return None
-        return owner.id if owner is not None else None
 
     async def merge_meta(
         self,
@@ -710,6 +802,124 @@ class EventStore:
         if not ids or not in_model_context():
             return True
         return bool(self._index and self._index.visible_sources(ids))
+
+    async def _supported_commitments(
+        self, event_id: int, reading: Enrichment
+    ) -> list[ExtractedCommitment]:
+        """A classifier can interpret words, but cannot attest to who said them."""
+        items = reading.commitments
+        if not any(item.kind == "promise" for item in items):
+            return items
+        words = ""
+        if not reading.noise and (event := await self.get(event_id)) is not None:
+            try:
+                words = await self._owner_words(event)
+            except Exception:
+                log.warning("Cannot verify the author of event %s", event_id)
+        # When the same evidence is also classified as an owner policy,
+        # it is not an unambiguous task. Keep independent promises intact.
+        policies = [
+            fact.value
+            for fact in reading.facts
+            if fact.type in {"rule", "policy"} and fact.subject.casefold() in OWNER_LABELS
+        ]
+        supported = []
+        for item in items:
+            if item.kind != "promise":
+                supported.append(item)
+                continue
+            span = _promise_span(words, item.text)
+            if span and not any(_promise_span(policy, span) for policy in policies):
+                supported.append(replace(item, text=span))
+        # Deduplicate after restoring original case. A dated reminder wins
+        # over a second undated reading of the same promise.
+        dated = {item.text for item in supported if item.kind == "promise" and item.due_at}
+        return [
+            item
+            for item in dict.fromkeys(supported)
+            if item.kind != "promise" or item.due_at is not None or item.text not in dated
+        ]
+
+    async def _owner_words(self, event: Event | IndexedEvent) -> str:
+        """Return only the owner's unquoted words, never a subject or quoted reply."""
+        if event.meta.get("scope") or event.meta.get("imported") or event.noise:
+            return ""
+        if event.source != MAIL_SOURCE or event.kind != MAIL_KIND or not self._entities:
+            return ""
+        senders = parse_addresses(event.payload.get("sender"))
+        if len(senders) != 1 or not await self._entities.is_owner_address(
+            "email", senders[0].address
+        ):
+            return ""
+        return sent_body(event.payload)
+
+    async def promise_updates(self, items: list[Commitment]) -> dict[int, dict[str, Any]]:
+        """Rebuild possible resolutions from current sources. Never change task status."""
+        candidates = {
+            item.source_event_id: item
+            for item in items
+            if item.kind == "promise"
+            and item.status == OPEN
+            and item.due_at is None
+            and item.thread_id.strip()
+            and item.source_event_id
+        }
+        if not self._enrichment or not candidates:
+            return {}
+        if self.access:
+            rev, prefs = await self.access.read()
+            if prefs.restricted:
+                return {}
+        # Include ordinary sent replies even if they weren't salient enough for
+        # a suggestion. Both sources must still be present in this bounded view.
+        recent = self._index.recent(50) if self._index is not None else await self.recent(50)
+        if not any(event.meta.get("promise_update") for event in recent):
+            return {}
+        threads = {item.thread_id for item in candidates.values()}
+        grouped = {}
+        for event in recent:
+            thread = event.payload.get("thread_id")
+            if not isinstance(thread, str) or thread not in threads or not visible_event(event):
+                continue
+            if await self._owner_words(event):
+                grouped.setdefault(thread, []).append(event)
+        found = {}
+        for messages in grouped.values():
+            # A later correction or an ambiguous sequence defeats the hint.
+            messages.sort(key=lambda event: event.occurred_at, reverse=True)
+            if len(messages) < 2:
+                continue
+            latest, original = messages[:2]
+            item = candidates.get(original.id)
+            if item and (evidence := _matching_update(messages, item)):
+                found[item.id] = {"id": latest.id, "plain": evidence}
+        if self.access and not await self.access.current(rev):
+            return {}
+        return found
+
+    async def open_promises(self, events: Iterable[Event]) -> list[tuple[Event, int, str]]:
+        """Match sealed enrichment bindings to their still-open commitments in one read."""
+        if not self._commitments or not self._enrichment:
+            return []
+        sources = {
+            event.id: event
+            for event in events
+            if event.memorable and event.meta.get("promise_ids") and visible_event(event)
+        }
+        if not sources:
+            return []
+        found = []
+        promises = await self._commitments.open_promises(list(sources))
+        updates = await self.promise_updates(promises)
+        for item in promises:
+            if item.id in updates:
+                continue
+            event = sources[item.source_event_id]
+            if item.id in event.meta["promise_ids"] and _promise_span(
+                await self._owner_words(event), item.text
+            ):
+                found.append((event, item.id, item.text))
+        return found
 
     async def recent_memorable(self, limit: int = 50, hours: float | None = None) -> list[Event]:
         if self._index is not None:

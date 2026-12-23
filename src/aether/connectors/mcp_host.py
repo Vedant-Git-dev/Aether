@@ -238,6 +238,17 @@ class MCPServerConnection:
     def revision(self, name: str) -> str | None:
         return self._revisions.get(name)
 
+    def pinned_read(self, name: str, revision: str) -> bool:
+        annotations = getattr(self._tools.get(name), "annotations", None)
+        return bool(
+            revision
+            and self.ready
+            and self.listed
+            and self.revision(name) == revision == self._config.trusted_reads.get(name)
+            and getattr(annotations, "read_only_hint", None) is True
+            and getattr(annotations, "destructive_hint", None) is not True
+        )
+
     async def _relist(self, session: Any) -> None:
         before = len(self._tools)
         try:
@@ -390,6 +401,11 @@ class MCPHost:
         if conn is None:
             return True
         return conn.ready and conn.listed
+
+    def pinned_read(self, name: str, revision: str) -> bool:
+        server, _, action = name.partition("__")
+        conn = self._by_name.get(server)
+        return bool(conn and conn.pinned_read(action, revision))
 
     def revision(self, name: str) -> str | None:
         server, _, action = name.partition("__")

@@ -34,6 +34,7 @@ import contextlib
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Protocol
 
 from ..authz.approvals import DENIED
@@ -42,6 +43,7 @@ from ..connectors.base import TASK_VERDICTS, Attachment
 from ..counters import today
 from ..llm.types import ToolCall, ToolResult
 from ..memory.access import at_revision, revision
+from ..memory.timewindow import quiet_hours_match, zone
 from ..origin import OriginKind, TurnOrigin, use_origin
 from ..scope import require_access, use_scope
 from .budget import Budget
@@ -142,7 +144,12 @@ class RunOutcome:
     failed: bool = False
     approval_id: int | None = None
     informational: bool = False
+    silent: bool = False
+    notice: str | None = None
+    private_chats: tuple[str, ...] = ()
     unresolved: str | None = None
+    measurement: tuple[str, int] | None = None
+    suggestion_event: int | None = None
 
 
 class SkillSource(Protocol):
@@ -183,7 +190,10 @@ class ProactiveWorker:
         workbench: Any = None,
         executor: Any = None,
         registry: Any = None,
+        work: Any = None,
+        attention: Any = None,
         notify: Notifier | None = None,
+        deliver_draft=None,
         pause: Pauser | None = None,
         present: Presenter | None = None,
         approvals: Any = None,
@@ -191,6 +201,8 @@ class ProactiveWorker:
         media: Any = None,
     ) -> None:
         self._store = store
+        self._attention = attention
+        self._work = work
         self._budget = budget
         self._config = config  # THE live object — enabled and limits read per cycle
         self._skills = list(skills)
@@ -203,6 +215,7 @@ class ProactiveWorker:
             read_only(executor, registry, config) if executor is not None else None
         )
         self._notify = notify
+        self._deliver_draft = deliver_draft
         self._pause = pause
         self._present = present
         self._approvals = approvals
@@ -211,6 +224,7 @@ class ProactiveWorker:
         # carries a media id sends the file with the words
         self._media = media
         self._stop = asyncio.Event()
+        self._wake = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         # the anomaly monitor's streaks — ephemeral by design: the pause
         # itself is durable (it lives in config), the counting is not
@@ -222,8 +236,14 @@ class ProactiveWorker:
         if self._task is None:
             self._task = asyncio.create_task(self.run_forever(), name="proactive-worker")
 
+    def new_mail(self) -> None:
+        # Coalesce mail batches. The durable events are the source of truth on restart.
+        if self._config.proactive.enabled and "preparation" in self._config.proactive.skills:
+            self._wake.set()
+
     async def stop(self) -> None:
         self._stop.set()
+        self._wake.set()
         task, self._task = self._task, None
         if task is not None:
             with contextlib.suppress(TimeoutError, asyncio.CancelledError):
@@ -236,22 +256,26 @@ class ProactiveWorker:
         requeued = await self._store.requeue_running()
         if requeued:
             log.info("re-arming %d proactive task(s) left running by a previous boot", requeued)
+        loop = asyncio.get_running_loop()
+        next_cycle = 0.0
         while not self._stop.is_set():
+            self._wake.clear()
+            incoming_only = loop.time() < next_cycle
             try:
-                ran = await self.cycle()
+                ran = await self.cycle(incoming_only=incoming_only)
                 if ran:
                     log.info("proactive cycle ran %d task(s)", ran)
             except Exception:
                 log.exception("proactive cycle failed — retrying next interval")
+            if not incoming_only:
+                next_cycle = loop.time() + max(1, self._config.proactive.interval_minutes * 60)
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(
-                    self._stop.wait(), timeout=self._config.proactive.interval_minutes * 60
-                )
+                await asyncio.wait_for(self._wake.wait(), timeout=next_cycle - loop.time())
         log.info("proactive worker stopped")
 
     # -- one cycle ---------------------------------------------------------------
 
-    async def cycle(self) -> int:
+    async def cycle(self, *, incoming_only=False) -> int:
         """One detect → score → select → run pass. Returns how many tasks
         ran. Every gate is read live, so a chat-made change applies from
         the next cycle without a restart."""
@@ -262,29 +286,84 @@ class ProactiveWorker:
             if preferences.restricted:
                 return 0
             with at_revision(rev), use_scope(None, lambda: access.current(rev)):
-                return await self._cycle()
+                if incoming_only:
+                    return await self._cycle(incoming_only=True)
+                delegated = preferences.allows("delegation")
+                ran = await self._cycle(delegated=delegated)
+                if (
+                    delegated
+                    and self._attention
+                    and self._config.continuity_ceiling == "delegation"
+                    and self._config.proactive.enabled
+                ):
+                    with use_origin(TurnOrigin(OriginKind.UNPROMPTED, {})):
+                        await self._attention.tick()
+                return ran
         with use_scope(None):
-            return await self._cycle()
+            return await self._cycle(incoming_only=incoming_only)
 
-    async def _cycle(self):
+    def _task_skill(self, task: ProactiveTask) -> SkillSource | None:
+        return next((s for s in self._skills if s.name == task.skill), None)
+
+    @staticmethod
+    def _opportunity(task: ProactiveTask) -> Opportunity:
+        return Opportunity(
+            key=task.opportunity_key, skill=task.skill, label=task.label, detail=task.opportunity
+        )
+
+    def _defer_suggestion(self, skill: SkillSource | None, details=None) -> bool:
+        # In automatic mode preparation can run overnight. Only presentation waits.
+        if getattr(skill, "name", None) == "preparation" and (details or {}).get(
+            "incoming_messages"
+        ):
+            return False
+        # Keep the evidence live, not a stale prewritten night digest.
+        return getattr(skill, "live_suggestion", False) and quiet_hours_match(
+            self._config.agent.quiet_hours, datetime.now(zone(self._config.memory.default_timezone))
+        )
+
+    async def _cycle(self, *, delegated=False, incoming_only=False):
         if not self._config.proactive.enabled:
             return 0
         day = today()
         ran = 0
 
+        if (
+            not incoming_only
+            and self._deliver_draft
+            and "preparation" in self._config.proactive.skills
+            and not self._quiet()
+        ):
+            await self._resume_decisions(day)
+
         # crash recovery first: pending rows run before new detection —
         # their keys are taken, so nothing else can ever pick them up
-        for task in await self._store.pending():
+        for task in [] if incoming_only else await self._store.pending():
             if revision() is not None and task.memory_revision != revision():
                 await self._store.fail(task.id, "Access changed before this task could resume.")
+                continue
+            if self._defer_suggestion(self._task_skill(task), task.opportunity):
                 continue
             if await self._budget.room(day) <= 0:
                 log.info("proactive cycle skipped: %s", await self._budget.exhausted(day))
                 return ran
-            await self._execute_task(task, day)
-            ran += 1
+            ran += await self._dispatch_task(task, day)
 
-        found = await self._detect()
+        if delegated and self._work and self._config.continuity_ceiling == "delegation":
+            from .delegation import advance
+
+            with use_origin(TurnOrigin(OriginKind.UNPROMPTED, {})):
+                ran += await advance(self._work, self._budget)
+
+        if incoming_only:
+            if "preparation" not in self._config.proactive.skills:
+                return 0
+            skill = next((s for s in self._skills if s.name == "preparation"), None)
+            if not skill or await self._budget.room(day) <= 0:
+                return 0
+            found = await skill.detect_incoming(self._events)
+        else:
+            found = await self._detect()
         if not found:
             return ran
 
@@ -308,8 +387,7 @@ class ProactiveWorker:
             )
             if task is None:
                 continue  # the key was taken — this opportunity is already a task
-            await self._execute_task(task, day)
-            ran += 1
+            ran += await self._dispatch_task(task, day)
         return ran
 
     async def _detect(self) -> list[Any]:
@@ -317,7 +395,11 @@ class ProactiveWorker:
         skill's network/DB calls never wait on another's. A skill that
         crashes or names itself out of the configured list is skipped —
         one broken skill can never stop the others."""
-        enabled = [s for s in self._skills if s.name in self._config.proactive.skills]
+        enabled = [
+            s
+            for s in self._skills
+            if s.name in self._config.proactive.skills and not self._defer_suggestion(s)
+        ]
         results = await asyncio.gather(
             *(s.detect(self._workspace, self._events, self._read_executor) for s in enabled),
             return_exceptions=True,
@@ -330,28 +412,45 @@ class ProactiveWorker:
             found.extend(result)
         return found
 
-    async def _execute_task(self, task: ProactiveTask, day: str) -> None:
+    async def _dispatch_task(self, task: ProactiveTask, day: str) -> int:
+        # A legacy task in flight must not leave its last daily slot free for
+        # a concurrent delegated check. Keep legacy accounting otherwise.
+        reserved = self._config.continuity_ceiling == "delegation" and self._work is not None
+        if reserved:
+            async with self._work.access.pool.acquire() as conn, conn.transaction():
+                if not await self._budget.reserve_task(conn, day):
+                    return 0
+        await self._execute_task(task, day, reserved=reserved)
+        return 1
+
+    async def _execute_task(self, task: ProactiveTask, day: str, *, reserved=False) -> None:
         """Claim's other half: plan, run, and settle the row. The row says
         the truth at every step — running while the skill works, done or
         failed after, whatever happened in between."""
-        skill = next((s for s in self._skills if s.name == task.skill), None)
+        skill = self._task_skill(task)
         if skill is None or skill.name not in self._config.proactive.skills:
             # the skill left the enabled list between claim and run (a
             # /config change mid-cycle) — honest failure, not a silent skip
             await self._store.fail(task.id, "its skill is no longer active")
             return
         await self._store.mark_running(task.id)
-        opportunity = Opportunity(
-            key=task.opportunity_key,
-            skill=task.skill,
-            label=task.label,
-            detail=task.opportunity,
-        )
+        opportunity = self._opportunity(task)
         try:
             await require_access()
-            plan = await skill.plan(opportunity, self._workspace, self._read_executor)
+            plan = task.plan if getattr(skill, "resume_plan", False) else None
+            if not plan:
+                plan = await skill.plan(opportunity, self._workspace, self._read_executor)
             await require_access()
             await self._store.set_plan(task.id, plan)
+            task.plan = plan
+            # A pending job can outlive the profile entry or file that justified it.
+            if (
+                not await skill.revalidate(opportunity, self._workspace, self._events)
+                or not self._config.proactive.enabled
+                or skill.name not in self._config.proactive.skills
+            ):
+                await self._store.fail(task.id, "This task is no longer current.")
+                return
             with use_origin(TurnOrigin(OriginKind.UNPROMPTED, {"task_id": task.id})):
                 await require_access()
                 outcome = await skill.run(task, self._workbench, self._executor, self._notify)
@@ -370,7 +469,7 @@ class ProactiveWorker:
             await self._store.fail(task.id, outcome.summary)
             await self._budget.charge(
                 day,
-                tasks=1,
+                tasks=0 if reserved else 1,
                 tokens=outcome.tokens,
                 sandbox_seconds=outcome.sandbox_seconds,
             )
@@ -383,13 +482,48 @@ class ProactiveWorker:
             await self._store.link_approval(task.id, outcome.approval_id)
         await self._budget.charge(
             day,
-            tasks=1,
+            tasks=0 if reserved else 1,
             tokens=outcome.tokens,
             sandbox_seconds=outcome.sandbox_seconds,
         )
         if status == "done":
             await self._observe(task.skill, "ok")
-        await self._present_result(task, outcome, day)
+        if not outcome.silent:
+            await self._present_result(task, outcome, day)
+
+    def _quiet(self) -> bool:
+        return quiet_hours_match(
+            self._config.agent.quiet_hours, datetime.now(zone(self._config.memory.default_timezone))
+        )
+
+    async def _resume_decisions(self, day: str) -> None:
+        # No new model call. Only the original chats, and only while access and
+        # directions still match. Never replay messages after an uncertain send.
+        for task in await self._store.recent_checks("preparation"):
+            plan = task.plan or {}
+            if (
+                not plan.get("decision_pending")
+                or task.feedback
+                or task.memory_revision != (revision() or 0)
+            ):
+                continue
+            if not await self._budget.notify_room(day):
+                break
+            skill = self._task_skill(task)
+            if not skill or not await skill.revalidate(
+                self._opportunity(task), self._workspace, self._events
+            ):
+                continue
+            await self._present_result(
+                task,
+                RunOutcome(
+                    "Prepared private work.",
+                    informational=True,
+                    private_chats=tuple(plan["chats"]),
+                    notice=plan["decision"],
+                ),
+                day,
+            )
 
     async def _present_result(self, task: ProactiveTask, outcome: RunOutcome, day: str) -> None:
         """Ship the result to the user under the notification cap — the
@@ -398,12 +532,23 @@ class ProactiveWorker:
         result carries the two that mean something (there is nothing to
         revise — the work is done). Refused and failed rows stay in the
         panel: no verdict applies to work that never finished."""
-        if (self._notify if outcome.informational else self._present) is None:
+        if outcome.private_chats:
+            if self._quiet():
+                return
+            if not self._deliver_draft or not outcome.notice:
+                return
+        elif (self._notify if outcome.informational else self._present) is None:
             return
-        if not await self._budget.notify_room(day):
-            log.info("result notification skipped: today's notification cap is spent")
+        if (
+            outcome.suggestion_event
+            and outcome.informational
+            and self._attention
+            and self._config.continuity_ceiling == "delegation"
+            and await self._attention.quiet_suggestion(outcome.suggestion_event)
+        ):
             return
-        await self._budget.charge(day, notifications=1)
+        if self._config.continuity_ceiling == "delegation":
+            day = today(datetime.now(zone(self._config.memory.default_timezone)))
         options = (
             ("approve", "revise", "discard")
             if outcome.approval_id is not None
@@ -413,7 +558,7 @@ class ProactiveWorker:
         # the words; a blob that's gone (evicted, purged) means the words
         # go alone, with a plain note saying so — nothing raises on a
         # missing blob
-        text = outcome.summary
+        text = outcome.notice or outcome.summary
         attachment = None
         if task.media_id is not None and self._media is not None:
             record = await self._media.get(task.media_id)
@@ -424,8 +569,61 @@ class ProactiveWorker:
         media = {"attachment": attachment} if attachment is not None else {}
         try:
             await require_access()
+            if not await self._budget.reserve_notice(day):
+                log.info("result notification skipped: today's notification cap is spent")
+                return
+            await require_access()
             if outcome.informational:
-                await self._notify(text)
+                reference = {"task_id": task.id}
+                if outcome.suggestion_event or outcome.notice:
+                    # Reservation can wait on another writer. Check the source
+                    # after that wait, not before, and never queue stale text.
+                    skill = self._task_skill(task)
+                    if (
+                        skill is None
+                        or not await skill.revalidate(
+                            self._opportunity(task), self._workspace, self._events
+                        )
+                        or not self._config.proactive.enabled
+                        or task.skill not in self._config.proactive.skills
+                        or self._defer_suggestion(skill, task.opportunity)
+                    ):
+                        return
+                    reference["live_suggestion"] = True
+                with use_origin(TurnOrigin(OriginKind.UNPROMPTED, reference)):
+                    if outcome.private_chats:
+                        if task.opportunity.get("incoming_messages"):
+                            if self._quiet():
+                                return
+                            reserved = await self._store.take_decision_notice(task.id)
+                            if not reserved:
+                                return
+                            plan = reserved.plan
+                            warning = (
+                                "Some sources could not be checked. This review is partial.\n\n"
+                                if plan.get("partial")
+                                else ""
+                            )
+                            text = (
+                                f"{plan['decision']} Nothing has been sent to anyone else.\n\n"
+                                f"{warning}{plan['summary']}\n\n{plan['deliverable']}\n\nSources:\n{plan['evidence']}"
+                            )
+
+                        # One owner notice, independent receipts. Never fall back to a
+                        # replacement account, a group or the ordinary broadcast path.
+                        async def deliver(chat):
+                            try:
+                                await require_access()
+                                if await self._deliver_draft(chat, text):
+                                    await self._store.mark_delivered(task.id, chat)
+                            except Exception:
+                                log.warning(
+                                    "Private delivery for task %d could not be confirmed", task.id
+                                )
+
+                        await asyncio.gather(*(deliver(chat) for chat in outcome.private_chats))
+                    else:
+                        await self._notify(text)
             else:
                 await self._present(task.id, text, options, **media)
         except Exception:
@@ -513,19 +711,14 @@ class ProactiveWorker:
         if verdict == "approved" and access and not await access.current(task.memory_revision):
             return "Access changed. Please request a new review. Nothing was sent."
         if verdict == "approved" and linked is not None:
-            skill = next((s for s in self._skills if s.name == task.skill), None)
+            skill = self._task_skill(task)
             if skill is None or skill.name not in self._config.proactive.skills:
                 return "its skill is no longer active."
             fresh = False
             if hasattr(skill, "revalidate"):
                 try:
                     fresh = await skill.revalidate(
-                        Opportunity(
-                            key=task.opportunity_key,
-                            skill=task.skill,
-                            label=task.label,
-                            detail=task.opportunity,
-                        ),
+                        self._opportunity(task),
                         self._workspace,
                         self._events,
                     )

@@ -155,7 +155,7 @@ class ImageGenerator:
             )
         return ToolOutcome.confirmed(
             f"made the image and stored it — media_id {kept.media_id}. "
-            "Ask for approval before sharing it with share_media in "
+            "Use share_media to return it only in "
             "the requesting chat.",
             media_id=kept.media_id,
         )

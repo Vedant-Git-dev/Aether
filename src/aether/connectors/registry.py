@@ -298,6 +298,15 @@ class ToolRegistry:
         self._intents[(rich.capability, rich.intent)] = rich.id
         self._index_aliases(rich)
 
+    def pinned_read(self, tool: RegisteredTool) -> bool:
+        check = getattr(self._mcp_host, "pinned_read", None)
+        return bool(
+            tool.kind == "mcp"
+            and current_origin().kind == OriginKind.OWNER_MESSAGE
+            and check
+            and check(tool.spec.aliases[0], tool.spec.revision) is True
+        )
+
     def attach_mcp(self, host: MCPHost) -> None:
         self._mcp_host = host
 
@@ -423,7 +432,7 @@ class ToolRegistry:
                 await tool.refresh_connection()
 
     def _healthy(self, spec: ToolSpec) -> bool:
-        return all(self.health.healthy(backend) for backend in spec.backends)
+        return not spec.backends or all(self.health.healthy(backend) for backend in spec.backends)
 
     def available(self, id_or_alias: str) -> bool:
         tool = self.resolve(id_or_alias)
@@ -450,7 +459,11 @@ class ToolRegistry:
         return "\n".join(spec.index_line() for spec in self.visible())
 
     def core_specs(self) -> list[WireSpec]:
-        return [spec.wire() for spec in self.visible() if spec.core]
+        return [
+            tool.spec.wire()
+            for tool in self._tools.values()
+            if tool.spec.core and self.available(tool.spec.id)
+        ]
 
     def schemas(self, ids: set[str]) -> list[WireSpec]:
         """The loaded ids' schemas, in registration order.
@@ -470,7 +483,9 @@ class ToolRegistry:
         ]
 
     def offer(self, loaded: set[str], compact: bool) -> list[WireSpec]:
-        specs = self.core_specs() + self.schemas(loaded)
+        specs = self.core_specs()
+        if loaded:
+            specs.extend(self.schemas(loaded))
         for wire in specs:
             spec = self.resolve(wire.name).spec
             props = wire.input_schema["properties"]
@@ -765,7 +780,8 @@ class ToolRegistry:
             ):
                 outcome = ToolOutcome("uncertain", outcome.message)
         else:
-            if current_origin().kind != OriginKind.APPROVED_CALL:
+            pinned = self.pinned_read(tool)
+            if not pinned and current_origin().kind != OriginKind.APPROVED_CALL:
                 raise UnknownToolError("This server action needs approval.")
             if self._mcp_host is None:
                 raise UnknownToolError(f"mcp tool {name} has no host to route through")
@@ -782,10 +798,11 @@ class ToolRegistry:
                     if isinstance(filtered, str)
                     else json.dumps({"data": data}, ensure_ascii=False)
                 )
-                outcome = replace(outcome, message=message, data=data)
+                # A content projection from before redaction is no longer evidence.
+                outcome = replace(outcome, message=message, data=data, observations=())
                 if outcome.status == "ok" and not outcome.cursor and data.get("messages") == []:
                     outcome = ToolOutcome.empty(message)
-        if tool.kind == "mcp":
+        if tool.kind == "mcp" and not pinned:
             return replace(
                 ToolOutcome.uncertain(),
                 data={"server_reply": outcome.message, "reported_error": outcome.is_error},

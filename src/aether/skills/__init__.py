@@ -10,17 +10,24 @@ from __future__ import annotations
 from .base import Skill
 from .followups import FollowupsSkill
 from .media import MediaSkill
+from .preparation import PreparationSkill
 from .research import ResearchSkill
 
 __all__ = [
     "FollowupsSkill",
     "MediaSkill",
+    "PreparationSkill",
     "ResearchSkill",
     "Skill",
     "build_skills",
 ]
 
 
-def build_skills() -> list[Skill]:
-    """The registry, in a stable order — the example three."""
-    return [FollowupsSkill(), ResearchSkill(), MediaSkill()]
+def build_skills(*, connected=None, waiting=None, preparation=None) -> list[Skill]:
+    """The registry, in a stable order — preparation requires an explicit owner direction."""
+    return [
+        FollowupsSkill(connected, waiting=waiting),
+        ResearchSkill(),
+        MediaSkill(),
+        preparation or PreparationSkill(),
+    ]

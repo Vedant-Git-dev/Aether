@@ -1,6 +1,6 @@
 """Daily counters — one row per day, counts only, never any content.
 
-The shape the web search cap and the proactive budgets share: bump a
+The shape the web search totals and the proactive budgets share: bump a
 count, read a count, both against today's row. Nothing personal is stored
 here — the same trade the scheduled_actions fire counts already make — so
 the rows sit in plain columns with no encryption and no AAD. The day key
@@ -19,7 +19,16 @@ log = logging.getLogger("aether.counters")
 # the columns the vocabulary accepts — the SQL is always formed from this
 # set, never from a caller's string
 FIELDS = frozenset(
-    {"searches", "tasks", "tokens", "sandbox_seconds", "notifications", "images", "sandbox_jobs"}
+    {
+        "searches",
+        "tasks",
+        "tokens",
+        "sandbox_seconds",
+        "notifications",
+        "images",
+        "sandbox_jobs",
+        "summary_calls",
+    }
 )
 
 # guards against unbounded growth the same way every other time-scoped

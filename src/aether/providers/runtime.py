@@ -20,6 +20,7 @@ from ..message_catalog import render as render_message
 from ..origin import current_origin
 from ..secret_env import EnvResolver
 from ..secret_store import SecretStore
+from ..tools.model import ToolBehavior
 from ..tools.result import ToolOutcome
 from .oauth import OAuthEngine
 from .scopes import describe_many
@@ -218,6 +219,9 @@ class ProviderRuntime:
                     spec,
                     self._handler(provider, app, tool, connection),
                     effect=tool.effect,
+                    behavior=ToolBehavior("live", background=True)
+                    if tool.background_read
+                    else None,
                     review=self._reviewer(provider, app, tool, connection),
                     prepare=prepare if tool.validate else None,
                     source=app.key,
@@ -295,7 +299,7 @@ class ProviderRuntime:
                     if tool.effect == "read"
                     else ToolOutcome.uncertain()
                 )
-            outcome = ToolOutcome.coerce(raw)
+            outcome = tool.outcome(raw)
             if (
                 tool.effect != "read"
                 and ctx.write_response_received

@@ -313,7 +313,7 @@ async def test_task_is_not_approval(chat, db):
     assert not await db.fetchval("SELECT count(*) FROM whatsapp_prompts")
 
 
-async def test_private_file_review_stays_in_requesting_chat(chat):
+async def test_private_file_stays_in_requesting_chat(chat):
     from test_native_tools import NativeKit
 
     from aether.llm.types import ToolCall
@@ -321,17 +321,19 @@ async def test_private_file_review_stays_in_requesting_chat(chat):
     wa, b, kit, _ = chat
     loop = kit.loop
     loop._media = wa.sync.media
-    loop._tools = NativeKit(media=loop._media, connector=wa).registry
+    from aether.scope import use_scope
+
+    loop._surfaces.messaging = wa.config.messaging
+    loop._tools = NativeKit(media=loop._media, surfaces=loop._surfaces).registry
     file = await loop._media.put(b"sample document", filename="sample.txt", origin="workspace")
     await wa.sync.receive(wa.access, incoming(wa, "request", "share the file"))
     origin = loop._message_origin(loop._queue.get_nowait())
-    with use_origin(origin):
+    with use_origin(origin), use_scope(loop._surfaces.endpoint(wa)):
         result = await loop.execute_tool(
             ToolCall("s", "media__share", {"media_id": file.media_id, "text": "private caption"})
         )
-    assert result.status == "pending" and not kit.connector.approvals_presented
-    assert not b.data_file and "sample.txt" in b.sent[0].text
-    await respond(wa, b.sent[0].operation)
+    assert result.status == "ok", result.content
+    assert not kit.connector.approvals_presented and not await loop._approvals.list_pending()
     assert b.data_file == b"sample document" and not kit.connector.sent
 
 

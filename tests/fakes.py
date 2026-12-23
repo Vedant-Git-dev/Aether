@@ -562,6 +562,7 @@ class FakeEventStore:
         recent_counts: dict[str, int] | None = None,
     ) -> None:
         self.events = dict(events or {})
+        self.promises: dict[int, str] = {}
         self.recent_counts = dict(recent_counts or {})
         self.updates: list[tuple[int, float, bool, dict]] = []
         self.ingested: list[dict] = []
@@ -617,6 +618,14 @@ class FakeEventStore:
     async def recent(self, limit: int = 50, offset: int = 0) -> list[Event]:
         rows = [self.events[i] for i in sorted(self.events, reverse=True)]
         return rows[offset : offset + limit]
+
+    async def open_promises(self, events):
+        return [
+            (event, key, self.promises[key])
+            for event in events
+            for key in event.meta.get("promise_ids", [])
+            if key in self.promises
+        ]
 
     async def recent_memorable(self, limit: int = 50, hours: float | None = None) -> list[Event]:
         rows = [e for e in self.events.values() if e.memorable]

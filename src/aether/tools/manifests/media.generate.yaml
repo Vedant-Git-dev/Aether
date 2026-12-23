@@ -3,7 +3,7 @@ id: media.generate
 legacy: generate_image
 risk: external
 decision: allow
-provenance: none
+provenance: owner
 core: false
 summary: Generate and store one image.
 mode: effect

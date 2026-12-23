@@ -8,6 +8,44 @@ Notable changes to Aether are grouped by release. This project follows
 
 ### Upgrade notes
 
+- **Background work now includes mail preparation and waiting-reply checks.**
+  If already enabled, eligible mail can reach your configured model even
+  without ongoing responsibilities. Review connected accounts and private chats
+  or turn Background work off before upgrading. Existing skill filters and
+  memory permissions still apply. Remove obsolete `proactive.auto_prepare`,
+  `proactive.waiting_review` and `agent.max_searches_per_day` settings.
+  Search provider fees and quotas still apply.
+- Startup adds encrypted ongoing responsibilities without a backfill. New reports
+  and requests for decisions go to **all** connected private owner chats.
+  See [setup and limits](docs/reference/configuration.md#ongoing-responsibilities-and-private-drafts).
+
+- Private promise suggestions now require newly enriched sent mail with a
+  recognized owner address and sent status. Older messages are not rescanned.
+  Review existing open promises in Memory & Context; use **Mark done** to
+  stop a reminder without deleting its source, or **Forget** to remove it.
+
+- New ongoing work stays off. Older memory choices do not opt you in.
+  Keep the matching encryption keys and use a compatible reader. After a
+  restore, reapply later deletions and access restrictions before reconnecting
+  services. See [memory recovery](docs/reference/configuration.md#memory-choices-and-recovery).
+
+- Startup adds optional encrypted review settings and an event lookup index.
+  Existing installations do not start monitoring work or sending briefs.
+  Check your configured time zone: quiet hours for background notes now
+  follow the owner's time zone rather than the server's clock.
+
+- Startup adds an indexed readiness flag to saved work. Existing objectives
+  stay inactive for background checks. No configuration change is needed.
+
+- Startup adds a private lookup index for reviewed methods and a daily
+  counter for optional model summaries. Summaries remain off
+  by default. When enabled, up to 24 calls can be attempted per local day,
+  independently of scheduled work. No configuration change is required.
+
+- Older extracted claims need owner review before they can guide your profile.
+  Review old workspace exports before restoring: a retired profile entry can
+  prevent a restore. No database migration or new setting is required.
+
 - Startup adds encrypted storage for ongoing work. No backfill or setup is
   needed. Saving objectives and new reply references are not enabled in this
   release. Existing schedules and approvals remain independent.
@@ -35,6 +73,68 @@ Notable changes to Aether are grouped by release. This project follows
 
 ### Added
 
+- Connected web searches run without a daily Aether limit. Ongoing public
+  research can refine topics with public terms. Weekly findings are searchable
+  separately from trusted personal facts.
+- Direct owner requests can create Gmail drafts and private primary calendar
+  events without guests, set ongoing responsibilities, manage objectives
+  and working methods, revise drafts with five previous versions, promote
+  daily notes, complete setup, generate or reopen images and return stored
+  files to the requesting chat. Sending to others, invitations and deleting
+  drafts still require review by default.
+- An optional per-server `trusted_reads` list of exact tool revisions lets
+  verified read-only actions run in owner chat. Changed definitions need review.
+
+- **Home** brings decisions, priorities and background status together without
+  adding web chat. Save ongoing responsibilities to have Aether check permitted
+  Google apps and optional approved public searches, compare changing sources
+  and deliver a draft or report with excerpts in private chats. Ask there to
+  retrieve, revise, delete or use the shared draft. Review and delivery use
+  existing authorization controls; feedback alone never sends anything.
+
+- Ask for a morning brief or open **Tasks → Saved priorities**. Review what
+  you owe separately from replies you’re waiting for and mark items done.
+  Waiting-reply checks run with background work; see
+  [background work](docs/reference/configuration.md#proactive). Direct text
+  requests now use an additional reasoning-model call to select relevant
+  context and restrict tools for the turn, adding latency and token use.
+
+- Review possible changes to undated promises in **Memory & Context**.
+  A matching later sent message can pause an optional suggestion. Choose
+  **Still open** to reject the match. Dated reminders are unchanged.
+
+- **Mark done** in Memory & Context closes an open promise locally. It
+  does not send a reply, change the original message or finish linked work.
+
+- Prepared private work review in Tasks, with optional daily briefs and
+  notices for blocked or time-sensitive draft checks. Owner controls include
+  snoozing, dismissal, muting by category and stopping review. This remains
+  disabled. Requested alerts and reminders keep their own controls.
+
+- Prepared owner-reviewed draft checks in Tasks. In offline trials the worker
+  checks one draft version against text and length requirements, saves progress
+  across restarts, and stops for review or at the agreed limits. This remains
+  disabled. It cannot send messages, run external tools or accept the work.
+
+- Prepared private, time-limited handoffs from Tasks to a verified owner
+  chat. Offline checks cover reviewing an objective and one optional draft,
+  asking for suggestions and revoking access without moving chat history.
+  This remains disabled; no migration or configuration change is needed.
+
+- Prepared versioned outputs for saved objectives. In offline trials the owner
+  can compare drafts, request changes, restore a version and approve a download
+  to the current browser. Changing the work requires another review. This stays
+  disabled with saved objectives; no new setting or migration is needed.
+
+- Review recent thread summaries and their original items in Memory & Context.
+  Refreshing a thread no longer discards earlier source links and repeatedly
+  treats the same messages as new. Learning methods from saved work remains off.
+
+- Review preferences, suggestions and the sources of disputed claims together
+  in Memory & Context. Correct a standing entry there or use `/profile Label: value`
+  in a verified owner chat. Changing the profile stops pending replies that may
+  use the old value. One-off requests do not replace standing preferences.
+
 - In Memory & Context, choose private text chat before sending a Telegram
   or Discord message, pause optional context, and preview what forgetting
   affects. A change stops old retries and clears temporary context. Forgetting
@@ -59,6 +159,68 @@ Notable changes to Aether are grouped by release. This project follows
   WhatsApp messages from confirmed delivery.
 
 ### Fixed
+
+- Background preparation now notices a newly connected search key without
+  waiting for a chat and no longer rejects an allowed search or page read
+  because the request includes a description for the activity log.
+
+- Daily questions now include open promises even when no events were flagged.
+  Explicit saved-only requests no longer offer app tools. Answer checks can use
+  visible Google document text, message content and meeting descriptions
+  without treating tool metadata or filtered mail as evidence. Canonical
+  thousands separators no longer cause a verified amount to disappear.
+
+- Queued research and file descriptions now recheck their sources before
+  running, including after restart. Removing a topic or replacing, captioning
+  or forgetting a document stops the outdated job.
+
+- Incoming mail, drafts and quoted history no longer qualify as your promises
+  just because someone wrote in the first person. Private follow-ups recheck
+  the open promise and connected source before notifying you. Dated promises
+  stay on the reminder schedule instead of generating a second suggestion.
+
+- Commitment reminders now use only the due tasks, without searching unrelated
+  records or acting on task descriptions. Aether rechecks them before sending
+  and leaves overflow for later instead of dismissing unseen reminders.
+
+- An empty-answer retry can recover a valid reply without executing an
+  action or exposing private notes. Placeholder replies remain blocked.
+- In offline checks, a follow-up lookup stays within the projects named or
+  quoted in the conversation. Empty searches no longer suggest that details
+  already supplied are missing.
+
+- Aether no longer keeps asking for a different reply when only an approval
+  card or an unresolved action notice can be shown. A delivered message or
+  approval card counts as a response even without follow-up text.
+
+- In offline checks, naming a saved project can switch away from the last
+  selection. Comparing projects keeps recent corrections with their own
+  project and does not select a target for changes. Ongoing work remains off.
+
+- Replies no longer leave empty parentheses around removed source references.
+  With ongoing work available and enabled, follow-ups can use recent context
+  even without repeating a topic, and calculations can use reported figures
+  without treating them as a fresh check. Short answers can retain calculated
+  counts when the arithmetic checks out against the conversation. Follow-up
+  drafts can retain a reported time without combining unrelated hours and
+  minutes. Aether checks AM and PM as part of the time, not as a count,
+  and can keep a deadline in the original wording when a conversion is not
+  supported. Calculations can continue across lines under the same sources.
+  Longer sums and subtractions are checked in full, not just the last two terms.
+  A repeated total in a separate closing line no longer has to block
+  delivery of the checked calculation. When itemized amounts are only
+  reported figures, Aether can show the arithmetic without claiming a live check.
+
+- Asking for a draft with “don’t send it” no longer triggers a question about
+  what to send. With ongoing work available and enabled, recent messages
+  are read in order so corrections can follow the details they change.
+
+- Repeated background notes can no longer fill the same quiet-hours digest.
+  A commitment reminder waiting for quiet hours or a failed send no longer
+  competes with a second queue retrying the same message.
+
+- A late failure or repeated delivery confirmation can no longer replace the
+  first recorded answer to a message. No new collection is enabled.
 
 - Memory citation checks no longer treat text omitted from the answer context
   as evidence, join separate passages into one quote or accept a number just
