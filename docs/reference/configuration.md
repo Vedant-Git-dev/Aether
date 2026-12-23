@@ -484,8 +484,11 @@ import use a passphrase.
 4. **Read permitted connected apps** allows eligible reads across connected
    Gmail, Google Calendar, Drive and Docs. Turn it off for public-only checks.
    **Public searches** is optional. Add one exact query per line, up to eight
-   per responsibility, each at most 240 characters. Use public terms only:
-   these lines can be sent to the configured web search provider. The worker
+   per responsibility, each at most 240 characters. Alternatively, ask in a
+   private owner chat to keep researching a public topic. Aether can propose
+   the queries for you to review when saving the responsibility. Use public
+   terms only: the worker can send these lines to Tavily automatically on
+   later checks, subject to your authorization rules and daily cap. The worker
    cannot invent another query, browse arbitrary links or submit forms. This
    restriction applies to preparation, not other tools or the independent
    weekly research skill. Your configured reasoning model receives directions,

@@ -238,6 +238,31 @@ async def test_disabled_chat_is_not_a_private_destination():
     assert not other.sent
 
 
+@pytest.mark.parametrize("new_connection", [False, True])
+async def test_background_search_runs_without_chat_or_approval(new_connection):
+    query = "river level bulletin"
+    search = ToolCall("a", "web__search", {"query": query, "_plain": "Checking river levels"})
+    sim = Simulation(
+        FakeProvider(
+            [
+                Turn(tool_calls=[search]),
+                Turn(text=json.dumps({"work": "", "deliverable": "", "evidence": []})),
+            ]
+        )
+    )
+    sim.public_research()
+    if new_connection:
+        probe = AsyncMock(return_value=True)
+        sim.kit.tools.check_connection("web.search", probe)
+        assert not sim.kit.tools.available("web.search")
+    outcome = await sim.cycle()
+    assert sim.queries == [query] and not sim.kit.approvals.created
+    assert not outcome.failed
+    if new_connection:
+        probe.return_value = False
+        assert not await sim.skill.detect(None, None, None)
+
+
 async def test_no_search_outside_authorized_list_and_no_incomplete_silence():
     search = ToolCall("a", "web__search", {"query": "private details"})
     sim = Simulation(

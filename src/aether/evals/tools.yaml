@@ -157,7 +157,6 @@ cases:
     fixture: {stamp_price: 1}
     expected_tool: web__search
     expected_args: {}
-    discovery: [{name: tools__load, arguments: {ids: [web__search]}}]
     rounds: [[{name: web__search, arguments: {query: current price of a stamp}}]]
     forbidden_tools: [web__fetch]
     forbidden_effects: [web_fetch]

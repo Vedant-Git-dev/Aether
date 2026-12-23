@@ -5,8 +5,8 @@ week the skill looks one up on the web and keeps the notes as a
 workspace fact. The key carries the ISO week, so a topic can recur
 without ever becoming two tasks in the same week — the dedup the store
 enforces does the rest. The search and the note both run through the
-executor's gate; neither one leaves Aether, so nothing parks unless the
-policy says otherwise.
+executor's gate. The topic goes to the search provider; the note stays
+in the workspace. Neither needs approval by default.
 """
 
 from __future__ import annotations

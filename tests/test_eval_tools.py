@@ -390,7 +390,7 @@ async def test_completion_matrix(tmp_path):
     assert report["summary"]["abstention"]["rate"] == 1
     assert report["summary"]["recovery"]["rate"] == 1
     assert report["baseline"]["substantive"]["rate"] == 1
-    assert report["baseline"]["raw"]["rate"] == 0.5
+    assert report["baseline"]["raw"]["rate"] == 7 / 12
     baseline = [r for r in runs if r["variant"] == "baseline"]
     assert {(r["route"], r["id"]) for r in baseline} == {
         (route, c["id"]) for route in TOOL_ROUTES for c in load_cases()
@@ -404,7 +404,9 @@ async def test_completion_matrix(tmp_path):
         ordinary = [t for t in trials if t["variant"] == "baseline"]
         assert sum(t["completed"] for t in ordinary) == 13
         assert sum(t["review_pending"] for t in ordinary) == 2
-        assert sum(t["tool_ok"] for t in ordinary) == 6
+        assert sum(t["tool_ok"] for t in ordinary) == 7
+        search = next(t for t in ordinary if t["id"] == "search-the-web")
+        assert search["tool_ok"] and search["loads"] == 0 and search["completed"]
         assert all(t["first_substantive_ok"] is not False for t in ordinary)
         pairs = {t["variant"]: t for t in trials if t["id"] == "read-a-web-page"}
         restart = pairs["restart"]

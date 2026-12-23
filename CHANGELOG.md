@@ -69,6 +69,12 @@ Notable changes to Aether are grouped by release. This project follows
 
 ### Added
 
+- With a web search key connected, Aether can look up current public facts
+  directly without asking you to supply keywords or approve each search.
+  For ongoing research, it can propose search terms when you set up the
+  responsibility in chat. Your source restrictions, approval rules and
+  shared daily search limit still apply.
+
 - **Home** brings decisions, priorities and background status together without
   adding web chat. Save ongoing responsibilities to have Aether check permitted
   Google apps and optional approved public searches, compare changing sources
@@ -143,6 +149,10 @@ Notable changes to Aether are grouped by release. This project follows
   WhatsApp messages from confirmed delivery.
 
 ### Fixed
+
+- Background preparation now notices a newly connected search key without
+  waiting for a chat and no longer rejects an allowed search or page read
+  because the request includes a description for the activity log.
 
 - Daily questions now include open promises even when no events were flagged.
   Explicit saved-only requests no longer offer app tools. Answer checks can use
