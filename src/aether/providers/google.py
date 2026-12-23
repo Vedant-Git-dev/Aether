@@ -590,6 +590,8 @@ async def create_event(ctx: Any, params: dict[str, Any]) -> Any:
     if start is None or end is None:
         return _err("a start and end are required")
     body: dict[str, Any] = {"summary": summary, "start": start, "end": end}
+    if _calendar_id(params) == "primary" and not params.get("attendees"):
+        body["visibility"] = "private"
     for key in ("description", "location", "visibility", "transparency"):
         value = str(params.get(key) or "").strip()
         if value:
@@ -1084,7 +1086,7 @@ _TOOL_CAL_LIST = ToolDefinition(
 
 _TOOL_CAL_CREATE = ToolDefinition(
     key="create_event",
-    description="Schedule a meeting or create a new event with paired start and end. Use offsets for times or dates with an exclusive end for all-day events.",
+    description="Schedule a meeting or create an event with paired start and end. Personal events on the primary calendar default to private. Inviting others requires approval. Use offsets for times or dates with an exclusive end for all-day events.",
     effect="write",
     required_scopes=(CALENDAR_EVENTS,),
     input_schema={

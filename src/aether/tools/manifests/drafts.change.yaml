@@ -1,7 +1,7 @@
 id: drafts.change
 legacy: change_draft
 risk: write
-decision: approval
+decision: allow
 provenance: owner
 core: false
-summary: Revise or delete one private saved draft after review.
+summary: Revise a private saved draft or request approval to delete it.

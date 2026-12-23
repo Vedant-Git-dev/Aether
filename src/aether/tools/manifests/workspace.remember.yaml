@@ -5,4 +5,4 @@ risk: write
 decision: allow
 provenance: none
 core: false
-summary: Save a new preference, fact, profile entry or daily note.
+summary: Save a new preference, fact, profile entry, research or daily note.

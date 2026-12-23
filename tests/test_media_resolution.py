@@ -108,9 +108,9 @@ async def test_share_media_refuses_a_kind_mismatch_in_plain_words() -> None:
         "share_media", {"media_id": video_id, "text": "here", "kind": "clip"}
     )
 
-    # A matching kind still needs an approved destination.
+    # A matching kind still needs a private owner destination.
     out = await kit.run("share_media", {"media_id": video_id, "text": "the video", "kind": "video"})
-    assert out == "Request a fresh review for this file."
+    assert out == "Request the file from one private owner chat."
     assert surface.sent == []
 
 

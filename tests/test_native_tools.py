@@ -461,7 +461,7 @@ async def test_share_media_sends_the_stored_file_with_the_note() -> None:
             "share_media", {"media_id": kept.media_id, "text": "here is the laptop video"}
         )
 
-    assert out == "Sent to the user's chat surfaces."
+    assert out == "Sent to the requesting chat."
     sent = surfaces.sends[-1]
     assert sent["text"] == "here is the laptop video"
     attachment = sent["attachment"]

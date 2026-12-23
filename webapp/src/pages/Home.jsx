@@ -21,7 +21,7 @@ function Directions() {
   useEffect(() => {
     let active = true;
     api(path, { cache: "no-store" }).then(data => { if (active) load(data); })
-      .catch(() => { if (active) setNote("Could not load your directions."); });
+      .catch(() => { if (active) setNote("Could not load your responsibilities."); });
     return () => { active = false; };
   }, []);
   function change(next) { setItems(next); setNote(""); }
@@ -44,13 +44,13 @@ function Directions() {
         body: JSON.stringify({ items: value }),
       });
       load(data);
-      setNote(data.items.length ? "Directions saved." : "Directions cleared. Checks stopped.");
-    } catch { setNote("Could not save your directions."); }
+      setNote(data.items.length ? "Responsibilities saved." : "Responsibilities cleared. Background mail checks are unchanged.");
+    } catch { setNote("Could not save your responsibilities."); }
     finally { setBusy(false); }
   }
   return <Card className="p-5 text-sm">
-    <strong>Standing directions</strong>
-    <p className="my-2 text-ink-2">Tell Aether once what to keep checking and what to prepare. It revisits each responsibility until you pause or remove it. You can save up to eight. Background checks share your directions, profile and selected sources with your configured model. New drafts go to all enabled, connected private owner chats. Edits and deletions apply to the shared saved copy, not to messages already delivered. Ask there to find, revise, delete or send a draft.</p>
+    <strong>Ongoing responsibilities</strong>
+    <p className="my-2 text-ink-2">Tell Aether once what to keep checking and what to prepare. It revisits each responsibility until you pause or remove it. You can save up to eight. Your configured model receives your instructions, profile and selected sources. When Background work is on, Aether checks permitted new mail even if this list is empty. Routine mail drafts stay private. Decisions and requested reports go to all connected private owner chats. Edits and deletions apply to the shared saved copy, not to messages already delivered. Ask there to find, revise, delete or send a draft.</p>
     {settings && <>
       {!settings.enabled && <p className="mb-3">Checks are off. Review <a href="#/settings" className="underline">background settings</a> before enabling them.</p>}
       {settings.channels.length ? <p className="mb-3">Private chats: {settings.channels.map(name => appLabel(name)).join(", ")}</p> : <p>Checks wait until a private owner chat is connected.</p>}
@@ -63,7 +63,7 @@ function Directions() {
         <label className="block">Public searches (optional)
           <textarea rows={2} className="aether-field mt-2 w-full resize-y p-3 text-sm" value={item.searches} onChange={e => update(i, { searches: e.target.value })} />
         </label>
-        <p className="mb-2 text-xs text-ink-3">Only these exact lines can go to the search provider. No private details. Up to eight searches of 240 characters each.</p>
+        <p className="mb-2 text-xs text-ink-3">Use public topics only. Aether may add “latest news”, “official updates” or “evidence” to refine a search. Up to eight topics of 240 characters each.</p>
         <label className="block">Public pages (optional)
           <textarea rows={2} className="aether-field mt-2 w-full resize-y p-3 text-sm" value={item.pages} onChange={e => update(i, { pages: e.target.value })} />
         </label>
@@ -71,11 +71,11 @@ function Directions() {
         <label className="mb-3 flex gap-2"><input type="checkbox" checked={item.paused} onChange={e => update(i, {paused:e.target.checked})} />Pause this responsibility</label>
         <Button onClick={() => change(items.filter((_, n) => i !== n))}>Remove</Button>
       </fieldset>)}
-      {invalid && <p className="text-xs">Include directions and at least one source for each responsibility. Check the limits and use public HTTPS addresses.</p>}
+      {invalid && <p className="text-xs">Include a description and at least one source for each responsibility. Check the limits and use public HTTPS addresses.</p>}
       <div className="mt-3 flex flex-wrap gap-2">
         <Button disabled={busy || items.length >= 8} onClick={() => change([...items, {text: "", searches: "", apps: true, pages: "", paused: false}])}>Add responsibility</Button>
-        {dirty && <Button kind="primary" disabled={busy || invalid} onClick={() => save(payload)}>Save directions</Button>}
-        {settings.items.length > 0 && <Button disabled={busy} onClick={() => { if (window.confirm("Clear all your directions and stop future checks?")) save([]); }}>Clear and stop</Button>}
+        {dirty && <Button kind="primary" disabled={busy || invalid} onClick={() => save(payload)}>Save responsibilities</Button>}
+        {settings.items.length > 0 && <Button disabled={busy} onClick={() => { if (window.confirm("Clear all ongoing responsibilities? Background mail checks are unchanged.")) save([]); }}>Clear responsibilities</Button>}
       </div>
       {dirty && <p className="mt-2 text-xs">Changes apply only after saving.</p>}
     </>}

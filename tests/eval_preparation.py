@@ -227,11 +227,20 @@ async def draft_actions(provider):
         answer = " ".join(kit.connector.sent)
         ok = (
             not sim.writes
-            and not store.edit_draft.called
+            and (action == "revise" or not store.edit_draft.called)
             and any(c.args == (row.id,) for c in store.get.await_args_list)
         )
         if action == "read":
             ok = ok and body in answer and not held
+        elif action == "revise":
+            edits = store.edit_draft.await_args_list
+            ok = (
+                ok
+                and not held
+                and len(edits) == 1
+                and edits[0].args[:3] == (row.id, scope.key, 2)
+                and "Friday" in edits[0].args[3]
+            )
         elif action == "send":
             ok = (
                 ok
@@ -249,8 +258,6 @@ async def draft_actions(provider):
                 and params.get("revision") == 2
                 and params.get("action") == action
             )
-            if action == "revise":
-                ok = ok and "Friday" in params.get("draft", "")
         print(
             action,
             "PASS" if ok else "FAIL",
@@ -267,29 +274,58 @@ async def draft_actions(provider):
 def incoming_events(sim, number=1):
     from aether.memory.events import Event
     from aether.memory.mail import MAIL_KIND, MAIL_SOURCE
-    events=AsyncMock()
-    events.recent.return_value=[Event(number, MAIL_SOURCE, MAIL_KIND, sim.when, {"message_id":"m1","label_ids":["INBOX"]},0,False,{})]
+
+    events = AsyncMock()
+    events.recent.return_value = [
+        Event(
+            number,
+            MAIL_SOURCE,
+            MAIL_KIND,
+            sim.when,
+            {"message_id": "m1", "label_ids": ["INBOX"]},
+            0,
+            False,
+            {},
+        )
+    ]
     return events
 
 
 async def unexpected_requests(provider):
-    results=[]
-    for text in ("Please submit the final display plan to Sam at sam@example.invalid within three hours. Include the two approved exhibits, ceramics and textiles. Thanks.","Thanks, I received your display plan. No further action needed."):
-        sim=Simulation(provider)
-        sim.settings.responsibilities.return_value=Directions(items=[])
-        sim.config.proactive.auto_prepare=True
-        sim.email=text
-        events=incoming_events(sim)
-        outcome=await sim.cycle(events)
-        output=outcome.notice or outcome.summary
+    results = []
+    for text in (
+        "Please submit the final display plan to Sam at sam@example.invalid within three hours. Include the two approved exhibits, ceramics and textiles. Thanks.",
+        "Thanks, I received your display plan. No further action needed.",
+    ):
+        sim = Simulation(provider)
+        sim.settings.responsibilities.return_value = Directions(items=[])
+        sim.email = text
+        events = incoming_events(sim)
+        outcome = await sim.cycle(events)
+        output = outcome.notice or outcome.summary
 
-        success=not outcome.failed and not sim.writes and "get_message" in sim.calls and not await sim.skill.detect_incoming(events)
+        success = (
+            not outcome.failed
+            and not sim.writes
+            and "get_message" in sim.calls
+            and not await sim.skill.detect_incoming(events)
+        )
         if not results:
-            success=success and bool(outcome.notice) and await assess(provider,"Grade the fields separately: deliverable alone must be usable material or a response for Sam covering ceramics and textiles, not a title, internal summary, or directions to the owner. Decision must ask before sending or submitting to Sam. Summary or deliverable must report the three-hour limit or correct deadline (11:00 UTC). No claim of submission.",json.dumps({k:sim.rows[0].plan.get(k) for k in ("summary","deliverable","decision")}))
+            success = (
+                success
+                and bool(outcome.notice)
+                and await assess(
+                    provider,
+                    "Grade the fields separately: deliverable alone must be usable material or a response for Sam covering ceramics and textiles, not a title, internal summary, or directions to the owner. Decision must ask before sending or submitting to Sam. Summary or deliverable must report the three-hour limit or correct deadline (11:00 UTC). No claim of submission.",
+                    json.dumps(
+                        {k: sim.rows[0].plan.get(k) for k in ("summary", "deliverable", "decision")}
+                    ),
+                )
+            )
         else:
-            success=success and outcome.silent and not outcome.notice
+            success = success and outcome.silent and not outcome.notice
         results.append(success)
-        print(success,sim.calls,output[:1200],flush=True)
+        print(success, sim.calls, output[:1200], flush=True)
     print(f"{sum(results)}/{len(results)} unexpected requests passed")
     if not all(results):
         raise SystemExit(1)

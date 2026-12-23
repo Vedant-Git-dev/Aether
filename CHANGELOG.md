@@ -8,12 +8,16 @@ Notable changes to Aether are grouped by release. This project follows
 
 ### Upgrade notes
 
-- Startup adds an optional encrypted field for standing directions. No
-  backfill is needed. Background preparation needs saved directions, the
-  worker and a connected owner chat. Add `preparation` to an explicit
-  `proactive.skills` list if desired. Review messaging settings first:
-  new work goes to **all** available private owner chats. See
-  [setup and limits](docs/reference/configuration.md#standing-directions-and-private-drafts).
+- **Background work now includes mail preparation and waiting-reply checks.**
+  If already enabled, eligible mail can reach your configured model even
+  without ongoing responsibilities. Review connected accounts and private chats
+  or turn Background work off before upgrading. Existing skill filters and
+  memory permissions still apply. Remove obsolete `proactive.auto_prepare`,
+  `proactive.waiting_review` and `agent.max_searches_per_day` settings.
+  Search provider fees and quotas still apply.
+- Startup adds encrypted ongoing responsibilities without a backfill. New reports
+  and requests for decisions go to **all** connected private owner chats.
+  See [setup and limits](docs/reference/configuration.md#ongoing-responsibilities-and-private-drafts).
 
 - Private promise suggestions now require newly enriched sent mail with a
   recognized owner address and sent status. Older messages are not rescanned.
@@ -69,11 +73,17 @@ Notable changes to Aether are grouped by release. This project follows
 
 ### Added
 
-- With a web search key connected, Aether can look up current public facts
-  directly without asking you to supply keywords or approve each search.
-  For ongoing research, it can propose search terms when you set up the
-  responsibility in chat. Your source restrictions, approval rules and
-  shared daily search limit still apply.
+- Connected web searches run without a daily Aether limit. Ongoing public
+  research can refine topics with public terms. Weekly findings are searchable
+  separately from trusted personal facts.
+- Direct owner requests can create Gmail drafts and private primary calendar
+  events without guests, set ongoing responsibilities, manage objectives
+  and working methods, revise drafts with five previous versions, promote
+  daily notes, complete setup, generate or reopen images and return stored
+  files to the requesting chat. Sending to others, invitations and deleting
+  drafts still require review by default.
+- An optional per-server `trusted_reads` list of exact tool revisions lets
+  verified read-only actions run in owner chat. Changed definitions need review.
 
 - **Home** brings decisions, priorities and background status together without
   adding web chat. Save ongoing responsibilities to have Aether check permitted
@@ -84,7 +94,7 @@ Notable changes to Aether are grouped by release. This project follows
 
 - Ask for a morning brief or open **Tasks → Saved priorities**. Review what
   you owe separately from replies you’re waiting for and mark items done.
-  Optional background checks for replies are off by default; see
+  Waiting-reply checks run with background work; see
   [background work](docs/reference/configuration.md#proactive). Direct text
   requests now use an additional reasoning-model call to select relevant
   context and restrict tools for the turn, adding latency and token use.

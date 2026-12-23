@@ -5,7 +5,7 @@ What's pinned here: the address refusal list (private, loopback, the cloud
 metadata addresses, unique-local, CGNAT, the special-purpose ranges), the
 per-hop re-check (a redirect onto an internal address is refused, not
 followed), the redirect cap, the byte cap, the scheme and credential
-refusals, the key gate on search, the daily cap, and the one rule that
+refusals, the key gate on search, usage accounting, and the one rule that
 carries the design: results are data, returned as data.
 """
 
@@ -306,18 +306,18 @@ async def test_search_without_a_key_is_inert() -> None:
     assert counters.bumps == []  # an inert search spends no cap
 
 
-async def test_search_runs_only_under_the_daily_cap() -> None:
+async def test_search_continues_past_the_old_daily_cap() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"results": []})
 
     counters = FakeCounters({(web.today(), "searches"): 25})
     kit = tools(FakeResolver("tvly-test"), counters, handler)
     out = await kit.search_tool({"query": "one more"})
-    assert "daily search cap" in out
-    assert counters.bumps == []
+    assert "No results" in out
+    assert counters.bumps == [(web.today(), "searches", 1)]
 
 
-async def test_a_successful_search_spends_one_unit_of_cap() -> None:
+async def test_a_successful_search_counts_once() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             200,
@@ -340,7 +340,7 @@ async def test_search_needs_a_query() -> None:
     assert "needs a query" in await kit.search_tool({})
 
 
-async def test_competing_searches_dispatch_once():
+async def test_competing_searches_both_run():
     import asyncio
 
     started = asyncio.Event()
@@ -354,17 +354,13 @@ async def test_competing_searches_dispatch_once():
         return httpx.Response(200, json={"results": []})
 
     kit = tools(FakeResolver("fake"), FakeCounters(), handler)
-    kit._config.agent.max_searches_per_day = 1
     async with asyncio.timeout(3):
         first = asyncio.create_task(kit.search_outcome({"query": "a"}))
         await started.wait()
-        try:
-            second = await kit.search_outcome({"query": "b"})
-        finally:
-            release.set()
-        assert (await first).status == "empty"
-        assert second.status == "refused"
-        assert len(attempts) == 1
+        second = asyncio.create_task(kit.search_outcome({"query": "b"}))
+        release.set()
+        assert (await first).status == (await second).status == "empty"
+        assert len(attempts) == 2
 
 
 async def test_redirect_cannot_disclose_to_unreviewed_host(public_dns):

@@ -200,6 +200,8 @@ class Policy:
         native: bool = False,
         declared: str | None = None,
         config_root: str | None = None,
+        owner_provider: str | None = None,
+        pinned_read: bool = False,
     ) -> Ruling:
         params = params or {}
         names = (tool_name, *aliases)
@@ -208,7 +210,11 @@ class Policy:
                 param_re is None or param_re.search(params_blob(params))
             ):
                 if (
-                    effect == "external" or "gmail__send_draft" in names
+                    (
+                        effect == "external"
+                        and not (pinned_read and decision is Decision.REQUIRE_APPROVAL)
+                    )
+                    or "gmail__send_draft" in names
                 ) and decision is not Decision.DENY:
                     continue
                 return Ruling(
@@ -217,14 +223,22 @@ class Policy:
                     note or f"user rule {tool_re.pattern!r}",
                 )
         if effect == "external":
+            if pinned_read:
+                return Ruling(
+                    Decision.ALLOW, "builtin:pinned-read", "You trusted this version for reading."
+                )
             return Ruling(
                 Decision.REQUIRE_APPROVAL,
                 "builtin:mcp-approval",
                 MCP_WARNING,
             )
         if tool_name in ("config.set", "set_config", "config__set"):
-            if str(params.get("path", "")).strip().lower() in {"proactive.auto_prepare", "proactive"}:
-                return Ruling(Decision.REQUIRE_APPROVAL, "builtin:config-security", "Changing background access to incoming mail needs your approval.")
+            if str(params.get("path", "")).strip().lower() in {"proactive.enabled", "proactive"}:
+                return Ruling(
+                    Decision.REQUIRE_APPROVAL,
+                    "builtin:config-security",
+                    "Changing background access to incoming mail needs your approval.",
+                )
             if config_root is None:
                 config_root = str(params.get("path", "")).strip().partition(".")[0].lower()
             return self._classify_set_config(config_root, origin)
@@ -249,6 +263,20 @@ class Policy:
                 Decision.ALLOW,
                 "builtin:provider-read",
                 "a read from a connected app — nothing is changed",
+            )
+        if effect == "write" and (
+            owner_provider == "email.create_draft"
+            or (
+                owner_provider == "calendar.create_event"
+                and params.get("calendar_id", "primary") == "primary"
+                and not params.get("attendees")
+                and params.get("visibility", "private") == "private"
+            )
+        ):
+            return Ruling(
+                Decision.ALLOW,
+                "builtin:private-write",
+                "A private draft or personal event you requested.",
             )
         if effect in ("write", "destructive"):
             return Ruling(
@@ -277,7 +305,7 @@ class Policy:
                 Decision.ALLOW,
                 "builtin:media-generation",
                 "image generation — the prompt reaches the provider and the "
-                "result is a stored file; sending it anywhere still waits for approval",
+                "result is a stored file; sharing with others still waits for approval",
             )
         lowered = tool_name.lower()  # a verb is a verb whatever its case
         if _RISKY.search(lowered):

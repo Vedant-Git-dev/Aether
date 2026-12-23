@@ -63,7 +63,7 @@ _ENTRY_RE = re.compile(r"^- (?P<text>.*) <!-- (?P<meta>[^<>]*?) -->\s*$")
 _META_RE = re.compile(r"(\w+):(\S+)")
 _KNOWN_META = {"id", "source", "at", "status", "confidence"}
 
-VALID_KINDS = ("preference", "fact", "daily", "profile")
+VALID_KINDS = ("preference", "fact", "daily", "profile", "research")
 
 # key=value assignments and well-known token shapes — "Secrets/API keys must
 # never be written into memory files" is enforced here, not just documented.
@@ -227,6 +227,7 @@ _FILE_BY_KEY = {
     "agents": "AGENTS.md",
     "user": "USER.md",
     "memory": "MEMORY.md",
+    "research": "RESEARCH.md",
     "bootstrap": "BOOTSTRAP.md",
 }
 
@@ -579,7 +580,7 @@ class Workspace:
     async def read(self, file: str, *, date_str: str | None = None) -> str:
         """Raw file content (provenance comments kept) — "" if missing or
         no longer decryptable. `file` is one of
-        identity/soul/agents/user/memory/bootstrap/daily; `daily` needs
+        identity/soul/agents/user/memory/research/bootstrap/daily; `daily` needs
         `date_str` (YYYY-MM-DD), defaulting to today."""
         name = self.resolve_name(file, date_str)
         if name == "USER.md" and in_model_context():
@@ -722,6 +723,14 @@ class Workspace:
             content = await self._read_name("MEMORY.md") or _MEMORY_DEFAULT
             content = _append_under_heading(content, (category or "Notes").strip(), line)
             await self._put("MEMORY.md", content)
+        elif kind == "research":
+            # Searchable evidence only. Never part of the trusted context or promotable daily log.
+            async with workspace_transaction(self._pool) as conn:
+                notes = (
+                    await self._read_name("RESEARCH.md", conn=conn)
+                    or "# Unverified public research"
+                )
+                await self._put("RESEARCH.md", notes.rstrip() + "\n" + line + "\n", conn=conn)
         else:  # daily
             day = when or datetime.now(UTC).date()
             name = f"memory/{day.isoformat()}.md"

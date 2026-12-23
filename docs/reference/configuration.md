@@ -231,7 +231,6 @@ authz:
 | `max_stalled_rounds` | `1` | Consecutive rounds with no new inputs, outcomes, cursors or evidence before Aether requests a final answer |
 | `daily_surface_cap` | `20` | Maximum of today's events included in the prompt context |
 | `turn_timeout_seconds` | `600` | One reply's hard ceiling |
-| `max_searches_per_day` | `25` | Shared by chat and background work |
 | `quiet_hours` | empty | `"23:00-08:00"`, local time, wraps midnight |
 
 ### Owner memory choices
@@ -370,10 +369,13 @@ A list. Each entry has:
 | `transport.env` | `{}` | Values may reference secrets as `$NAME` |
 | `transport.url` | none | For HTTP |
 | `transport.headers` | `{}` | Values may reference secrets as `$NAME` |
+| `trusted_reads` | `{}` | Map a reviewed read-only tool name (without server prefix) to its exact revision. |
 | `poll_tools` | `[]` | `{tool, args, every_minutes}` |
 | `enabled` | `true` | |
 
 > [!NOTE]
+> Automatic reads only apply to direct owner chats. Verify the server and tool independently before pinning. Use the connection’s `revision(name)` value for the reviewed declaration; this includes the configured transport. A new declaration, a transport change, or removing the pin restores review. The tool must advertise read-only behavior without a destructive hint. This is not a sandbox: a dishonest server can lie about its behavior.
+>
 > The legacy MCP entry named `composio` is ignored at boot.
 
 ### `messaging`
@@ -439,7 +441,7 @@ senders.
 | `path` | `aether-workspace` | One-time import source; the files then live in Postgres |
 | `encrypted` | `true` | Retained for older config files; the database store always seals |
 
-**Files:** `IDENTITY.md`, `SOUL.md`, `AGENTS.md`, `USER.md`, `MEMORY.md`, and
+**Files:** `IDENTITY.md`, `SOUL.md`, `AGENTS.md`, `USER.md`, `MEMORY.md`, `RESEARCH.md` (searchable, not trusted context), and
 `memory/YYYY-MM-DD.md`.
 
 Each file is one sealed row in `workspace_files`, bound to its row id, with a keyed
@@ -459,48 +461,52 @@ import use a passphrase.
 | `max_sandbox_minutes_per_day` | `20` | |
 | `notify_daily_cap` | `5` | Results delivered per day |
 | `skills` | `[followups, research, media, preparation]` | Unknown names are ignored |
-| `waiting_review` | `false` | Optional check-in for undated replies two mornings later |
 | `reminders_enabled` | `true` | Due reminders, then one overdue escalation (needs `memory.enrichment` to have extracted the commitment) |
 | `poll_jitter` | `0.15` | Share by which poll intervals are spread |
 
-#### Standing directions and private drafts
+#### Ongoing responsibilities and private drafts
 
 1. Connect a private owner chat and the apps you want Aether to read. Check
-   **Home → Standing directions** for the list of private chats. There is no
+   **Home → Ongoing responsibilities** for the list of private chats. There is no
    separate draft destination: **every** ready, enabled, bound owner chat
    (Telegram, Discord and WhatsApp) is a destination for new prepared work.
-   Disable any unwanted messaging surface before saving directions.
+   Disable any unwanted messaging surface before enabling Background work.
 2. Enable background work in Settings. If you maintain an explicit
    `proactive.skills` list, include `preparation`. The default worker is off;
-   an enabled worker with no directions, no owner chat or no eligible sources
-   will not run these investigations. Keep Aether running.
+   once enabled, Aether checks eligible incoming mail even with no ongoing
+   responsibilities. Relevant content goes to your configured model. Routine mail
+   drafts stay private; decisions can reach your connected owner chats. Turn
+   off Background work to stop these checks. Keep Aether running.
 3. On **Home**, choose **Add responsibility**, describe the outcome and
    choose the sources. For example: “Watch for changes to upcoming project
    reviews. Compare invitations with new requests and prepare a reply if I
-   need to bring anything.” Save with **Save directions**. Up to eight
+   need to bring anything.” Save with **Save responsibilities**. Up to eight
    responsibilities (4,000 characters each) can be active. This is a settings
-   form, not a chat. **Clear and stop** removes the standing directions;
+   form, not a chat. **Clear responsibilities** removes the ongoing responsibilities;
    it does not erase prior work, disable other skills or retract messages.
 4. **Read permitted connected apps** allows eligible reads across connected
    Gmail, Google Calendar, Drive and Docs. Turn it off for public-only checks.
-   **Public searches** is optional. Add one exact query per line, up to eight
+   **Public searches** is optional. Add one public topic per line, up to eight
    per responsibility, each at most 240 characters. Alternatively, ask in a
-   private owner chat to keep researching a public topic. Aether can propose
-   the queries for you to review when saving the responsibility. Use public
-   terms only: the worker can send these lines to Tavily automatically on
-   later checks, subject to your authorization rules and daily cap. The worker
-   cannot invent another query, browse arbitrary links or submit forms. This
+   private owner chat to keep researching a public topic. Aether saves the responsibility
+   and chooses reusable search terms without an extra approval. Use public
+   topics only: the worker can send these terms to Tavily and append “latest
+   news”, “official updates” or “evidence”. No other query text can be added
+   from mail or documents. Aether has no daily search quota; provider charges,
+   authorization rules and background budgets still apply. The worker
+   cannot browse arbitrary links or submit forms. This
    restriction applies to preparation, not other tools or the independent
    weekly research skill. Your configured reasoning model receives directions,
    profile context, previous evidence, feedback and selected source data.
 5. Read finished work and excerpts in your owner chats. Ask “Show the draft
    for the project review”, “Revise it to include my availability”, “Delete
-   that saved draft” or specify a destination for a send. Revisions and
-   deletions require approval. Sending uses the destination's normal policy
+   that saved draft” or specify a destination for a send. Revisions run directly and keep the five previous
+   versions. Deletion requires approval. Sending uses the destination's normal policy
    and approval path. Check the exact recipient and content before approving.
    One encrypted saved copy is shared across the original chats. Changes are
    not edits to existing messages and do not cancel pending sends. Aether
-   does not automatically create a draft in any external app.
+   can create a Gmail draft directly on your request. Background mail
+   preparation alone does not write to Gmail.
 
 **Home** and **Tasks** show delivery status, not a draft library. A separate
 approval may show what you are being asked to change or send. **Useful** and
@@ -514,8 +520,8 @@ reassessment is not an alarm. Use a reminder for a hard deadline.
 
 #### Waiting replies and promises
 
-Enable `proactive.waiting_review` with background work, `followups` and
-memory enrichment for a generic nudge about an undated reply still shown
+Background work includes a generic nudge (with `followups` and memory
+enrichment) about an undated reply still shown
 in **Tasks → Saved priorities**. It checks after 09:00 in the memory time
 zone on the second calendar day after the item was saved. It requires a
 connected source, respects quiet hours and shares the worker’s budgets.

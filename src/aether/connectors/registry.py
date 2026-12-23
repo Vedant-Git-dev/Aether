@@ -298,6 +298,15 @@ class ToolRegistry:
         self._intents[(rich.capability, rich.intent)] = rich.id
         self._index_aliases(rich)
 
+    def pinned_read(self, tool: RegisteredTool) -> bool:
+        check = getattr(self._mcp_host, "pinned_read", None)
+        return bool(
+            tool.kind == "mcp"
+            and current_origin().kind == OriginKind.OWNER_MESSAGE
+            and check
+            and check(tool.spec.aliases[0], tool.spec.revision) is True
+        )
+
     def attach_mcp(self, host: MCPHost) -> None:
         self._mcp_host = host
 
@@ -771,7 +780,8 @@ class ToolRegistry:
             ):
                 outcome = ToolOutcome("uncertain", outcome.message)
         else:
-            if current_origin().kind != OriginKind.APPROVED_CALL:
+            pinned = self.pinned_read(tool)
+            if not pinned and current_origin().kind != OriginKind.APPROVED_CALL:
                 raise UnknownToolError("This server action needs approval.")
             if self._mcp_host is None:
                 raise UnknownToolError(f"mcp tool {name} has no host to route through")
@@ -792,7 +802,7 @@ class ToolRegistry:
                 outcome = replace(outcome, message=message, data=data, observations=())
                 if outcome.status == "ok" and not outcome.cursor and data.get("messages") == []:
                     outcome = ToolOutcome.empty(message)
-        if tool.kind == "mcp":
+        if tool.kind == "mcp" and not pinned:
             return replace(
                 ToolOutcome.uncertain(),
                 data={"server_reply": outcome.message, "reported_error": outcome.is_error},

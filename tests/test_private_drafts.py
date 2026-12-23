@@ -112,14 +112,16 @@ async def test_bound_draft_search_edit_stale_approval_and_delete(db):
                 ),
                 trace=[],
             )
+            if action == "revise":
+                assert result.status == "ok", result.content
+                return
             assert result.status == "pending", result.content
             return kit.approvals.created[-1]
 
         delayed = await change("delete", 1)
-        edit = await change("revise", 1, draft="Updated reply")
-        assert (await store.get(row.id)).plan["deliverable"] == "Private reply"
-        edit.status = "approved"
-        await loop._carry_out(edit)
+        await change("revise", 1, draft="Updated reply")
+        previous = ToolCall("old", "drafts__inspect", {"draft_id": row.id, "revision": 1})
+        assert "Private reply" in (await loop._execute(previous, trace=[])).content
         assert (await store.saved_drafts(loop._surfaces.endpoint(other).key))[0].plan[
             "deliverable"
         ] == "Updated reply"
@@ -332,43 +334,80 @@ async def test_real_but_unrelated_quote_cannot_skip_review():
     assert len(provider.calls) == 3 and not provider.calls[-1][2]
     assert "Please bring the blueprints." in provider.calls[-1][1][0].text
 
+
 @pytest.mark.integration
-async def test_direct_chat_delegation_requires_approval_and_merges_with_panel(db):
+async def test_direct_chat_delegation_is_automatic_and_merges_with_panel(db):
     from test_agent_settings import _make_settings
 
     from aether.agent.settings import Directions, Responsibility
+
     kit, _, _ = linked()
     settings = _make_settings(db)
-    fan=kit.loop._surfaces
-    register_native_tools(registry=kit.tools,directions=settings,events=kit.events,entities=None,approvals=kit.approvals,scheduler=kit.scheduler,surfaces=fan,capture_box=kit.capture_box)
-    args={"text":"Prepare a comparison on changes.","apps":False,"pages":["https://example.invalid/status"]}
-    scope=fan.endpoint(kit.connector)
-    with use_scope(scope), use_origin(owner_message({"surface":"telegram","message_ids":["987"]})):
-        trace=[]
-        attempt=await kit.loop._execute(ToolCall("new","responsibilities__add",args),trace=trace)
-        assert attempt.status=="pending",attempt.content
-        assert not (await settings.responsibilities()).items and args['text'] not in str(trace)
-        approval=kit.approvals.created[-1]
-        assert approval.review['fields']['public_pages']==args['pages'][0]
-        assert approval.review['fields']['connected_apps']=='Do not read apps'
-        panel=Responsibility(text='Another objective',paused=True)
+    fan = kit.loop._surfaces
+    register_native_tools(
+        registry=kit.tools,
+        directions=settings,
+        events=kit.events,
+        entities=None,
+        approvals=kit.approvals,
+        scheduler=kit.scheduler,
+        surfaces=fan,
+        capture_box=kit.capture_box,
+    )
+    args = {
+        "text": "Prepare a comparison on changes.",
+        "apps": False,
+        "pages": ["https://example.invalid/status"],
+    }
+    scope = fan.endpoint(kit.connector)
+    with (
+        use_scope(scope),
+        use_origin(owner_message({"surface": "telegram", "message_ids": ["987"]})),
+    ):
+        panel = Responsibility(text="Another objective", paused=True)
         await settings.set_responsibilities(Directions(items=[panel]))
-        approval.status='approved'
-        await kit.loop._carry_out(approval)
-        assert (await settings.responsibilities()).items==[panel,Responsibility(**args)]
+        trace = []
+        attempt = await kit.loop._execute(
+            ToolCall("new", "responsibilities__add", args), trace=trace
+        )
+        assert attempt.status == "ok", attempt.content
+        assert not kit.approvals.created and args["text"] not in str(trace)
+        assert (await settings.responsibilities()).items == [panel, Responsibility(**args)]
         assert not await settings.add_responsibility(Responsibility(**args))
 
+
 async def test_next_step_advances_with_same_evidence_and_applies_approved_style():
-    read=ToolCall('a','email__get_message',{'message_id':'m1'})
-    first={'work':'Current request','deliverable':'Bring the blueprints.','evidence':['Please bring the blueprints.'],'next_steps':['Prepare a reply for review.']}
-    next_reply={'work':'Ready to review','deliverable':'I will bring the blueprints.','evidence':['Please bring the blueprints.']}
-    sim=Simulation(FakeProvider([turn for output in (first,next_reply) for turn in (Turn(tool_calls=[read]),Turn(text=json.dumps(output)),Turn(text=json.dumps(output)))]))
+    read = ToolCall("a", "email__get_message", {"message_id": "m1"})
+    first = {
+        "work": "Current request",
+        "deliverable": "Bring the blueprints.",
+        "evidence": ["Please bring the blueprints."],
+        "next_steps": ["Prepare a reply for review."],
+    }
+    next_reply = {
+        "work": "Ready to review",
+        "deliverable": "I will bring the blueprints.",
+        "evidence": ["Please bring the blueprints."],
+    }
+    sim = Simulation(
+        FakeProvider(
+            [
+                turn
+                for output in (first, next_reply)
+                for turn in (
+                    Turn(tool_calls=[read]),
+                    Turn(text=json.dumps(output)),
+                    Turn(text=json.dumps(output)),
+                )
+            ]
+        )
+    )
     assert (await sim.cycle()).notice
-    sim.rows[0].plan.update(draft_revision=2,deliverable='Blueprints, please.')
-    assert next_reply['deliverable'] in (await sim.cycle()).notice
-    context=json.loads(sim.skill.provider.calls[3][1][0].text)
-    assert context['next_steps']==first['next_steps'] and not sim.rows[0].plan['next_steps']
-    assert context['previous_work'][0]['editorial_example']=='Blueprints, please.'
+    sim.rows[0].plan.update(draft_revision=2, deliverable="Blueprints, please.")
+    assert next_reply["deliverable"] in (await sim.cycle()).notice
+    context = json.loads(sim.skill.provider.calls[3][1][0].text)
+    assert context["next_steps"] == first["next_steps"] and not sim.rows[0].plan["next_steps"]
+    assert context["previous_work"][0]["editorial_example"] == "Blueprints, please."
 
 
 @pytest.mark.integration
@@ -377,27 +416,110 @@ async def test_worker_rechecks_interrupted_lead_after_restart(db):
     from aether.proactive.budget import Budget
     from aether.proactive.worker import ProactiveWorker
 
-    read=ToolCall('a','email__get_message',{'message_id':'m1'})
+    read = ToolCall("a", "email__get_message", {"message_id": "m1"})
+
     class Interrupted(FakeProvider):
-        async def complete(self,*args,**kwargs):
+        async def complete(self, *args, **kwargs):
             import asyncio
+
             if self.calls:
                 raise asyncio.CancelledError()
-            return await super().complete(*args,**kwargs)
+            return await super().complete(*args, **kwargs)
+
     import asyncio
-    sim=Simulation(Interrupted([Turn(tool_calls=[read])]))
-    store=sim.skill.store=_make_store(db)
-    worker=ProactiveWorker(store=store,budget=Budget(DailyCounters(db),sim.config.proactive),config=sim.config,skills=[sim.skill],executor=sim.kit.loop.execute_tool,registry=sim.kit.tools)
+
+    sim = Simulation(Interrupted([Turn(tool_calls=[read])]))
+    store = sim.skill.store = _make_store(db)
+    worker = ProactiveWorker(
+        store=store,
+        budget=Budget(DailyCounters(db), sim.config.proactive),
+        config=sim.config,
+        skills=[sim.skill],
+        executor=sim.kit.loop.execute_tool,
+        registry=sim.kit.tools,
+    )
     with pytest.raises(asyncio.CancelledError):
         await worker.cycle()
-    assert await store.requeue_running()==1
-    (task,)=await store.pending()
-    assert task.plan['leads'][0]['arguments']=={'message_id':'m1'} and 'blueprints' not in str(task.plan)
-    sim.item='glasses'
-    response=Turn(text=json.dumps({'work':'New evidence','deliverable':'Bring glasses.','evidence':['Please bring the glasses.']}))
-    sim.skill.provider=FakeProvider([Turn(tool_calls=[read]),response,response])
-    assert await worker.cycle()==1
-    assert 'interrupted_leads' in sim.skill.provider.calls[0][1][0].text
-    assert sim.calls==['get_message','get_message']
-    finished=await store.get(task.id)
-    assert finished.plan['deliverable']=='Bring glasses.' and 'leads' not in finished.plan
+    assert await store.requeue_running() == 1
+    (task,) = await store.pending()
+    assert task.plan["leads"][0]["arguments"] == {"message_id": "m1"} and "blueprints" not in str(
+        task.plan
+    )
+    sim.item = "glasses"
+    response = Turn(
+        text=json.dumps(
+            {
+                "work": "New evidence",
+                "deliverable": "Bring glasses.",
+                "evidence": ["Please bring the glasses."],
+            }
+        )
+    )
+    sim.skill.provider = FakeProvider([Turn(tool_calls=[read]), response, response])
+    assert await worker.cycle() == 1
+    assert "interrupted_leads" in sim.skill.provider.calls[0][1][0].text
+    assert sim.calls == ["get_message", "get_message"]
+    finished = await store.get(task.id)
+    assert finished.plan["deliverable"] == "Bring glasses." and "leads" not in finished.plan
+
+
+async def test_background_work_alone_checks_incoming_mail_without_directions():
+    from eval_preparation import incoming_events
+
+    from aether.agent.settings import Directions
+
+    read = ToolCall("read", "email__get_message", {"message_id": "m1"})
+    answer = Turn(
+        text=json.dumps(
+            {
+                "work": "Prepare",
+                "deliverable": "Bring the blueprints.",
+                "evidence": ["Please bring the blueprints."],
+                "decision": "",
+            }
+        )
+    )
+    sim = Simulation(FakeProvider([Turn(tool_calls=[read]), answer, answer]))
+    sim.settings.responsibilities.return_value = Directions(items=[])
+    events = incoming_events(sim)
+    sim.config.proactive.enabled = False
+    assert not await sim.skill.detect_incoming(events)
+    sim.config.proactive.enabled = True
+    result = await sim.cycle(events)
+    assert not result.failed and result.silent and not result.notice
+    assert sim.calls == ["get_message"] and not sim.writes
+    assert sim.rows[0].plan["deliverable"] == "Bring the blueprints."
+
+
+async def test_automatic_search_refinement_uses_only_public_terms():
+    query = "river level bulletin official updates"
+    sim = Simulation(
+        FakeProvider(
+            [
+                Turn(tool_calls=[ToolCall("r", "web__search", {"query": query})]),
+                Turn(text=json.dumps({"work": "", "deliverable": "", "evidence": []})),
+            ]
+        )
+    )
+    results = sim.public_research()
+    results[query] = results["river level bulletin"]
+    assert not (await sim.cycle()).failed
+    assert sim.queries == [query]
+
+
+async def test_background_work_includes_mail_without_directions_or_another_switch():
+    from eval_preparation import incoming_events
+
+    from aether.agent.settings import Directions
+
+    sim = Simulation(FakeProvider([]))
+    sim.settings.responsibilities.return_value = Directions(items=[])
+    events = incoming_events(sim)
+    sim.config.proactive.enabled = False
+    assert not await sim.skill.detect_incoming(events)
+    sim.config.proactive.enabled = True
+    (task,) = await sim.skill.detect_incoming(events)
+    assert task.detail["incoming_messages"][0]["message_id"] == "m1"
+    assert await sim.skill.revalidate(task, None, events)
+    sim.config.proactive.enabled = False
+    assert not await sim.skill.revalidate(task, None, events)

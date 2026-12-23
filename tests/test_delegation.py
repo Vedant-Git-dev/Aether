@@ -335,7 +335,7 @@ async def test_authenticated_bound_review_and_limits(run):
         assert plan["target"] == dict(PLAN, hours=72) and "Reserve ten units" not in page.text
 
 
-async def test_chat_proposal_is_reviewed_but_cannot_start_work(run, db):
+async def test_direct_chat_proposal_cannot_start_work(run, db):
     from test_authz_approvals import _make_approvals
     from test_memory_access import _chat
     from test_work import SCOPE
@@ -380,11 +380,9 @@ async def test_chat_proposal_is_reviewed_but_cannot_start_work(run, db):
         )
         trace = []
         result = await loop._execute(ToolCall("suggest", "work__change", args), trace=trace)
-        assert result.status == "pending", result.content
+        assert result.status == "ok", result.content
+        assert not result.pending_ref
         assert "obsolete" not in str(trace)
-        pending = await loop._approvals.get(result.pending_ref)
-        assert pending.review["fields"]["output"] == "Report"
-    await loop.decide(result.pending_ref, "approve")
     assert "Proposed checks" in str(await store.inspect(key=key))
     assert await run.worker().cycle() == 0
     await store.change(key, change("delegate", 3, **PLAN))

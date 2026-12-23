@@ -1,6 +1,6 @@
 """Daily counters — one row per day, counts only, never any content.
 
-The shape the web search cap and the proactive budgets share: bump a
+The shape the web search totals and the proactive budgets share: bump a
 count, read a count, both against today's row. Nothing personal is stored
 here — the same trade the scheduled_actions fire counts already make — so
 the rows sit in plain columns with no encryption and no AAD. The day key

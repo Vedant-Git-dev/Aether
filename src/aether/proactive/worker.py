@@ -238,7 +238,7 @@ class ProactiveWorker:
 
     def new_mail(self) -> None:
         # Coalesce mail batches. The durable events are the source of truth on restart.
-        if self._config.proactive.enabled and self._config.proactive.auto_prepare:
+        if self._config.proactive.enabled and "preparation" in self._config.proactive.skills:
             self._wake.set()
 
     async def stop(self) -> None:
@@ -270,7 +270,7 @@ class ProactiveWorker:
             if not incoming_only:
                 next_cycle = loop.time() + max(1, self._config.proactive.interval_minutes * 60)
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(self._wake.wait(), timeout=next_cycle-loop.time())
+                await asyncio.wait_for(self._wake.wait(), timeout=next_cycle - loop.time())
         log.info("proactive worker stopped")
 
     # -- one cycle ---------------------------------------------------------------
@@ -311,9 +311,11 @@ class ProactiveWorker:
             key=task.opportunity_key, skill=task.skill, label=task.label, detail=task.opportunity
         )
 
-    def _defer_suggestion(self, skill: SkillSource | None) -> bool:
+    def _defer_suggestion(self, skill: SkillSource | None, details=None) -> bool:
         # In automatic mode preparation can run overnight. Only presentation waits.
-        if self._config.proactive.auto_prepare and getattr(skill,"name",None)=="preparation":
+        if getattr(skill, "name", None) == "preparation" and (details or {}).get(
+            "incoming_messages"
+        ):
             return False
         # Keep the evidence live, not a stale prewritten night digest.
         return getattr(skill, "live_suggestion", False) and quiet_hours_match(
@@ -326,17 +328,21 @@ class ProactiveWorker:
         day = today()
         ran = 0
 
-        if (self._config.proactive.auto_prepare and not incoming_only and self._deliver_draft
-            and "preparation" in self._config.proactive.skills and not self._quiet()):
+        if (
+            not incoming_only
+            and self._deliver_draft
+            and "preparation" in self._config.proactive.skills
+            and not self._quiet()
+        ):
             await self._resume_decisions(day)
 
         # crash recovery first: pending rows run before new detection —
         # their keys are taken, so nothing else can ever pick them up
-        for task in ([] if incoming_only else await self._store.pending()):
+        for task in [] if incoming_only else await self._store.pending():
             if revision() is not None and task.memory_revision != revision():
                 await self._store.fail(task.id, "Access changed before this task could resume.")
                 continue
-            if self._defer_suggestion(self._task_skill(task)):
+            if self._defer_suggestion(self._task_skill(task), task.opportunity):
                 continue
             if await self._budget.room(day) <= 0:
                 log.info("proactive cycle skipped: %s", await self._budget.exhausted(day))
@@ -350,10 +356,10 @@ class ProactiveWorker:
                 ran += await advance(self._work, self._budget)
 
         if incoming_only:
-            if not self._config.proactive.auto_prepare or "preparation" not in self._config.proactive.skills:
+            if "preparation" not in self._config.proactive.skills:
                 return 0
-            skill = next((s for s in self._skills if s.name == "preparation"),None)
-            if not skill or await self._budget.room(day)<=0:
+            skill = next((s for s in self._skills if s.name == "preparation"), None)
+            if not skill or await self._budget.room(day) <= 0:
                 return 0
             found = await skill.detect_incoming(self._events)
         else:
@@ -486,22 +492,38 @@ class ProactiveWorker:
             await self._present_result(task, outcome, day)
 
     def _quiet(self) -> bool:
-        return quiet_hours_match(self._config.agent.quiet_hours, datetime.now(zone(self._config.memory.default_timezone)))
+        return quiet_hours_match(
+            self._config.agent.quiet_hours, datetime.now(zone(self._config.memory.default_timezone))
+        )
 
     async def _resume_decisions(self, day: str) -> None:
         # No new model call. Only the original chats, and only while access and
         # directions still match. Never replay messages after an uncertain send.
         for task in await self._store.recent_checks("preparation"):
-            plan=task.plan or {}
-            if (not plan.get("decision_pending") or task.feedback or task.memory_revision!=(revision() or 0)):
+            plan = task.plan or {}
+            if (
+                not plan.get("decision_pending")
+                or task.feedback
+                or task.memory_revision != (revision() or 0)
+            ):
                 continue
             if not await self._budget.notify_room(day):
                 break
-            skill=self._task_skill(task)
-            if not skill or not await skill.revalidate(self._opportunity(task),self._workspace,self._events):
+            skill = self._task_skill(task)
+            if not skill or not await skill.revalidate(
+                self._opportunity(task), self._workspace, self._events
+            ):
                 continue
-            await self._present_result(task,RunOutcome("Prepared private work.",informational=True,
-                private_chats=tuple(plan["chats"]), notice=plan["decision"]),day)
+            await self._present_result(
+                task,
+                RunOutcome(
+                    "Prepared private work.",
+                    informational=True,
+                    private_chats=tuple(plan["chats"]),
+                    notice=plan["decision"],
+                ),
+                day,
+            )
 
     async def _present_result(self, task: ProactiveTask, outcome: RunOutcome, day: str) -> None:
         """Ship the result to the user under the notification cap — the
@@ -564,22 +586,29 @@ class ProactiveWorker:
                         )
                         or not self._config.proactive.enabled
                         or task.skill not in self._config.proactive.skills
-                        or self._defer_suggestion(skill)
+                        or self._defer_suggestion(skill, task.opportunity)
                     ):
                         return
                     reference["live_suggestion"] = True
                 with use_origin(TurnOrigin(OriginKind.UNPROMPTED, reference)):
                     if outcome.private_chats:
-                        if self._config.proactive.auto_prepare:
+                        if task.opportunity.get("incoming_messages"):
                             if self._quiet():
                                 return
                             reserved = await self._store.take_decision_notice(task.id)
                             if not reserved:
                                 return
                             plan = reserved.plan
-                            warning="Some sources could not be checked. This review is partial.\n\n" if plan.get("partial") else ""
-                            text=(f"{plan['decision']} Nothing has been sent to anyone else.\n\n"
-                                  f"{warning}{plan['summary']}\n\n{plan['deliverable']}\n\nSources:\n{plan['evidence']}")
+                            warning = (
+                                "Some sources could not be checked. This review is partial.\n\n"
+                                if plan.get("partial")
+                                else ""
+                            )
+                            text = (
+                                f"{plan['decision']} Nothing has been sent to anyone else.\n\n"
+                                f"{warning}{plan['summary']}\n\n{plan['deliverable']}\n\nSources:\n{plan['evidence']}"
+                            )
+
                         # One owner notice, independent receipts. Never fall back to a
                         # replacement account, a group or the ordinary broadcast path.
                         async def deliver(chat):

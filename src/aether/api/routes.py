@@ -1043,17 +1043,16 @@ async def get_responsibilities(request: Request, token: str | None = None) -> di
     state = request.app.state
     settings = getattr(state, "agent_settings", None)
     if not settings or not hasattr(settings, "responsibilities"):
-        raise HTTPException(status_code=503, detail="Standing directions are unavailable.")
+        raise HTTPException(status_code=503, detail="Ongoing responsibilities are unavailable.")
     config = state.config.proactive
     surfaces = getattr(state, "surfaces", None)
     return {
         "items": (await settings.responsibilities()).items,
         "channels": sorted(surfaces.draft_channels().values()) if surfaces else [],
         "enabled": config.enabled and "preparation" in config.skills,
-        "automatic": config.auto_prepare,
-        "task_limit":config.max_tasks_per_day,
-        "notice_limit":config.notify_daily_cap,
-        "interval_minutes":config.interval_minutes,
+        "task_limit": config.max_tasks_per_day,
+        "notice_limit": config.notify_daily_cap,
+        "interval_minutes": config.interval_minutes,
     }
 
 
@@ -1065,7 +1064,7 @@ async def put_responsibilities(
         raise HTTPException(status_code=401, detail="bad or missing token")
     settings = getattr(request.app.state, "agent_settings", None)
     if not settings or not hasattr(settings, "set_responsibilities"):
-        raise HTTPException(status_code=503, detail="Standing directions are unavailable.")
+        raise HTTPException(status_code=503, detail="Ongoing responsibilities are unavailable.")
     await settings.set_responsibilities(body)
     return await get_responsibilities(request, token)
 

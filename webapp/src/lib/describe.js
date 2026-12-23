@@ -698,7 +698,7 @@ export function describeToolPattern(pattern) {
 export const SKILL_LABELS = {
   followups: "Following up on something you said",
   research: "Background research",
-  preparation: "Checking your standing directions",
+  preparation: "Checking mail and ongoing responsibilities",
   media: "Notes on a file you shared",
 };
 

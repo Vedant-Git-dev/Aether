@@ -125,7 +125,7 @@ def test_suggestion_expires_without_a_timer_or_stored_draft():
     assert methods.suggestion(body) is None and "suggestion" not in body
 
 
-async def test_chat_method_requires_exact_fresh_review(db):
+async def test_direct_chat_method_update_stays_local(db):
     world = await _world(db)
     async with world.control.access.change(LEGACY.model_copy(update={"continuity": "learning"})):
         pass
@@ -157,15 +157,9 @@ async def test_chat_method_requires_exact_fresh_review(db):
         )
         trace = []
         result = await loop._execute(ToolCall("review", "work__change", args), trace=trace)
-        assert result.status == "pending", result.content
-        pending = await loop._approvals.get(result.pending_ref)
-        assert (
-            GUIDE["steps"] in pending.review["preview"]
-            and "identical success criteria" in pending.review["preview"]
-        )
+        assert result.status == "ok", result.content
+        assert not result.pending_ref
         assert GUIDE["steps"] not in str(trace)
-    assert "method" not in (await store.inspect())["items"][0]
-    await loop.decide(result.pending_ref, "approve")
     assert (await store.inspect())["items"][0]["method"] == GUIDE
     assert not await db.fetchval("SELECT count(*) FROM scheduled_actions")
     assert GUIDE["steps"] not in str(kit.events.ingested)

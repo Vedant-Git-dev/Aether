@@ -26,14 +26,22 @@ class Responsibility(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
     searches: list[PublicQuery] = Field(default_factory=list, max_length=8)
     apps: bool = Field(default=True, strict=True)
-    pages: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1024)]] = Field(default_factory=list, max_length=8)
+    pages: list[
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1024)]
+    ] = Field(default_factory=list, max_length=8)
     paused: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
     def sources(self):
         for address in self.pages:
             page = urlsplit(address)
-            if page.scheme != "https" or not page.hostname or page.username is not None or page.fragment or any(c.isspace() for c in address):
+            if (
+                page.scheme != "https"
+                or not page.hostname
+                or page.username is not None
+                or page.fragment
+                or any(c.isspace() for c in address)
+            ):
                 raise ValueError("Use a public HTTPS page without credentials or fragments.")
         if not self.apps and not self.searches and not self.pages:
             raise ValueError("Choose at least one source.")
@@ -94,13 +102,26 @@ class AgentSettings:
         )
 
     async def add_responsibility(self, item: Responsibility) -> bool:
-        """Merge an approved addition with any intervening edits; never replace the list."""
+        """Merge an owner request with any intervening edits; never replace the list."""
         async with self._pool.acquire() as conn, conn.transaction():
-            await conn.execute("INSERT INTO agent_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING")
-            blob = await conn.fetchval("SELECT responsibilities_enc FROM agent_settings WHERE id=1 FOR UPDATE")
-            directions = Directions.model_validate(self._cipher.decrypt_json(blob,aad=_DIRECTIONS_AAD)) if blob else Directions(items=[])
-            if len(directions.items) >= 8 or any(existing.text == item.text for existing in directions.items):
+            await conn.execute(
+                "INSERT INTO agent_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING"
+            )
+            blob = await conn.fetchval(
+                "SELECT responsibilities_enc FROM agent_settings WHERE id=1 FOR UPDATE"
+            )
+            directions = (
+                Directions.model_validate(self._cipher.decrypt_json(blob, aad=_DIRECTIONS_AAD))
+                if blob
+                else Directions(items=[])
+            )
+            if len(directions.items) >= 8 or any(
+                existing.text == item.text for existing in directions.items
+            ):
                 return False
             directions.items.append(item)
-            await conn.execute("UPDATE agent_settings SET responsibilities_enc=$1, updated_at=now() WHERE id=1",self._cipher.encrypt_json(directions.model_dump(),aad=_DIRECTIONS_AAD))
+            await conn.execute(
+                "UPDATE agent_settings SET responsibilities_enc=$1, updated_at=now() WHERE id=1",
+                self._cipher.encrypt_json(directions.model_dump(), aad=_DIRECTIONS_AAD),
+            )
             return True

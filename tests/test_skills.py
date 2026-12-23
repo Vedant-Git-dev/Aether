@@ -313,8 +313,7 @@ async def test_research_run_searches_and_keeps_the_digest() -> None:
     assert search.name == "web_search"
     assert search.arguments["query"] == "vertical farming"
     assert note.name == "workspace_remember"
-    assert note.arguments["kind"] == "fact"
-    assert note.arguments["category"] == "Research"
+    assert note.arguments["kind"] == "research"
     assert "Grows in stacks" in note.arguments["text"]
 
 

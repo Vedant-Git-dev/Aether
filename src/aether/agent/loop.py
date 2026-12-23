@@ -186,7 +186,8 @@ from .triage import TriageDecision, triage_unprompted
 _WORK_TOOLS = frozenset(
     name
     for spec in manifests().values()
-    if spec.id in ("work.change", "work.inspect", "drafts.inspect", "drafts.change", "responsibilities.add")
+    if spec.id
+    in ("work.change", "work.inspect", "drafts.inspect", "drafts.change", "responsibilities.add")
     for name in (spec.id, spec.legacy, spec.wire_name)
 )
 
@@ -451,9 +452,7 @@ class CaptureRequestBox:
 
 _REVIEW_ACTIONS = {
     "screen.capture",
-    "workspace.promote",
     "workspace.rewrite",
-    "workspace.finish_setup",
 }
 _PRIVATE_FILES = {"media.share", "media.view"}
 
@@ -5690,6 +5689,13 @@ class AgentLoop:
         ruling = self._policy.classify(
             policy_name,
             call.arguments,
+            owner_provider=tool.spec.id
+            if tool
+            and tool.kind == "provider"
+            and tool.spec.backends in {("gmail",), ("calendar",)}
+            and turn.kind == OriginKind.OWNER_MESSAGE
+            else None,
+            pinned_read=bool(tool and tool.kind == "mcp" and self._tools.pinned_read(tool)),
             origin=origin,
             config_root=root,
             effect=tool.effect if tool is not None else None,
@@ -6195,11 +6201,15 @@ class AgentLoop:
         if tool is None or ruling.decision is Decision.DENY:
             return ruling
         action = tool.spec.id
-        private = action in _PRIVATE_FILES or action == "media.generate"
+        deleting_draft = action == "drafts.change" and params.get("action") == "delete"
         trusted = action in _REVIEW_ACTIONS or (
             action == "workspace.remember" and params.get("kind") == "fact"
         )
-        if action == "alerts.delete" or private or (trusted and grant != _grant(tool, params)):
+        if (
+            action == "alerts.delete"
+            or deleting_draft
+            or (trusted and grant != _grant(tool, params))
+        ):
             return Ruling(
                 Decision.REQUIRE_APPROVAL,
                 "builtin:review",
@@ -6295,8 +6305,8 @@ class AgentLoop:
             fields = {
                 "responsibility": params["text"],
                 "connected_apps": "Read permitted apps" if params["apps"] else "Do not read apps",
-                "public_searches": "\n".join(params.get("searches",[])) or "None",
-                "public_pages": "\n".join(params.get("pages",[])) or "None",
+                "public_searches": "\n".join(params.get("searches", [])) or "None",
+                "public_pages": "\n".join(params.get("pages", [])) or "None",
                 "delivery": "All enabled private owner chats, including future connections. Review and pause on Home.",
             }
         if tool.spec.id == "drafts.change":
@@ -6632,7 +6642,11 @@ class AgentLoop:
         )
         if not claimed or outcome.status == "refused":
             await self._decision_send(approval, fallback if not claimed else outcome.message)
-        elif tool and tool.spec.id in {"work.change", "drafts.change", "responsibilities.add"} and outcome.status == "ok":
+        elif (
+            tool
+            and tool.spec.id in {"work.change", "drafts.change", "responsibilities.add"}
+            and outcome.status == "ok"
+        ):
             await self._decision_send(approval, outcome.message)
         elif unresolved:
             await self._decision_send(approval, fallback)

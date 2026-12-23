@@ -373,18 +373,27 @@ class ProactiveStore:
         async with self._pool.acquire() as conn, conn.transaction():
             await guard_write(conn)
             row = await conn.fetchrow(
-                f"SELECT {_TASK_COLUMNS} FROM proactive_tasks WHERE id=$1 FOR UPDATE",task_id
+                f"SELECT {_TASK_COLUMNS} FROM proactive_tasks WHERE id=$1 FOR UPDATE", task_id
             )
             if not row:
                 return None
-            task=self._to_task(row)
-            plan=task.plan or {}
-            if (task.skill!="preparation" or task.status!=DONE or task.feedback
-                or task.memory_revision!=(revision() or 0) or plan.get("draft_revision")!=1
-                or not plan.get("decision") or not plan.pop("decision_pending",False)):
+            task = self._to_task(row)
+            plan = task.plan or {}
+            if (
+                task.skill != "preparation"
+                or task.status != DONE
+                or task.feedback
+                or task.memory_revision != (revision() or 0)
+                or plan.get("draft_revision") != 1
+                or not plan.get("decision")
+                or not plan.pop("decision_pending", False)
+            ):
                 return None
-            await conn.execute("UPDATE proactive_tasks SET plan_enc=$1 WHERE id=$2",
-                self._cipher.encrypt_json(plan,aad=_aad("plan_enc",task_id)),task_id)
+            await conn.execute(
+                "UPDATE proactive_tasks SET plan_enc=$1 WHERE id=$2",
+                self._cipher.encrypt_json(plan, aad=_aad("plan_enc", task_id)),
+                task_id,
+            )
             return task
 
     async def mark_delivered(self, task_id: int, chat: str) -> bool:
@@ -419,7 +428,10 @@ class ProactiveStore:
                 # Retain the fingerprint so an unchanged source cannot recreate the deleted text.
                 plan = {"snapshot": plan.get("snapshot"), "deleted": True}
             else:
-                plan.pop("decision_pending",None)
+                plan.pop("decision_pending", None)
+                history = plan.setdefault("history", {})
+                history[str(expected)] = plan["deliverable"]
+                history.pop(str(expected - 5), None)
                 plan.update(deliverable=replacement.strip(), draft_revision=expected + 1)
             await conn.execute(
                 "UPDATE proactive_tasks SET plan_enc=$1,updated_at=now() WHERE id=$2",

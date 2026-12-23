@@ -931,18 +931,21 @@ def test_home_reports_private_delivery_without_draft_text(page, live_server, tok
     page.get_by_label("Pause this responsibility").check()
     page.get_by_role("button", name="Add responsibility").click()
     page.get_by_label("Responsibility 2").fill("Review my incoming invitations.")
-    page.get_by_role("button", name="Save directions").click()
-    page.get_by_text("Directions saved.").wait_for()
+    page.get_by_role("button", name="Save responsibilities").click()
+    page.get_by_text("Responsibilities saved.").wait_for()
     page.reload()
     assert page.get_by_label("Public searches (optional)").first.input_value() == "river bulletin"
     assert not page.get_by_role("combobox").count()
     assert page.get_by_label("Pause this responsibility").first.is_checked()
-    assert page.get_by_label("Public pages (optional)").first.input_value()=="https://example.invalid/status"
+    assert (
+        page.get_by_label("Public pages (optional)").first.input_value()
+        == "https://example.invalid/status"
+    )
     assert page.get_by_label("Responsibility 2").input_value() == "Review my incoming invitations."
     assert not page.get_by_label("Read permitted connected apps").first.is_checked()
     page.on("dialog", lambda dialog: dialog.accept())
-    page.get_by_role("button", name="Clear and stop").click()
-    page.get_by_text("Directions cleared. Checks stopped.").wait_for()
+    page.get_by_role("button", name="Clear responsibilities").click()
+    page.get_by_text("Responsibilities cleared. Background mail checks are unchanged.").wait_for()
     page.goto(f"{live_server}/#/tasks")
     page.get_by_text(
         "Prepared work delivered to all connected private chats.", exact=False

@@ -270,3 +270,47 @@ def test_definition_digest_includes_policy_and_binding(change):
     registry.drop_app("demo")
     registry.add_provider(_spec(), _echo, **(kwargs | change))
     assert registry.get("demo.ping").spec.definition_digest != previous
+
+
+@pytest.mark.parametrize(
+    ("name", "params", "expected"),
+    [
+        ("gmail__create_draft", {}, "ok"),
+        ("gmail__send_draft", {}, "pending"),
+        ("calendar__create_event", {}, "ok"),
+        ("calendar__create_event", {"attendees": ["friend@example.org"]}, "pending"),
+    ],
+)
+async def test_direct_owner_provider_write_policy(name, params, expected):
+    from test_agent_loop import LoopKit
+
+    from aether.llm.types import ToolCall
+    from aether.origin import owner_message, use_origin
+    from aether.tools.result import ToolOutcome
+
+    kit = LoopKit(None)
+    calls = []
+
+    async def record(args):
+        calls.append(args)
+        return ToolOutcome.confirmed("Saved", saved=True)
+
+    source = name.partition("__")[0]
+    kit.tools.add_provider(
+        WireSpec(
+            name,
+            "Personal app action",
+            input_schema={
+                "type": "object",
+                "properties": {"attendees": {"type": "array", "items": {"type": "string"}}},
+            },
+        ),
+        record,
+        effect="write",
+        source=source,
+        auth_mode="oauth",
+    )
+    with use_origin(owner_message({"surface": "telegram", "message_ids": ["3"]})):
+        result = await kit.loop._execute(ToolCall("a", name, params))
+    assert result.status == expected, result.content
+    assert calls == ([params] if expected == "ok" else [])

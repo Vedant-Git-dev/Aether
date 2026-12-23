@@ -206,7 +206,7 @@ async def test_disabled_erasure_invalid_sources_and_bounds(outputs, db):
     )
 
 
-async def test_chat_draft_needs_owner_approval_and_stays_scoped(db, outputs):
+async def test_direct_chat_draft_stays_scoped(db, outputs):
     from test_authz_approvals import _make_approvals
     from test_memory_access import _chat
     from test_work import SCOPE
@@ -249,11 +249,9 @@ async def test_chat_draft_needs_owner_approval_and_stays_scoped(db, outputs):
         }
         trace = []
         result = await loop._execute(ToolCall("save", "work__change", args), trace=trace)
-        assert result.status == "pending", result.content
+        assert result.status == "ok", result.content
+        assert not result.pending_ref
         assert "Private marker" not in str(trace)
-        assert "Private marker" in (await loop._approvals.get(result.pending_ref)).review["preview"]
-    assert "outputs" not in (await store.inspect(key=key))["items"][0]
-    await loop.decide(result.pending_ref, "approve")
     assert "Private marker" not in str(kit.events.ingested)
     with at_revision(1):
         assert not (await store.inspect(home="elsewhere"))["items"]

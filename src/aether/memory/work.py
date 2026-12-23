@@ -392,7 +392,7 @@ class WorkStore:
         await require_access()
         action = edit.action
         if in_model_context() and (
-            not home or home != scope_key() or current_origin().kind != OriginKind.APPROVED_CALL
+            not home or home != scope_key() or not current_origin().private_change_requested
         ):
             raise AccessChanged
         if home is not None and (

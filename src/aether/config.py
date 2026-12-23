@@ -261,10 +261,6 @@ class AgentConfig(BaseModel):
     # silence. Long enough that a legitimate long tool (a sandbox job
     # runs up to workbench.job_timeout_minutes) never trips it.
     turn_timeout_seconds: float = 600.0
-    # the web search tool's own brake — shared by chat and the background
-    # worker, counted per day, so the free search allowance can't be
-    # burned in one afternoon
-    max_searches_per_day: int = 25
     # the interruption budget: unprompted commentary waits out this window
     # (local time, wraps midnight) unless an observation scores at/above the
     # urgent threshold. Replies to the user never wait.
@@ -386,6 +382,7 @@ class PollTool(BaseModel):
 
 class MCPServerConfig(BaseModel):
     name: str
+    trusted_reads: dict[str, str] = Field(default_factory=dict)
     transport: TransportConfig = Field(default_factory=TransportConfig)
     poll_tools: list[PollTool] = Field(default_factory=list)
     enabled: bool = True
@@ -530,8 +527,6 @@ class ProactiveConfig(BaseModel):
     # due commitment reminders (24h/2h/15m scaled by urgency, then one
     # overdue). Event alerts live in `alerts` and run on their own switch.
     reminders_enabled: bool = True
-    waiting_review: bool = False
-    auto_prepare: bool = False
     # polling spreads its checks by this share of the interval, so several
     # reconnects never hammer a provider in lockstep
     poll_jitter: float = Field(default=0.15, ge=0.0, le=0.5)

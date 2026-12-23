@@ -193,12 +193,6 @@ SETTINGS_GROUPS: tuple[GroupSpec, ...] = (
                 hint="How urgent (0-10) something must be to interrupt the quiet window.",
             ),
             FieldSpec(
-                path="agent.max_searches_per_day",
-                label="Daily web search cap",
-                hint="The most web searches Aether runs in one day, chat and background together.",
-                note="applies to the next search",
-            ),
-            FieldSpec(
                 path="agent.locale",
                 label="Language",
                 hint="The language for the fixed words Aether writes itself, "
@@ -323,22 +317,12 @@ SETTINGS_GROUPS: tuple[GroupSpec, ...] = (
             FieldSpec(
                 path="proactive.enabled",
                 label="Background worker",
-                hint="Whether Aether looks for useful things to do on its own, within these caps.",
+                hint="Check new mail and permitted apps, prepare private drafts and review replies you are waiting for. Your configured model sees relevant content. Nothing is sent to others.",
             ),
             FieldSpec(
                 path="proactive.reminders_enabled",
                 label="Commitment reminders",
                 hint="Remind you before something you owe falls due, and once after it is overdue.",
-            ),
-            FieldSpec(
-                path="proactive.auto_prepare",
-                label="Prepare work from new mail",
-                hint="With background work on, check new mail and related permitted apps even without saved directions. Keep routine work private and bring decisions to your connected owner chats. Checks share the daily budgets.",
-            ),
-            FieldSpec(
-                path="proactive.waiting_review",
-                label="Review replies you’re waiting for",
-                hint="With background follow-ups on, check saved waiting items two mornings later. Only you get a notice. No one is contacted.",
             ),
             FieldSpec(
                 path="proactive.interval_minutes",

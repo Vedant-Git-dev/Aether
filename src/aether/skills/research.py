@@ -2,7 +2,7 @@
 
 Each confirmed profile entry names something you care about; once a
 week the skill looks one up on the web and keeps the notes as a
-workspace fact. The key carries the ISO week, so a topic can recur
+separate research note. The key carries the ISO week, so a topic can recur
 without ever becoming two tasks in the same week — the dedup the store
 enforces does the rest. The search and the note both run through the
 executor's gate. The topic goes to the search provider; the note stays
@@ -100,7 +100,7 @@ class ResearchSkill:
             ToolCall(
                 id=f"task-{task.id}",
                 name="workspace_remember",
-                arguments={"text": digest, "kind": "fact", "category": "Research"},
+                arguments={"text": digest, "kind": "research"},
                 plain="keep the research note",
             )
         )

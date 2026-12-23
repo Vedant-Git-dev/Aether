@@ -865,3 +865,14 @@ async def test_legacy_inferred_preference_is_readable_but_requires_confirmation(
     assert [entry.id for entry in await ws.pending_profile()] == ["abc12345"]
     assert await ws.confirm_profile(["abc12345"]) == 1
     assert "private-marker" in await ws.context_block()
+
+
+@pytest.mark.integration
+async def test_research_is_searchable_but_not_trusted(db):
+    ws = _ws(db)
+    await ws.ensure_scaffold()
+    await ws.remember("River bulletin says Tuesday", "research")
+    assert (await ws.search("River bulletin"))[0].file == "RESEARCH.md"
+    assert "Tuesday" in await ws.read("research")
+    assert "Tuesday" not in await ws.context_block()
+    assert "Tuesday" not in await ws.read("memory")

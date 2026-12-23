@@ -200,7 +200,7 @@ reproduces the table. Without it, exact matching remains available.
 **Saved objectives are disabled for collection and use in this build.**
 There is no opt-in setting yet. Startup creates an empty encrypted store;
 ordinary questions never create objectives. Offline checks use the Tasks
-panel and reviewed chat changes. The panel is the owner's management view;
+panel and direct owner chat changes. The panel is the owner's management view;
 a chat can only inspect its own work. A revision conflict requires a fresh
 review. The sealed working set holds up to five recent objectives and eight
 reply references per conversation. Automatic selection expires after a day;
@@ -746,9 +746,9 @@ when a check is being retried.
 
 ## Data flow
 
-### From standing directions to a private draft
+### From ongoing responsibilities to a private draft
 
-[Standing directions](../reference/configuration.md#standing-directions-and-private-drafts)
+[Ongoing responsibilities](../reference/configuration.md#ongoing-responsibilities-and-private-drafts)
 are encrypted separately from chat personality. They do not enable the
 separate ongoing-work feature. The production background worker schedules
 preparation alongside existing skills. Each responsibility gets a fingerprint
@@ -759,7 +759,8 @@ and delivering. No new process, table or model credentials are required.
 
 The reasoning model selects reads dynamically from the eligible registry.
 Only opted-in, allowed read operations are offered. The executor checks again,
-including exact public query membership. Provider definitions project visible
+including exact membership in the list of public topics and their permitted
+refinements. Private content cannot expand the list. Provider definitions project visible
 source fields for verification. Changed or filtered mail cannot contribute its
 original text. A second, tool-free turn checks proposed work against those
 excerpts and can correct or withhold it. Every citation must occur literally
@@ -778,8 +779,8 @@ Private delivery uses the original owner account and chat keys, checking each
 endpoint separately and recording individual confirmations. A lost chat does
 not trigger a group broadcast. The shared version in encrypted task storage
 is read by current scope and memory revision. The index contains summaries,
-not draft bodies. An approved local change locks the row and checks its
-revision so a delayed decision cannot overwrite later work. Deletion retains
+not draft bodies. A revision keeps the previous five versions. Changes lock the row and
+check its revision so a delayed decision cannot overwrite later work. Deletion retains
 only a tombstone and the observation fingerprint in the plan. Delivery history,
 chat messages and separately queued approvals are independent records.
 

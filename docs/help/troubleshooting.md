@@ -170,14 +170,14 @@ before retrying a tap that appeared to time out.
 
 With a Tavily key connected, Aether can search automatically for research
 and questions that need current public facts. You don't need to say “search
-the web” or supply keywords. Queries go to Tavily. Chat and background work
-share a daily limit of 25 searches by default. Ask Aether to use only saved
+the web” or supply keywords. Queries go to Tavily. Provider fees and quotas still
+apply, but Aether has no daily search limit. Ask Aether to use only saved
 notes if you don't want an external lookup.
 
 If a search still asks for approval, check the first matching authorization
 rule, including broad rules that apply to multiple tools. Search itself needs
-no approval by default. Creating an ongoing responsibility is a separate
-choice: review its proposed sources once, not on every check.
+no approval by default. A direct owner request can establish an ongoing
+responsibility without another approval. Enable Background work for later checks.
 
 Aether can read public HTTP and HTTPS pages automatically, including links
 it finds itself. Reading a page uses no Tavily key or search allowance.

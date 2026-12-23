@@ -270,7 +270,10 @@ async def test_scoped_receipts_survive_restart_and_model_switch(db, work):
 
 
 @pytest.mark.integration
-async def test_chat_change_requires_fresh_approval(db, work):
+async def test_direct_chat_change_runs_but_custom_review_still_checks_revision(db, work):
+    from aether.authz.policy import Policy
+    from aether.config import AuthzRule
+
     store, world = work
     kit = _chat(world, db, None)
     loop = kit.loop
@@ -296,13 +299,12 @@ async def test_chat_change_requires_fresh_approval(db, work):
         trace = []
         result = await loop._execute(call, trace=trace)
         assert "Marker" not in str(trace)
-        assert result.status == "pending", result.content
-        assert not (await store.inspect(home=SCOPE.key))["items"]
-    await loop.decide(result.pending_ref, "approve")
+        assert result.status == "ok", result.content
+        assert not result.pending_ref
     item = (await store.inspect())["items"][0]
     assert item["title"] == "Marker"
     assert "Marker" not in str(kit.events.ingested)
-    assert (await loop._approvals.get(result.pending_ref)).params == args
+    loop._policy = Policy([AuthzRule(tool_pattern=r"work.*change", decision="approve")])
     with (
         at_revision(1),
         use_scope(SCOPE),

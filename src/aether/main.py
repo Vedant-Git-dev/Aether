@@ -258,7 +258,7 @@ def create_app(
         app.state.config = config
 
         # --- daily counters + the web tools ---------------------------------
-        # counts only (search cap today, the proactive budgets later) and
+        # counts only (search totals, the proactive budgets later) and
         # the hardened fetch/search pair — both live on the resolver, so
         # a key pasted after boot connects without a restart.
         counters = DailyCounters(pool)
@@ -866,7 +866,7 @@ def create_app(
             await agent.note_to_user(text)
 
         async def _waiting_review():
-            if not config.proactive.waiting_review or not config.memory.enrichment:
+            if not config.proactive.enabled or not config.memory.enrichment:
                 return None
             return await views.waiting_review(connected=tools.connected_apps())
 

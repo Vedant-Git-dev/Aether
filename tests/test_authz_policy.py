@@ -265,7 +265,6 @@ def test_set_config_tuning_paths_are_allowed() -> None:
         "agent.quiet_hours",
         "salience.threshold",
         "salience.rate_cap_per_hour",
-        "proactive.enabled",
         "proactive.interval_minutes",
         "proactive.max_tasks_per_day",
         "proactive.max_tokens_per_day",
@@ -294,6 +293,7 @@ def test_set_config_security_paths_require_approval() -> None:
         "messaging.discord.enabled",
         "contacts.mode",
         "contacts.allowlist",
+        "proactive.enabled",
         "authz.rules",
         "authz.approval_ttl_hours",
         "mcp_servers",
@@ -457,3 +457,29 @@ def test_upper_snake_mcp_tools_hit_the_same_verb_ladder() -> None:
     assert policy.classify("MCP__GET_FACEBOOK_USER").matched_rule == "builtin:read-only"
     parked = policy.classify("LINEAR_UPDATE_ISSUE")
     assert parked.matched_rule == "default:fail-safe"  # unknown verb — held, honestly
+
+
+@pytest.mark.parametrize(
+    "action,params,automatic",
+    [
+        ("email.create_draft", {}, True),
+        ("email.send_draft", {}, False),
+        ("email.send_email", {}, False),
+        ("calendar.create_event", {}, True),
+        ("calendar.create_event", {"visibility": "private"}, True),
+        ("calendar.create_event", {"visibility": "public"}, False),
+        ("calendar.create_event", {"attendees": ["someone@example.invalid"]}, False),
+        ("calendar.create_event", {"calendar_id": "team"}, False),
+        ("calendar.update_event", {}, False),
+    ],
+)
+def test_only_owner_private_provider_writes_are_automatic(action, params, automatic):
+    ruling = _policy().classify(action, params, effect="write", owner_provider=action)
+    assert ruling.decision is (Decision.ALLOW if automatic else Decision.REQUIRE_APPROVAL)
+    assert _policy().classify(action, params, effect="write").decision is Decision.REQUIRE_APPROVAL
+    for decision in ("deny", "approve"):
+        policy = _policy({"tool_pattern": ".*", "decision": decision})
+        assert (
+            policy.classify(action, params, effect="write", owner_provider=action).decision
+            is not Decision.ALLOW
+        )
