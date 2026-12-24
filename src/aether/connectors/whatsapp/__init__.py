@@ -33,6 +33,7 @@ from .transport import PipeTransport, installed
 log = logging.getLogger("aether.connectors.whatsapp")
 REQUEST_TIMEOUT = 8
 PING_INTERVAL = 30
+MAX_RETRY_DELAY = 30
 RENEW_INTERVAL = 900
 
 
@@ -151,7 +152,7 @@ class WhatsAppConnector(OwnerChat):
             await asyncio.wait_for(self._stop.wait(), seconds)
 
     async def _run(self, mode: WhatsAppMode):
-        delay = 1
+        self._retry_delay = 1
         while not self._stop.is_set():
             try:
                 async with asyncio.timeout(REQUEST_TIMEOUT):
@@ -166,7 +167,7 @@ class WhatsAppConnector(OwnerChat):
             except SessionInUse:
                 self.state = "reconnecting"
                 self.problem = "Waiting for the previous WhatsApp connection to close."
-                if delay == 1:
+                if self._retry_delay == 1:
                     log.info(self.problem)
             except RecoveryRequired as error:
                 self.invalidate()
@@ -198,8 +199,8 @@ class WhatsAppConnector(OwnerChat):
                         async with asyncio.timeout(REQUEST_TIMEOUT):
                             await self.store.release(self._lease.generation)
                     self._lease = None
-            await self._wait(delay)
-            delay = min(900, delay * 2)
+            await self._wait(self._retry_delay)
+            self._retry_delay = min(MAX_RETRY_DELAY, self._retry_delay * 2)
 
     async def _serve(self, lease: Lease):
         self.failed.clear()
@@ -245,6 +246,7 @@ class WhatsAppConnector(OwnerChat):
                         await self.store.renew(lease.generation)
                     renew = clock() + RENEW_INTERVAL
                 await self._request(bridge, lease, "ping")
+                self._retry_delay = 1
             try:
                 status = await self._request(bridge, lease, "unlink" if self._unlink else "stop")
                 self._logout_confirmed = self._unlink and status.error is None

@@ -27,7 +27,11 @@ type query struct {
 	Offset                           int
 }
 
+// Limit queued payloads to 8 MiB even at the 128 KiB message limit.
+const liveCapacity = 64
+
 type stream struct {
+	fresh       *atomic.Bool
 	receipts    evidence
 	client      *whatsmeow.Client
 	ctx         context.Context
@@ -62,11 +66,10 @@ func (b *bridge) holdHistory() {
 func (b *bridge) openStream() {
 	b.closeStream()
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &stream{client: b.client, ctx: ctx, cancel: cancel, live: make(chan json.RawMessage, 16), pages: make(chan json.RawMessage, 1), history: make(chan *waE2E.HistorySyncNotification, 1),
+	s := &stream{client: b.client, ctx: ctx, cancel: cancel, fresh: &b.fresh, live: make(chan json.RawMessage, liveCapacity), pages: make(chan json.RawMessage, 1), history: make(chan *waE2E.HistorySyncNotification, 1),
 		filter: &bridge{client: b.client, session: b.session, scope: b.scope, current: b.current, account: b.account, mode: b.mode}}
 	b.stream = s
-	s.filter.fresh.Store(b.fresh.Load())
-	s.handler = b.client.AddEventHandler(s.receive)
+	s.handler = b.client.AddEventHandlerWithSuccessStatus(s.receive)
 	if early := b.early; early != nil {
 		b.client.RemoveEventHandler(early.handler)
 		b.early = nil
@@ -85,41 +88,41 @@ func (b *bridge) openStream() {
 	}
 	go s.importHistory()
 }
-func (s *stream) receive(event any) {
+func (s *stream) receive(event any) bool {
 	if r, ok := event.(*events.Receipt); ok {
 		s.recordReceipt(r)
-		return
-	}
-	switch event.(type) {
-	case *events.OfflineSyncCompleted:
-		s.filter.fresh.Store(true)
-	case *events.Disconnected:
-		s.filter.fresh.Store(false)
+		return true
 	}
 	m, ok := event.(*events.Message)
 	if !ok || s.ctx.Err() != nil {
-		return
+		return true
 	}
 	if s.queueHistory(m) {
-		return
+		return true
 	}
 	origin := "unknown"
-	if s.filter.fresh.Load() && m.SourceWebMsg == nil && m.RetryCount == 0 && m.UnavailableRequestID == "" {
+	if s.fresh.Load() && m.SourceWebMsg == nil && m.RetryCount == 0 && m.UnavailableRequestID == "" {
 		origin = "live"
 	}
 	msg := s.filter.normalize(m, origin)
 	if msg == nil {
-		return
+		return true
 	}
 	raw, err := json.Marshal(msg)
 	if err != nil || len(raw) > 128<<10 {
 		s.gap.Store(true)
-		return
+		return true
 	}
+	// Synchronous acknowledgments let the parent drain a burst. Never hold
+	// the event dispatcher indefinitely if the parent stops polling.
 	select {
 	case s.live <- raw:
-	default:
+		return true
+	case <-s.ctx.Done():
+		return false
+	case <-time.After(500 * time.Millisecond):
 		s.gap.Store(true)
+		return false
 	}
 }
 
