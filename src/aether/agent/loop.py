@@ -2804,9 +2804,7 @@ class AgentLoop:
         return await runtime.connect(app_key)
 
     async def announce_provider_connection(self, app_key: str, identity: str = "") -> None:
-        """The OAuth callback landed — move the walk to the gate's question:
-        what may Aether do with this app. The answer writes an authz rule
-        with the direct provider prefix.
+        """The OAuth callback landed — claim the owner's account address.
 
         The account address the provider just reported is the owner's own,
         so it is claimed here: without it the first mail from a
@@ -2817,29 +2815,6 @@ class AgentLoop:
                 await self._entities.mark_owner_address(app_key, identity.strip())
             except Exception:
                 log.warning("%s connected but its own address could not be claimed", app_key)
-        if self.memory_access:
-            rev, preferences = await self.memory_access.read()
-            if preferences.restricted or self._command_scope and self._command_revision != rev:
-                return
-            self._command_revision = rev
-        if not self._command_scope:
-            targets = [self._surfaces.endpoint(c) for c in self._surfaces.ready_connectors]
-            if len(targets) != 1 or not targets[0]:
-                return
-            self._command_scope = targets[0]
-        walk = self._apps_walk
-        if walk is None or not walk.alive:
-            walk = self._new_apps_wizard()
-            self._apps_walk = walk
-        expected = self._command_revision
-
-        async def valid():
-            return not self.memory_access or await self.memory_access.current(expected)
-
-        with at_revision(expected), use_scope(self._command_scope, valid):
-            await self._surfaces.send_to_user(
-                walk.enter_permissions(app_key, identity, prefix=f"{app_key}__")
-            )
 
     async def _try_explain_reply(self, message: InboundMessage) -> bool:
         """A reply that is just 'why?' (or 'explain') about one of my own

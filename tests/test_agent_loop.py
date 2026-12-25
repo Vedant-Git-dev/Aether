@@ -3552,8 +3552,11 @@ async def test_provider_walk_cannot_edit_authorization_rules() -> None:
         provider_runtime=runtime,
     )
 
-    await kit.loop.announce_provider_connection("gmail", "me@example.com")
-    assert "what may I do with gmail?" in kit.connector.sent[-1]
+    walk = kit.loop._new_apps_wizard()
+    kit.loop._command_scope = kit.loop._surfaces.endpoint(kit.connector)
+    kit.loop._apps_walk = walk
+    prompt = walk.enter_permissions("gmail", "me@example.com", prefix="gmail__")
+    assert "what may I do with gmail?" in prompt
 
     kit.loop.submit_message(_msg("2"))
     await kit.loop._tick()
