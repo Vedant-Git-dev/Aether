@@ -160,6 +160,11 @@ Notable changes to Aether are grouped by release. This project follows
 
 ### Fixed
 
+- Decision Traces now show WhatsApp requests, tool calls, rulings and replies
+  like other chat channels. Turns that read saved WhatsApp history still keep
+  recalled messages and the derived reply out of the trace, and turns
+  interrupted by an access change stay redacted.
+
 - When a tool loop stalls, Aether asks for a plain reply without executing
   additional proposals. Tool discovery now distinguishes searches from exact
   names, and the reasoning panel explains invalid inputs across apps separately

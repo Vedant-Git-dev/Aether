@@ -3702,10 +3702,38 @@ async def test_whatsapp_recall_is_ephemeral():
                     ToolCall(id="search", name="memory_search", arguments={"query": "comet"})
                 ],
             ),
-            Turn(text="scoped reply"),
+            Turn(
+                text="scoped reasoning",
+                tool_calls=[
+                    ToolCall(
+                        id="blocked",
+                        name="mail__send_message",
+                        arguments={
+                            "to": "x@example.com",
+                            "body": "scoped result leak",
+                            "_plain": "scoped result plain leak",
+                        },
+                    )
+                ],
+            ),
+            Turn(
+                text="",
+                tool_calls=[
+                    ToolCall(
+                        id="reply",
+                        name="message__send",
+                        arguments={
+                            "text": "scoped reply",
+                            "internal_notes": "scoped result note",
+                            "_plain": "scoped reply plain",
+                        },
+                    )
+                ],
+            ),
         ]
     )
     kit = LoopKit(provider, config_manager=FakeConfigManager())
+    kit.add_tool("mail__send_message", result="never run")
     from aether.origin import WhatsAppOrigin
 
     identity = WhatsAppOrigin("account", "owner", "owner", 1, 1, 1)
@@ -3723,7 +3751,13 @@ async def test_whatsapp_recall_is_ephemeral():
     await kit.loop._turn(
         [
             InboundMessage(
-                "whatsapp", "owner", "find comet", "chat", message_id="1", whatsapp=identity
+                "whatsapp",
+                "owner",
+                "find comet",
+                "chat",
+                message_id="1",
+                whatsapp=identity,
+                reply_to_text="earlier private text",
             )
         ],
         [],
@@ -3731,3 +3765,76 @@ async def test_whatsapp_recall_is_ephemeral():
     assert "scoped result" in _held_contents(provider, 1)
     assert "scoped result" not in str(kit.traces.created)
     assert "scoped reply" not in str(kit.traces.created)
+    assert "scoped reasoning" not in str(kit.traces.created)
+    assert "earlier private text" not in str(kit.traces.created)
+    created = kit.traces.created[-1]
+    assert created["label"] == "find comet"
+    payload = created["payload"]
+    assert payload["trigger"]["messages"][0]["surface"] == "whatsapp"
+    assert payload["trigger"]["messages"][0]["text"] == "find comet"
+    assert "reply" not in payload
+    assert [c["plain"] for c in payload["calls"]] == [
+        "Searching my memory",
+        "Sending an email",
+        "Messaging you",
+    ]
+    assert all(c["params"] == {} and c["data"] == {} for c in payload["calls"])
+
+
+async def test_whatsapp_turn_records_visible_trace_like_other_chats():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from aether.agent.traces import panel_payload
+    from aether.origin import WhatsAppOrigin
+
+    provider = FakeProvider(
+        [
+            Turn(
+                text="",
+                tool_calls=[
+                    ToolCall(id="mail", name="mail__list_messages", arguments={"limit": 2})
+                ],
+            ),
+            Turn(text="Two unread emails."),
+        ]
+    )
+    kit = LoopKit(provider, config_manager=FakeConfigManager())
+    kit.add_tool("mail__list_messages", result="2 unread: alice, bob")
+    identity = WhatsAppOrigin("account", "owner", "owner", 1, 1, 1)
+    sync = SimpleNamespace(
+        version=1,
+        dialogue=[],
+        authorized=AsyncMock(return_value=True),
+        recall=AsyncMock(return_value=""),
+    )
+    kit.events.whatsapp = sync
+    kit.connector.name = "whatsapp"
+    kit.connector.identity = identity
+    kit.connector.approval_destination = identity.destination
+    kit.connector.sync = sync
+    await kit.loop._turn(
+        [
+            InboundMessage(
+                "whatsapp", "owner", "check unread email", "chat", message_id="1", whatsapp=identity
+            )
+        ],
+        [],
+    )
+    created = kit.traces.created[-1]
+    assert created["label"] == "check unread email"
+    payload = created["payload"]
+    assert payload["trigger"]["messages"][0]["surface"] == "whatsapp"
+    assert payload["trigger"]["messages"][0]["text"] == "check unread email"
+    assert payload["calls"][0]["name"] == "mail__list_messages"
+    assert payload["calls"][0]["decision"] == "allow"
+    assert payload["reply"] == "Two unread emails."
+    assert "whatsapp" in payload["chat_refs"]
+    assert payload["scope"]
+    view = panel_payload(payload, "en")
+    assert view["trigger"]["messages"] == [
+        {"surface": "whatsapp", "handle": "owner", "text": "check unread email"}
+    ]
+    assert view["calls"][0]["plain"] == "Checking mail"
+    assert view["calls"][0]["decision"] == "allow"
+    assert view["reply"] == "Two unread emails."

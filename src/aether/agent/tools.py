@@ -410,6 +410,7 @@ _NATIVE_ALIASES = {
 _NATIVE_ALIASES.update(
     {
         "whatsapp.send": "send_whatsapp",
+        "message__send": "send_chat_message",
         "message__reply": "reply_user",
         "message__notify": "notify_user",
         "message__ask": "ask_user",
