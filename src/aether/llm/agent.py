@@ -38,6 +38,15 @@ DEFAULT_MAX_ITERATIONS = AgentConfig().max_tool_iterations
 ToolGate = Callable[[set[str], list[Message]], list[WireSpec]]
 
 
+def text_only_system(system: str) -> str:
+    return system + (
+        "\n\nFinal response only. Tool use has ended. This overrides instructions to "
+        "call a tool even for messaging or questions. Return only public plain text, "
+        "never internal notes. Report only confirmed results. If blocked, explain "
+        "what remains or ask for missing details. Do not propose another action."
+    )
+
+
 def _check_turn(turn: Turn) -> None:
     if turn.stop_reason not in ("tool_use", "end_turn") or (
         turn.stop_reason == "tool_use" and not turn.tool_calls
@@ -283,11 +292,17 @@ async def run_tool_loop(
         state.stalled,
     )
     await require_access()
-    turn = await provider.complete(system, history, tools=[])
+    # Keep the reminder out of stored history. The last tool result alone can
+    # prompt a model to continue the call sequence even without declarations.
+    reminder = Message.user("Finish now in plain text using only the results above. No tool calls.")
+    turn = await provider.complete(text_only_system(system), [*history, reminder], tools=[])
     total = total + turn.usage
     _check_turn(turn)
     if turn.tool_calls:
-        raise ProviderError("Unexpected tool calls in text-only response")
+        # Never execute or replay the proposal, including any accompanying text.
+        # Solicited turns already have one guarded retry for an empty reply.
+        log.info("discarded a tool proposal during text-only wrap-up")
+        return Turn(usage=total), history
     if is_deliverable(turn.text):
         history.append(Message.assistant(turn.text, provider_extra=turn.provider_extra))
     turn.usage = total

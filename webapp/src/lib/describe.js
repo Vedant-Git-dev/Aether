@@ -865,7 +865,7 @@ export function describeResult(result, limit) {
   if (result.status === "pending") return "Waiting for review.";
   const summary = summarizeResult(String(result.result));
   if (result.plain_result) return summary;
-  return result.is_error ? `Failed — ${quote(summary, limit)}` : summary;
+  return result.is_error ? `Failed — ${summary.slice(0, limit)}` : summary;
 }
 
 const WORK_ACTIONS = {

@@ -111,6 +111,15 @@ def test_calendar_tools_appear_for_calendar_words() -> None:
             auth_mode="oauth",
         )
 
+    for compact in (True, False):
+        offered = {
+            w.name: w
+            for w in registry.offer({"calendar.create_event", "calendar.list_events"}, compact)
+        }
+        assert "Example:" in offered["calendar__list_events"].description
+        write = offered["calendar__create_event"].description
+        assert "Example:" not in write and "Ask for missing" in write
+
     names = [s.wire_name for s in registry.search("check my calendar")]
     assert "calendar__list_events" in names
     assert "calendar__create_event" in names

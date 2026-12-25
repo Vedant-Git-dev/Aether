@@ -59,7 +59,7 @@ from ..connectors.whatsapp.delivery import DeliveryWorker
 from ..connectors.whatsapp.send import operation_account, send_inputs, supplied_numbers
 from ..counters import today as counter_day
 from ..db_resilience import CircuitBreaker
-from ..llm.agent import run_tool_loop
+from ..llm.agent import run_tool_loop, text_only_system
 from ..llm.base import Provider
 from ..llm.base import ProviderError as LLMProviderError
 from ..llm.failures import ProviderFailure, classify_provider_failure
@@ -3220,8 +3220,9 @@ class AgentLoop:
         if deferred:
             blocks.append(
                 "Tools available but not loaded yet. Call tools__load with the "
-                f"names you need (at most {self._tools.max_loaded} new per turn), then call "
-                "them on the next step:\n" + "\n".join(deferred)
+                "exact name of one action at a time "
+                f"(at most {self._tools.max_loaded} new per turn), then call it on the next step:\n"
+                + "\n".join(deferred)
             )
         index = "\n\n".join(blocks)
         if (
@@ -3790,8 +3791,10 @@ class AgentLoop:
                     if read and event_id and result.status == "ok":
                         read.events.setdefault(int(event_id), []).append(result.content)
 
-        def refuse(call: ToolCall, reason: str) -> ToolResult:
-            return ToolResult(call.id, call.name, reason, status="refused")
+        def refuse(call: ToolCall, reason: str, code: str = "denied") -> ToolResult:
+            return ToolResult.from_outcome(
+                call.id, call.name, ToolOutcome("refused", reason, code=code)
+            )
 
         async def preflight(batch: list[ToolCall]) -> dict[str, ToolResult]:
             nonlocal searches
@@ -3833,31 +3836,36 @@ class AgentLoop:
                             )
                         continue
                     if not tool or not self._tools.available(call.name):
-                        blocked[call.id] = refuse(call, self._plain_unavailable(call.name))
+                        blocked[call.id] = refuse(
+                            call, self._plain_unavailable(call.name), "unknown_tool"
+                        )
                         invalid = True
                         continue
                     if offered.get(tool.spec.id) is not tool:
                         hint = self._plain_unavailable(call.name)
-                        if not tool.spec.core:
+                        code = "unsupported"
+                        if not tool.spec.core and tool.spec.id not in hidden:
                             load = self._tools.load_result([call.name], set(loaded))
-                            if not load.refused:
+                            if load.accepted:
+                                code = "not_loaded"
                                 hint = render_message(
                                     "tools.not_loaded",
                                     name=tool.spec.wire_name,
                                     locale=self._config.agent.locale,
                                 )
-                            elif load.refused[0].reason == "limit":
+                            elif load.refused and load.refused[0].reason == "limit":
+                                code = "capacity"
                                 hint = self._tools.render_load(load, self._config.agent.locale)
-                        blocked[call.id] = refuse(call, hint)
+                        blocked[call.id] = refuse(call, hint, code)
                         invalid = True
                         continue
                     if tool.spec.id == "tools.load":
-                        validate_arguments(tool.spec.json_schema(), call.arguments, plain=True)
-                        if not call.arguments.get("ids"):
+                        if "query" in call.arguments or not call.arguments.get("ids"):
                             raise FieldError(
-                                "ids",
+                                "name",
                                 render_message("tools.needs_ids", locale=self._config.agent.locale),
                             )
+                        validate_arguments(tool.spec.json_schema(), call.arguments, plain=True)
                         continue
                     if not isinstance(call.arguments.get(PLAIN_PARAM, ""), str):
                         raise FieldError(PLAIN_PARAM, "Provide text.")
@@ -3974,17 +3982,18 @@ class AgentLoop:
                     offer(set(loaded) | set(bindings))
                 except (LLMProviderError, FieldError):
                     return refuse(
-                        call, render_message("tools.offer_full", locale=self._config.agent.locale)
+                        call,
+                        render_message("tools.offer_full", locale=self._config.agent.locale),
+                        "capacity",
                     )
                 loaded.update(bindings)
                 refused = not (batch.accepted or batch.present)
-                result = ToolResult(
-                    tool_call_id=call.id,
-                    name=call.name,
-                    content=self._tools.render_load(batch, self._config.agent.locale),
-                    is_error=refused,
-                    status="refused" if refused else "ok",
-                )
+                content = self._tools.render_load(batch, self._config.agent.locale)
+                if refused:
+                    capped = any(item.reason == "limit" for item in batch.refused)
+                    result = refuse(call, content, "capacity" if capped else "unknown_tool")
+                else:
+                    result = ToolResult(call.id, call.name, content)
                 self._note_call(
                     calls,
                     call,
@@ -4148,18 +4157,9 @@ class AgentLoop:
                 ),
                 timeout=self._config.agent.turn_timeout_seconds,
             )
-            # token accounting: the provider's own numbers, on the trace, and
-            # the same daily ledger the background budget reads. A counter
-            # failure is a log line, never a reason to lose the turn.
             await require_access()
             check_recall()
             final.usage = final.usage + plan_usage
-            trace["usage"] = final.usage.as_dict()
-            if self._counters is not None and final.usage.total_tokens:
-                try:
-                    await self._counters.bump(counter_day(), "tokens", final.usage.total_tokens)
-                except Exception:
-                    log.warning("token counter failed — continuing", exc_info=True)
             # the typed outcome is the only door to the user. An answer turn
             # uses reply/ask; an unprompted turn uses notify/ask. Free text on
             # an unprompted turn is internal — unless a typed triage call
@@ -4239,12 +4239,20 @@ class AgentLoop:
                 # silence, and the failure is recorded on the trace
                 await require_access()
                 check_recall()
-                reply = await self._retry_empty_reply(provider, system, full_history)
+                reply, retry_usage = await self._retry_empty_reply(provider, system, full_history)
+                final.usage = final.usage + retry_usage
                 if not reply:
                     reply = EMPTY_REPLY
                     reply_was_fallback = True
                     trace["error"] = "empty model reply"
                     log.warning("turn %s produced no deliverable reply — fallback sent", turn_ref)
+            # Include the text-only retry, even if its proposal was discarded.
+            trace["usage"] = final.usage.as_dict()
+            if self._counters is not None and final.usage.total_tokens:
+                try:
+                    await self._counters.bump(counter_day(), "tokens", final.usage.total_tokens)
+                except Exception:
+                    log.warning("token counter failed — continuing", exc_info=True)
             # the verifier checks every memory claim in the reply against the
             # packed chunks and returns findings only. The composer resolves
             # each unsupported claim, and a value guard blocks internal ids
@@ -4519,33 +4527,38 @@ class AgentLoop:
 
     async def _retry_empty_reply(
         self, provider: Provider, system: str, history: list[Message]
-    ) -> str:
+    ) -> tuple[str, Usage]:
         """One more ask when a solicited turn's model output was nothing
         usable. Tools are withheld, so the retry can only ever be words, not
         a fresh proposal; a second blank returns "" for the caller's
         fallback. The provider's own failure is not this method's business —
         it degrades to "" so the fallback still lands."""
         nudge = Message.user(
-            "Your previous output was blank or a placeholder. Reply now, in "
+            "Your previous output was not usable. Reply now, in "
             "one short plain sentence, to the person's last message above."
         )
         try:
             await require_access()
-            turn = await provider.complete(system, [*history, nudge], [])
+            turn = await provider.complete(text_only_system(system), [*history, nudge], [])
         except Exception:
             log.warning("empty-reply retry failed", exc_info=True)
-            return ""
+            return "", Usage()
         # Some providers still return a structured reply when no tools are
         # offered. Read only its public text; never dispatch a retry call.
-        if not turn.text.strip() and len(turn.tool_calls) == 1:
+        if turn.stop_reason not in ("end_turn", "tool_use"):
+            return "", turn.usage
+        if turn.tool_calls:
+            if len(turn.tool_calls) != 1:
+                return "", turn.usage
             call = turn.tool_calls[0]
             if call.name == SEND_TOOL and not call.parse_error and isinstance(call.arguments, dict):
                 try:
                     validate_outcome(call)
                 except FieldError:
-                    return ""
-                return clean_outbound(call.arguments["text"])
-        return clean_outbound(turn.text)
+                    return "", turn.usage
+                return clean_outbound(call.arguments["text"]), turn.usage
+            return "", turn.usage
+        return clean_outbound(turn.text), turn.usage
 
     def _outbound_reply_target(
         self,
@@ -5571,7 +5584,9 @@ class AgentLoop:
 
     def _invalid_call(self, trace, call: ToolCall, error: FieldError) -> ToolResult:
         result = ToolResult.from_outcome(
-            call.id, call.name, ToolOutcome.refused(str(error), field=error.field)
+            call.id,
+            call.name,
+            ToolOutcome("refused", str(error), {"field": error.field}, code=error.code),
         )
         self._note_call(trace, call, result)
         return result

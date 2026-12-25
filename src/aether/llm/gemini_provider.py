@@ -303,6 +303,7 @@ class GeminiProvider(ToolAdapter):
         projection = self.projection(tools)
         config_kwargs: dict[str, Any] = {
             "system_instruction": system,
+            "automatic_function_calling": {"disable": True},
             "max_output_tokens": self.max_tokens,
         }
         if tools:

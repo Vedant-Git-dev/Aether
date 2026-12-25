@@ -12,7 +12,7 @@ from aether.agent.tools import register_native_tools
 from aether.authz.policy import Decision, Policy
 from aether.config import AuthzRule, ToolsConfig
 from aether.connectors.registry import LoadRefusal, ToolRegistry
-from aether.llm.types import ToolCall, Turn, WireSpec
+from aether.llm.types import ToolCall, Turn, Usage, WireSpec
 from aether.tools.grants import BackendHealth, CapabilityGrants
 from aether.tools.model import ToolSpec
 
@@ -131,7 +131,9 @@ async def test_repeated_web_read_reuses_result_and_allows_answer(name, params) -
 
     assert kit.connector.sent == ["Run npm install."]
     assert len(web.calls) == 1
-    assert provider.calls[-1][1][-1].blocks[0].content == "npm install"
+    _, history, tools = provider.calls[-1]
+    assert history[-2].blocks[0].content == "npm install"
+    assert not tools and "No tool calls" in history[-1].text
 
 
 async def test_a_deferred_tool_called_without_loading_is_refused_not_run() -> None:
@@ -153,6 +155,7 @@ async def test_a_deferred_tool_called_without_loading_is_refused_not_run() -> No
     refused = next(call for call in calls if call["name"] == "mail__read")
     assert refused["is_error"] is True
     assert "isn't loaded this turn" in refused["result"]
+    assert refused["error"]["next"] == "load"
     assert "tools__load" in refused["result"]
 
 
@@ -349,3 +352,100 @@ def test_loader_hides_unavailable_servers_and_counts_only_new_names():
     batch = kit.tools.load_result(["email__read", "email__list", "email__search"], {"email.read"})
     assert batch.accepted == ["email.list"] and batch.present == ["email.read"]
     assert batch.refused == [LoadRefusal("email.search", "limit")] and batch.remaining == 0
+
+
+async def test_load_and_input_errors_offer_repairs_without_reloading():
+    from aether.agent.traces import panel_payload
+
+    name = "email__list_messages"
+    proposals = [
+        ("tools__load", {"query": "find email"}),
+        ("tools__load", {"ids": ["unknown__action"]}),
+        ("tools__load", {"ids": [name]}),
+        (name, {}),
+        (name, {"private_extra": "secret"}),
+        (name, {"query": 42}),
+        (name, {"query": "lunch"}),
+    ]
+    provider = FakeProvider(
+        [
+            Turn(tool_calls=[ToolCall(str(i), action, params)])
+            for i, (action, params) in enumerate(proposals)
+        ]
+        + [Turn(text="Done")]
+    )
+    kit = LoopKit(provider)
+    _add_loader(kit)
+
+    async def handler(args):
+        kit.executed.append((name, args))
+        return "Done"
+
+    kit.tools.add_provider(
+        WireSpec(
+            name,
+            "Find messages",
+            input_schema={
+                "type": "object",
+                "properties": {"query": {"type": "string"}},
+                "required": ["query"],
+            },
+        ),
+        handler,
+        effect="read",
+        source="email",
+        auth_mode="oauth",
+    )
+    kit.loop.submit_message(_msg("Find lunch emails"))
+    await kit.loop._tick()
+    payload = kit.traces.created[-1]["payload"]
+    calls = payload["calls"]
+    assert [c["error"]["next"] for c in calls if c.get("error")] == [
+        "correct",
+        "search",
+        "correct",
+        "correct",
+        "correct",
+    ]
+    assert [c["error"]["code"] for c in calls[3:6]] == ["missing", "unexpected", "type"]
+    assert kit.executed == [(name, {"query": "lunch"})]
+    view = panel_payload(payload, "en")["calls"]
+    assert "exact action name" in view[0]["result"]
+    assert "not available" in view[1]["result"]
+    assert "search terms" in view[3]["result"]
+    assert "does not accept" in view[4]["result"]
+    assert "private_extra" not in view[4]["result"]
+
+
+@pytest.mark.parametrize("repeat", [True, False])
+async def test_wrap_up_never_runs_an_unoffered_call_or_delivers_its_text(repeat):
+    from aether.agent.tools import EMPTY_REPLY
+    from aether.config import AppConfig
+
+    def proposal(i):
+        return Turn(text="unsafe draft", tool_calls=[ToolCall(str(i), "mail__read", {})])
+
+    provider = FakeProvider(
+        [
+            Turn(tool_calls=[ToolCall("load", "tools__load", {"ids": ["mail__read"]})]),
+            proposal(1),
+            proposal(2),
+            proposal(3) if repeat else Turn(text="Finished"),
+        ]
+    )
+    for turn in provider.turns:
+        turn.usage = Usage(input_tokens=10)
+    config = AppConfig()
+    config.agent.max_tool_iterations = 2
+    kit = LoopKit(provider, config=config)
+    _add_loader(kit)
+    _add_mail(kit)
+    kit.loop.submit_message(_msg("Read my mail"))
+    await kit.loop._tick()
+    assert kit.executed == [("mail__read", {})]
+    assert len(provider.calls) == 4
+    for system, _, tools in provider.calls[-2:]:
+        assert not tools and "Tool use has ended" in system
+    assert all(c.id != "2" for m in provider.calls[-1][1] for c in m.tool_calls)
+    assert kit.connector.sent == [EMPTY_REPLY if repeat else "Finished"]
+    assert kit.traces.created[-1]["payload"]["usage"]["input_tokens"] == 40
