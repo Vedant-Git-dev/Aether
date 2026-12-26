@@ -504,8 +504,14 @@ class ToolRegistry:
                     "type": "boolean",
                     "description": "Request a fresh observation.",
                 }
+            if spec.core:
+                continue
+            # Sample recipients, dates or durations are not consent to use them.
+            if spec.behavior.protected:
+                wire.description += " Ask for missing required details before calling. Never guess."
+                continue
             example = _DISCOVERY.get(spec.id, {}).get("example")
-            if example is not None and not spec.core:
+            if example is not None:
                 spec.prepare(example)
                 wire.description += " Example: " + json.dumps(
                     example, ensure_ascii=False, separators=(",", ":")

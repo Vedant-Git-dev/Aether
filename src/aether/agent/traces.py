@@ -165,6 +165,27 @@ class Traces:
         )
 
 
+def _refusal_label(row: dict) -> str | None:
+    """Never expose a raw field path, argument or service message in the panel."""
+    error = row.get("error")
+    code = error.get("code") if isinstance(error, dict) else None
+    data = row.get("data")
+    field = data.get("field") if isinstance(data, dict) else None
+    if code in ("not_loaded", "unknown_tool", "capacity"):
+        return f"trace.{code}"
+    if row.get("name") == "tools__load":
+        return "trace.load_name" if field else "trace.load_failed"
+    if row.get("decision") != "error":
+        return None
+    if code == "unexpected":
+        return "trace.unexpected"
+    if field in ("summary", "start", "end", "time_zone", "attendees", "to", "subject", "query"):
+        return f"trace.{field}"
+    if code in ("missing", "type"):
+        return f"trace.{code}"
+    return "trace.invalid" if field else "trace.check_failed"
+
+
 def panel_payload(payload: dict, locale: str) -> dict:
     """Project only display fields. Old and current sealed rows stay untouched."""
     from .tools import describe_call, whatsapp_action, whatsapp_result, with_plain_calls
@@ -186,6 +207,14 @@ def panel_payload(payload: dict, locale: str) -> dict:
             return {"result": render("results.queued", locale=locale), "is_error": False}
         if whatsapp_action(row.get("tool") or row.get("name")) and (label := whatsapp_result(row)):
             return {"result": label, "is_error": status != "ok", "plain_result": True}
+        if status == "refused" and row.get("decision") in ("error", "allow"):
+            reason = _refusal_label(row)
+            if reason:
+                return {
+                    "result": render(reason, locale=locale),
+                    "is_error": True,
+                    "plain_result": True,
+                }
         group = "results" if status in ("partial", "uncertain", "pending") else "trace"
         return {
             "result": render(f"{group}.{status}", locale=locale),
@@ -223,5 +252,7 @@ def panel_payload(payload: dict, locale: str) -> dict:
     if not view["calls"] and ("result" in p or "status" in p):
         view.update(outcome(p))
     if p.get("error") and not view.get("plain_result"):
-        view["error"] = render("trace.error", locale=locale)
+        view["error"] = render(
+            "trace.no_reply" if p["error"] == "empty model reply" else "trace.error", locale=locale
+        )
     return view

@@ -233,6 +233,12 @@ authz:
 | `turn_timeout_seconds` | `600` | One reply's hard ceiling |
 | `quiet_hours` | empty | `"23:00-08:00"`, local time, wraps midnight |
 
+At either tool limit, Aether stops executing actions and requests a plain-text
+answer from the results so far. If the model proposes another action instead,
+Aether discards it. For a direct request still awaiting a reply, Aether can
+ask once more for text without rerunning any action. Existing approval and
+unconfirmed-result safeguards still apply.
+
 ### Owner memory choices
 
 Use **Memory & Context** in the signed-in panel. Wait for “Memory choices

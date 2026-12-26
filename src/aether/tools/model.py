@@ -40,7 +40,8 @@ def digest(value: Any) -> str:
 
 
 class FieldError(ValueError):
-    def __init__(self, field: str, hint: str):
+    def __init__(self, field: str, hint: str, *, code: str = "value"):
+        self.code = code
         self.field = field
         self.hint = hint
         super().__init__(f"{field}: {hint}")
@@ -105,7 +106,12 @@ def validate_arguments(schema: dict[str, Any], params: Any, *, plain: bool = Fal
         "type": f"Expected {error.validator_value}.",
         "enum": "Choose one of the listed values.",
     }.get(error.validator, f"Check the {error.validator} constraint.")
-    raise FieldError(".".join(map(str, path)) or "arguments", hint)
+    code = {"required": "missing", "additionalProperties": "unexpected", "type": "type"}.get(
+        error.validator, "value"
+    )
+    if error.validator == "properties" and path and path[-1] not in error.validator_value:
+        code = "unexpected"
+    raise FieldError(".".join(map(str, path)) or "arguments", hint, code=code)
 
 
 def _py_type(schema: dict[str, Any]) -> Any:

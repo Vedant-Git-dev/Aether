@@ -150,6 +150,12 @@ async def test_private_turn(chat, caplog):
         and row.destination == wa.approval_destination
     )
     assert all(value not in caplog.text for value in (ACCOUNT, b.owner, "synthetic question"))
+    trace = kit.traces.created[-1]
+    assert trace["label"] == "synthetic question"
+    assert trace["payload"]["trigger"]["messages"][0]["surface"] == "whatsapp"
+    assert trace["payload"]["trigger"]["messages"][0]["text"] == "synthetic question"
+    assert trace["payload"]["reply"] == "/a synthetic answer"
+    assert trace["payload"]["chat_refs"] == {"whatsapp": row.message_id}
     if personal:
         await receive("usage", "/a")
         assert "followed" in b.sent[-1].text

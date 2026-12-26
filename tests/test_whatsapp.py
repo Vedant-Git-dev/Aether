@@ -385,6 +385,31 @@ time.sleep(30)
 
 
 @pytest.mark.integration
+async def test_retry_delay_resets_after_healthy_ping(linked, monkeypatch):
+    connector, fake = linked
+    monkeypatch.setattr(wa, "PING_INTERVAL", 0)
+    delays = []
+
+    async def interrupt(request, status):
+        if request.payload.kind == "ping":
+            if len(delays) == 7 and fake.commands[-2] != "ping":
+                return status
+            return Status(state="reconnecting", error="temporary", capabilities=["restore"])
+        return status
+
+    async def record_delay(seconds):
+        delays.append(seconds)
+        if len(delays) == 8:
+            connector._stop.set()
+
+    fake.failure = interrupt
+    connector._wait = record_delay
+    await connector.start()
+    await asyncio.wait_for(connector._task, 5)
+    assert delays == [1, 2, 4, 8, 16, 30, 30, 1]
+
+
+@pytest.mark.integration
 async def test_broken_pipe_restarts_and_lease_loss_reaps(linked, monkeypatch):
     connector, first = linked
     second = FakeBridge()

@@ -68,7 +68,7 @@ func TestLivePhoneSelfCommand(t *testing.T) {
 		RawMessage: &waE2E.Message{Conversation: new("/a /status")},
 	}).UnwrapRaw()
 	s.receive(e)
-	s.receive(&events.OfflineSyncCompleted{})
+	s.fresh.Store(true)
 	e.Info.Sender.Device = 2
 	s.receive(e)
 	e.Info.Sender.Device = 0

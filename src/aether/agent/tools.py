@@ -410,6 +410,7 @@ _NATIVE_ALIASES = {
 _NATIVE_ALIASES.update(
     {
         "whatsapp.send": "send_whatsapp",
+        "message__send": "send_chat_message",
         "message__reply": "reply_user",
         "message__notify": "notify_user",
         "message__ask": "ask_user",
@@ -1841,9 +1842,9 @@ def register_native_tools(
         (
             _spec(
                 "load_tools",
-                "Load the full schemas for tool names from the tool index or "
+                "Copy the exact action name, not a query, from the index or "
                 f"tools__search. At most {registry.max_loaded} new tools load per turn. "
-                "Already loaded tools use no additional slots. Check the remaining "
+                "Call already loaded actions directly. Check the remaining "
                 "allowance before loading more.",
                 {
                     "ids": {

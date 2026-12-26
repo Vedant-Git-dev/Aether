@@ -592,3 +592,30 @@ async def test_blocked_proposal_records_offer_and_safe_counts(caplog):
     assert call["name"] not in payload["offers"][call["round"]]["names"]
     assert "proposals=1 blocked=1" in caplog.text
     assert "do not log" not in caplog.text
+
+
+def test_panel_explains_legacy_input_failures_without_exposing_values_or_changing_denials():
+    from aether.agent.traces import panel_payload
+
+    def row(field, decision="error"):
+        return {
+            "name": "calendar__create_event",
+            "status": "refused",
+            "decision": decision,
+            "result": "private detail",
+            "data": {"field": field},
+            "is_error": True,
+        }
+
+    view = panel_payload(
+        {
+            "calls": [row("end"), row("private detail"), row("end", "deny")],
+            "error": "empty model reply",
+        },
+        "en",
+    )
+    assert "end date" in view["calls"][0]["result"]
+    assert "missing or invalid" in view["calls"][1]["result"]
+    assert "declined" in view["calls"][2]["result"]
+    assert "private detail" not in str(view)
+    assert "finish its reply" in view["error"]

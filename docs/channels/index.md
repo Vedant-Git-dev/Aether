@@ -99,6 +99,12 @@ connection. It keeps the question alone when the answer used private history.
 Changing access or reconnecting clears this context. After that, use `/a`
 and include the name or question again.
 
+Decision Traces show WhatsApp requests, tool calls, rulings and replies just
+like Telegram and Discord. Turns that read saved WhatsApp history keep your
+request and tool outcomes visible, while omitting recalled messages and the
+derived reply. Turns interrupted by an access change stay redacted as
+**Private WhatsApp request**.
+
 With WhatsApp enabled, eligible private owner chats on Telegram, Discord and
 WhatsApp share the panel’s pending requests. Ordinary replies and private file
 reviews stay in the requesting chat. On WhatsApp, reply directly to the original

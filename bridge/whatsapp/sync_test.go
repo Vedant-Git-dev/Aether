@@ -27,7 +27,7 @@ func sampleStream() *stream {
 	b.account = "12025550100@s.whatsapp.net"
 	b.mode = "personal"
 	b.scope = &scope{Account: b.account, Mode: b.mode, Filtering: new(true), Direct: []string{"12025550101@s.whatsapp.net"}, Groups: []string{"1@g.us"}}
-	return &stream{client: &whatsmeow.Client{}, filter: b, live: make(chan json.RawMessage, 1), pages: make(chan json.RawMessage, 1), ctx: context.Background()}
+	return &stream{client: &whatsmeow.Client{}, filter: b, fresh: &b.fresh, live: make(chan json.RawMessage, 1), pages: make(chan json.RawMessage, 1), ctx: context.Background()}
 }
 func TestStreamScopeAndOrigin(t *testing.T) {
 	s := sampleStream()
@@ -39,7 +39,7 @@ func TestStreamScopeAndOrigin(t *testing.T) {
 	if bytes.Contains(raw, []byte("never copy")) || !bytes.Contains(raw, []byte(`"origin":"unknown"`)) {
 		t.Fatal("unsafe pre-sync event")
 	}
-	s.receive(&events.OfflineSyncCompleted{})
+	s.fresh.Store(true)
 	msg.Info.Chat = types.NewJID("442025550101", types.DefaultUserServer)
 	s.receive(msg)
 	if len(s.live) > 0 {
@@ -63,6 +63,34 @@ func TestStreamScopeAndOrigin(t *testing.T) {
 		t.Fatal("descriptor absent")
 	}
 }
+func TestStreamUsesConnectionSyncState(t *testing.T) {
+	b := sampleStream().filter
+	b.client = &whatsmeow.Client{}
+	b.openStream()
+	defer b.closeStream()
+	jid := types.NewJID("12025550101", types.DefaultUserServer)
+	msg := &events.Message{Info: types.MessageInfo{ID: "a", Timestamp: time.Now(), MessageSource: types.MessageSource{Chat: jid, Sender: jid}}, Message: &waE2E.Message{Conversation: new("sample")}}
+	// Only the connection handler saw the event during stream registration.
+	for _, fresh := range []bool{true, false} {
+		b.fresh.Store(fresh)
+		if !b.stream.receive(msg) || len(b.stream.live) != 1 || bytes.Contains(<-b.stream.live, []byte(`"origin":"live"`)) != fresh {
+			t.Fatal("stream missed connection state", fresh)
+		}
+	}
+	for range liveCapacity {
+		if !b.stream.receive(msg) {
+			t.Fatal("lost burst message")
+		}
+	}
+	if b.stream.gap.Load() || b.stream.receive(msg) || !b.stream.gap.Load() {
+		t.Fatal("overflow should signal a gap and withhold acknowledgment")
+	}
+	<-b.stream.live
+	if !b.stream.receive(msg) {
+		t.Fatal("polling did not restore capacity")
+	}
+}
+
 func compressed(data []byte) []byte {
 	var out bytes.Buffer
 	w := zlib.NewWriter(&out)

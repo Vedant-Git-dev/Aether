@@ -173,7 +173,7 @@ async def test_provider_rechecks_before_reuse(change, monkeypatch):
         kit.loop._config.agent.result_lifetime_seconds = 1e-12
     kit.loop.submit_message(_msg("check"))
     await kit.loop._tick()
-    result = provider.calls[-1][1][-1].blocks[-1]
+    result = next(m for m in reversed(provider.calls[-1][1]) if m.role == "tool").blocks[-1]
     if change in ("deny", "approve", "disconnect", "account", "definition"):
         assert len(reads) == 1 and "original" not in result.content and result.status != "ok"
         assert bool(kit.approvals.created) == (change == "approve")

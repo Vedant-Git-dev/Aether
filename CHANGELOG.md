@@ -160,6 +160,23 @@ Notable changes to Aether are grouped by release. This project follows
 
 ### Fixed
 
+- Decision Traces now show WhatsApp requests, tool calls, rulings and replies
+  like other chat channels. Turns that read saved WhatsApp history still keep
+  recalled messages and the derived reply out of the trace, and turns
+  interrupted by an access change stay redacted.
+
+- When a tool loop stalls, Aether asks for a plain reply without executing
+  additional proposals. Tool discovery now distinguishes searches from exact
+  names, and the reasoning panel explains invalid inputs across apps separately
+  from permission denials.
+
+- WhatsApp now waits at most 30 seconds between reconnect attempts. After a
+  successful connection check, the next interruption starts with a one-second
+  retry delay instead of inheriting delays from earlier outages.
+- WhatsApp no longer misses the end of offline sync when opening a chat
+  stream. The bridge buffers larger message bursts and waits briefly for
+  room before reporting an overflow without acknowledging the message.
+
 - Background preparation now notices a newly connected search key without
   waiting for a chat and no longer rejects an allowed search or page read
   because the request includes a description for the activity log.
