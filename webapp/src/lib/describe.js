@@ -892,3 +892,20 @@ export function describeNotice(item) {
   if (item.queue_only) return "Listed here only. Separate alerts and reminders keep their own settings.";
   return "Not yet announced.";
 }
+
+export function describeFile(file) {
+  const types = { image: "Image", audio: "Recording", video: "Video", document: "Document" };
+  const sources = {
+    telegram: "Telegram", whatsapp_upload: "WhatsApp", generated: "Created by Aether",
+    edit: "Edited by Aether", screen: "Screen capture", workbench: "Work result",
+  };
+  return {
+    title: plainText(file.title) || "Untitled file",
+    source: sources[file.origin] || "Saved file",
+    type: types[file.kind] || "File",
+    state: file.working ? "Preparing for search" : file.prepared ? "Ready" : "Original only",
+    detail: plainText(file.plain || ""),
+    parents: file.parents.map((name) => plainText(name)).filter(Boolean).join(", "),
+    size: new Intl.NumberFormat(undefined, { style: "unit", unit: "kilobyte", maximumFractionDigits: 1 }).format(file.size / 1000),
+  };
+}

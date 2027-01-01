@@ -380,16 +380,48 @@ undo completed actions or retract data already sent to a provider.
 #### Owner uploads
 
 A confirmed owner upload uses the encrypted media store and a scoped file event.
-WhatsApp uploads are separate from mirrored messages: file access follows the
+The panel and both private owner channels can open stored owner uploads.
+Cross-channel search uses file content and separate file references, excluding
+the original request and chat history. Within WhatsApp, direct replies follow the
 owner, account, chat and enrolled link, not the rotating socket generation or
 permission counter. The current live guard still verifies access. Memory revision
-changes prevent reuse of older context. Telegram keeps its existing
+changes that affect access prevent reuse of older context. Profile-only edits
+retain the earliest eligible owner upload revision in the memory access row.
+A privacy change or invalidation resets that boundary. Upgrades begin at the
+current revision because the reason for earlier changes is unknown. Telegram keeps its existing
 account-bound scope. The same bytes in the same file scope reuse the blob.
 
 Conversation retrieval checks up to 16 recent visible uploads in the resident
 event index, rebuilt from PostgreSQL at startup. The current message or selected
-reply takes precedence over filename, prior exchange and content matches. At most
-two excerpts of 3,200 characters each accompany a follow-up, as untrusted data.
+reply takes precedence over filename, prior exchange and content matches. Both
+chats can search older scoped uploads through encrypted passage indexes. Explicit
+comparisons share a bounded evidence budget across their selected files.
+
+A personal question can resolve a single label in extracted text, including
+visible image text and saved transcripts. Search considers the entire saved
+transcript before selecting bounded excerpts. The request planner can supply up
+to three alternate labels. Telegram uses its existing planning call. On WhatsApp
+an unresolved English personal question with available uploads can trigger a
+separate planning call using only the current question. Search phrases supply
+neither facts nor permissions. Explicit replies and selected conversations take
+priority. With planning unavailable, direct content matching still works.
+
+Explicit file searches combine subject words, filenames and optional vector
+matches. Each vector candidate must resolve to a visible upload at the current
+memory revision and a visible original. Only saved excerpts count as evidence.
+The model is asked to cite the file, preserve exact values and clarify conflicts.
+For a personal lookup, the file selector can use a confirmed full name or an
+older multi-part Name entry. It searches for the field and the name together
+and favors same-line matches in either name order. The name alone cannot
+select a document. Repeating a question can reopen file search after an earlier
+miss. Within a turn, file search passes trusted owner references directly to
+inspection. Contact attachments retain their separate message checks. A
+successful read of one resolved owner file can carry its reference into a
+follow-up. Passage ranking favors coverage of distinct terms across pages.
+
+Unrecognized image text, missing transcripts and discarded originals can still
+limit answers.
+
 WhatsApp exchanges keep the source message references, not raw files or
 file-derived answers. Telegram keeps the references alongside the delivered
 reply in its encrypted transcript. They are only read in the same chat and
@@ -729,11 +761,19 @@ receipt. A missing row means finished or declined. Only an explicit restart can
 reopen it. A paused introduction uses the ordinary request planner to recognize a
 request to resume. No background job revisits it.
 
-During first contact or an active question, one bounded, tool-free reasoning call
+Both Telegram and WhatsApp support setup in a verified private owner chat.
+Existing users can reopen it explicitly to add missing details. The encrypted
+profile keeps preferred and full names separate and can store occupation,
+organization, focus, projects, interests, location, time zone, language, tone
+and standing instructions.
+
+During first contact or an active question, a bounded, tool-free reasoning call
 interprets the current text and proposes conversational wording. It sees the
 missing field names, not inbox data or past messages. A task still goes through
 normal planning and authorization. Direct answers must be exact spans of the
-owner's message, pass the profile checks and fill missing fields. Misinterpretation
+owner's message, pass the profile checks and fill missing fields. If some
+fields are exact and others are paraphrased, one retry within the original
+deadline can correct only the paraphrased fields. Misinterpretation
 is possible; check **Memory & Context**. Progress and new entries commit together
 under the workspace lock and profile revision guard. Replies and setup answers
 handled at ingress bypass ordinary event and transcript storage. No app connection,
@@ -803,6 +843,30 @@ approval records or execution history.
 
 ### Media
 
+`media_blobs` remains the original catalogue. Above 1 MiB new originals use sealed
+pieces and an authenticated manifest. Earlier single-envelope originals remain
+readable. Panel downloads support single byte ranges. Connectors and providers
+still accept whole files and enforce their own transfer limits.
+
+Leased PostgreSQL jobs build encrypted previews, passage locations and search
+data after intake. Missing Python readers fail startup. Decoding uses short-lived
+subprocesses with time and output limits, plus Linux memory and CPU limits.
+The worker uses the existing background budget; no extra service, model call or
+system multimedia installation is needed. The media quota counts original bytes,
+not indexes, database overhead or backups. Allow disk headroom. Pinning blocks
+quota eviction, not deliberate forgetting. Removing an original cascades to its
+pieces, source links, analysis and jobs. Clearing library search data leaves the
+original and separate conversation memory intact.
+
+The **Files & Media** panel includes Telegram and WhatsApp owner uploads.
+Mirrored chat attachments and contact files remain excluded. Search document
+contents, select multiple files to compare previews,
+download originals, look for visually similar images, keep files or repeat local
+processing. Edited media remembers its input originals. Similarity is perceptual,
+not identity recognition. Visual sampling can miss events; use a timestamp for a
+closer check. Numeric summaries cover literal numeric cells including subtotals;
+formulas are preserved but not executed.
+
 `src/aether/media/` keeps shared and generated media encrypted in Postgres under a quota
 with least-recently-used eviction. Quota checks serialize writers and exclude
 WhatsApp owner uploads and referenced imported WhatsApp attachments. Owner
@@ -816,15 +880,14 @@ A quoted or selected upload takes precedence over automatic work and app recall.
 The reasoning model sees the type, source reference, caption and a bounded
 excerpt. Video intake asks for a short overview rather than a transcript.
 For a read-only question requiring a closer look or spoken evidence, the
-selector can request inspection regardless of wording or language. With one
-selected original and an available viewer, the loop runs the ordinary authorized
+selector can request inspection regardless of wording or language. With selected originals and an available viewer, the loop runs the ordinary authorized
 read before answering, under the same timeout and audit checks. The answer
 model gets the result as untrusted evidence. Other file requests can still
 use the authorized inspection tool. For these detail-only follow-ups, the tool gate
 limits inspection to the selected file IDs and excludes unrelated searches,
 even if inspection fails. Sharing a video does not establish ownership
 or why it was recorded. Speech questions can use a separate audio track extracted
-in the configured sandbox under the media job budget. No track or no clear
+locally from the recording. No track or no clear
 words is not a quote. If the independent check cannot run, the video model may
 still inspect the original. Sampled frames provide no speech evidence. A
 successful inspection supplies evidence to the answer checker for that turn;

@@ -32,7 +32,14 @@ import asyncpg
 
 from ..authz.audit import AuditLog
 from ..config import ContactsConfig
-from ..scope import current_scope, in_model_context, require_access, scope_key, visible_event
+from ..scope import (
+    current_scope,
+    in_model_context,
+    require_access,
+    scope_key,
+    visible_event,
+    visible_upload,
+)
 from ..whatsapp_identity import contact, phone
 from .access import at_revision, revision
 from .commitments import OPEN, Commitment, Commitments
@@ -511,6 +518,12 @@ class EventStore:
             if save_original is not None and (original := await save_original(conn)):
                 stored_payload["media_id"] = original.media_id
             event_id = row["id"]
+            if kind in UPLOAD_KINDS and type(mid := stored_payload.get("media_id")) is int:
+                await conn.execute(
+                    "INSERT INTO media_sources(event_id,media_id) SELECT $1,id FROM media_blobs WHERE id=$2 ON CONFLICT DO NOTHING",
+                    event_id,
+                    mid,
+                )
             blob = self._cipher.encrypt_json(stored_payload, aad=f"events:payload_enc:{event_id}")
             sealed_meta_blob = self._cipher.encrypt_json(
                 sealed_meta, aad=f"events:meta_enc:{event_id}"
@@ -586,6 +599,11 @@ class EventStore:
             if old and await conn.fetchval("SELECT 1 FROM media_blobs WHERE id=$1", old):
                 raise ValueError("The original file does not match this message.")
             payload = {**event.payload, "media_id": original.media_id}
+            await conn.execute(
+                "INSERT INTO media_sources(event_id,media_id) VALUES($1,$2) ON CONFLICT DO NOTHING",
+                event.id,
+                original.media_id,
+            )
             await conn.execute(
                 "UPDATE events SET payload_enc=$2 WHERE id=$1",
                 event.id,
@@ -853,28 +871,34 @@ class EventStore:
         sources = [
             self._cipher.blind_token("source", name) for name in ("telegram", "gmail", "whatsapp")
         ]
-        rows = await self._pool.fetch(
-            "SELECT id, payload_enc, meta_enc, created_at FROM events WHERE source_token = ANY($1::bytea[]) AND ($2::bigint IS NULL OR id=$2) ORDER BY id DESC LIMIT 1000",
-            sources,
-            event_id,
-        )
-        for row in rows:
-            event = self._to_event(row)
-            if event.source == "whatsapp":
-                if self.whatsapp and self.whatsapp.visible(event.meta):
+        before = 2**63 - 1
+        while True:
+            rows = await self._pool.fetch(
+                "SELECT id, payload_enc, meta_enc, created_at FROM events WHERE source_token = ANY($1::bytea[]) AND ($2::bigint IS NULL OR id=$2) AND id<$3 ORDER BY id DESC LIMIT 128",
+                sources,
+                event_id,
+                before,
+            )
+            if not rows:
+                return
+            before = rows[-1]["id"]
+            for row in rows:
+                event = self._to_event(row)
+                if event.source == "whatsapp":
+                    if self.whatsapp and self.whatsapp.visible(event.meta):
+                        yield event
+                    continue
+                if event.kind == MAIL_KIND and event.source == MAIL_SOURCE:
+                    sender = Sender(platform="email", handle=event.meta.get("from_address", ""))
+                elif event.kind == "chat_message" and event.meta.get("scope") == "contact":
+                    sender = Sender(
+                        platform=event.source,
+                        handle=event.payload.get(SENDER_KEY, {}).get("handle", ""),
+                    )
+                else:
+                    continue
+                if sender.handle and listed_contact(self._contacts, event.source, sender):
                     yield event
-                continue
-            if event.kind == MAIL_KIND and event.source == MAIL_SOURCE:
-                sender = Sender(platform="email", handle=event.meta.get("from_address", ""))
-            elif event.kind == "chat_message" and event.meta.get("scope") == "contact":
-                sender = Sender(
-                    platform=event.source,
-                    handle=event.payload.get(SENDER_KEY, {}).get("handle", ""),
-                )
-            else:
-                continue
-            if sender.handle and listed_contact(self._contacts, event.source, sender):
-                yield event
 
     def visible_sources(self, ids):
         if not ids or not in_model_context():
@@ -1123,6 +1147,19 @@ class EventStore:
         )
         return [self._to_event(row) for row in rows]
 
+    async def upload_revisions(self, rev):
+        if rev is None:
+            return (None,)
+        first = await self._pool.fetchval(
+            "SELECT upload_revision FROM memory_access WHERE id=1 AND revision=$1", rev
+        )
+        return range(first if first is not None else rev, rev + 1)
+
+    async def matching_uploads(self, question, refs, revisions):
+        from ..media.library import archive
+
+        return await archive(self, question, refs, revisions)
+
     async def recent_uploads(self):
         """Only owner files in the current file scope, newest first."""
         if not scope_key():
@@ -1130,7 +1167,7 @@ class EventStore:
         if self._index is not None:
             return self._index.recent_uploads(UPLOAD_KINDS)
         return [
-            e for e in await self.recent(limit=200) if e.kind in UPLOAD_KINDS and visible_event(e)
+            e for e in await self.recent(limit=200) if e.kind in UPLOAD_KINDS and visible_upload(e)
         ][:16]
 
     async def recent(self, limit: int = 50, offset: int = 0) -> list[Event]:

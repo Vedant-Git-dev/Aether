@@ -6,6 +6,37 @@ Notable changes to Aether are grouped by release. This project follows
 
 ## [Unreleased]
 
+- Set up a shared owner profile in Telegram or WhatsApp. Add a full name for
+  document lookups separately from your preferred name, plus work or study
+  details, interests and reply preferences. Existing users can run `/setup`
+  again, or `/a /setup` in WhatsApp self-chat. Confirmed answers are kept.
+- Personal file questions can match your row in earlier documents. File
+  inspections retain the selected owner upload for follow-ups and can find
+  several names across pages. Restart after upgrading to apply the database
+  change that keeps uploads available across future profile edits. Earlier
+  privacy boundaries remain in place.
+
+- Ask about facts in earlier owner uploads without naming the file. Aether can
+  look for alternate wording in saved text, image descriptions and transcripts,
+  and show the source. Explicit file searches rank matching files and include
+  relevant excerpts. WhatsApp may use an extra planning call when a personal
+  question has no direct match.
+
+- Search older Telegram and WhatsApp owner uploads and check relevant pages,
+  spreadsheet cells, image regions and recording intervals. WhatsApp can answer
+  read-only caption questions. Presentation previews now follow slide order.
+  Owner transfers allow up to 64 MiB where the platform supports it. Update the
+  WhatsApp bridge with Aether for the larger transfers.
+- Browse saved Telegram and WhatsApp uploads in Files & Media and open them
+  from either private owner chat. Existing originals appear without re-uploading.
+  Compare previews, find similar images and protect files from quota cleanup.
+  Synced conversations and contact attachments keep their existing permissions.
+- Upgrade with the normal Aether installer (or reinstall the project with pip) and
+  restart. Required Python media readers ship as dependencies. No separate service,
+  database extension or system FFmpeg is required for reading files. The database
+  migration adds encrypted file pieces, local search data and resumable work.
+  Allow extra disk space as existing originals are indexed in the background.
+
 ## [0.3.0] - 2027-01-01
 
 You can now chat with Aether on WhatsApp, revisit earlier conversations,

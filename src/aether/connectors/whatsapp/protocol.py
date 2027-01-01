@@ -7,6 +7,7 @@ from typing import Annotated, Literal, Protocol, Self
 from pydantic import BaseModel, Field, model_validator
 
 from ...config import WhatsAppMode
+from ..attachments import MAX_ATTACHMENT_BYTES
 
 MAX_FRAME = 512 * 1024
 Reference = Annotated[str, Field(min_length=1, max_length=512, pattern=r"^\S+$")]
@@ -246,7 +247,7 @@ class Transfer(Conversation):
 class FileChunk(Model):
     operation: Reference
     offset: Counter
-    size: int = Field(gt=0, le=20 * 1024 * 1024)
+    size: int = Field(gt=0, le=MAX_ATTACHMENT_BYTES)
     chunk: str = Field(min_length=1, max_length=350000)
 
 

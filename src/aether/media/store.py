@@ -1,7 +1,7 @@
 """Encrypted media storage — the keep-what-was-shared half of media.
 
 Images, voice notes, videos, and generated files all become one
-AES-256-GCM blob per row, bound to the row id the same way event
+authenticated envelope or a series of sealed pieces, bound to the row id the same way event
 payloads are (memory/events.py). Plain columns are metadata only.
 
 The stored type is sniffed from magic bytes at put time; whatever the
@@ -32,13 +32,16 @@ from ..config import MediaConfig
 from ..memory.crypto import Cipher, CryptoError
 from ..memory.storage import PROTECTED_MEDIA, lock_media
 from ..scope import (
+    current_scope,
     eligible,
     in_model_context,
     owner_source,
     require_access,
     scope_key,
+    shared_upload,
     upload_scope,
 )
+from .pieces import blocks, read_bytes, seal_original
 
 log = logging.getLogger("aether.media")
 
@@ -120,7 +123,7 @@ class MediaSummary:
     media_type: str
     size: int
     origin: str
-    created_at: datetime
+    created_at: datetime | None
 
 
 class MediaStoreFull(Exception):
@@ -153,6 +156,7 @@ class MediaStore:
         duration_s: float | None = None,
         transaction=None,
         evict: bool = True,
+        parents: tuple[int, ...] = (),
     ) -> MediaRef:
         """Store bytes (or return the existing row for the same bytes).
         Raises MediaStoreFull when the quota is spent with nothing
@@ -162,6 +166,12 @@ class MediaStore:
         if transaction is None:
             await require_access()
         key = scope_key() if origin not in ("whatsapp", "contact_upload") else ""
+        owner_file = bool(
+            key and origin in ("edit", "generated") and current_scope().surface == "whatsapp"
+        )
+        if owner_file:
+            with upload_scope():
+                key = scope_key()
         mac = self._cipher.media_tag(data, origin, key)
         media_type = sniff_media_type(data)
         async with (
@@ -206,7 +216,8 @@ class MediaStore:
             ):
                 raise MediaStoreFull
             await self._make_room(conn, media_id)
-            blob = self._cipher.encrypt_bytes(data, aad=f"media:{AAD_COLUMN}:{media_id}")
+            blob = await seal_original(conn, self._cipher, media_id, data)
+            await conn.execute("INSERT INTO media_jobs(media_id) VALUES ($1)", media_id)
             meta_blob = self._cipher.encrypt_json(
                 {
                     "filename": filename,
@@ -216,6 +227,8 @@ class MediaStore:
                     "duration_s": duration_s,
                     "origin": origin,
                     "scope": key,
+                    "parents": list(parents),
+                    "owner_file": owner_file,
                 },
                 aad=f"media_blobs:meta_enc:{media_id}",
             )
@@ -288,9 +301,7 @@ class MediaStore:
         ):
             return None, "unavailable"
         try:
-            data = self._cipher.decrypt_bytes(
-                row["bytes_enc"], aad=f"media:{AAD_COLUMN}:{media_id}"
-            )
+            data = await read_bytes(self._pool, self._cipher, media_id, row)
         except CryptoError:
             log.warning("Could not read encrypted file contents.")
             return None, "unreadable"
@@ -312,12 +323,72 @@ class MediaStore:
             data=data,
         ), ""
 
+    async def catalogue(self, question, kind, similar, offset):
+        from .library import catalogue
+
+        return await catalogue(self, question, kind, similar, offset)
+
+    async def panel_original(self, media_id):
+        row = await self._pool.fetchrow(
+            "SELECT size,bytes_enc,meta_enc FROM media_blobs WHERE id=$1 AND NOT EXISTS(SELECT FROM whatsapp_messages WHERE media_id=$1)",
+            media_id,
+        )
+        meta = self._meta(row, media_id) if row else None
+        if (
+            not meta
+            or not self._visible(meta, panel=True)
+            or meta.get("origin") in ("contact_upload", "whatsapp")
+        ):
+            return None
+
+        def stream(start, stop):
+            return blocks(self._pool, self._cipher, media_id, row, start, stop)
+
+        return MediaSummary(
+            media_id, meta["filename"], meta["media_type"], row["size"], meta["origin"], None
+        ), stream
+
+    async def manage(self, media_id, action):
+        if not await self.panel_original(media_id):
+            return False
+        async with self._pool.acquire() as conn, conn.transaction():
+            await lock_media(conn)
+            if action in ("keep", "unpin"):
+                return (
+                    await conn.execute(
+                        "UPDATE media_jobs SET pinned=$2 WHERE media_id=$1",
+                        media_id,
+                        action == "keep",
+                    )
+                    == "UPDATE 1"
+                )
+            if action in ("analyze", "clear"):
+                updated = await conn.execute(
+                    "UPDATE media_jobs SET ready_at=CASE WHEN $2 THEN now() ELSE NULL END,attempts=0,report_enc=NULL,search_enc=NULL WHERE media_id=$1",
+                    media_id,
+                    action == "analyze",
+                )
+                await conn.execute("DELETE FROM media_segments WHERE media_id=$1", media_id)
+                return updated == "UPDATE 1"
+            if action == "remove":
+                return (
+                    await conn.execute(
+                        f"""DELETE FROM media_blobs WHERE id=$1 AND id NOT IN ({PROTECTED_MEDIA})
+                    AND NOT EXISTS(SELECT FROM whatsapp_messages WHERE media_id=$1)
+                    AND NOT EXISTS(SELECT FROM media_sources WHERE media_id=$1)
+                    AND NOT EXISTS(SELECT FROM media_jobs WHERE media_id=$1 AND pinned)""",
+                        media_id,
+                    )
+                    == "DELETE 1"
+                )
+        return False
+
     async def stored(self, media_id):
         return await self._pool.fetchval(
             "SELECT EXISTS(SELECT 1 FROM media_blobs WHERE id=$1)", media_id
         )
 
-    async def recent(self, limit: int = 8) -> list[MediaSummary]:
+    async def recent(self, limit: int | None = 8) -> list[MediaSummary]:
         """The newest stored blobs, metadata only — bytes stay sealed and
         no last-use is bumped, so listing never reshuffles eviction. The
         resolver's eyes: which files exist, what each sniffed as, and
@@ -352,10 +423,11 @@ class MediaStore:
         return summaries
 
     @staticmethod
-    def _visible(meta):
-        # Owner uploads follow enrollment, not a rotating socket lease. Do
-        # not change the scope of edits, generated files or contact media.
-        if meta.get("origin") == "whatsapp_upload":
+    def _visible(meta, *, panel=False):
+        if shared_upload(meta.get("origin"), meta.get("scope"), panel=panel):
+            return True
+        # Owner files follow enrollment, not a rotating socket lease.
+        if meta.get("origin") == "whatsapp_upload" or meta.get("owner_file"):
             with upload_scope():
                 return bool(meta.get("scope")) and eligible(meta["scope"])
         return eligible(
@@ -395,6 +467,7 @@ class MediaStore:
         # classify a blob under a retired key by comparing current blind tokens.
         eligible_sql = f"""id <> $1 AND key_version=$2 AND origin_token <> $3
             AND NOT EXISTS (SELECT 1 FROM whatsapp_messages WHERE media_id=media_blobs.id)
+            AND NOT EXISTS (SELECT 1 FROM media_jobs WHERE media_id=media_blobs.id AND pinned)
             AND id NOT IN ({PROTECTED_MEDIA})"""
         params = (
             media_id,

@@ -24,7 +24,7 @@ _TABLES = (
     "audit_pending, audit_log, write_operations, pending_approvals, events, identities, identity_handles, "
     "entity_notes, chat_messages, discussion_topics, scheduled_actions, routines_legacy, decision_traces, "
     "config_overrides, oauth_tokens, app_secrets, memory_chunks, daily_counters, "
-    "workbench_transfers, workbench_minutes, proactive_tasks, media_blobs, "
+    "workbench_transfers, workbench_minutes, proactive_tasks, media_pieces, media_segments, media_sources, media_jobs, media_blobs, "
     "processed_updates, provider_connections, provider_oauth_states, "
     "provider_sync_state, facts, commitments, commitment_reminders, alerts, "
     "alert_notifications, summaries, "
@@ -69,7 +69,7 @@ async def db():
     await run_migrations(pool)
     await pool.execute(f"TRUNCATE {_TABLES} RESTART IDENTITY")
     await pool.execute(
-        "UPDATE memory_access SET revision=0, controls_enc=NULL, key_version=NULL, attention_enc=NULL, attention_key_version=NULL"
+        "UPDATE memory_access SET revision=0, upload_revision=NULL, controls_enc=NULL, key_version=NULL, attention_enc=NULL, attention_key_version=NULL"
     )
     yield pool
     await pool.execute(f"TRUNCATE {_TABLES} RESTART IDENTITY")

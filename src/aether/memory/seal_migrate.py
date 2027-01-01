@@ -610,7 +610,9 @@ async def _retoken_proactive(conn: asyncpg.Connection, cipher: Cipher, row: asyn
 
 async def _retoken_media(conn: asyncpg.Connection, cipher: Cipher, row: asyncpg.Record) -> bool:
     try:
-        data = cipher.decrypt_bytes(row["bytes_enc"], aad=f"media:bytes_enc:{row['id']}")
+        from ..media.pieces import read_bytes
+
+        data = await read_bytes(conn, cipher, row["id"], row)
         meta = cipher.decrypt_json(row["meta_enc"], aad=f"media_blobs:meta_enc:{row['id']}")
     except CryptoError:
         return False
@@ -694,7 +696,7 @@ RETOKENIZE_JOBS: tuple[RetokenizeJob, ...] = (
     RetokenizeJob("chat_messages", "id, payload_enc", _retoken_chat),
     RetokenizeJob("memory_chunks", "id, meta_enc", _retoken_chunk),
     RetokenizeJob("proactive_tasks", "id, meta_enc", _retoken_proactive),
-    RetokenizeJob("media_blobs", "id, bytes_enc, meta_enc", _retoken_media),
+    RetokenizeJob("media_blobs", "id, size, bytes_enc, meta_enc", _retoken_media),
     RetokenizeJob("facts", "id, subject_identity_id, body_enc", _retoken_fact),
     RetokenizeJob("summaries", "id, kind, body_enc", _retoken_summary),
 )

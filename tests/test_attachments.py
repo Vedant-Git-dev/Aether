@@ -9,6 +9,7 @@ import base64
 import io
 import zipfile
 
+import pytest
 from fakes import FakeEventStore, FakeMediaStore, FakeProvider, FakeRegistry
 
 from aether.connectors.attachments import (
@@ -633,22 +634,15 @@ class TestExtraction:
         text = extract_doc_text("letter.pdf", "application/pdf", MINIMAL_PDF)
         assert "hello world" in text
 
-    def test_pdf_missing_dependency_is_distinguishable_and_actionable(
-        self, monkeypatch, caplog
-    ) -> None:
-        """A missing pypdf must not look like a corrupt file: it's logged
-        loudly (ERROR, naming the fix) instead of blending into the quiet
-        per-file WARNING every other extraction failure gets."""
+    @pytest.mark.parametrize("name", ["pypdf", "pypdfium2", "openpyxl", "defusedxml", "av", "PIL"])
+    def test_missing_reader_prevents_startup(self, monkeypatch, name):
         import sys
 
-        monkeypatch.setitem(sys.modules, "pypdf", None)  # simulates "not installed"
-        with caplog.at_level("ERROR", logger="aether.connectors.attachments"):
-            text = extract_doc_text("letter.pdf", "application/pdf", MINIMAL_PDF)
-        assert text == ""
-        error_records = [r for r in caplog.records if r.levelname == "ERROR"]
-        assert error_records, "missing pypdf must log at ERROR, not just the usual WARNING"
-        assert "pypdf" in error_records[0].message
-        assert "install" in error_records[0].message.lower()
+        from aether.media.reader import verify_readers
+
+        monkeypatch.setitem(sys.modules, name, None)
+        with pytest.raises(ImportError):
+            verify_readers()
 
     def test_pdf_unexpected_parsing_errors_still_degrade_quietly(self, caplog) -> None:
         """A genuine parsing failure (not a missing dependency) must keep

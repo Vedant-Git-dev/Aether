@@ -14,6 +14,7 @@ import AuditPage from "./pages/Audit.jsx";
 import TasksPage from "./pages/Tasks.jsx";
 import AlertsPage from "./pages/Alerts.jsx";
 import MemoryPage from "./pages/Memory.jsx";
+import FilesPage from "./pages/Files.jsx";
 import PolicyPage from "./pages/Policy.jsx";
 import AppsPage from "./pages/Apps.jsx";
 import ContactsPage from "./pages/Contacts.jsx";
@@ -25,6 +26,7 @@ const PAGES = {
   tasks: { title: "Tasks", el: TasksPage },
   alerts: { title: "Alerts", el: AlertsPage },
   memory: { title: "Memory & Context", el: MemoryPage },
+  files: { title: "Files & Media", el: FilesPage },
   audit: { title: "Audit Log", el: AuditPage },
   traces: { title: "Decision Traces", el: TracesPage },
   policy: { title: "Authorization & Policies", el: PolicyPage },

@@ -11,7 +11,7 @@ import pytest
 from e2e.dev_server import PairBridge
 
 from aether.config import AppConfig
-from aether.connectors.attachments import MAX_ATTACHMENT_BYTES, AttachmentProcessor
+from aether.connectors.attachments import MAX_CONTACT_BYTES, AttachmentProcessor
 from aether.connectors.whatsapp import WhatsAppConnector
 from aether.connectors.whatsapp.protocol import (
     Attachment,
@@ -271,17 +271,17 @@ async def test_stream_cap_and_false_lengths(link):
     for i, flags in enumerate([["view_once"], ["expired"], ["disappearing"]]):
         await s.receive(wa.access, message(str(i), flags=flags, attachments=[file(b.data)]))
     await s.receive(
-        wa.access, message("large", attachments=[file(b.data, size=MAX_ATTACHMENT_BYTES + 1)])
+        wa.access, message("large", attachments=[file(b.data, size=MAX_CONTACT_BYTES + 1)])
     )
     assert not b.fetches and not await anext(s.rows(pending=True), None)
     for i, size in enumerate([None, 1, None]):
-        b.data = b"x" * (MAX_ATTACHMENT_BYTES + (i != 2))
+        b.data = b"x" * (MAX_CONTACT_BYTES + (i != 2))
         await s.receive(
             wa.access, message("stream" + str(i), attachments=[file(b.data, size=size)])
         )
         row, _ = await pending(s)
         await s.download(wa.access, row)
-        assert await s.media.total_bytes() == (MAX_ATTACHMENT_BYTES if i == 2 else 0)
+        assert await s.media.total_bytes() == (MAX_CONTACT_BYTES if i == 2 else 0)
 
 
 async def test_transfer_withdrawal_and_quota(link, monkeypatch):

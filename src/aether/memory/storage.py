@@ -796,9 +796,12 @@ class MemoryAccess:
                 new.model_dump(), aad=f"memory_access:controls_enc:1:{rev + 1}"
             )
             await conn.execute(
-                "UPDATE memory_access SET revision=revision+1, controls_enc=$1,key_version=$2, attention_enc=NULL,attention_key_version=NULL WHERE id=1",
+                "UPDATE memory_access SET revision=revision+1, controls_enc=$1,key_version=$2,"
+                " upload_revision=CASE WHEN $3 THEN COALESCE(upload_revision,revision) END,"
+                " attention_enc=NULL,attention_key_version=NULL WHERE id=1",
                 blob,
                 self.cipher.key_id,
+                profile and new == old and not new.restricted,
             )
             if profile:
                 # Work, attachments and owner choices are primary records.
@@ -1309,7 +1312,7 @@ async def output_source(conn, cipher, kind, ref, rev):
     try:
         if kind == "artifact":
             row = await conn.fetchrow(
-                """SELECT meta_enc,bytes_enc FROM media_blobs WHERE id=$1
+                """SELECT meta_enc,bytes_enc,size FROM media_blobs WHERE id=$1
                 AND size<=16777216 AND NOT EXISTS (SELECT 1 FROM whatsapp_messages WHERE media_id=$1)
                 FOR SHARE""",
                 ref,
@@ -1319,7 +1322,9 @@ async def output_source(conn, cipher, kind, ref, rev):
             meta = cipher.decrypt_json(row["meta_enc"], f"media_blobs:meta_enc:{ref}")
             if meta.get("origin") not in ("generated", "edit") or not MediaStore._visible(meta):
                 raise OutputUnavailable(missing)
-            data = cipher.decrypt_bytes(row["bytes_enc"], f"media:bytes_enc:{ref}")
+            from ..media.pieces import read_bytes
+
+            data = await read_bytes(conn, cipher, ref, row)
             mime = sniff_media_type(data)
             if not mime.startswith(("image/", "video/")):
                 raise OutputUnavailable(missing)
@@ -1492,3 +1497,119 @@ async def topic_version(conn, scope, token):
         scope,
         token,
     )
+
+
+# Encrypted media: keep the query surface here, independent of codecs and model adapters.
+
+
+async def save_media_piece(conn, mid, ordinal, sealed):
+    return await conn.execute(
+        "INSERT INTO media_pieces(media_id, ordinal, bytes_enc) VALUES ($1,$2,$3)",
+        mid,
+        ordinal,
+        sealed,
+    )
+
+
+async def media_piece(conn, mid, ordinal):
+    return await conn.fetchval(
+        "SELECT bytes_enc FROM media_pieces WHERE media_id=$1 AND ordinal=$2", mid, ordinal
+    )
+
+
+async def unlinked_media_events(conn, before, sources):
+    return await conn.fetch(
+        """SELECT id,payload_enc,meta_enc,created_at FROM events
+            WHERE id<$1 AND source_token=ANY($2::bytea[])
+            AND NOT EXISTS (SELECT FROM media_sources WHERE event_id=events.id)
+            ORDER BY id DESC LIMIT 128""",
+        before,
+        sources,
+    )
+
+
+async def link_media_events(conn, pairs):
+    return await conn.executemany(
+        "INSERT INTO media_sources(event_id,media_id) SELECT e.id,m.id FROM events e, media_blobs m WHERE e.id=$1 AND m.id=$2 ON CONFLICT DO NOTHING",
+        pairs,
+    )
+
+
+async def pending_media(conn):
+    return await conn.fetchrow(
+        "SELECT media_id,size FROM media_jobs JOIN media_blobs ON id=media_id WHERE ready_at<=now() ORDER BY ready_at,media_id DESC LIMIT 1"
+    )
+
+
+async def claim_media_job(conn, mid):
+    return await conn.fetchval(
+        "UPDATE media_jobs SET ready_at=now()+interval '90 seconds', attempts=attempts+1 WHERE media_id=$1 AND ready_at<=now() RETURNING ready_at",
+        mid,
+    )
+
+
+async def media_job_input(conn, mid):
+    return await conn.fetchrow("SELECT size,meta_enc,bytes_enc FROM media_blobs WHERE id=$1", mid)
+
+
+async def lock_media_job(conn, mid, lease):
+    return await conn.fetchval(
+        "SELECT attempts FROM media_jobs WHERE media_id=$1 AND ready_at=$2 FOR UPDATE", mid, lease
+    )
+
+
+async def retry_media_job(conn, mid):
+    return await conn.execute(
+        "UPDATE media_jobs SET ready_at=now()+interval '2 minutes' WHERE media_id=$1", mid
+    )
+
+
+async def delete_media_passages(conn, mid):
+    return await conn.execute("DELETE FROM media_segments WHERE media_id=$1", mid)
+
+
+async def write_media_passages(conn, passages):
+    return await conn.executemany(
+        "INSERT INTO media_segments(media_id,ordinal,body_enc) VALUES ($1,$2,$3)", passages
+    )
+
+
+async def finish_media_job(conn, mid, report, lookup):
+    return await conn.execute(
+        "UPDATE media_jobs SET ready_at=NULL,report_enc=$2,search_enc=$3 WHERE media_id=$1",
+        mid,
+        report,
+        lookup,
+    )
+
+
+async def read_media_passages(conn, mid, wanted):
+    return await conn.fetch(
+        "SELECT ordinal,body_enc FROM media_segments WHERE media_id=$1 AND ($2::integer[] IS NULL OR ordinal=ANY($2)) ORDER BY ordinal",
+        mid,
+        wanted,
+    )
+
+
+async def upload_archive_batch(conn, before):
+    return await conn.fetch(
+        """SELECT e.id,e.payload_enc,e.meta_enc,e.created_at,s.media_id FROM events e
+            LEFT JOIN media_sources s ON s.event_id=e.id WHERE e.id<$1
+            AND (e.upload_token IS NOT NULL OR s.media_id IS NOT NULL)
+            ORDER BY e.id DESC LIMIT 128""",
+        before,
+    )
+
+
+async def media_indexes(conn, ids):
+    return await conn.fetch(
+        "SELECT media_id,search_enc FROM media_jobs WHERE media_id=ANY($1::bigint[]) AND ready_at IS NULL",
+        ids,
+    )
+
+
+async def panel_files(conn):
+    return await conn.fetch("""SELECT id, meta_enc, size, created_at, ready_at, pinned, report_enc, search_enc
+        FROM media_blobs JOIN media_jobs ON media_id=id
+        WHERE NOT EXISTS (SELECT FROM whatsapp_messages WHERE media_id=media_blobs.id)
+        ORDER BY created_at DESC,id DESC""")

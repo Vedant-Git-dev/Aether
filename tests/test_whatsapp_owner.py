@@ -1811,3 +1811,169 @@ async def test_unresolved_restored_file_never_offers_unrelated_actions(chat, db)
     await loop._tick()
     assert len(answer.calls) == 2
     assert {spec.name for spec in answer.calls[-1][2]} == {"message__send", "message__ask"}
+
+
+@pytest.mark.parametrize("chat", [True, False], indirect=True)
+async def test_owner_caption_can_ask_about_file_but_cannot_run_actions(chat):
+    wa, b, kit, writes = chat
+    kit.loop._events = wa.sync.events
+    provider = FakeProvider([Turn(text="The schedule says Friday.")])
+    b.data = b"Schedule: Friday"
+    kit.loop._providers = FakeRegistry(provider)
+    kit.loop._attachments = AttachmentProcessor(
+        kit.loop._providers, wa.sync.events, media=wa.sync.media
+    )
+    prefix = "/a " if wa.identity.owner == ACCOUNT else ""
+    await wa.sync.receive(
+        wa.access,
+        incoming(
+            wa, "question", prefix + "When is it?", flags=["caption"], attachments=[file(b.data)]
+        ),
+    )
+    await kit.loop._tick()
+    assert not writes and len(provider.calls) == 1 and not provider.calls[0][2]
+    assert "Friday" in b.sent[-1].text
+
+
+async def test_personal_fact_from_saved_file_after_reconnect(chat):
+    wa, bridge, kit, _ = chat
+    loop = kit.loop
+    loop._events = wa.sync.events
+    answers = FakeProvider([Turn(text="ZX-056")])
+    loop._providers = FakeRegistry(answers)
+    loop._attachments = AttachmentProcessor(loop._providers, wa.sync.events, media=wa.sync.media)
+    bridge.data = b"Member ID: ZX-056"
+    prefix = "/a " if wa.identity.owner == ACCOUNT else ""
+    await wa.sync.receive(
+        wa.access,
+        incoming(wa, "upload", prefix + "save", flags=["caption"], attachments=[file(bridge.data)]),
+    )
+    await loop._tick()
+    assert "File saved" in bridge.sent[-1].text
+    await wa.stop()
+    await wa.resume_link()
+    loop._planner = FakeProvider(
+        [
+            Turn(
+                text='{"context":"ordinary","destination":"conversation","lookup":true,"change":"","file_queries":["member id"]}'
+            )
+        ]
+    )
+    await wa.sync.receive(
+        wa.access, incoming(wa, "later", prefix + "What is my membership identifier?")
+    )
+    await loop._tick()
+    assert loop._planner.calls
+    assert "Member ID: ZX-056" in answers.calls[-1][1][-1].text
+
+
+@pytest.mark.parametrize("chat", [True, False], indirect=True)
+async def test_private_owner_setup_in_whatsapp(chat, db):
+    from test_introduction import result
+
+    from aether.workspace import Workspace
+
+    wa, bridge, kit, _ = chat
+    loop = with_history(wa, kit, db)
+    ws = loop._workspace = Workspace(db, cipher=wa.store.cipher)
+    await ws.ensure_scaffold()
+    loop._planner = FakeProvider(
+        [result("answer", full_name="Sam Rivera", name="Sam", focus="design", tone="short")]
+    )
+    prefix = "/a " if wa.identity.owner == ACCOUNT else ""
+    for key, text in [
+        ("begin", "/setup"),
+        ("answers", "Sam Rivera, call me Sam, design, short"),
+        ("edit", "/profile Full name: Sam Diaz"),
+    ]:
+        await wa.sync.receive(wa.access, incoming(wa, key, prefix + text))
+        await loop._tick()
+        if key == "begin":
+            assert "full name" in bridge.sent[-1].text
+        if key == "answers":
+            assert "Full name: Sam Rivera" in {e.text for e in await ws.profile()}
+    assert {e.text for e in await ws.profile()} == {
+        "Name: Sam",
+        "Full name: Sam Diaz",
+        "Focus: design",
+        "Tone: short",
+    }
+    assert not kit.connector.sent
+    assert not await db.fetchval("SELECT count(*) FROM chat_messages")
+
+
+async def test_find_then_view_owner_pdf_keeps_file_for_next_people(chat, db):
+    from fakes import recorded_rounds
+    from test_attachments import MINIMAL_PDF
+    from test_native_tools import NativeKit
+
+    from aether.llm.types import ToolCall
+
+    wa, bridge, kit, _ = chat
+    loop = kit.loop
+    loop._events, loop._media = wa.sync.events, wa.sync.media
+    models = FakeRegistry(FakeProvider([]))
+    loop._attachments = AttachmentProcessor(models, loop._events, media=loop._media)
+    loop._tools = NativeKit(
+        events=loop._events, media=loop._media, providers=models, surfaces=loop._surfaces
+    ).registry
+    bridge.data = MINIMAL_PDF.replace(b"hello world", b"Jo 34 Li 52")
+    await wa.sync.receive(
+        wa.access,
+        incoming(
+            wa,
+            "original",
+            "save",
+            flags=["caption"],
+            attachments=[file(bridge.data, filename="list.pdf", media_type="application/pdf")],
+        ),
+    )
+    await loop._tick()
+    assert "File saved" in bridge.sent[-1].text
+    mid = await db.fetchval("SELECT id FROM media_blobs")
+    await wa.stop()
+    await wa.resume_link()
+    answers = FakeProvider(
+        [
+            Turn(
+                tool_calls=[
+                    ToolCall("load", "tools__load", {"ids": ["media__find", "media__view"]})
+                ]
+            ),
+            Turn(
+                tool_calls=[
+                    ToolCall(
+                        "find",
+                        "media__find",
+                        {"match": "list.pdf", "_plain": "Finding the document."},
+                    )
+                ]
+            ),
+            Turn(
+                tool_calls=[
+                    ToolCall(
+                        "open",
+                        "media__view",
+                        {
+                            "media_id": mid,
+                            "event_id": 9999,
+                            "question": "Check Jo",
+                            "_plain": "Reading the document.",
+                        },
+                    )
+                ]
+            ),
+            Turn(text="Jo 34"),
+            Turn(text="Li 52"),
+        ]
+    )
+    loop._providers = FakeRegistry(answers)
+    await wa.sync.receive(wa.access, incoming(wa, "lookup", "Find the roster I sent and check Jo"))
+    await loop._tick()
+    rounds = recorded_rounds(answers.calls[-1][1])
+    assert rounds[-1][0]["status"] == "ok", rounds
+    assert wa.sync.dialogue[-1].file_refs == ("original",)
+    loop._planner = FakeProvider([Turn(text='{"choice":1,"local":true}')])
+    await wa.sync.receive(wa.access, incoming(wa, "next", "and for Li?"))
+    await loop._tick()
+    assert "Li 52" in answers.calls[-1][1][-1].text

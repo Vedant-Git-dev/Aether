@@ -150,3 +150,14 @@ def test_a_shared_image_chunk_names_its_file_and_media_id() -> None:
     # no id stored (the pre-media days, or a full store): the chunk still
     # carries the description alone rather than inventing an anchor
     assert _chunk_text("telegram", "shared_image", {"description": "a cat"}) == [("", "a cat")]
+
+
+async def test_natural_search_finds_an_old_video_even_without_an_event():
+    store = await _store_with_files()
+    await store.put(_MP4 + b"two", filename="laptop-tour.mp4", origin="telegram")
+    for i in range(50):
+        await store.put(_PNG + bytes([i]), filename=f"recent-{i}.png", origin="telegram")
+    kit = NativeKit(media=store)
+    result = await kit.run("find_media", {"match": "video of the laptop tour"})
+    assert "laptop-tour.mp4" in result and "recent-" not in result
+    assert "laptop.mp4" in await kit.run("find_media", {"match": "laptop.mp4"})

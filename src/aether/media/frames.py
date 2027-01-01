@@ -1,13 +1,4 @@
-"""Video frames through the workbench — ffmpeg in a throwaway sandbox.
-
-The perception ladder's middle rung: when no video model takes a shared
-video directly, the bytes travel to a cloud sandbox (the only place
-ffmpeg lives), six evenly spaced frames come back, and the image model
-reads those. The job charges the same media sandbox-jobs budget as every
-other media job, and every reason it returns is plain words with no
-paths and no ids — the payload note says what happened, and the agent
-phrases the reply.
-"""
+"""Local timestamped perception and the legacy workbench adapter."""
 
 from __future__ import annotations
 
@@ -246,3 +237,33 @@ class FrameWatcher:
             frames=frames,
             duration_seconds=float(duration) if isinstance(duration, (int, float)) else None,
         )
+
+
+class LocalFrames:
+    """Production reader: no cloud runner or system FFmpeg for perception."""
+
+    async def watch(self, video, media_type, label, *, at=None, ending=False):
+        import base64
+
+        from .reader import decode
+
+        result = await decode(video, "frames", mime=media_type, at=at, ending=ending)
+        frames = {
+            f"{time:012.3f}": base64.b64decode(image)
+            for time, image in zip(result.get("times", ()), result.get("frames", ()), strict=True)
+        }
+        return WatchOutcome(
+            frames,
+            result.get("duration"),
+            "" if frames else "No frames could be read from the requested interval.",
+        )
+
+    async def audio_track(self, video, media_type):
+        import base64
+
+        from .reader import decode
+
+        result = await decode(video, "audio", mime=media_type)
+        if result.get("silent"):
+            return b""
+        return base64.b64decode(result["audio"]) if result.get("audio") else None
