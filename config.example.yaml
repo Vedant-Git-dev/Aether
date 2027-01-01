@@ -83,8 +83,8 @@ authz:
   # optional (default: 24)
   approval_ttl_hours: 24.0
 
-# Initial level for a fresh database and maximum ongoing-work level.
-# Existing owner choices never increase on restart.
+# The first startup with the assistant upgrade raises even a lower ceiling
+# to delegation. Later changes to the ceiling or owner choice are respected.
 # "off" | local | learning | handoff | delegation
 continuity_ceiling: delegation
 
@@ -129,6 +129,9 @@ tools:
   manifest_audit: enforce
 
 proactive:
+  interval_minutes: 30
+  # No daily task limit. Token, sandbox and notification limits still apply.
+  max_tasks_per_day: null
   # optional (default: true)
   enabled: true
   skills:

@@ -249,7 +249,9 @@ def create_app(
         # --- chat-made config: rows merge onto the live config, in place ----
         # Before anything reads a section — an authz or allowlist override
         # must already be in effect when the first Policy and store are built.
-        config_manager = ConfigManager(ConfigOverrides(pool, cipher), settings, config)
+        overrides = ConfigOverrides(pool, cipher)
+        await overrides.upgrade_assistant(config)
+        config_manager = ConfigManager(overrides, settings, config)
         await config_manager.bootstrap()
         app.state.config_manager = config_manager
 

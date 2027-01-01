@@ -246,10 +246,11 @@ immediately and survive restart. If another session changed them, refresh
 before trying again. If the store cannot be read, Aether stops processing
 new chat rather than assuming permission. The top-level deployment setting
 `continuity_ceiling` limits the **Ongoing work** choices available to the owner.
-On a new database the saved choice starts at this limit, **Delegation** by
-default. Set a lower limit before first startup to start there instead.
-Upgrades and restores keep existing choices, including **Off**. Raising the
-limit never raises a saved choice. To increase it manually, select each level
+The first startup with this upgrade sets both the ceiling and the saved
+choice to **Delegation**, including on an older database restored without
+the upgrade marker. Changing the file ceiling to a different value after
+that startup restores control to the file. Later increases to the ceiling
+leave the saved choice alone. To increase it manually, select each level
 in order and wait for “Memory choices saved”. Each includes the ones above it:
 
 | Ceiling | What the owner can enable |
@@ -296,10 +297,25 @@ memory choice suspends ongoing work.
 
 Before upgrading, stop all instances, save an encrypted database backup and
 keep the matching current and previous keys separately. Record the application
-version and last applied migration. Review the defaults below: to avoid new
-model calls or worker activity, explicitly set `memory.summaries`,
-`memory.query_rerank` and `proactive.enabled` to `false` before startup.
-Review overrides in Settings as well. Start one compatible instance.
+version and last applied migration. Start one compatible instance.
+
+**The first startup overrides earlier privacy and activity choices.** It
+turns off private chat and enables recent context, history, personalization,
+connected sources and Delegation. If these choices change, Aether clears
+temporary context and work evidence, abandons queued or failed deliveries
+and starts a new scope for upload recall. It also enables enrichment,
+query routing, result review, summaries, all five background skills,
+reminders, alerts and model-written alert wording. Relevant content may
+reach your configured model and incur charges before you open Settings.
+
+The upgrade raises shorter check intervals to 30 minutes and keeps longer
+intervals. It removes existing daily task caps. Lower token, sandbox,
+notification and alert limits rise to the defaults below. Higher budgets
+and extra skills remain. Aether stores changes as encrypted
+overrides without rewriting the file. Use Settings or `/config` to change or
+reset them after startup and Memory → Privacy to change memory choices.
+Subsequent restarts respect these edits. Keep the database and its encryption
+key together.
 Startup applies forward migrations and checks
 saved choices. If interrupted, restart the same build; do not drop tables or
 reset the controls row. No migration assigns a chat to an old transcript,
@@ -493,8 +509,8 @@ import use a passphrase.
 | Key | Default | Notes |
 | --- | --- | --- |
 | `enabled` | `true` | The worker reads this live each cycle. Explicit off settings and pauses still apply. |
-| `interval_minutes` | `30` | |
-| `max_tasks_per_day` | `3` | |
+| `interval_minutes` | `30` | Minutes between worker checks |
+| `max_tasks_per_day` | `null` | Unlimited tasks by default. Set an optional cap after upgrading. Zero blocks new tasks. |
 | `max_tokens_per_day` | `100000` | |
 | `max_sandbox_minutes_per_day` | `20` | |
 | `notify_daily_cap` | `5` | Results delivered per day |
@@ -552,8 +568,8 @@ approval may show what you are being asked to change or send. **Useful** and
 ask for the saved draft in an originally bound private chat. A replacement
 account does not inherit earlier work. Subject to permissions, each direction
 can be checked once per six-hour local window. Quiet hours, missing connections
-and shared budgets can delay or skip checks. The default limit of three tasks
-per day is shared across all skills, not three per direction. A planned
+and shared budgets can delay or skip checks. Any optional daily task cap
+applies across all skills. A planned
 reassessment is not an alarm. Use a reminder for a hard deadline.
 
 #### Waiting replies and promises

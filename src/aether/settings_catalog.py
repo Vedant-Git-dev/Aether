@@ -306,7 +306,7 @@ SETTINGS_GROUPS: tuple[GroupSpec, ...] = (
     GroupSpec(
         key="proactive",
         title="Background work",
-        note="The worker is off by default and every cap is a hard stop.",
+        note="The worker checks every 30 minutes by default and stops at your daily limits.",
         fields=(
             FieldSpec(
                 path="proactive.enabled",
@@ -326,7 +326,8 @@ SETTINGS_GROUPS: tuple[GroupSpec, ...] = (
             FieldSpec(
                 path="proactive.max_tasks_per_day",
                 label="Daily task cap",
-                hint="The most background tasks one day may run.",
+                hint="Leave blank for unlimited tasks. Enter zero to stop new tasks.",
+                none_ok=True,
             ),
             FieldSpec(
                 path="proactive.max_tokens_per_day",

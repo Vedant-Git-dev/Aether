@@ -6,6 +6,18 @@ Notable changes to Aether are grouped by release. This project follows
 
 ## [Unreleased]
 
+- **Review privacy and costs before upgrading.** The first startup turns off
+  private chat, enables all memory sources and raises ongoing work and its
+  ceiling to Delegation, even for existing owners. Changes to memory choices
+  clear temporary context and work evidence, cancel queued notifications and
+  start a new upload recall scope. The worker, all built-in skills, summaries,
+  search review, reminders and alerts turn on. Checks default to 30 minutes.
+  The upgrade keeps longer intervals and removes existing daily task caps.
+  Lower token, sandbox, notification and alert limits rise to the defaults. Connected
+  content can reach your model and incur charges immediately. Start one
+  instance, then review Memory → Privacy and Settings. Later edits persist.
+  See [upgrade details](docs/reference/configuration.md#memory-choices-and-recovery).
+
 - Apps refreshes when you return from browser sign-in. Drive and Docs show
   when your Google account is connected but still needs file access.
   GitHub browser sign-in no longer asks for unsupported offline access.

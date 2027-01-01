@@ -47,11 +47,14 @@ from .config import (
 )
 from .config_validation import REQUIRED_SETTINGS_PATHS, is_missing, owner_id_error
 from .connectors import build_messaging_connectors
+from .memory.access import LEGACY
 from .memory.crypto import Cipher, CryptoError
+from .memory.storage import MemoryAccess
 
 log = logging.getLogger("aether.config_store")
 
 _AAD = "config_overrides:value_enc:"
+_ASSISTANT_VERSION = "_assistant_defaults_v1"
 
 # the plain-words apply note for a path whose consumers read config on
 # every use — no hook needed, the user just deserves to know when it bites
@@ -220,6 +223,49 @@ def _plain_validation_error(exc: ValidationError, path: str) -> str:
     return f"{path} can't be {shown} — {need}."
 
 
+def assistant_upgrades(config: AppConfig, overrides: dict[str, Any]) -> dict[str, Any]:
+    """Restore assistant features and daily limits while preserving higher budgets."""
+    defaults = AppConfig()
+    changes: dict[str, Any] = {}
+    for path in (
+        "memory.enrichment",
+        "memory.query_pipeline",
+        "memory.query_rerank",
+        "memory.summaries",
+        "proactive.enabled",
+        "proactive.reminders_enabled",
+        "alerts.enabled",
+        "alerts.compose_wording",
+    ):
+        section, field = path.split(".")
+        if overrides.get(path, getattr(getattr(config, section), field)) is not True:
+            changes[path] = True
+
+    for path in (
+        "proactive.interval_minutes",
+        "proactive.max_tokens_per_day",
+        "proactive.max_sandbox_minutes_per_day",
+        "proactive.notify_daily_cap",
+        "alerts.daily_cap",
+    ):
+        section, field = path.split(".")
+        target = getattr(getattr(defaults, section), field)
+        current = overrides.get(path, getattr(getattr(config, section), field))
+        if not isinstance(current, (int, float)) or current < target:
+            changes[path] = target
+
+    if overrides.get("proactive.max_tasks_per_day", config.proactive.max_tasks_per_day) is not None:
+        changes["proactive.max_tasks_per_day"] = None
+
+    skills = overrides.get("proactive.skills", config.proactive.skills)
+    if not isinstance(skills, list) or not all(isinstance(name, str) for name in skills):
+        skills = config.proactive.skills
+    missing = [name for name in defaults.proactive.skills if name not in skills]
+    if missing:
+        changes["proactive.skills"] = [*skills, *missing]
+    return changes
+
+
 class ConfigOverrides:
     """The durable layer: one row per setting path, the value encrypted and
     bound to that path. The settings.py one-shot upsert shape — the AAD
@@ -229,11 +275,50 @@ class ConfigOverrides:
         self._pool = pool
         self._cipher = cipher
 
+    async def upgrade_assistant(self, config: AppConfig) -> None:
+        """Claim this data migration and write encrypted settings atomically."""
+        async with self._pool.acquire() as conn, conn.transaction():
+            store = ConfigOverrides(conn, self._cipher)
+            # Remember the old file ceiling only until the operator edits it.
+            # The marker also serializes overlapping startups and survives resets.
+            aad = _AAD + _ASSISTANT_VERSION
+            ceiling = config.continuity_ceiling
+            marker = self._cipher.encrypt_json({"value": ceiling}, aad=aad)
+            claimed = await conn.fetchval(
+                "INSERT INTO config_overrides (path, value_enc) VALUES ($1, $2) "
+                "ON CONFLICT DO NOTHING RETURNING path",
+                _ASSISTANT_VERSION,
+                marker,
+            )
+            if claimed:
+                changes = assistant_upgrades(config, await store.load())
+                for path, value in changes.items():
+                    await store.upsert(path, value)
+                access = MemoryAccess(self._pool, self._cipher)
+                rev, current = await access.read(conn)
+                target = LEGACY.model_copy(update={"continuity": "delegation"})
+                if current != target:
+                    async with access.change(target, expected=rev, connection=conn):
+                        pass
+            else:
+                marker = await conn.fetchval(
+                    "SELECT value_enc FROM config_overrides WHERE path=$1 FOR UPDATE",
+                    _ASSISTANT_VERSION,
+                )
+                previous = self._cipher.decrypt_json(marker, aad=aad)["value"]
+                if previous != ceiling:
+                    if previous is not None:
+                        await store.upsert(_ASSISTANT_VERSION, None)
+                    return
+        config.continuity_ceiling = "delegation"
+
     async def load(self) -> dict[str, Any]:
         """{path: value} for every stored override. A row that can't be
         decrypted (key rotation, drift) is skipped with a warning — boot
         must never crash over a stale row."""
-        rows = await self._pool.fetch("SELECT path, value_enc FROM config_overrides")
+        rows = await self._pool.fetch(
+            "SELECT path, value_enc FROM config_overrides WHERE path <> $1", _ASSISTANT_VERSION
+        )
         out: dict[str, Any] = {}
         for row in rows:
             try:
@@ -1292,9 +1377,14 @@ class ConfigManager:
         if name == "proactive":
             p = live.proactive
             state = "on" if p.enabled else "off"
+            limit = (
+                "no daily task limit"
+                if p.max_tasks_per_day is None
+                else f"at most {p.max_tasks_per_day} tasks a day"
+            )
             return (
                 f"proactive: background work {state} · every {_plain_value(p.interval_minutes)}min"
-                f" · at most {p.max_tasks_per_day} tasks a day · skills: "
+                f" · {limit} · skills: "
                 f"{', '.join(p.skills) or 'none'}"
             )
         if name == "workbench":

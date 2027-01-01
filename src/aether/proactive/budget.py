@@ -10,6 +10,7 @@ the cycle simply finds nothing allowed and comes back next interval.
 from __future__ import annotations
 
 import logging
+import math
 from typing import Protocol
 
 from ..config import ProactiveConfig
@@ -48,24 +49,32 @@ class Budget:
         counters = DailyCounters(conn)
         if await Budget(counters, self._config).exhausted(day):
             return False
-        return await counters.reserve(day, "tasks", self._config.max_tasks_per_day)
+        limit = self._config.max_tasks_per_day
+        if limit is None:
+            await counters.bump(day, "tasks")
+            return True
+        return await counters.reserve(day, "tasks", limit)
 
-    async def room(self, day: str | None = None) -> int:
+    async def room(self, day: str | None = None) -> int | float:
         """How many more tasks may run today — zero the moment any budget
         is spent (fail-safe: a cycle never starts a task it can't pay
-        for), otherwise the task cap's remaining gap."""
+        for), otherwise the remaining slots or infinity without a task cap."""
         if await self.exhausted(day) is not None:
             return 0
         day = day or today()
+        limit = self._config.max_tasks_per_day
+        if limit is None:
+            return math.inf
         tasks = await self._counters.value(day, "tasks")
-        return max(0, self._config.max_tasks_per_day - tasks)
+        return max(0, limit - tasks)
 
     async def exhausted(self, day: str | None = None) -> str | None:
         """Which budget is spent, in plain words — None when there's room.
         The worker logs this once per skipped cycle, not per task."""
         day = day or today()
         for counter, limit in _COUNT_LIMITS:
-            if await self._counters.value(day, counter) >= getattr(self._config, limit):
+            cap = getattr(self._config, limit)
+            if cap is not None and await self._counters.value(day, counter) >= cap:
                 return f"today's {counter.removesuffix('s').replace('_', ' ')} budget"
         seconds = await self._counters.value(day, "sandbox_seconds")
         if seconds >= self._config.max_sandbox_minutes_per_day * 60:

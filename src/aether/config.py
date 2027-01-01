@@ -509,7 +509,7 @@ class ProactiveConfig(BaseModel):
     # costs nothing but the look
     interval_minutes: float = 30.0
     # the daily brakes: tasks claimed, LLM tokens, sandbox time
-    max_tasks_per_day: int = 3
+    max_tasks_per_day: int | None = Field(default=None, ge=0)
     max_tokens_per_day: int = 100_000
     max_sandbox_minutes_per_day: int = 20
     # the notification brake for results (quiet hours ride their own budget)

@@ -116,8 +116,8 @@ which operations need approval.
 #### Continuity controls and tested limits
 
 **Availability:** The default deployment ceiling permits all four levels.
-A fresh database starts at that ceiling (Delegation by default). An upgrade
-never raises an existing choice. The owner can change levels in **Memory &
+The assistant upgrade sets new and existing installations to Delegation once,
+including installations with a lower ceiling. Later owner edits persist. The owner can change levels in **Memory &
 Context**. Lowering the ceiling withdraws higher levels at restart. See
 [memory choices](../reference/configuration.md#memory-choices-and-recovery)
 for upgrade and recovery instructions. The checks below use disposable
@@ -958,7 +958,7 @@ authorizes the worker. Other methods and inputs are not supported.
 
 The worker checks one requirement per cycle in that order. It stops at a
 mismatch, an unverified result, the deadline, or the end of the list. Each
-attempt uses one shared daily task slot, at most three per plan. A full daily
+attempt counts toward any optional daily task cap, at most three per plan. A full daily
 budget waits without extending the deadline. No model, sandbox, network call,
 notification or approval is available to this skill. A local measurement is
 verified against the selected bytes. The reservation and result commit together

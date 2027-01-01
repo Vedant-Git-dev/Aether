@@ -172,8 +172,7 @@ The multi-select questions start with nothing selected; use Space to add.
    Then **main model**, read from `config.example.yaml`.
 4. **Semantic memory** - on (Gemini embeddings) or off. On requires a Gemini key.
    This is separate from ongoing work. A new database starts at **Delegation**
-   unless you lower `continuity_ceiling` before first startup. Existing choices
-   are not raised. See [memory controls](../reference/configuration.md#memory-choices-and-recovery).
+   and this upgrade sets existing installations to that level once. See [memory controls](../reference/configuration.md#memory-choices-and-recovery).
 5. **Optional services** (multi-select) - read from the "Optional services"
    table in `docs/quickstart.md`: web search, voice-note transcription, image
    generation, background jobs. Screen capture is deliberately omitted.

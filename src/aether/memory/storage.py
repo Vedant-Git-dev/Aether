@@ -779,13 +779,16 @@ class MemoryAccess:
             return False
 
     @asynccontextmanager
-    async def change(self, preferences=None, *, expected=None, invalidate=False, profile=False):
+    async def change(
+        self, preferences=None, *, expected=None, invalidate=False, profile=False, connection=None
+    ):
         """Publish the revision and the whole cleanup in one transaction.
 
         No retry queue to drain after a crash. Unattributed derived caches
         cannot safely be split, so retire them rather than replaying them.
         """
-        async with self.pool.acquire() as conn, conn.transaction():
+        acquire = self.pool.acquire() if connection is None else nullcontext(connection)
+        async with acquire as conn, conn.transaction():
             rev, old = await self.read(conn)
             if expected is not None and rev != expected:
                 raise AccessChanged
