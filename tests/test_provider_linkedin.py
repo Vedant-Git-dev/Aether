@@ -172,6 +172,7 @@ async def test_full_linkedin_scope_registers_identity_and_posting() -> None:
         registry,
     )
     assert await runtime.register_tools() == 2
+    assert (await runtime.feed())["apps"][0]["missing_scopes"] == ()
     assert registry.get("linkedin__get_profile") is not None
     assert registry.get("linkedin__create_post") is not None
 

@@ -63,6 +63,30 @@ def test_github_token_card_connects_and_disconnects(page, live_server, token) ->
     page.wait_for_selector('[data-testid="provider-github"]:has-text("Not connected")')
 
 
+def test_returning_from_consent_refreshes_drive_and_docs(page, live_server, token) -> None:
+    _set_token(page, token)
+    callback = f"{live_server}/api/oauth/google/callback"
+    page.goto(f"{callback}?code=mail-calendar&state=e2e")
+    cards = [page.get_by_test_id(f"provider-{app}") for app in ("drive", "docs")]
+    for card in cards:
+        card.get_by_role("button", name="Allow file access").wait_for()
+        assert "Account connected" in card.inner_text()
+        assert "the files you pick" in card.get_by_test_id("scope-note").inner_text()
+    assert page.get_by_test_id("drive-picker").count() == 0
+
+    consent = page.context.new_page()
+    consent.goto(f"{callback}?code=e2e&state=e2e")
+    consent.close()
+    page.bring_to_front()
+    # Headless Chromium can keep background tabs focused.
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    for card in cards:
+        card.get_by_role("button", name="Disconnect").wait_for()
+        assert "3 actions" in card.inner_text()
+        assert card.get_by_test_id("scope-note").count() == 0
+    page.get_by_test_id("drive-picker").wait_for()
+
+
 def test_drive_picker_setup_is_saved_from_the_panel(page, live_server, token) -> None:
     _set_token(page, token)
     page.goto(f"{live_server}/#/apps")

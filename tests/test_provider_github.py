@@ -367,6 +367,18 @@ def _oauth_connection() -> ProviderConnection:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("profile_org", ["read:user read:org", "user write:org", "user admin:org"])
+async def test_github_oauth_feed_accepts_normalized_grants(profile_org: str) -> None:
+    connection = _oauth_connection()
+    connection.scopes = f"repo notifications {profile_org}"
+    runtime = _runtime(_Store(connection), _OAuth())
+    app = (await runtime.feed())["apps"][0]
+    assert "offline_access" not in app["requested_scopes"]
+    assert app["missing_scopes"] == ()
+    assert app["actions"] == 9
+
+
+@pytest.mark.asyncio
 async def test_pat_mode_registers_eight_tools_and_oauth_registers_nine() -> None:
     token_runtime = _runtime(_Store(_token_connection()), _OAuth())
     assert await token_runtime.register_tools() == 8

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -567,6 +568,42 @@ def test_a_narrower_grant_is_audited_as_missing() -> None:
     assert requested == ("read",)
     assert granted == ("read",)
     assert missing == ()
+
+
+async def test_refresh_cannot_overwrite_new_google_file_access() -> None:
+    original = ProviderConnection("google", "oauth", scopes="openid email profile")
+    store = FakeStore(original)
+    started = asyncio.Event()
+    resume = asyncio.Event()
+
+    class DelayedOAuth(FakeOAuth):
+        async def refresh(self, provider, connection):
+            started.set()
+            await resume.wait()
+            return await store.upsert(replace(connection, access_token="refreshed"))
+
+        async def exchange(self, provider, *, code, state):
+            return await store.upsert(
+                replace(original, scopes=f"{original.scopes} {provider.picker_scope}")
+            )
+
+    runtime = _runtime(
+        store,
+        DelayedOAuth(),
+        lambda request: httpx.Response(200),
+        definitions=[GOOGLE_PROVIDER],
+    )
+    refresh = asyncio.create_task(runtime._refresh(replace(original)))
+    await asyncio.wait_for(started.wait(), timeout=2)
+    callback = asyncio.create_task(runtime.handle_callback("google", code="code", state="state"))
+    await asyncio.sleep(0)
+    resume.set()
+    await asyncio.gather(refresh, callback)
+
+    apps = {app["key"]: app for app in (await runtime.feed())["apps"]}
+    for key in ("drive", "docs"):
+        assert apps[key]["actions"] == 3
+        assert apps[key]["missing_scopes"] == ()
 
 
 @pytest.mark.parametrize("include_files", [True, False])

@@ -984,6 +984,12 @@ class ProviderRuntime:
             for alias in ("email", "profile"):
                 if f"https://www.googleapis.com/auth/userinfo.{alias}" in effective:
                     effective.add(alias)
+        elif provider.key == "github":
+            # GitHub omits narrower scopes covered by a broader grant.
+            if "user" in effective:
+                effective.add("read:user")
+            if effective.intersection({"admin:org", "write:org"}):
+                effective.add("read:org")
         missing = tuple(scope for scope in requested if scope not in effective)
         return requested, granted, missing
 
@@ -1110,7 +1116,8 @@ class ProviderRuntime:
         provider = self._provider(connection.provider)
         if self._oauth is None or self._store is None:
             raise ProviderNotConfigured("provider connections are disabled")
-        lock = self._locks.setdefault(f"refresh:{provider.key}", asyncio.Lock())
+        # An older refresh must finish before a callback saves additional grants.
+        lock = self._locks.setdefault(f"apps:{provider.key}", asyncio.Lock())
         async with lock:
             fresh = await self._store.get(provider.key)
             if fresh is None:

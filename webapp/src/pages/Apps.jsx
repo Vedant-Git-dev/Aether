@@ -1,13 +1,14 @@
 // What Aether can see and act through: the chat surfaces that are on, the
 // apps and tool servers Aether acts through, and the chat surfaces the walk
 // can still switch on. Everything here reflects live backend state.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import WhatsApp from "../components/WhatsApp.jsx";
 import { Button, Card, Field, SectionLabel } from "../components/ui.jsx";
 import EmptyState, { NoToken } from "../components/EmptyState.jsx";
 import IntegrationCard, { BrandLogo } from "../components/IntegrationCard.jsx";
 import GooglePicker from "../components/GooglePicker.jsx";
 import { useToast } from "../components/Toasts.jsx";
+import { plainText } from "../lib/describe.js";
 import { api, hasToken } from "../lib/api.js";
 import { assetUrl, ASSET_V } from "../lib/assets.js";
 
@@ -59,8 +60,9 @@ function ProviderCard({ app, onConnect, onDisconnect, onSaveClient, onSaveToken,
   const needsAccess = connected && app.actions === 0;
   // a narrower grant hides some actions without breaking the connection
   const scopeGap = connected && (app.missing_scopes || []).length > 0;
+  const googleFiles = needsAccess && app.provider === "google" && ["drive", "docs"].includes(app.key);
   const statusText = needsAccess
-    ? "Access needed"
+    ? `Account connected${app.identity ? ` — ${app.identity}` : ""}`
     : connected
       ? `Connected${app.identity ? ` — ${app.identity}` : ""} · ${app.actions} action${app.actions === 1 ? "" : "s"}`
       : reauth
@@ -68,7 +70,7 @@ function ProviderCard({ app, onConnect, onDisconnect, onSaveClient, onSaveToken,
         : app.setup_required
           ? "Setup needed"
           : "Not connected";
-  const statusTone = needsAccess || scopeGap ? "warn" : connected ? "ok" : reauth || app.setup_required ? "warn" : "idle";
+  const statusTone = needsAccess ? "idle" : scopeGap ? "warn" : connected ? "ok" : reauth || app.setup_required ? "warn" : "idle";
   const canSwitchMode = (app.auth_modes || []).includes("oauth") && app.default_auth_mode === "token";
   const alternateMode = app.auth_mode === "oauth" ? "token" : "oauth";
   const alternateLabel = app.auth_mode === "oauth" ? "Use a token" : "Use browser sign-in";
@@ -223,16 +225,18 @@ function ProviderCard({ app, onConnect, onDisconnect, onSaveClient, onSaveToken,
           {app.poll_note}
         </div>
       ) : null}
-      {app.scope_note ? (
+      {scopeGap && app.scope_note ? (
         <div className="text-xs text-warning" data-testid="scope-note">
-          {app.scope_note}
+          {plainText(app.scope_note)}
         </div>
       ) : null}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="min-w-[9rem] flex-1 text-xs text-ink-3">
           {needsAccess
-            ? "Add this app's access without disconnecting the others."
+            ? googleFiles
+              ? "Drive and Docs share one permission for files you choose."
+              : "No actions are available with this account’s current permissions."
             : connected
               ? "What Aether may do is governed by the policy gate."
               : "Connect to let Aether use this app."}
@@ -261,7 +265,7 @@ function ProviderCard({ app, onConnect, onDisconnect, onSaveClient, onSaveToken,
             </>
           ) : (
             <Button type="button" kind="primary" onClick={() => connect(app.auth_mode)} disabled={busy}>
-              {needsAccess ? "Add access" : reauth ? "Reconnect" : app.setup_required ? "Set up" : "Connect"}
+              {needsAccess ? (googleFiles ? "Allow file access" : "Add access") : reauth ? "Reconnect" : app.setup_required ? "Set up" : "Connect"}
             </Button>
           )}
         </div>
@@ -296,20 +300,36 @@ export default function AppsPage({ tab }) {
   const [providers, setProviders] = useState(undefined); // undefined = not tried, null = not wired
   const [error, setError] = useState("");
 
+  const providerRequest = useRef(0);
+  const refreshProviders = useCallback(async () => {
+    const request = ++providerRequest.current;
+    try {
+      const result = await api("/api/providers");
+      if (request === providerRequest.current && result) setProviders(result);
+    } catch {
+      if (request === providerRequest.current) setProviders(null);
+    }
+  }, []);
+
   const load = useCallback(async () => {
     try {
       const d = await api("/api/settings/apps");
-      setData(d);
-      if (tab === "services") {
-        try { setProviders(await api("/api/providers")); }
-        catch { setProviders(null); }
-      }
+      if (d) setData(d);
+      setError("");
+      if (tab === "services") await refreshProviders();
     } catch (err) {
       setError(err.message);
     }
-  }, [tab]);
+  }, [tab, refreshProviders]);
 
-  useEffect(() => { if (hasToken()) load(); }, [load]);
+  useEffect(() => {
+    if (!hasToken()) return;
+    load();
+    if (tab !== "services") return;
+    // Consent finishes in another tab and can update several apps at once.
+    window.addEventListener("focus", refreshProviders);
+    return () => window.removeEventListener("focus", refreshProviders);
+  }, [load, refreshProviders, tab]);
 
   const connectProvider = async (app, mode) => {
     try {

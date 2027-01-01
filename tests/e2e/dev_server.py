@@ -1897,6 +1897,7 @@ class FakeProviderRuntime:
     def __init__(self) -> None:
         self.client_configured = False
         self.google_apps: set[str] = set()
+        self.google_file_access = False
         self.identity = ""
         self.github_connected = False
         self.github_identity = ""
@@ -1979,8 +1980,22 @@ class FakeProviderRuntime:
             "status": "active" if connected else "not_connected",
             "identity": self.identity if connected else "",
             "auth_mode": "oauth",
-            "scopes": ["https://www.googleapis.com/auth/drive.file"],
-            "actions": 3 if connected else 0,
+            "scopes": ["https://www.googleapis.com/auth/drive.file"]
+            if not connected or self.google_file_access
+            else [
+                "openid",
+                "email",
+                "profile",
+                *self._app()["scopes"],
+                *self._calendar_app()["scopes"],
+            ],
+            "actions": 3 if connected and self.google_file_access else 0,
+            "missing_scopes": ["https://www.googleapis.com/auth/drive.file"]
+            if connected and not self.google_file_access
+            else [],
+            "scope_note": "Aether still needs: the files you pick — reconnect to grant it."
+            if connected and not self.google_file_access
+            else "",
             "setup_required": not self.client_configured,
             "setup_url": "https://console.cloud.google.com/apis/credentials",
             "setup_steps": [
@@ -2274,6 +2289,7 @@ class FakeProviderRuntime:
                 account_label=self.linkedin_identity,
                 access_token="token",
             )
+        self.google_file_access = code != "mail-calendar"
         self.google_apps = {"gmail", "calendar", "drive", "docs"}
         self.identity = "me@example.com"
         return ProviderConnection(

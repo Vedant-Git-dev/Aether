@@ -25,7 +25,6 @@ GITHUB_READ_USER = "read:user"
 GITHUB_REPO = "repo"
 GITHUB_NOTIFICATIONS = "notifications"
 GITHUB_READ_ORG = "read:org"
-GITHUB_OFFLINE = "offline_access"
 
 _HEADERS = {
     "Accept": "application/vnd.github+json",
@@ -696,7 +695,6 @@ GITHUB_APP = AppDefinition(
         GITHUB_REPO,
         GITHUB_NOTIFICATIONS,
         GITHUB_READ_ORG,
-        GITHUB_OFFLINE,
     ),
     tools=(
         _TOOL_LIST_ISSUES,

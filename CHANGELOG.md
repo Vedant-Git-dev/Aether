@@ -6,6 +6,10 @@ Notable changes to Aether are grouped by release. This project follows
 
 ## [Unreleased]
 
+- Apps refreshes when you return from browser sign-in. Drive and Docs show
+  when your Google account is connected but still needs file access.
+  GitHub browser sign-in no longer asks for unsupported offline access.
+
 - Apps no longer asks you to reconnect Google when it returns full permission
   URLs for email and profile access. Existing connections work after a restart.
 
