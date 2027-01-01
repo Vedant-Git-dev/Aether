@@ -24,14 +24,14 @@ export default function TraceRow({ t, open, detail, onToggle }) {
         data-testid="trace-head"
         onClick={() => onToggle(t.id)}
         aria-expanded={open ? "true" : "false"}
-        className={`flex w-full items-center gap-3 px-4 py-3 text-left transition-colors ${
+        className={`grid w-full grid-cols-[auto_1fr_auto] items-center gap-x-3 gap-y-1 px-4 py-3 sm:flex text-left transition-colors ${
           open ? "bg-subtle/45" : "hover:bg-subtle/60"
         }`}
       >
         <span className="w-[104px] shrink-0 whitespace-nowrap font-mono text-[10.5px] text-ink-3">{fmtTime(t.at)}</span>
         <span className="w-[92px] shrink-0 truncate text-[11.5px] text-ink-3">{TRACE_KINDS[t.kind] || humanize(t.kind)}</span>
-        <span className="min-w-0 flex-1 truncate text-sm text-ink">{traceLabel(t)}</span>
-        <Icon name="arrow" className={`h-3.5 w-3.5 shrink-0 text-ink-3 transition-transform ${open ? "rotate-90" : ""}`} />
+        <span className="col-span-2 row-start-2 min-w-0 flex-1 wrap-anywhere sm:truncate text-sm text-ink">{traceLabel(t)}</span>
+        <Icon name="arrow" className={`col-start-3 row-span-2 row-start-1 h-3.5 w-3.5 shrink-0 text-ink-3 transition-transform ${open ? "rotate-90" : ""}`} />
       </button>
       {open && (
         <div className="border-t border-[var(--aether-hairline)] bg-subtle/30 px-4 py-4">

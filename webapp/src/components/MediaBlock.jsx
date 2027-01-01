@@ -28,7 +28,7 @@ export default function MediaBlock({ mediaId }) {
     };
   }, [mediaId]);
 
-  if (!shown) return null;
+  if (!shown) return <p role="status">Loading preview…</p>;
   if (shown === "gone") {
     return (
       <div data-testid="media-gone" className="mt-1 text-xs text-ink-3">
@@ -69,5 +69,5 @@ export default function MediaBlock({ mediaId }) {
       />
     );
   }
-  return null;
+  return <p>Preview unavailable for this file type.</p>;
 }

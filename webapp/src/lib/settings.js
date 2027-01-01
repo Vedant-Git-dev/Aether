@@ -16,7 +16,7 @@ export const SECTION_META = [
   { key: "messaging", group: "Connections", title: "Chat surfaces", icon: "chat", feed: true },
   { key: "mcp_servers", group: "Connections", title: "App servers", icon: "server", feed: true },
   { key: "credentials", group: "Connections", title: "Credentials", icon: "key" },
-  { key: "profile", group: "You", title: "What Aether knows about you", icon: "user" },
+  { key: "profile", group: "You", title: "Profile", icon: "user" },
   { key: "workspace", group: "You", title: "Workspace files", icon: "docs" },
   { key: "personality", group: "You", title: "Personality", icon: "pen" },
   { key: "access", group: "You", title: "Access", icon: "lock" },

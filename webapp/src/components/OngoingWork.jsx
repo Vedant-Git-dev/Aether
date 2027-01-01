@@ -4,7 +4,7 @@ import { ActiveHandoff, HandoffEditor } from "./WorkHandoff.jsx";
 import { OutputEditor, OutputHistory } from "./WorkOutputs.jsx";
 import { api } from "../lib/api.js";
 import { describeWork, plainText } from "../lib/describe.js";
-import { Button, Card, SectionLabel } from "./ui.jsx";
+import { Button, Card, Loading } from "./ui.jsx";
 
 const DETAILS = {
   objective: "Objective", constraints: "Constraints", success: "Success criteria",
@@ -85,7 +85,7 @@ function Editor({ edit, choices, busy, save, close }) {
   );
 }
 
-export default function OngoingWork({ onChange }) {
+export default function OngoingWork() {
   const [page, setPage] = useState(null);
   const [edit, setEdit] = useState(null);
   const [choices, setChoices] = useState([]);
@@ -186,15 +186,16 @@ export default function OngoingWork({ onChange }) {
     setTopics(null);
     clearPreviews(n => n + 1);
     setBusy(true);
-    onChange?.();
     try { setPage(await api(path)); }
     catch { setPage(null); setNote("Could not check the latest work. Refresh before trying again."); }
     finally { setBusy(false); }
   }
 
-  if (!note && !page?.enabled && !page?.items.length && !cursor) return null;
+  if (!page && !note) return <Loading />;
+  if (!note && !page?.enabled && !page?.items.length && !cursor) {
+    return <p>Ongoing work is off. Check <a href="#/memory/controls" className="underline">memory privacy settings</a>.</p>;
+  }
   return <section className="mb-6" aria-label="Ongoing work">
-    <SectionLabel>Ongoing work</SectionLabel>
     <Card className="grid gap-3 p-4 text-sm">
       <p>Saving an objective never schedules actions or approves a request. Linked records stay independent.</p>
       <p role="status">{note}</p>
@@ -214,7 +215,7 @@ export default function OngoingWork({ onChange }) {
           <Button disabled={busy} onClick={() => begin("start", null, null, null, null, topic)}>Review as work</Button>
         </div>)}
       </div>}
-      {page?.items.map(item => <details key={item.id} open={item.status !== "archived"} className="border-t border-line pt-3">
+      {page?.items.map((item, index) => <details key={item.id} open={index === 0 && item.status !== "archived"} className="border-t border-line pt-3">
         <summary className="cursor-pointer font-medium">{plainText(item.title)} · {describeWork(item.status)}{item.selected && " · Selected"}</summary>
         {Object.entries(DETAILS).map(([field, label]) => item[field] && <p key={field}>{label}: {plainText(item[field])}</p>)}
         {item.confirmations?.map(line => <p key={line}>{plainText(line)}</p>)}

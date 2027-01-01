@@ -240,7 +240,7 @@ unconfirmed-result safeguards still apply.
 
 ### Owner memory choices
 
-Use **Memory & Context** in the signed-in panel. Wait for “Memory choices
+Use **Memory → Privacy** in the signed-in panel. Wait for “Memory choices
 saved” before you send a message. The choices are installation-wide, apply
 immediately and survive restart. If another session changed them, refresh
 before trying again. If the store cannot be read, Aether stops processing
@@ -313,7 +313,7 @@ Changing the choice removes temporary sources and work notice settings,
 stops pending replies and invalidates old links and draft checks. Review any
 in-flight action against its receipt before issuing a new request.
 
-- **Inspect or correct:** Open Memory & Context, inspect the source behind a
+- **Inspect or correct:** Open **Memory → Profile & promises**, inspect the source behind a
   claim, then correct your profile or preview Forget. Check the updated entry
   before continuing. To stop optional use without erasing the record, pause
   the relevant source or personalization.
@@ -432,7 +432,7 @@ contribute messages from other accounts, even with filtering off.
 
 WhatsApp is disabled by default. The optional `messaging.whatsapp` section
 accepts `enabled` (a boolean) and `mode` (`personal` or `dedicated`). Link the account
-in Apps & Permissions to set both automatically. A missing mode or
+in **Apps → Chat channels** to set both automatically. A missing mode or
 binding leaves the connector disconnected. Never put WhatsApp device keys,
 owner identities or tokens in settings.
 
@@ -505,7 +505,7 @@ import use a passphrase.
 #### Ongoing responsibilities and private drafts
 
 1. Connect a private owner chat and the apps you want Aether to read. Check
-   **Tasks → Ongoing responsibilities** for the list of private chats. There is no
+   **Tasks → Responsibilities** for the list of private chats. There is no
    separate draft destination: **every** ready, enabled, bound owner chat
    (Telegram and WhatsApp) is a destination for new prepared work.
    Disable any unwanted messaging surface before connecting mail.
@@ -582,7 +582,7 @@ while both messages match in the 50 most recent events. Only a matching
 thread, sender, recipients, action and shared wording qualify. A later
 correction, forgetting the update or an expired match can make a suggestion
 eligible again. This does not cancel a reminder or mark anything done.
-Review the excerpt in **Memory & Context**. Choose **Still open** to reject
+Review the excerpt in **Memory → Profile & promises**. Choose **Still open** to reject
 the match, or **Mark done** to close the promise locally. Neither sends a reply.
 
 ### `tools`

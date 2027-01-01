@@ -1,34 +1,24 @@
-/* Aether panel — Tailwind v4, CSS-first config.
-   Semantic variables flip under [data-theme="dark"], so utilities
-   (bg-card, text-ink-2, border-line) follow the theme with no per-element
-   dark: prefixes anywhere.
-
-   The mood is an early-morning control desk: flat graphite and ink surfaces,
-   instrument hairlines, and one brass signal lamp that appears only where
-   Aether is waiting on a human. No glass, no wash, no glow. Motion is limited
-   to the short state changes a control needs; nothing decorative moves. */
+/* Shared colors and typography for the panel. */
 @import "tailwindcss";
 
 @theme {
   --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, "Helvetica Neue", Arial, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
 
-  --color-surface: #f6f6f8;
+  --color-surface: #ffffff;
   --color-card: #ffffff;
-  --color-subtle: #f0f1f4;
+  --color-subtle: #f0f0f2;
   --color-line: rgba(22, 24, 28, 0.10);
   --color-line-strong: rgba(22, 24, 28, 0.22);
 
   --color-ink: #16181c;
   --color-ink-2: #4f545d;
-  --color-ink-3: #71767f;
+  --color-ink-3: #62656d;
 
-  /* the one accent: a brass signal lamp. It marks what is waiting on you,
-     what you can act on, and what is selected — never a fill, never decor. */
-  --color-accent: #8a5a00;
+  --color-accent: #26282e;
   --color-on-accent: #ffffff;
 
-  --color-success: #157a3e;
+  --color-success: #365883;
   --color-warning: #8a5a00;
   --color-danger: #b3261e;
 }
@@ -42,25 +32,25 @@
 
   --color-ink: #ecedf0;
   --color-ink-2: #a2a6ae;
-  --color-ink-3: #7c828c;
+  --color-ink-3: #a5a7af;
 
-  --color-accent: #d9a441;
+  --color-accent: #f2f2f4;
   --color-on-accent: #17181c;
 
-  --color-success: #55c585;
+  --color-success: #abc6ec;
   --color-warning: #d9a441;
   --color-danger: #e5736a;
 }
 
 :root {
   color-scheme: light;
-  --aether-rail: #fbfbfc;
+  --aether-rail: #f6f6f7;
   --aether-hairline: rgba(22, 24, 28, 0.10);
   --aether-raise: 0 1px 2px rgba(16, 20, 28, 0.05);
   --aether-popover: #ffffff;
   --aether-card-shadow: none;
   /* a switch is a state, not a call for attention — it stays on the ramp */
-  --aether-switch-on: #2f343c;
+  --aether-switch-on: var(--color-accent);
 }
 
 [data-theme="dark"] {
@@ -70,7 +60,7 @@
   --aether-raise: none;
   --aether-popover: #1b1d22;
   --aether-card-shadow: none;
-  --aether-switch-on: #5b616b;
+  --aether-switch-on: #686d77;
 }
 
 *:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
@@ -95,13 +85,13 @@ body {
 .aether-card {
   background: var(--color-card);
   border: 1px solid var(--aether-hairline);
-  border-radius: 12px;
+  border-radius: 6px;
   box-shadow: var(--aether-card-shadow);
 }
 .aether-popover {
   background: var(--aether-popover);
   border: 1px solid var(--aether-hairline);
-  border-radius: 12px;
+  border-radius: 6px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
 }
 /* the toast keeps its meaning-coded edge on top of the quiet popover */
@@ -114,12 +104,12 @@ body {
 .aether-inset {
   background: var(--color-subtle);
   border: 1px solid var(--aether-hairline);
-  border-radius: 8px;
+  border-radius: 6px;
 }
 .aether-field {
   background: var(--color-card);
   border: 1px solid var(--color-line-strong);
-  border-radius: 8px;
+  border-radius: 6px;
   color: var(--color-ink);
   transition: border-color 140ms ease, box-shadow 140ms ease;
 }
@@ -148,40 +138,39 @@ body {
 .aether-card thead tr { border-bottom: 1px solid var(--aether-hairline); }
 .aether-card tbody tr:hover { background: color-mix(in srgb, var(--color-ink) 3%, transparent); }
 
-/* The active channel: a surface step and a hairline, with the lamp lit on the
-   icon only. No pill, no ring, no glow. */
-.aether-nav-active {
-  background: color-mix(in srgb, var(--color-ink) 6%, transparent);
-  box-shadow: inset 0 0 0 1px var(--aether-hairline);
-}
-.aether-nav-active svg { color: var(--color-accent); opacity: 1; }
+button:not(:disabled), summary { cursor: pointer; }
+input { accent-color: var(--color-accent); }
 
-/* filter bars and tab strips share the same quiet edge */
-.aether-toolbar {
-  background: var(--color-card);
-  border: 1px solid var(--aether-hairline);
-  border-radius: 10px;
-  box-shadow: var(--aether-raise);
-}
-
-.aether-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 10px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  color: var(--color-ink-2);
-  font-size: 12.5px;
-  font-weight: 400;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
-}
-.aether-tab:hover { color: var(--color-ink); background: color-mix(in srgb, var(--color-ink) 5%, transparent); }
-.aether-tab[data-active="1"] {
-  background: var(--color-subtle);
-  border-color: var(--aether-hairline);
+.aether-nav-active, .settings-nav-item[data-active="1"] {
+  background: color-mix(in srgb, var(--color-ink) 8%, transparent);
   color: var(--color-ink);
+}
+.aether-toolbar { padding-inline: 0; }
+
+.section-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 26px;
+  margin-bottom: 24px;
+  border-bottom: 1px solid var(--color-line-strong);
+}
+.section-tabs a {
+  padding: 8px 2px;
+  margin-bottom: -1px;
+  border-bottom: 2px solid transparent;
+  color: var(--color-ink-2);
+  font-size: 14px;
+  font-weight: 500;
+}
+.section-tabs a:hover { color: var(--color-ink); background: var(--color-subtle); }
+.section-tabs a[aria-current] {
+  color: var(--color-accent);
+  border-color: currentColor;
+  font-weight: 600;
+}
+@media (max-width: 639px) {
+  .section-tabs { gap: 0 4px; margin-bottom: 16px; }
+  .section-tabs a { padding: 10px 8px; font-size: 14px; }
 }
 
 /* one list row: a hairline seam and a hover that barely lifts */
@@ -202,9 +191,6 @@ input[type="number"]::-webkit-inner-spin-button {
 
 /* ---------- the settings workspace ---------- */
 
-.settings-stage {
-  position: relative;
-}
 
 .settings-scroll {
   scrollbar-width: thin;
@@ -229,11 +215,6 @@ input[type="number"]::-webkit-inner-spin-button {
   color: var(--color-ink-2);
 }
 .settings-nav-item:hover { color: var(--color-ink); background: color-mix(in srgb, var(--color-ink) 5%, transparent); }
-.settings-nav-item[data-active="1"] {
-  color: var(--color-ink);
-  background: color-mix(in srgb, var(--color-ink) 6%, transparent);
-  box-shadow: inset 0 0 0 1px var(--aether-hairline);
-}
 .settings-nav-item[data-active="1"] svg {
   color: var(--color-accent);
   opacity: 1;
@@ -256,7 +237,7 @@ input[type="number"]::-webkit-inner-spin-button {
 .quiet-field {
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: 6px;
   color: var(--color-ink-2);
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
@@ -333,9 +314,6 @@ input[type="number"]::-webkit-inner-spin-button {
 .aether-switch:checked { background: var(--aether-switch-on); }
 .aether-switch:checked::after { transform: translateX(16px); }
 .aether-switch:disabled { opacity: 0.4; cursor: default; }
-.aether-switch-button { padding: 0; border: 1px solid transparent; }
-.aether-switch-button[aria-checked="true"] { background: var(--aether-switch-on); }
-.aether-switch-button[aria-checked="true"]::after { transform: translateX(16px); }
 [data-theme="dark"] .aether-switch::after { background: #f5f6f9; }
 
 /* the segmented control used for appearance choices */
@@ -374,8 +352,8 @@ input[type="number"]::-webkit-inner-spin-button {
 /* small column heads and quiet section labels: sentence case, no tracking */
 .surface-head {
   color: var(--color-ink-3);
-  font-size: 11.5px;
-  font-weight: 500;
+  font-size: 14px;
+  font-weight: 600;
   letter-spacing: 0;
 }
 .surface-row { border-top: 1px solid var(--aether-hairline); }
@@ -386,9 +364,47 @@ input[type="number"]::-webkit-inner-spin-button {
   .quiet-field,
   .aether-switch,
   .aether-switch::after,
-  .aether-tab,
   .aether-row,
   .segmented > button {
     transition: none;
   }
+}
+
+/* A table becomes a sequence of labelled records when its container narrows. */
+.records { container-type: inline-size; }
+@container (max-width: 859px) {
+  .records table, .records tbody, .records tr { display: block; min-width: 0; }
+  .records thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .records tr { padding: 12px 0; }
+  .records td {
+    display: block;
+    max-width: none;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    padding-block: 4px;
+    position: relative;
+    padding-left: 7.25rem;
+    min-height: 26px;
+  }
+  .records td:empty { display: none; }
+  .records td::before {
+    content: attr(data-label);
+    position: absolute;
+    left: 12px;
+    top: 5px;
+    width: 6rem;
+    color: var(--color-ink-3);
+    font: 12px var(--font-sans);
+  }
+  .records td[data-label="Actions"] { padding-left: 12px; }
+  .records td[data-label="Actions"]::before { display: none; }
+
+}
+
+@media (max-width: 639px) {
+  .aether-field, .quiet-field, .quiet-select, .settings-search input { font-size: 16px; }
+  .aether-field, .quiet-field, .quiet-select { min-height: 40px; }
+  main { overflow-wrap: anywhere; }
+  .records button, [data-testid="approval-card"] button { min-height: 40px; }
+  .section-tabs.long { display: none; }
 }

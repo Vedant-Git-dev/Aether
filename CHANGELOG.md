@@ -6,6 +6,11 @@ Notable changes to Aether are grouped by release. This project follows
 
 ## [Unreleased]
 
+- The panel now groups audit and decision history under Activity. Tasks, Memory,
+  Apps and Settings open one section at a time, with links that survive reloads.
+  On phones, wide tables stack into labelled rows. Attachments load when you
+  open a preview. To pair WhatsApp, open Apps → Chat channels.
+
 - Set up a shared owner profile in Telegram or WhatsApp. Add a full name for
   document lookups separately from your preferred name, plus work or study
   details, interests and reply preferences. Existing users can run `/setup`

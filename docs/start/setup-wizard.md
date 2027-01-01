@@ -198,7 +198,7 @@ The multi-select questions start with nothing selected; use Space to add.
      your screen private. Zoom out if prompted. Attempts expire after three
      minutes. Rerun the installer to try again; an existing link needs no scan.
      Local installs, `--yes`, `--answers`, redirected output and terminals without
-     Unicode or color use **Apps & Permissions → WhatsApp → Connect** instead.
+     Unicode or color use **Apps → Chat channels → WhatsApp → Connect** instead.
      See [WhatsApp owner chat](../channels/index.md#whatsapp-owner-chat).
 8. **Render details** - only for the Render target: plan, the Render API key,
    service name, region, and uptime monitoring (on asks for an

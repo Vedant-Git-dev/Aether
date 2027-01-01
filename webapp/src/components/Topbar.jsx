@@ -1,58 +1,30 @@
+import { assetUrl } from "../lib/assets.js";
 import Icon from "./Icon.jsx";
-import Clock from "./Clock.jsx";
 import { useTheme } from "../hooks/useTheme.js";
 
-// Menu (mobile only), page title, host breadcrumb, clock, and theme toggle.
-const hostLabel = () => {
-  const host = location.hostname || "";
-  return !host || host === "localhost" || host === "127.0.0.1" ? "local" : host;
-};
-
-export default function Topbar({ title, onMenu, onRefresh }) {
+export default function Topbar({ title, onMenu, onRefresh, loading }) {
   const { theme, toggle } = useTheme();
   const themeLabel = theme === "dark" ? "Switch to light theme" : "Switch to dark theme";
-  const iconBtn =
-    "grid h-8 w-8 place-items-center rounded-lg border border-[var(--aether-hairline)] text-ink-2 hover:bg-subtle hover:text-ink";
-
+  const iconBtn = "grid size-10 shrink-0 place-items-center rounded-md hover:bg-subtle disabled:opacity-40";
   return (
-    <header className="aether-chrome sticky top-0 z-30 flex items-center gap-3 border-b border-[var(--aether-hairline)] px-[18px] py-2.5 min-[901px]:px-6">
-      <button
-        type="button"
-        onClick={onMenu}
-        aria-label="Open navigation"
-        className={`${iconBtn} max-[900px]:grid min-[901px]:hidden`}
-      >
-        <Icon name="menu" className="h-4 w-4" />
+    <header className="mb-4 flex items-center gap-1">
+      <button type="button" onClick={onMenu} aria-label="Open navigation"
+        className="mr-1 flex h-11 shrink-0 items-center gap-1 min-[901px]:hidden">
+        <img src={assetUrl("aether-mark.svg")} alt="Aether" className="size-7" />
+        <Icon name="chevron" className="size-4" />
       </button>
-
-      <h1 data-testid="page-title" className="min-w-0 truncate text-[15px] font-semibold text-ink">
+      <h1 data-testid="page-title" className="mr-auto text-lg font-semibold leading-tight tracking-tight sm:text-[26px]">
         {title}
       </h1>
-      <span className="hidden truncate text-[11.5px] text-ink-3 min-[701px]:inline">
-        {hostLabel()}
-      </span>
-
-      <div className="ml-auto flex items-center gap-2">
-        <Clock />
-        <button
-          type="button"
-          onClick={onRefresh}
-          aria-label="Refresh the data on this page"
-          title="Refresh"
-          className={iconBtn}
-        >
-          <Icon name="refresh" className="h-4 w-4" />
+      {onRefresh && (
+        <button type="button" onClick={onRefresh} disabled={loading}
+          aria-label="Refresh the data on this page" title="Refresh" className={iconBtn}>
+          <Icon name="refresh" className="size-5" />
         </button>
-        <button
-          type="button"
-          onClick={toggle}
-          aria-label={themeLabel}
-          title={themeLabel}
-          className={iconBtn}
-        >
-          <Icon name={theme === "dark" ? "sun" : "moon"} className="h-4 w-4" />
-        </button>
-      </div>
+      )}
+      <button type="button" onClick={toggle} aria-label={themeLabel} title={themeLabel} className={iconBtn}>
+        <Icon name={theme === "dark" ? "sun" : "moon"} className="size-5" />
+      </button>
     </header>
   );
 }

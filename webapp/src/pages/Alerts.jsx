@@ -1,6 +1,5 @@
 // Alerts and reminders: what Aether watches for you and when it speaks.
 import { useEffect, useState } from "react";
-import PageHead from "../components/PageHead.jsx";
 import { Button, Card, SectionLabel } from "../components/ui.jsx";
 import EmptyState, { NoToken } from "../components/EmptyState.jsx";
 import { useToast } from "../components/Toasts.jsx";
@@ -26,19 +25,19 @@ function Rows({ rows, busy, onToggle, onDelete, onCancel }) {
       <tbody>
         {rows.map((row) => (
           <tr key={row.id} data-testid="alert-row" className="border-b border-line last:border-b-0">
-            <td className="px-3 py-2 text-ink">{row.title || "Untitled"}</td>
-            <td className="max-w-sm px-3 py-2 text-ink-2">
+            <td data-label="Name" className="px-3 py-2 text-ink">{row.title || "Untitled"}</td>
+            <td data-label="When it speaks" className="max-w-sm px-3 py-2 text-ink-2">
               {row.kind === "job" ? fmtTime(row.when) : row.kind === "reminder" ? row.when : row.condition}
             </td>
-            <td className="px-3 py-2 text-ink-2">{row.kind === "job" ? "—" : describeAlertStyle(row.style)}</td>
-            <td className={`whitespace-nowrap px-3 py-2 font-medium capitalize ${statusColor(row.status)}`}>
+            <td data-label="Style" className="px-3 py-2 text-ink-2">{row.kind === "job" ? "—" : describeAlertStyle(row.style)}</td>
+            <td data-label="State" className={`whitespace-nowrap px-3 py-2 font-medium capitalize ${statusColor(row.status)}`}>
               {row.status === "review" ? "Needs review" : row.status}
               {row.action_review && <div className="normal-case">Action needs review</div>}
             </td>
-            <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] tabular-nums text-ink-3">
+            <td data-label="Last spoken" className="whitespace-nowrap px-3 py-2 font-mono text-[11px] tabular-nums text-ink-3">
               {row.last_notified_at ? fmtTime(row.last_notified_at) : "—"}
             </td>
-            <td className="px-3 py-2">
+            <td data-label="Actions" className="px-3 py-2">
               <div className="flex flex-wrap items-center gap-1.5">
                 {["pending", "waiting", "review", "active", "paused"].includes(row.status) && (
                   <Button kind="deny" disabled={Boolean(busy[row.ref])} onClick={() => onCancel(row)}>
@@ -67,25 +66,38 @@ function Rows({ rows, busy, onToggle, onDelete, onCancel }) {
 export default function AlertsPage() {
   const toast = useToast();
   const [rows, setRows] = useState(null);
+  const [offsets, setOffsets] = useState([0]);
+  const [end, setEnd] = useState(null);
+  const [next, setNext] = useState(null);
+  const [revision, setRevision] = useState(0);
+  const offset = offsets.at(-1);
   const [error, setError] = useState("");
   const [busy, runBusy] = useBusyAction();
 
-  const load = async () => {
-    try {
-      const items = [];
-      let offset = 0;
-      for (;;) {
-        const page = await api(`/api/alerts?offset=${offset}`);
-        items.push(...page.alerts);
-        if (page.next_offset == null) break;
-        offset = page.next_offset;
-      }
-      setRows(items);
-      setError("");
-    } catch (err) {
-      setError(err.message);
-    }
-  };
+  useEffect(() => {
+    if (!hasToken()) return;
+    let active = true;
+    api(`/api/alerts?offset=${offset}`)
+      .then(page => {
+        if (!active) return;
+        if (offset && !page.alerts.length) {
+          setEnd(offset);
+          setOffsets(previous => previous.slice(0, -1));
+          return;
+        }
+        setRows(page.alerts);
+        setNext(page.next_offset);
+        setError("");
+      })
+      .catch(err => { if (active) setError(err.message); });
+    return () => { active = false; };
+  }, [offset, revision]);
+
+  function navigate(pages) {
+    setRows(null);
+    setOffsets(pages);
+    window.scrollTo(0, 0);
+  }
 
   const cancel = (row) =>
     runBusy(row.ref, "cancel", async () => {
@@ -99,14 +111,9 @@ export default function AlertsPage() {
       } catch (err) {
         toast(err.message, "err");
       } finally {
-        load();
+        setRevision(n => n + 1);
       }
     });
-
-  useEffect(() => {
-    if (!hasToken()) return;
-    load();
-  }, []);
 
   const toggle = (row) =>
     runBusy(row.ref, "toggle", async () => {
@@ -120,7 +127,7 @@ export default function AlertsPage() {
       } catch (err) {
         toast(err.message, "err");
       } finally {
-        load();
+        setRevision(n => n + 1);
       }
     });
 
@@ -133,7 +140,7 @@ export default function AlertsPage() {
       } catch (err) {
         toast(err.message, "err");
       } finally {
-        load();
+        setRevision(n => n + 1);
       }
     });
 
@@ -143,11 +150,6 @@ export default function AlertsPage() {
 
   return (
     <div>
-      <PageHead
-        eyebrow="Standing instructions"
-        title="Alerts"
-        sub="What Aether tells you about when it happens, and what it reminds you of at a time."
-      />
       {!hasToken() ? (
         <Card><NoToken /></Card>
       ) : error ? (
@@ -163,29 +165,20 @@ export default function AlertsPage() {
         </Card>
       ) : (
         <>
-          <SectionLabel className="mb-2">Alerts</SectionLabel>
-          <Card className="overflow-x-auto">
-            {alerts.length === 0 ? (
-              <EmptyState title="No alerts." sub="Aether isn't keeping an eye on anything yet." />
-            ) : (
-              <Rows rows={alerts} busy={busy} onToggle={toggle} onDelete={remove} onCancel={cancel} />
-            )}
-          </Card>
-
-          <SectionLabel className="mt-8 mb-2">Reminders</SectionLabel>
-          <Card className="overflow-x-auto">
-            {reminders.length === 0 ? (
-              <EmptyState title="No reminders." sub="A time you asked Aether to remind you of will appear here." />
-            ) : (
-              <Rows rows={reminders} busy={busy} onToggle={toggle} onDelete={remove} onCancel={cancel} />
-            )}
-          </Card>
-          {jobs.length > 0 && <>
-            <SectionLabel className="mt-8 mb-2">Scheduled actions</SectionLabel>
-            <Card className="overflow-x-auto">
-              <Rows rows={jobs} busy={busy} onCancel={cancel} />
-            </Card>
-          </>}
+          {[[alerts, "Alerts"], [reminders, "Reminders"], [jobs, "Scheduled actions"]].map(([group, label]) =>
+            group.length > 0 && (
+              <section key={label} className="mb-6">
+                <SectionLabel className="mb-2">{label}</SectionLabel>
+                <Card className="records overflow-x-auto">
+                  <Rows rows={group} busy={busy} onToggle={toggle} onDelete={remove} onCancel={cancel} />
+                </Card>
+              </section>
+            )
+          )}
+          <div className="flex justify-end gap-2">
+            {offset > 0 && <Button onClick={() => navigate(offsets.slice(0, -1))}>Previous</Button>}
+            {next != null && next !== end && <Button onClick={() => navigate([...offsets, next])}>Next</Button>}
+          </div>
         </>
       )}
     </div>

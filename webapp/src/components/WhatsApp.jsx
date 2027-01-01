@@ -148,8 +148,9 @@ export default function WhatsApp({ onReady }) {
   }
 
   return <IntegrationCard data-testid="whatsapp" logo={<WhatsAppLogo />} name="WhatsApp"
-    subtitle="Linked device" permission="Read, reply, monitor" enabled={Boolean(status?.ready)}
+    subtitle="Linked device" permission="Read, reply, monitor"
     statusText={label} statusTone={status?.ready ? "ok" : linked || !available ? "warn" : "idle"}
+    disabled={busy || !status}
     action={mode ? "Cancel" : open ? "Close" : linked || !available ? "Configure" : "Connect"} onConfigure={configure}>
     {(mode || open || (notice && status)) && <div className="flex flex-col items-start gap-3 text-[13px] text-ink-2" aria-live="polite">
       {notice && status && <p>{plainText(notice)}</p>}

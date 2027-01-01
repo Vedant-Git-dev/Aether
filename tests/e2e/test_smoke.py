@@ -58,6 +58,9 @@ def test_apps_page_hides_settings_and_the_legacy_hub(page, live_server, token) -
     # the old app hub is gone even if its config entry is still present
     assert page.locator('[data-testid="integration-s-composio"]').count() == 0
 
+    assert "APPS AETHER ACTS THROUGH" in page.locator("body").inner_text().upper()
+    page.get_by_role("link", name="Chat channels").click()
+    page.get_by_test_id("whatsapp").wait_for()
     assert page.locator('[data-testid="integration-c-telegram"]').count() == 1
     assert page.get_by_test_id("whatsapp").count() == 1
     assert page.locator('[data-testid^="available-"]').count() == 0
@@ -67,13 +70,13 @@ def test_apps_page_hides_settings_and_the_legacy_hub(page, live_server, token) -
         page.locator('[data-testid="integration-c-telegram"] + [data-testid="whatsapp"]').count()
         == 1
     )
-    assert "APPS AETHER ACTS THROUGH" in text
     assert "AVAILABLE CHAT SURFACES" not in text
 
 
 def test_proactive_task_decision_reaches_the_fake_backend(page, live_server, token) -> None:
     _set_token(page, token)
     page.goto(f"{live_server}/#/tasks")
+    page.get_by_role("link", name="Background").click()
     page.wait_for_selector('[data-testid="proactive-row"]')
     assert page.locator('[data-testid="proactive-approve-2"]').count() == 1
 
@@ -102,6 +105,7 @@ def test_activity_source_filter_actually_filters(page, live_server, token) -> No
 def test_personality_text_survives_a_full_reload(page, live_server, token) -> None:
     _set_token(page, token)
     page.goto(f"{live_server}/#/settings")
+    page.get_by_test_id("settings-nav-personality").click()
     page.wait_for_selector('[data-testid="personality-input"]')
 
     text = "Be extremely terse. Never use emoji."
@@ -143,7 +147,7 @@ def test_no_token_shows_the_honest_empty_state_not_a_crash(page, live_server) ->
 def test_reviewed_approval_reaches_only_its_card(page, live_server, token):
     _set_token(page, token)
     page.goto(f"{live_server}/#/tasks")
-    page.wait_for_selector('[data-testid="proactive-row"]')
+    page.get_by_test_id("approval-card").first.wait_for()
     card = page.get_by_test_id("approval-card").filter(has_text="Works for me.")
     card.wait_for(state="visible")
     assert (
@@ -160,10 +164,13 @@ def test_reviewed_approval_reaches_only_its_card(page, live_server, token):
 def test_owner_ids_round_trip_in_settings(page, live_server, token):
     _set_token(page, token)
     page.goto(f"{live_server}/#/settings")
+    page.get_by_test_id("settings-nav-agent").click()
     page.get_by_test_id("settings-field-agent.tick_seconds").wait_for()
+    page.get_by_test_id("settings-nav-messaging").click()
     path = "messaging.telegram.owner_id"
     value = "123456789"
     field = page.get_by_test_id(f"settings-field-{path}")
+    field.wait_for()
     assert field.count() == 1
     assert field.get_attribute("placeholder") == "Enter Telegram owner ID"
     assert field.evaluate("el => getComputedStyle(el).borderTopColor") != "rgba(0, 0, 0, 0)"
@@ -191,12 +198,9 @@ def test_cancel_each_kind(page, live_server, token):
 @pytest.mark.parametrize("personal", [True, False])
 def test_link_whatsapp(page, live_server, token, personal):
     _set_token(page, token)
-    page.goto(f"{live_server}/#/apps")
+    page.goto(f"{live_server}/#/apps/chats")
     card = page.get_by_test_id("whatsapp")
-    if personal:
-        card.get_by_role("switch", name="Connect WhatsApp").click()
-    else:
-        card.get_by_text("Connect", exact=True).click()
+    card.get_by_role("button", name="Connect", exact=True).click()
     card.get_by_text("Personal account:", exact=False).wait_for()
     if not personal:
         card.get_by_text("Change account type").click()
@@ -255,7 +259,7 @@ def test_link_whatsapp(page, live_server, token, personal):
         assert "@g.us" not in page.locator("body").inner_text()
     else:
         page.get_by_text("All chats and joined groups", exact=False).wait_for()
-    page.goto(f"{live_server}/#/apps")
+    page.goto(f"{live_server}/#/apps/chats")
     card.get_by_text("Configure").click()
     card.get_by_text("Disconnect").click()
     card.get_by_text("Connect", exact=True).wait_for()
@@ -272,3 +276,51 @@ def test_link_whatsapp(page, live_server, token, personal):
         card.get_by_text("Delete history", exact=True).click()
         card.get_by_text("Delete permanently", exact=True).click()
         card.get_by_text("No saved WhatsApp history.").wait_for()
+
+
+def test_sections_load_only_their_own_lists(page, live_server, token):
+    from urllib.parse import urlsplit
+
+    _set_token(page, token)
+    paths = []
+    page.on("request", lambda request: paths.append(urlsplit(request.url).path))
+    page.goto(f"{live_server}/#/memory")
+    page.get_by_test_id("memory-item-3").wait_for()
+    assert sorted(p for p in paths if p.startswith("/api/")) == [
+        "/api/memory/items",
+        "/api/memory/overview",
+    ]
+    paths.clear()
+    page.get_by_role("link", name="Privacy", exact=True).click()
+    page.get_by_role("checkbox", name="Private chat", exact=False).wait_for()
+    assert [p for p in paths if p.startswith("/api/")] == ["/api/memory/controls"]
+    page.go_back()
+    page.get_by_test_id("memory-item-3").wait_for()
+    page.get_by_role("link", name="Activity", exact=True).click()
+    page.get_by_test_id("event-row").first.wait_for()
+    assert not any(p.startswith("/api/media/") for p in paths)
+    paths.clear()
+    with page.expect_response("**/api/events?*"):
+        page.get_by_role("button", name="Refresh the data on this page").click()
+    assert [p for p in paths if p.startswith("/api/")] == ["/api/events"]
+
+
+@pytest.mark.parametrize("width", [320, 390, 1440])
+def test_responsive_panel_navigation(page, live_server, token, width):
+    _set_token(page, token)
+    page.set_viewport_size({"width": width, "height": 820})
+    page.goto(f"{live_server}/#/activity")
+    page.get_by_test_id("event-row").first.wait_for()
+    if width < 901:
+        page.get_by_role("button", name="Open navigation").click()
+    page.get_by_role("link", name="Tasks", exact=True).click()
+    page.get_by_test_id("approval-card").first.wait_for()
+    if width < 640:
+        page.get_by_role("combobox", name="Tasks section").select_option("background")
+    else:
+        page.get_by_role("link", name="Background", exact=True).click()
+    page.get_by_test_id("proactive-approve-2").wait_for()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert page.get_by_test_id("proactive-card").evaluate("el => el.scrollWidth <= el.clientWidth")
+    page.reload()
+    page.get_by_test_id("proactive-approve-2").wait_for()

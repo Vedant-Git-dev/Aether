@@ -3,7 +3,6 @@
 // can still switch on. Everything here reflects live backend state.
 import { useCallback, useEffect, useState } from "react";
 import WhatsApp from "../components/WhatsApp.jsx";
-import PageHead from "../components/PageHead.jsx";
 import { Button, Card, Field, SectionLabel } from "../components/ui.jsx";
 import EmptyState, { NoToken } from "../components/EmptyState.jsx";
 import IntegrationCard, { BrandLogo } from "../components/IntegrationCard.jsx";
@@ -287,12 +286,11 @@ function AvailableCard({ iconFace, name, blurb, testid }) {
   );
 }
 
-function renderChannel(card) {
-  return <IntegrationCard key={card.key} data-testid={`integration-${card.key}`} {...card} />;
+function renderIntegration({ key, ...card }) {
+  return <IntegrationCard key={key} data-testid={`integration-${key}`} {...card} />;
 }
 
-export default function AppsPage() {
-  const [whatsappReady, setWhatsappReady] = useState(false);
+export default function AppsPage({ tab }) {
   const toast = useToast();
   const [data, setData] = useState(null);
   const [providers, setProviders] = useState(undefined); // undefined = not tried, null = not wired
@@ -302,11 +300,14 @@ export default function AppsPage() {
     try {
       const d = await api("/api/settings/apps");
       setData(d);
-      try { setProviders(await api("/api/providers")); } catch { setProviders(null); }
+      if (tab === "services") {
+        try { setProviders(await api("/api/providers")); }
+        catch { setProviders(null); }
+      }
     } catch (err) {
       setError(err.message);
     }
-  }, []);
+  }, [tab]);
 
   useEffect(() => { if (hasToken()) load(); }, [load]);
 
@@ -381,8 +382,6 @@ export default function AppsPage() {
   if (!hasToken()) {
     return (
       <div>
-        <PageHead eyebrow="Connections" title="Apps & Permissions"
-          sub="What Aether can actually see and act through right now." />
         <Card><NoToken /></Card>
       </div>
     );
@@ -391,8 +390,6 @@ export default function AppsPage() {
   if (error) {
     return (
       <div>
-        <PageHead eyebrow="Connections" title="Apps & Permissions"
-          sub="What Aether can actually see and act through right now." />
         <Card><EmptyState title="Could not load apps & permissions." sub={error} /></Card>
       </div>
     );
@@ -401,27 +398,15 @@ export default function AppsPage() {
   if (!data) {
     return (
       <div>
-        <PageHead eyebrow="Connections" title="Apps & Permissions"
-          sub="What Aether can actually see and act through right now." />
         <Card><div className="px-4 py-6 text-sm text-ink-3">Loading…</div></Card>
       </div>
     );
   }
 
-  const cards = [];
-  data.connectors.filter((c) => c.enabled).forEach((c) => {
-    const meta = CONNECTOR_META[c.name] || { icon: "apps", subtitle: "Messaging connector", permission: "Read, reply" };
-    cards.push({
-      key: `c-${c.name}`,
-      logo: <BrandLogo icon={meta.icon} imgSrc={meta.imgSrc} />,
-      name: c.name[0].toUpperCase() + c.name.slice(1),
-      subtitle: meta.subtitle,
-      enabled: true,
-      permission: meta.permission,
-      statusText: c.has_token ? "On" : "On — no token yet",
-      statusTone: c.has_token ? "ok" : "warn",
-    });
-  });
+  if (tab === "chats") {
+    return <Channels data={data} />;
+  }
+
   // tool servers that are on, with the host's live verdict — up and
   // answering, or not yet. A server that is off belongs in Settings.
   const serverCards = [];
@@ -431,44 +416,19 @@ export default function AppsPage() {
       key: `s-${s.name}`,
       logo: <BrandLogo icon={face.icon} imgSrc={face.imgSrc} />,
       name: face.label,
-      subtitle: `MCP server · ${s.transport}`,
-      permission: "Tools exposed by this MCP server",
-      enabled: true,
+      subtitle: "App server",
+      settings: "mcp_servers",
       statusText: s.connected ? `Connected · ${s.actions} action${s.actions === 1 ? "" : "s"}` : "Still connecting",
       statusTone: s.connected ? "ok" : "warn",
     });
   });
-  const connectedSurfaces = new Set(data.connectors.filter((c) => c.enabled).map((c) => c.name));
-  const addable = (data.catalog || []).filter((r) => r.key !== "whatsapp" && !connectedSurfaces.has(r.key));
-
   return (
     <div>
-      <PageHead eyebrow="Connections" title="Apps & Permissions"
-        sub="What Aether can actually see and act through right now." />
-
-      <SectionLabel className="mb-2">
-        Chat channels
-        <span className="ml-2 font-normal normal-case text-ink-3">
-          {cards.length + Number(whatsappReady)} connected
-        </span>
-      </SectionLabel>
-      <div className="mb-7 grid items-start gap-3 sm:grid-cols-2 xl:grid-cols-3">
-        {cards.map(renderChannel)}
-        <WhatsApp onReady={setWhatsappReady} />
-      </div>
-
-      <SectionLabel className="mb-2">
-        Apps Aether acts through
-        <span className="ml-2 font-normal normal-case text-ink-3">
-          Aether holds the sign-in and tokens for these apps, and runs its own tool servers
-        </span>
-      </SectionLabel>
+      <SectionLabel className="mb-2">Apps Aether acts through</SectionLabel>
       <div className="mb-7 flex flex-col gap-3">
         {serverCards.length ? (
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {serverCards.map((c) => (
-              <IntegrationCard key={c.key} data-testid={`integration-${c.key}`} {...c} />
-            ))}
+            {serverCards.map(renderIntegration)}
           </div>
         ) : null}
         {providers === undefined ? (
@@ -499,14 +459,44 @@ export default function AppsPage() {
           </div>
         )}
       </div>
+    </div>
+  );
+}
 
-      {addable.length > 0 && <>
+function Channels({ data }) {
+  const [whatsappReady, setWhatsappReady] = useState(false);
+  const cards = [];
+  data.connectors.filter((c) => c.enabled).forEach((c) => {
+    const meta = CONNECTOR_META[c.name] || { icon: "apps", subtitle: "Messaging connector", permission: "Read, reply" };
+    cards.push({
+      key: `c-${c.name}`,
+      logo: <BrandLogo icon={meta.icon} imgSrc={meta.imgSrc} />,
+      name: c.name[0].toUpperCase() + c.name.slice(1),
+      subtitle: meta.subtitle,
+      settings: "messaging",
+      permission: meta.permission,
+      statusText: c.has_token ? "On" : "On — no token yet",
+      statusTone: c.has_token ? "ok" : "warn",
+    });
+  });
+  const connectedSurfaces = new Set(data.connectors.filter((c) => c.enabled).map((c) => c.name));
+  const addable = (data.catalog || []).filter((r) => r.key !== "whatsapp" && !connectedSurfaces.has(r.key));
+
+  return (
+    <div>
       <SectionLabel className="mb-2">
-        Available chat surfaces
+        Chat channels
         <span className="ml-2 font-normal normal-case text-ink-3">
-          Run /apps add telegram in chat or add the bot token in Settings.
+          {cards.length + Number(whatsappReady)} connected
         </span>
       </SectionLabel>
+      <div className="mb-7 grid items-start gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        {cards.map(renderIntegration)}
+        <WhatsApp onReady={setWhatsappReady} />
+      </div>
+
+      {addable.length > 0 && <>
+        <SectionLabel className="mb-2">Available chat surfaces</SectionLabel>
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {addable.map((r) => (
             <AvailableCard

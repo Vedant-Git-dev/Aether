@@ -4,7 +4,6 @@
 // raw timestamp — is rendered. The context graph below is unchanged.
 import { useEffect, useMemo, useState } from "react";
 import ProfileReview from "../components/ProfileReview.jsx";
-import PageHead from "../components/PageHead.jsx";
 import { Card, Button, Field, Loading } from "../components/ui.jsx";
 import EmptyState, { NoToken } from "../components/EmptyState.jsx";
 import PersonCard from "../components/PersonCard.jsx";
@@ -148,13 +147,14 @@ function StatusLine({ overview }) {
   );
 }
 
-export default function MemoryPage() {
-  const { people, updatePeople, ensurePeople } = useData();
+export default function MemoryPage({ tab }) {
+  const { people, updatePeople } = useData();
   const [error, setError] = useState("");
+  const [loadError, setLoadError] = useState("");
   const [search, setSearch] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [overview, setOverview] = useState(null);
-  const [items, setItems] = useState([]);
+  const [items, setItems] = useState(null);
   const [claims, setClaims] = useState([]);
   const [busy, setBusy] = useState("");
   const [controls, setControls] = useState(null);
@@ -173,7 +173,6 @@ export default function MemoryPage() {
         body: JSON.stringify({ expected: profile.expected, version: profile.version, ...edit }),
       });
       setProfile(result);
-      setControls(await api("/api/memory/controls"));
       setClaims((await api("/api/memory/claims")).claims);
       setOverview(await api("/api/memory/overview"));
       setStatus("Profile updated.");
@@ -196,8 +195,6 @@ export default function MemoryPage() {
         body: JSON.stringify({ ...controls, preferences: { ...controls.preferences, [key]: value } }),
       });
       setControls(result);
-      setProfile(await api("/api/memory/profile"));
-      setClaims((await api("/api/memory/claims")).claims);
       setStatus(result.preferences[key] === value ? "Memory choices saved." : "Memory changed. Review your choices.");
     } catch {
       setError("Could not confirm your memory choices. Refresh and check before chatting.");
@@ -207,49 +204,42 @@ export default function MemoryPage() {
   }
 
   useEffect(() => {
-    if (!hasToken() || loaded) return;
-    let alive = true;
-    // this page always shows the current graph — it refetches on every visit
-    api("/api/memory")
-      .then((d) => { if (alive) { updatePeople(d.people); setLoaded(true); } })
-      .catch((e) => alive && setError(e.message));
-    // but describe() only needs people once per session
-    ensurePeople();
-    return () => { alive = false; };
-  }, [loaded, updatePeople, ensurePeople]);
-
-  useEffect(() => {
     if (!hasToken()) return;
     let alive = true;
-    Promise.all([
-      api("/api/memory/overview"),
-      api("/api/memory/items"),
-      api("/api/memory/claims"),
-      api("/api/memory/controls"),
-      api("/api/memory/profile"),
-    ])
-      .then(([o, i, c, choices, profile]) => {
-        if (alive) setProfile(profile);
-        if (alive) setControls(choices);
+    async function load() {
+      if (tab === "people") {
+        const data = await api("/api/memory");
+        if (alive) updatePeople(data.people);
+      } else if (tab === "controls") {
+        const data = await api("/api/memory/controls");
+        if (alive) setControls(data);
+      } else {
+        const [summary, data, profile] = await Promise.all([
+          api("/api/memory/overview"),
+          tab === "profile" ? api("/api/memory/claims") : null,
+          tab === "profile" ? api("/api/memory/profile") : null,
+        ]);
         if (!alive) return;
-        setOverview(o);
-        setItems(i.items || []);
-        setClaims(c.claims || []);
-      })
-      .catch((e) => alive && setError(e.message));
+        setOverview(summary);
+        setClaims(data?.claims || []);
+        setProfile(profile);
+      }
+      if (alive) setLoaded(true);
+    }
+    load().catch(e => alive && setLoadError(e.message));
     return () => { alive = false; };
-  }, [loaded]);
+  }, [tab, updatePeople]);
 
   useEffect(() => {
-    if (!hasToken() || !loaded) return;
+    if (tab !== "items" || !hasToken()) return;
     let alive = true;
     const timer = setTimeout(() => {
       api(`/api/memory/items?q=${encodeURIComponent(search)}`)
-        .then((d) => alive && setItems(d.items || []))
-        .catch((e) => alive && setError(e.message));
-    }, 250);
+        .then(d => { if (alive) { setItems(d.items || []); setError(""); } })
+        .catch(e => alive && setError(e.message));
+    }, search ? 250 : 0);
     return () => { alive = false; clearTimeout(timer); };
-  }, [search, loaded]);
+  }, [search, tab]);
 
   const handleCount = useMemo(
     () => people.reduce((n, p) => n + p.handles.length, 0),
@@ -301,9 +291,7 @@ export default function MemoryPage() {
       });
       if (result.overview) setOverview(result.overview);
       setStatus("Forgot the selected item.");
-      setControls(await api("/api/memory/controls"));
-      setProfile(await api("/api/memory/profile"));
-      if (kind === "event") setClaims((await api("/api/memory/claims")).claims);
+      if (tab === "profile") setProfile(await api("/api/memory/profile"));
       if (kind === "event") setItems((rows) => rows.filter((row) => row.id !== id));
       else setClaims((rows) => rows.filter((row) => !(row.id === id && row.kind === kind)));
     } catch (e) {
@@ -321,15 +309,10 @@ export default function MemoryPage() {
 
   return (
     <div>
-      <PageHead
-        eyebrow="Context graph"
-        title="Memory & Context"
-        sub="What Aether remembers, and the people it has resolved across platforms."
-      />
       {!hasToken() ? (
         <Card><NoToken /></Card>
       ) : !loaded ? (
-        <Card><Loading /></Card>
+        loadError ? <EmptyState title="Couldn’t load memory." sub={plainText(loadError)} /> : <Loading />
       ) : (
         <>
           <StatusLine overview={overview} />
@@ -341,7 +324,7 @@ export default function MemoryPage() {
             </Card>
           )}
 
-          <Card className="mb-4 p-5">
+          {tab === "items" && <Card className="mb-4 p-5">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
               <h2 className="text-[13px] font-medium text-ink">Remembered items</h2>
               <Field
@@ -353,7 +336,7 @@ export default function MemoryPage() {
                 data-testid="memory-search"
               />
             </div>
-            {items.length === 0 ? (
+            {items === null ? (error ? null : <Loading />) : items.length === 0 ? (
               <EmptyState
                 title={search ? "Nothing matches." : "Nothing remembered yet."}
                 sub={
@@ -368,10 +351,10 @@ export default function MemoryPage() {
                   <li
                     key={item.id}
                     data-testid={`memory-item-${item.id}`}
-                    className="flex items-center justify-between gap-3 py-2.5"
+                    className="flex flex-wrap items-center justify-between gap-3 py-2.5"
                   >
-                    <div className="min-w-0">
-                      <p className="truncate text-[13px] text-ink">{describeMemoryItem(item)}</p>
+                    <div className="min-w-0 flex-1">
+                      <p className="wrap-anywhere text-[13px] text-ink">{describeMemoryItem(item)}</p>
                       <p className="text-[11.5px] text-ink-3">{fmtTime(item.at)}</p>
                     </div>
                     <ForgetControl
@@ -384,11 +367,11 @@ export default function MemoryPage() {
                 ))}
               </ul>
             )}
-          </Card>
+          </Card>}
 
-          <ProfileReview key={`${profile?.expected}:${profile?.version}`} profile={profile}
+          {tab === "profile" && <ProfileReview key={`${profile?.expected}:${profile?.version}`} profile={profile}
             claims={claims.filter((claim) => claim.kind === "fact")} busy={Boolean(busy)} onSave={saveProfile}
-            onForget={(claim) => <ForgetControl kind="fact" id={claim.id} busy={busy === `fact:${claim.id}`} onForget={(id) => forget("fact", id)} />} />
+            onForget={(claim) => <ForgetControl kind="fact" id={claim.id} busy={busy === `fact:${claim.id}`} onForget={(id) => forget("fact", id)} />} />}
           {otherClaims.length > 0 && (
             <Card className="mb-4 p-5">
               <h2 className="mb-3 text-[13px] font-medium text-ink">Claims and promises</h2>
@@ -397,7 +380,7 @@ export default function MemoryPage() {
                   <li
                     key={`${claim.kind}:${claim.id}`}
                     data-testid={`memory-claim-${claim.kind}-${claim.id}`}
-                    className="flex items-center justify-between gap-3 py-2.5"
+                    className="flex flex-wrap items-center justify-between gap-3 py-2.5"
                   >
                     <div className="min-w-0">
                       <p className="text-[11px] uppercase tracking-wide text-ink-3">
@@ -438,6 +421,9 @@ export default function MemoryPage() {
             </Card>
           )}
 
+          {tab === "people" && <>
+          <Field type="search" aria-label="Search people" placeholder="Search people" value={search}
+            onChange={e => setSearch(e.target.value)} className="mb-4 w-full max-w-xs" />
           <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-ink-3">
             <span className="font-medium text-ink-2 tabular-nums">{people.length}</span> recognized
             people
@@ -463,6 +449,7 @@ export default function MemoryPage() {
               {visible.map((p) => <PersonCard key={p.id} person={p} />)}
             </div>
           )}
+          </>}
         </>
       )}
     </div>

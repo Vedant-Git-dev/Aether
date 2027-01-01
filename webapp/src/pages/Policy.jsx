@@ -1,7 +1,6 @@
 // The ladder: your rules first, then the standard rules beneath, each with
 // its plain-language decision on the right. Borders only — no fills, no chips.
 import { useEffect, useState } from "react";
-import PageHead from "../components/PageHead.jsx";
 import { Card } from "../components/ui.jsx";
 import EmptyState, { NoToken } from "../components/EmptyState.jsx";
 import { useData } from "../store.jsx";
@@ -25,11 +24,6 @@ export default function PolicyPage() {
 
   return (
     <div>
-      <PageHead
-        eyebrow="Read only"
-        title="Authorization & Policies"
-        sub="What Aether may do on its own, and what always requires your approval."
-      />
       {!hasToken() ? (
         <Card><NoToken /></Card>
       ) : error ? (

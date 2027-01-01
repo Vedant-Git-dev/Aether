@@ -13,7 +13,7 @@ export function SettingsWorkspace({ rail, mobileNav, children }) {
         {mobileNav ? (
           <div
             data-testid="settings-mobile-nav"
-            className="aether-chrome sticky top-[52px] z-20 border-b border-[var(--aether-hairline)] px-4 py-2.5 min-[900px]:hidden"
+            className="bg-surface sticky top-0 z-20 border-b border-[var(--aether-hairline)] px-4 py-2.5 min-[900px]:hidden"
           >
             {mobileNav}
           </div>
@@ -90,7 +90,7 @@ export function SettingsRail({ groups, active, query, onQuery, onSelect }) {
   const hasItems = groups.some((group) => group.items.length > 0);
 
   return (
-    <aside className="settings-rail hidden w-[252px] shrink-0 flex-col border-r border-[var(--aether-hairline)] min-[900px]:sticky min-[900px]:top-[52px] min-[900px]:flex min-[900px]:h-[calc(100dvh-52px)]">
+    <aside className="settings-rail hidden w-[226px] shrink-0 flex-col border-r border-[var(--aether-hairline)] min-[900px]:sticky min-[900px]:top-0 min-[900px]:flex min-[900px]:h-dvh">
       <div className="px-3 pb-1 pt-3">
         <SettingsSearch query={query} onQuery={onQuery} />
       </div>
@@ -133,23 +133,13 @@ export function SettingsRail({ groups, active, query, onQuery, onSelect }) {
         ) : null}
       </nav>
 
-      <div className="border-t border-[var(--aether-hairline)] px-3 py-3">
-        <button
-          type="button"
-          onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
-          className="settings-nav-item flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-[12px] font-medium"
-        >
-          <Icon name="arrow-up" className="h-4 w-4 shrink-0 opacity-80" />
-          <span>Back to top</span>
-        </button>
-      </div>
     </aside>
   );
 }
 
 export function SettingsContent({ children }) {
   return (
-    <div className="mx-auto w-full px-5 pb-16 pt-5 sm:px-7 lg:px-10">
+    <div className="mx-auto w-full pb-12 pt-2 min-[900px]:pl-8">
       {children}
     </div>
   );

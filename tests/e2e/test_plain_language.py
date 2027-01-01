@@ -20,6 +20,34 @@ pytestmark = pytest.mark.e2e
 PAGES = [
     "activity",
     "tasks",
+    "tasks/work",
+    "tasks/review",
+    "tasks/scheduled",
+    "tasks/background",
+    "tasks/responsibilities",
+    "memory/controls",
+    "memory/profile",
+    "memory/people",
+    "apps/chats",
+    *(
+        f"settings/{key}"
+        for key in (
+            "agent",
+            "llm",
+            "salience",
+            "authz",
+            "proactive",
+            "messaging",
+            "mcp_servers",
+            "credentials",
+            "profile",
+            "workspace",
+            "personality",
+            "access",
+            "workbench",
+            "media",
+        )
+    ),
     "alerts",
     "memory",
     "files",
@@ -80,7 +108,7 @@ def test_no_raw_tokens_on_any_page(page, live_server, token) -> None:
     for name in PAGES:
         page.goto(f"{live_server}/#/{name}")
         page.wait_for_selector('[data-testid="page-title"]')
-        page.wait_for_timeout(700)  # let the pollers land
+        page.wait_for_timeout(700)  # wait for section data
         _scan(page.locator("body").inner_text(), name)
 
     # expand every trace so the lazy detail bodies are scanned too
@@ -157,20 +185,24 @@ def test_plain_renderings_against_the_fixture(page, live_server, token) -> None:
     # a stored mail reads as sender, subject, localized time and one clean
     # preview — its Gmail ids, label tokens and unread flag never show, and
     # the snippet is not repeated as the body
-    assert "Email · Q3 planning doc from Rahul Sharma" in text
+    mail = page.get_by_test_id("event-row").filter(has_text="Q3 planning doc from Rahul Sharma")
+    assert mail.inner_text().count("Email") == 1
     assert "The Q3 planning doc is ready for your review" in text
     assert "Please add comments by Friday" not in text
     assert "Snippet:" not in text and "Message id:" not in text and "Thread id:" not in text
     assert "Label ids:" not in text and "Unread:" not in text
     assert "CATEGORY_UPDATES" not in text and "INBOX" not in text
     # Only the activity summary reaches the screen.
-    assert "Aether · Checking the connected Email account" in text
+    event = page.get_by_test_id("event-row").filter(has_text="Checking the connected Email account")
+    assert "Aether" in event.inner_text()
     assert "log_abc123" not in text
     assert "log_id" not in text
     assert "successful" not in text
     # a legacy agent event without `plain` is backfilled by the real route
-    assert "Aether · Sent the message (to @sam)" in text
-    assert "Aether · WhatsApp accepted the message" in text
+    event = page.get_by_test_id("event-row").filter(has_text="Sent the message (to @sam)")
+    assert "Aether" in event.inner_text()
+    event = page.get_by_test_id("event-row").filter(has_text="WhatsApp accepted the message")
+    assert "Aether" in event.inner_text()
     assert "Synthetic message" not in text
     # shared media reads plainly and renders by its sniffed type — an
     # image, a video player, and a gone blob as the plain note
@@ -178,6 +210,11 @@ def test_plain_renderings_against_the_fixture(page, live_server, token) -> None:
     assert "Sam shared a video — site-tour.mp4" in text
     assert "Sam shared a voice note — reminder.oga" in text
     assert "call the plumber before friday" in text
+    assert page.get_by_test_id("media-image").count() == 0
+    for index, kind in enumerate(("image", "video", "gone")):
+        page.get_by_text("Preview attachment").nth(index).click()
+        page.get_by_test_id(f"media-{kind}").wait_for()
+        assert page.get_by_test_id(f"media-{kind}").count() == 1
     assert page.locator('[data-testid="media-image"]').count() == 1
     assert page.locator('[data-testid="media-video"]').count() == 1
     assert page.locator('[data-testid="media-gone"]').count() == 1
@@ -187,14 +224,20 @@ def test_plain_renderings_against_the_fixture(page, live_server, token) -> None:
     )
 
     page.goto(f"{live_server}/#/memory")
-    page.wait_for_timeout(800)
+    page.get_by_role("link", name="People", exact=True).click()
+    page.get_by_text("Relationship — coworker on the infra team", exact=False).first.wait_for()
     assert "Relationship — coworker on the infra team" in page.locator("body").inner_text()
 
+    page.get_by_role("link", name="Items", exact=True).click()
+    page.get_by_test_id("memory-item-3").wait_for()
     # the memory inspector: status, the remembered items as plain sentences,
     # the claims with their own Forget, and nothing internal shown
     text = page.locator("body").inner_text()
     assert "Remembered items" in text
     assert "an email from Sam about the Thursday confirmation" in text
+    page.get_by_role("link", name="Profile & promises").click()
+    page.get_by_test_id("memory-claim-fact-1").wait_for()
+    text = page.locator("body").inner_text()
     assert "Claims and promises" in text
     assert "you — favourite tea: masala chai" in text
     assert "search by meaning is on" in text
@@ -219,13 +262,17 @@ def test_plain_renderings_against_the_fixture(page, live_server, token) -> None:
     promise.wait_for(state="detached")
     count = page.get_by_text("open promises", exact=True).locator("..")
     assert count.get_by_text("0", exact=True).is_visible()
+    page.get_by_role("link", name="Items", exact=True).click()
+    page.get_by_test_id("memory-item-3").wait_for()
     assert page.get_by_test_id("memory-item-3").is_visible()
+    page.get_by_role("link", name="Profile & promises").click()
 
     evidence = page.get_by_test_id("memory-claim-evidence-3")
     assert "Partial web excerpt: Service starts at noon." in evidence.inner_text()
     evidence.get_by_role("button", name="Forget", exact=True).click()
     evidence.get_by_role("button", name="Forget it").click()
     evidence.wait_for(state="detached")
+    page.get_by_role("link", name="Privacy", exact=True).click()
     local = page.get_by_role("radio", name="Remember work", exact=False)
     learning = page.get_by_role("radio", name="Summarize eligible", exact=False)
     assert learning.is_disabled()
@@ -241,12 +288,13 @@ def test_plain_renderings_against_the_fixture(page, live_server, token) -> None:
     private.click()
     page.get_by_text("Memory choices saved.").wait_for()
     page.reload()
-    page.locator('[data-testid="memory-item-3"]').wait_for()
+    private.wait_for()
     assert private.is_checked()
     private.click()
     page.get_by_text("Memory choices saved.").wait_for()
     assert not private.is_checked()
 
+    page.get_by_role("link", name="Items", exact=True).click()
     # search narrows the list directly below it
     page.fill('[data-testid="memory-search"]', "plumber")
     page.wait_for_timeout(500)
@@ -290,6 +338,7 @@ def test_plain_renderings_against_the_fixture(page, live_server, token) -> None:
     )
 
     page.goto(f"{live_server}/#/tasks")
+    page.get_by_role("link", name="Background", exact=True).click()
     page.wait_for_selector('[data-testid="proactive-row"]')
     page.wait_for_timeout(500)
     text = page.locator("body").inner_text()
@@ -323,30 +372,42 @@ def test_plain_renderings_against_the_fixture(page, live_server, token) -> None:
     assert "Back to config.yaml" not in text
     assert "warm and a little informal" not in text
 
+    page.get_by_test_id("settings-nav-llm").click()
+    page.locator('[data-settings-section="llm"]').wait_for()
+    text = page.locator("body").inner_text()
     # the editable surface renders from the backend's feed: the model
     # group says it restarts, and every control carries its effective value;
     # the provider field itself is gone — every model name now carries its
     # own service in front
     assert "Saving one of these restarts Aether." in text
     assert page.locator('[data-testid="settings-field-llm.provider"]').count() == 0
+    page.get_by_test_id("settings-nav-mcp_servers").click()
+    page.locator('[data-settings-section="mcp_servers"]').wait_for()
     # the retired composio entry is ignored at boot and by the host, so it
     # must not appear as a live app server in settings either
     assert page.locator('[data-testid="settings-field-mcp_servers.composio.enabled"]').count() == 0
     assert page.locator('[data-testid="settings-field-mcp_servers.mail.enabled"]').count() == 1
+    page.get_by_test_id("settings-nav-agent").click()
+    page.locator('[data-settings-section="agent"]').wait_for()
     assert page.locator('[data-testid="settings-field-agent.tick_seconds"]').input_value() == "30"
 
     # single-line fields and selects read centered, not shoved to one edge
     for path in ("agent.tick_seconds", "agent.quiet_hours", "llm.model"):
+        page.get_by_test_id(f"settings-nav-{path.split('.')[0]}").click()
         assert (
             page.locator(f'[data-testid="settings-field-{path}"]').evaluate(
                 "el => getComputedStyle(el).textAlign"
             )
             == "center"
         )
+    page.get_by_test_id("settings-nav-workbench").click()
+    page.locator('[data-settings-section="workbench"]').wait_for()
     workbench = page.locator('[data-testid="settings-field-workbench.provider"]')
     assert workbench.evaluate("el => getComputedStyle(el).textAlign") == "center"
     assert workbench.evaluate("el => getComputedStyle(el).textAlignLast") == "center"
 
+    page.get_by_test_id("settings-nav-agent").click()
+    page.locator('[data-settings-section="agent"]').wait_for()
     # a number edit round-trips through the config manager; no changed
     # badge or reset link returns — the row stays a plain control
     page.fill('[data-testid="settings-field-agent.tick_seconds"]', "15")
@@ -366,6 +427,8 @@ def test_plain_renderings_against_the_fixture(page, live_server, token) -> None:
     error_text = page.locator('[data-testid="settings-error-agent.quiet_hours"]').inner_text()
     assert "the quiet window reads like 23:00-08:00" in error_text
 
+    page.get_by_test_id("settings-nav-credentials").click()
+    page.locator('[data-settings-section="credentials"]').wait_for()
     # a pasted credential flips its badge; the value never reaches the page
     assert (
         page.locator('[data-testid="settings-cred-set-TAVILY_API_KEY"]').inner_text()
@@ -379,6 +442,8 @@ def test_plain_renderings_against_the_fixture(page, live_server, token) -> None:
     assert page.locator('[data-testid="settings-cred-TAVILY_API_KEY"]').input_value() == ""
     assert "web-key-9" not in page.locator("body").inner_text()
 
+    page.get_by_test_id("settings-nav-profile").click()
+    page.locator('[data-settings-section="profile"]').wait_for()
     # the profile card: confirmed entries attributed plainly, pending ones
     # waiting for one yes — the same flip the chat confirmation makes
     page.wait_for_selector('[data-testid="profile-card"]')
@@ -537,6 +602,8 @@ def test_model_fields_are_pickers_over_the_live_catalog(page, live_server, token
     # as what they mean — never as raw knob values on the screen
     page.add_init_script(f"localStorage.setItem('aether_token', '{token}')")
     page.goto(f"{live_server}/#/settings")
+    page.get_by_test_id("settings-nav-llm").click()
+    page.locator('[data-settings-section="llm"]').wait_for()
     page.wait_for_selector('[data-testid="settings-field-llm.model"]')
 
     # every model field is the picker's trigger button — the old free-text
@@ -749,7 +816,7 @@ def test_model_fields_are_pickers_over_the_live_catalog(page, live_server, token
 
 def test_work_explains_waiting_and_recovers_a_stale_edit(page, live_server, token):
     page.add_init_script(f"localStorage.setItem('aether_token', '{token}')")
-    page.goto(f"{live_server}/#/tasks")
+    page.goto(f"{live_server}/#/tasks/work")
     work = page.get_by_role("region", name="Ongoing work")
     work.get_by_text("Waiting for: Choose the entrance").wait_for()
     assert "Last confirmed progress: Measured the rooms" in work.inner_text()
@@ -770,7 +837,7 @@ def test_work_explains_waiting_and_recovers_a_stale_edit(page, live_server, toke
 
 def test_output_comparison_and_exact_local_download(page, live_server, token):
     page.add_init_script(f"localStorage.setItem('aether_token', '{token}')")
-    page.goto(f"{live_server}/#/tasks")
+    page.goto(f"{live_server}/#/tasks/work")
     work = page.get_by_role("region", name="Ongoing work")
 
     def click(name):
@@ -806,7 +873,7 @@ def test_output_comparison_and_exact_local_download(page, live_server, token):
 
 def test_review_and_remove_private_handoff(page, live_server, token):
     page.add_init_script(f"localStorage.setItem('aether_token', '{token}')")
-    page.goto(f"{live_server}/#/tasks")
+    page.goto(f"{live_server}/#/tasks/work")
     work = page.get_by_role("region", name="Ongoing work")
 
     def click(label):
@@ -841,7 +908,7 @@ def test_review_and_remove_private_handoff(page, live_server, token):
 
 def test_review_and_stop_draft_checks(page, live_server, token):
     page.add_init_script(f"localStorage.setItem('aether_token', '{token}')")
-    page.goto(f"{live_server}/#/tasks")
+    page.goto(f"{live_server}/#/tasks/work")
     work = page.get_by_role("region", name="Ongoing work")
 
     def click(name):
@@ -868,7 +935,7 @@ def test_review_and_stop_draft_checks(page, live_server, token):
 
 def test_private_review_and_notice_controls(page, live_server, token):
     page.add_init_script(f"localStorage.setItem('aether_token', '{token}')")
-    page.goto(f"{live_server}/#/tasks")
+    page.goto(f"{live_server}/#/tasks/review")
     review = page.get_by_role("region", name="Work review")
 
     def click(name):
@@ -906,7 +973,7 @@ def test_activity_replaces_home(page, live_server, token):
 
 def test_tasks_manage_responsibilities_and_show_private_delivery(page, live_server, token):
     page.add_init_script(f"localStorage.setItem('aether_token', '{token}')")
-    page.goto(f"{live_server}/#/tasks")
+    page.goto(f"{live_server}/#/tasks/responsibilities")
     page.get_by_text("Ongoing responsibilities", exact=True).wait_for()
     assert not page.get_by_role("region", name="Saved priorities").count()
     page.get_by_role("button", name="Add responsibility").click()
@@ -932,6 +999,7 @@ def test_tasks_manage_responsibilities_and_show_private_delivery(page, live_serv
     page.on("dialog", lambda dialog: dialog.accept())
     page.get_by_role("button", name="Clear responsibilities").click()
     page.get_by_text("Responsibilities cleared. Background mail checks are unchanged.").wait_for()
+    page.get_by_role("link", name="Background", exact=True).click()
     page.get_by_text(
         "Prepared work delivered to all connected private chats.", exact=False
     ).first.wait_for()
@@ -972,7 +1040,7 @@ def test_discussion_preview_is_editable_and_never_saves_on_open(page, live_serve
             }
         ),
     )
-    page.goto(f"{live_server}/#/tasks")
+    page.goto(f"{live_server}/#/tasks/work")
     region = page.get_by_role("region", name="Ongoing work")
     region.get_by_role("button", name="Start from a discussion").click()
     region.get_by_role("button", name="Review as work").click()

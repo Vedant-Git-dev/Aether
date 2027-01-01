@@ -4,7 +4,6 @@
 // chat's /config edits — every change lands through the same validated,
 // persisted path and in the audit log.
 import { useEffect, useMemo, useState } from "react";
-import PageHead from "../components/PageHead.jsx";
 import { Button, Card, Field, Select } from "../components/ui.jsx";
 import EmptyState, { NoToken } from "../components/EmptyState.jsx";
 import { useToast } from "../components/Toasts.jsx";
@@ -193,11 +192,6 @@ export default function ContactsPage() {
 
   return (
     <div>
-      <PageHead
-        eyebrow="Privacy"
-        title="Contacts"
-        sub="Who Aether sees and remembers messages from — one list per app. Pick an app, search its people, or add someone new. The same lists chat's /config edits; changes apply to the next message."
-      />
       {!hasToken() ? (
         <Card><NoToken /></Card>
       ) : error ? (

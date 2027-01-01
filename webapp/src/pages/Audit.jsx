@@ -1,7 +1,6 @@
 // The tamper-evident log: every policy decision in a hash chain. The chain
 // verdict is plain colored text beside the head hash — no banner fills.
 import { useState } from "react";
-import PageHead from "../components/PageHead.jsx";
 import { Card, Field, Select } from "../components/ui.jsx";
 import EmptyState, { NoToken } from "../components/EmptyState.jsx";
 import Icon from "../components/Icon.jsx";
@@ -30,11 +29,6 @@ export default function AuditPage() {
 
   return (
     <div>
-      <PageHead
-        eyebrow="Verifiability"
-        title="Audit Log"
-        sub="Verification checks the contents and links of the entries still on file."
-      />
       {!hasToken() ? (
         <Card><NoToken /></Card>
       ) : (
@@ -85,7 +79,7 @@ export default function AuditPage() {
             />
           </div>
 
-          <Card className="overflow-x-auto">
+          <Card className="records overflow-x-auto">
             {entries.length === 0 ? (
               <EmptyState
                 title="No entries yet."
@@ -94,7 +88,7 @@ export default function AuditPage() {
             ) : rows.length === 0 ? (
               <EmptyState title="No entries match these filters." />
             ) : (
-              <table className="w-full min-w-[1040px] text-sm">
+              <table className="w-full min-w-[850px] text-sm">
                 <thead>
                   <tr className="border-b border-line text-left text-xs text-ink-3">
                     <th className="px-3 py-2 font-medium">Seq</th>
@@ -114,16 +108,16 @@ export default function AuditPage() {
                       onClick={() => toast(`#${e.seq} · ${describeTool(e.tool)}`)}
                       className="cursor-default border-b border-line last:border-b-0 hover:bg-subtle"
                     >
-                      <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-ink-3">#{e.seq}</td>
-                      <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-ink-3">{fmtTime(e.at)}</td>
-                      <td className="whitespace-nowrap px-3 py-2 text-ink-2">{ACTOR_LABELS[e.actor] || humanize(e.actor)}</td>
-                      <td className="px-3 py-2 text-ink">{describeTool(e.tool)}</td>
-                      <td className={`whitespace-nowrap px-3 py-2 font-medium ${statusColor(e.decision)}`}>
+                      <td data-label="Seq" className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-ink-3">#{e.seq}</td>
+                      <td data-label="Time" className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-ink-3">{fmtTime(e.at)}</td>
+                      <td data-label="Who" className="whitespace-nowrap px-3 py-2 text-ink-2">{ACTOR_LABELS[e.actor] || humanize(e.actor)}</td>
+                      <td data-label="Action" className="px-3 py-2 text-ink">{describeTool(e.tool)}</td>
+                      <td data-label="Decision" className={`whitespace-nowrap px-3 py-2 font-medium ${statusColor(e.decision)}`}>
                         {AUDIT_DECISIONS[e.decision] || humanize(e.decision)}
                       </td>
-                      <td className="px-3 py-2 text-xs text-ink-3">{describeRule(e.rules_matched)}</td>
-                      <td className="px-3 py-2 text-xs text-ink-2">{describeOutcome(e.outcome)}</td>
-                      <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-ink-3">{shortHash(e.hash)}</td>
+                      <td data-label="Why" className="px-3 py-2 text-xs text-ink-3">{describeRule(e.rules_matched)}</td>
+                      <td data-label="Result" className="px-3 py-2 text-xs text-ink-2">{describeOutcome(e.outcome)}</td>
+                      <td data-label="Chain" className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-ink-3">{shortHash(e.hash)}</td>
                     </tr>
                   ))}
                 </tbody>

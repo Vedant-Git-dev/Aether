@@ -243,8 +243,12 @@ async def test_scheduler_claims_ask_a_datetime_until_something_is_due() -> None:
 def test_panel_source_has_no_interval_pollers() -> None:
     source = (REPO_ROOT / "webapp/src/store.jsx").read_text(encoding="utf-8")
     assert "setInterval" not in source
-    # and the refresh path exists instead
-    assert "refreshAll" in source
+    shell = (REPO_ROOT / "webapp/src/App.jsx").read_text(encoding="utf-8")
+    assert "setInterval" not in shell
+    assert "refreshAll" not in source
+    for refresh in ("refreshApprovals", "refreshEvents", "refreshAudit", "refreshTraces"):
+        assert refresh in source and refresh in shell
+    assert "onRefresh={refresh}" in shell
 
 
 def test_the_backfill_retry_is_not_a_minute_by_minute_poll() -> None:

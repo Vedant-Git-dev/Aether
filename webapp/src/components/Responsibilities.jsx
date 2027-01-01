@@ -45,9 +45,14 @@ export default function Responsibilities() {
   }
   return <Card className="mt-6 p-5 text-sm">
     <strong>Ongoing responsibilities</strong>
-    <p className="my-2 text-ink-2">Tell Aether once what to keep checking and what to prepare. It revisits each responsibility until you pause or remove it. You can save up to eight. Your configured model receives your instructions, profile and selected sources. When Background work is on, Aether checks permitted new mail even if this list is empty. Routine mail drafts stay private. Decisions and requested reports go to all connected private owner chats. Edits and deletions apply to the shared saved copy, not to messages already delivered. Ask there to find, revise, delete or send a draft.</p>
+    <p className="my-2 text-ink-2">Add up to eight recurring checks. Aether sends your instructions, profile and selected sources to your configured model.</p>
+    <details className="mb-3 text-ink-2">
+      <summary>Delivery and privacy</summary>
+      <p>Background work checks permitted new mail even with an empty list. Routine drafts stay private. Decisions and requested reports go to all connected private owner chats.</p>
+      <p>Edits and deletions affect the shared copy. Delivered messages stay in chat, where you can find, revise, delete or send drafts.</p>
+    </details>
     {settings && <>
-      {!settings.enabled && <p className="mb-3">Checks are off. Review <a href="#/settings" className="underline">background settings</a> before enabling them.</p>}
+      {!settings.enabled && <p className="mb-3">Checks are off. Review <a href="#/settings/proactive" className="underline">background settings</a> before enabling them.</p>}
       {settings.channels.length ? <p className="mb-3">Private chats: {settings.channels.map(name => appLabel(name)).join(", ")}</p> : <p>Checks wait until a private owner chat is connected.</p>}
       {items.map((item, i) => <fieldset key={i} disabled={busy} className="min-w-0 border-t border-line py-3">
         <label className="block font-medium">Responsibility {i+1}

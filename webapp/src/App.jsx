@@ -1,7 +1,5 @@
-// App shell: sidebar + topbar + the routed page. Owns only navigation chrome
-// (collapse state, mobile drawer) — every server-backed list lives in the
-// DataProvider so polls keep running and caches survive page switches.
 import { useEffect, useState } from "react";
+import { Loading } from "./components/ui.jsx";
 import { useData } from "./store.jsx";
 import Sidebar from "./components/Sidebar.jsx";
 import Topbar from "./components/Topbar.jsx";
@@ -19,37 +17,56 @@ import PolicyPage from "./pages/Policy.jsx";
 import AppsPage from "./pages/Apps.jsx";
 import ContactsPage from "./pages/Contacts.jsx";
 
-const COLLAPSE_KEY = "aether_sidebar_collapsed";
+const activityTabs = { activity: "Feed", audit: "Audit log", traces: "Decisions" };
 
 const PAGES = {
-  activity: { title: "Live Activity", el: ActivityPage },
-  tasks: { title: "Tasks", el: TasksPage },
+  activity: { tabs: activityTabs, title: "Live Activity", el: ActivityPage },
+  tasks: {
+    title: "Tasks", el: TasksPage,
+    tabs: {
+      approvals: "Approvals", work: "Ongoing work", review: "Review",
+      scheduled: "Scheduled", background: "Background", responsibilities: "Responsibilities",
+    },
+  },
   alerts: { title: "Alerts", el: AlertsPage },
-  memory: { title: "Memory & Context", el: MemoryPage },
+  memory: {
+    title: "Memory & Context", el: MemoryPage,
+    tabs: { items: "Items", profile: "Profile & promises", people: "People", controls: "Privacy" },
+  },
   files: { title: "Files & Media", el: FilesPage },
-  audit: { title: "Audit Log", el: AuditPage },
-  traces: { title: "Decision Traces", el: TracesPage },
+  audit: { tabs: activityTabs, title: "Audit Log", el: AuditPage },
+  traces: { tabs: activityTabs, title: "Decision Traces", el: TracesPage },
   policy: { title: "Authorization & Policies", el: PolicyPage },
-  apps: { title: "Apps & Permissions", el: AppsPage },
+  apps: { tabs: { services: "Apps", chats: "Chat channels" }, title: "Apps & Permissions", el: AppsPage },
   contacts: { title: "Contacts", el: ContactsPage },
   settings: { title: "Settings", el: SettingsPage },
 };
 
 export default function App() {
-  const route = useHashRoute(Object.keys(PAGES));
-  const { refreshAll } = useData();
-  const [collapsed, setCollapsed] = useState(() => {
-    // the full rail is the first impression; collapsing it is a choice
-    try {
-      const saved = localStorage.getItem(COLLAPSE_KEY);
-      return saved === "1";
-    } catch {
-      return false;
-    }
-  });
+  const { route, tab } = useHashRoute(PAGES);
+  const {
+    events, audit, approvals, traces, loading, errors,
+    refreshApprovals, refreshEvents, refreshAudit, refreshTraces,
+  } = useData();
+  const { title, el: Page, tabs } = PAGES[route];
+  const section = tabs === activityTabs ? "activity" : route;
+  const active = tabs === activityTabs ? route : tab;
   const [navOpen, setNavOpen] = useState(false);
+  const refresh = hasToken() && {
+    activity: refreshEvents,
+    audit: refreshAudit,
+    traces: refreshTraces,
+    tasks: tab === "approvals" ? refreshApprovals : null,
+  }[route];
+  const rows = { activity: events, tasks: approvals, audit: audit.entries, traces }[route];
+  const awaitingRows = refresh && !rows.length && loading[route] !== false;
+  const error = refresh && errors[route];
 
-  const { title, el: Page } = PAGES[route];
+  useEffect(() => {
+    setNavOpen(false);
+    window.scrollTo(0, 0);
+    if (refresh) refresh();
+  }, [route, tab, refresh]);
 
   // no token and no destination — start at settings, same as before
   useEffect(() => {
@@ -73,39 +90,44 @@ export default function App() {
     };
   }, []);
 
-  const toggleCollapse = () => setCollapsed((c) => {
-    const next = !c;
-    try { localStorage.setItem(COLLAPSE_KEY, next ? "1" : "0"); } catch { /* private mode */ }
-    return next;
-  });
-
   return (
     <div className="flex min-h-screen">
-      {navOpen && (
-        <div
-          className="fixed inset-0 z-30 bg-black/40 min-[901px]:hidden"
-          onClick={() => setNavOpen(false)}
-          aria-hidden="true"
-        />
-      )}
-      <Sidebar
-        page={route}
-        collapsed={collapsed}
-        navOpen={navOpen}
-        onCollapse={toggleCollapse}
-        onNavigate={() => setNavOpen(false)}
-      />
-      <div className="flex min-w-0 flex-1 flex-col">
-        <Topbar title={title} onMenu={() => setNavOpen(true)} onRefresh={refreshAll} />
-        <main
-          data-testid="page"
-          className={`mx-auto w-full flex-1 px-4 pb-14 pt-6 min-[901px]:px-7 ${
-            route === "settings" ? "max-w-none" : "max-w-[1440px]"
-          }`}
-        >
-          <Page />
-        </main>
-      </div>
+      {navOpen && <div className="fixed inset-0 z-30 bg-black/40 min-[901px]:hidden"
+        onClick={() => setNavOpen(false)} aria-hidden="true" />}
+      <Sidebar page={section} navOpen={navOpen} onNavigate={() => setNavOpen(false)} />
+      <main data-testid="page" inert={navOpen} className="mx-auto min-w-0 max-w-[1320px] flex-1 px-4 pb-14 pt-5 sm:px-8 sm:pt-7 xl:px-10">
+        <Topbar title={title} onMenu={() => setNavOpen(true)}
+          onRefresh={refresh} loading={loading[route]} />
+        {tabs && hasToken() && <Sections route={route} active={active} />}
+        {error && <p role="alert" className="mb-4 text-danger">{error}</p>}
+        {awaitingRows && <Loading />}
+        {!awaitingRows && (!error || rows.length > 0) && (
+          <Page key={route === "settings" ? route : active} tab={tab} />
+        )}
+      </main>
     </div>
+  );
+}
+
+function Sections({ route, active }) {
+  const { tabs, title } = PAGES[route];
+  const entries = Object.entries(tabs);
+  const long = entries.length > 3;
+  const href = key => tabs === activityTabs ? `#/${key}` : `#/${route}/${key}`;
+
+  return (
+    <>
+      {long && (
+        <select aria-label={`${title} section`} className="aether-field mb-4 w-full px-3 sm:hidden"
+          value={active} onChange={e => { location.hash = href(e.target.value); }}>
+          {entries.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+        </select>
+      )}
+      <nav aria-label={title} className={long ? "section-tabs long" : "section-tabs"}>
+        {entries.map(([key, label]) => (
+          <a key={key} aria-current={active === key ? "page" : undefined} href={href(key)}>{label}</a>
+        ))}
+      </nav>
+    </>
   );
 }

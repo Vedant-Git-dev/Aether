@@ -15,19 +15,20 @@ Telegram or WhatsApp to chat with Aether and approve or deny proposed actions.
 ## Web panel
 
 The panel is a React app built into `src/aether/web/` and served by the same process
-on `/`. It includes:
+on `/`. On a phone, tap the Aether logo to open navigation. Switch sections
+using the tabs or the section menu. Bookmark a section to return to it directly.
 
 | Page | What it shows |
 | --- | --- |
-| Live Activity | Recent events Aether has seen across connected apps |
-| Tasks | Scheduled actions, and background task results |
-| Memory & Context | Resolved people and their relationship notes |
-| Audit Log | Every authorization decision and the chain badge |
-| Decision Traces | What triggered an action, each tool call, and each ruling |
-| Authorization & Policies | Your rules and the built-in ladder |
-| Apps & Permissions | Connected providers and MCP servers |
+| Activity | Feed, Audit log and Decisions. Open a preview to load an attachment. |
+| Tasks | Approvals, ongoing work, review, scheduled actions, background results and responsibilities |
+| Alerts | Alerts, reminders and scheduled actions |
+| Memory | Searchable items, profile and promises, recognized people and privacy controls |
+| Files | Uploaded documents, pictures, recordings and videos |
 | Contacts | The cross-app and per-app allowlists |
-| Settings | Models, behavior, credentials, profile, personality, access, workbench, media |
+| Apps | App connections and chat channels |
+| Policies | Your rules and the built-in rules |
+| Settings | One section at a time, with search across sections |
 
 The panel token authenticates the owner for approvals. Use TLS for remote access.
 Chat is available only through connected apps. After a restart, refresh Tasks to
@@ -142,7 +143,7 @@ give the contact permission to request files or grant access to another chat.
 ## WhatsApp owner chat
 
 After an interactive Render deployment, choose **Show QR code here** in the
-installer. To link later or on a local installation, open **Apps & Permissions**
+installer. To link later or on a local installation, open **Apps → Chat channels**
 and select **Connect** on the WhatsApp card.
 In the panel, check the account type and select **Show QR code**. On your phone,
 open **Linked devices** in WhatsApp and scan the code. Check the account
@@ -223,8 +224,8 @@ replying to the source is more precise. A failed inspection does not mean the
 file was deleted.
 
 A new link or memory access revision starts fresh. Pausing **Search history**
-in **Memory & Context** stops new saves and searches across channels but does
-not erase the archive. Use **Apps & Permissions → WhatsApp → Manage saved
+in **Memory → Privacy** stops new saves and searches across channels but does
+not erase the archive. Use **Apps → Chat channels → WhatsApp → Manage saved
 history → Conversations with Aether**
 to erase the conversation archive and file reminders for all WhatsApp accounts. This does not
 delete imported chats, uploads, decision traces or messages on your phone.
@@ -268,7 +269,7 @@ External providers may receive that content without a separate prompt.
 With filtering enforced, removing access stops imports, retrieval and sends
 for the affected chat. Disconnect ends access for the account. Encrypted
 history becomes usable again only for the same account with renewed access.
-Use **Apps & Permissions → WhatsApp → Manage saved history** to delete a
+Use **Apps → Chat channels → WhatsApp → Manage saved history** to delete a
 specific chat permanently, even while disconnected. Check the account and
 chat before confirming. Other chats keep their own copies of shared files.
 

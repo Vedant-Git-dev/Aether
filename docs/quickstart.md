@@ -14,7 +14,7 @@ See [release setup and updates](start/setup-wizard.md#install-or-update-a-releas
 Standard builds include the [WhatsApp bridge](../DEPLOYMENT.md#whatsapp-bridge)
 and may download Go and its dependencies. Scan the WhatsApp QR code in the terminal after an interactive Render deployment. To link later or locally, select
 **Connect** on the [WhatsApp card](channels/index.md#whatsapp-owner-chat)
-in Apps & Permissions.
+in **Apps → Chat channels**.
 
 ## Guided install
 
@@ -99,7 +99,7 @@ and want help following up with suppliers. Keep replies short.”
 Already set up? Send `/setup` again to add missing details, or use
 `/profile Full name: Jules Tan` to set or correct a specific field.
 In WhatsApp self-chat use `/a /profile Full name: Jules Tan`. Check saved
-answers with `/profile` or edit them in **Memory & Context**. Confirmed
+answers with `/profile` or edit them in **Memory → Profile & promises**. Confirmed
 profile details apply across both private owner chats. They change neither
 permissions nor schedules. Setup uses your configured reasoning model, which
 may be hosted remotely. Keep credentials out of your profile.

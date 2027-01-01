@@ -3,7 +3,6 @@ import { api, fetchMedia, hasToken } from "../lib/api.js";
 import { describeFile } from "../lib/describe.js";
 import { fmtTime } from "../lib/format.js";
 import MediaBlock from "../components/MediaBlock.jsx";
-import PageHead from "../components/PageHead.jsx";
 import { NoToken } from "../components/EmptyState.jsx";
 import { Button, Card, Field, Select } from "../components/ui.jsx";
 
@@ -56,7 +55,6 @@ export default function FilesPage() {
   }
   const comparing = selected.length > 1;
   return <div>
-    <PageHead eyebrow="Library" title="Files & Media" sub="Browse your uploads from Telegram and WhatsApp. You can open them in either chat." />
     {!connected ? <Card><NoToken /></Card> : <>
       <div className="aether-toolbar mb-4 flex flex-wrap items-center gap-2 p-3">
         <Field type="search" placeholder="Search names and document contents" aria-label="Search files" value={query} onChange={(e) => { setQuery(e.target.value); setOffset(0); }} className="min-w-48 flex-1" />

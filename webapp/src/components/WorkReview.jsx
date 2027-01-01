@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../lib/api.js";
 import { describeNotice, plainText } from "../lib/describe.js";
-import { Button, Card } from "./ui.jsx";
+import { Button, Card, Loading } from "./ui.jsx";
 
 const path = "/api/work/review";
 
@@ -58,8 +58,11 @@ export default function WorkReview() {
     } finally { setBusy(false); }
   }
 
-  if ((!page && !note) || (page && !page.available && !page.enabled)) return null;
-  return <Card role="region" aria-label="Work review" className="mb-6 text-sm">
+  if (!page && !note) return <Loading />;
+  if (page && !page.available && !page.enabled) {
+    return <p>Work review is unavailable. Check <a href="#/memory/controls" className="underline">memory privacy settings</a>.</p>;
+  }
+  return <Card role="region" aria-label="Work review" className="mb-6 p-4 text-sm">
     <fieldset disabled={busy} className="grid min-w-0 gap-3">
       <div className="flex flex-wrap items-center gap-3">
         <strong>Work review</strong>

@@ -49,7 +49,7 @@ function ServiceMark({ face }) {
   );
 }
 
-export default function SettingsPage() {
+export default function SettingsPage({ tab }) {
   const toast = useToast();
   const authed = hasToken();
   const { preference, setPreference } = useTheme();
@@ -63,13 +63,10 @@ export default function SettingsPage() {
   const [drafts, setDrafts] = useState({}); // path -> unsaved input text
   const [errors, setErrors] = useState({}); // path -> the backend's plain refusal
   const [query, setQuery] = useState("");
-  const [active, setActive] = useState("general");
-  const [jumpTo, setJumpTo] = useState("");
+  const active = tab || (authed ? "general" : "access");
   const [showHints, setShowHints] = useState(readHints);
 
-  // The model catalog behind every picker — cached server-side by key, so
-  // this is one light read per page load. A failed read degrades to a note
-  // inside the picker, never a broken page.
+  // Fetch the catalog when a picker becomes visible.
   const loadModels = (force = false) =>
     api(`/api/settings/models${force ? "?refresh=1" : ""}`)
       .then(setModels)
@@ -79,19 +76,9 @@ export default function SettingsPage() {
 
   useEffect(() => {
     if (!authed) return;
-    api("/api/settings/personality")
-      .then((d) => {
-        setPersonality(d.text);
-        setPersonalityLoaded(true);
-      })
-      .catch((err) => {
-        setPersonalityStatus({ text: `Could not load: ${err.message}`, bad: true });
-        setPersonalityLoaded(true);
-      });
     api("/api/settings/fields")
       .then(setFeed)
       .catch((err) => setFeedError(err.message));
-    loadModels();
   }, [authed]);
 
   const saveToken = () => {
@@ -194,7 +181,7 @@ export default function SettingsPage() {
       setFeed(d);
       // a pasted provider key changes what the model pickers can list —
       // the server's key-keyed cache decides whether to refetch
-      loadModels();
+      setModels(null);
       toast(d.reply || `${cred.label} stored encrypted — it is never shown back.`);
     } catch (err) {
       toast(err.message, "err");
@@ -338,6 +325,9 @@ export default function SettingsPage() {
         visible: authed && hit("Personality", "Voice", "Tone", "System prompt", "Style"),
       };
     }
+    if (section.key === "workspace") {
+      return { ...section, available: authed, visible: authed && hit("Workspace", "Files", "Documents") };
+    }
     if (section.key === "access") {
       return {
         ...section,
@@ -357,49 +347,35 @@ export default function SettingsPage() {
       .map(({ key, title, icon }) => ({ key, title, icon })),
   }));
 
-  const goSection = (key) => {
+  const selected = availableSections.find(section => section.key === active);
+  const shown = q ? visibleSections : selected ? [selected] : availableSections.slice(0, 1);
+  const showPersonality = shown.some(section => section.key === "personality");
+  const showModels = shown.some(section => section.key === "llm");
+
+  useEffect(() => {
+    if (!showPersonality || personalityLoaded) return;
+    api("/api/settings/personality")
+      .then((d) => {
+        setPersonality(d.text);
+        setPersonalityLoaded(true);
+      })
+      .catch((err) => {
+        setPersonalityStatus({ text: `Could not load: ${err.message}`, bad: true });
+        setPersonalityLoaded(true);
+      });
+  }, [showPersonality, personalityLoaded]);
+
+  useEffect(() => {
+    if (showModels && !models) loadModels();
+  }, [showModels, models]);
+
+  const goSection = key => {
     setQuery("");
-    setActive(key);
-    setJumpTo(key);
+    location.hash = `#/settings/${key}`;
   };
 
-  useEffect(() => {
-    window.scrollTo({ top: 0, behavior: "auto" });
-  }, [q]);
-
-  useEffect(() => {
-    if (!jumpTo) return;
-    const element = document.getElementById(`settings-${jumpTo}`);
-    if (element) {
-      const mobileNav = document.querySelector('[data-testid="settings-mobile-nav"]');
-      const offset =
-        window.innerWidth >= 900 ? 64 : (mobileNav?.getBoundingClientRect().bottom ?? 148) + 12;
-      const top = element.getBoundingClientRect().top + window.scrollY - offset;
-      window.scrollTo({ top, behavior: "auto" });
-    }
-    setJumpTo("");
-  }, [jumpTo, q]);
-
-  const visibleKeySignature = visibleSections.map((section) => section.key).join("|");
-  useEffect(() => {
-    const onScroll = () => {
-      const mobileNav = document.querySelector('[data-testid="settings-mobile-nav"]');
-      const line =
-        window.innerWidth >= 900 ? 84 : (mobileNav?.getBoundingClientRect().bottom ?? 120) + 32;
-      let current = visibleSections[0]?.key || "general";
-      visibleSections.forEach((section) => {
-        const element = document.getElementById(`settings-${section.key}`);
-        if (element && element.getBoundingClientRect().top <= line) current = section.key;
-      });
-      const atBottom =
-        window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2;
-      if (atBottom) current = visibleSections[visibleSections.length - 1]?.key || current;
-      setActive((previous) => (previous === current ? previous : current));
-    };
-    onScroll();
-    window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
-  }, [visibleKeySignature]);
+  useEffect(() => { setQuery(""); }, [tab]);
+  useEffect(() => { window.scrollTo(0, 0); }, [q]);
 
   const toggleHints = (checked) => {
     setShowHints(checked);
@@ -679,9 +655,7 @@ export default function SettingsPage() {
               <Button kind="primary" onClick={saveToken} className="text-[12px]">
                 Save
               </Button>
-              <Button onClick={clearToken} className="text-[12px]">
-                Clear
-              </Button>
+              {authed && <Button onClick={clearToken} className="text-[12px]">Clear</Button>}
             </div>
           </SettingsRow>
         </SettingsSection>
@@ -726,11 +700,12 @@ export default function SettingsPage() {
       <label className="flex items-center gap-2">
         <span className="sr-only">Settings section</span>
         <select
-          value={active}
+          value={q ? "" : shown[0]?.key}
           onChange={(e) => goSection(e.target.value)}
           aria-label="Settings section"
           className="aether-field aether-select w-full px-3 py-1.5 text-sm text-ink"
         >
+          {q && <option value="" disabled>Search results</option>}
           {availableSections.map((section) => (
             <option key={section.key} value={section.key}>
               {section.title}
@@ -742,14 +717,14 @@ export default function SettingsPage() {
   );
 
   return (
-    <div className="settings-stage relative -mx-4 -my-6 min-h-[calc(100dvh-52px)] px-4 min-[901px]:-mx-7 min-[901px]:px-7">
+    <div className="border-t border-line">
       <div className="mx-auto w-full max-w-[1440px]">
         <SettingsWorkspace
           mobileNav={mobileNav}
           rail={
             <SettingsRail
               groups={railGroups}
-              active={active}
+              active={q ? "" : shown[0]?.key}
               query={query}
               onQuery={setQuery}
               onSelect={goSection}
@@ -765,12 +740,12 @@ export default function SettingsPage() {
             {!q && authed && !feed && !feedError ? (
               <div className="pt-4">
                 <SettingsNotice title="Reading configuration">
-                  The editable surface arrives from the backend in a moment.
+                  Loading settings…
                 </SettingsNotice>
               </div>
             ) : null}
-            {visibleSections.length > 0 ? (
-              visibleSections.map(renderSection)
+            {shown.length > 0 ? (
+              shown.map(renderSection)
             ) : (
               <div className="pt-4">
                 <SettingsNotice title="Nothing matches that search">

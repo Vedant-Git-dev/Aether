@@ -4,9 +4,7 @@
 // field says so, and an internal reference points at the decision
 // record's exact copy instead of printing its token. What you read here
 // is exactly what a decision applies to — nothing above or around it
-// repeats the fields or explains the gate. The brass edge is the one lit
-// thing on the page: these are the items waiting on a verdict. No badge —
-// the section title already says so.
+// repeats the fields.
 import { useState } from "react";
 import { Button } from "./ui.jsx";
 import { fmtTime } from "../lib/format.js";
@@ -177,7 +175,7 @@ function Value({ value }) {
       <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1">
         {entries.map(([k, v]) => (
           <div key={k} className="contents">
-            <dt className="whitespace-nowrap text-ink-3">{fieldLabel(k)}</dt>
+            <dt className="wrap-anywhere text-ink-3 max-sm:text-xs">{fieldLabel(k)}</dt>
             <dd className="min-w-0">
               {isIdKey(k) && hasContent(v) ? (
                 <span data-testid="approval-reference" className="text-ink-3">
@@ -221,11 +219,11 @@ export default function ApprovalCard({ a, ui, onDecide }) {
       <div className="mt-3 grid gap-5 min-[900px]:grid-cols-[minmax(0,1fr)_196px] min-[900px]:items-start">
         <div data-testid="approval-details" className="max-h-96 overflow-y-auto">
           {entries.length ? (
-            <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2 text-sm">
+            <dl className="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[fit-content(35%)_minmax(0,1fr)] sm:gap-y-2">
               {entries.map(([k, v]) => (
                 <div key={k} className="contents">
-                  <dt className="whitespace-nowrap text-ink-3">{fieldLabel(k)}</dt>
-                  <dd className="min-w-0">
+                  <dt className="wrap-anywhere text-ink-3 max-sm:text-xs">{fieldLabel(k)}</dt>
+                  <dd className="min-w-0 wrap-anywhere max-sm:mb-1">
                     {direct || (message && k === "WhatsApp message") ? (
                       <div className="whitespace-pre-wrap break-words text-ink-2">
                         {direct ? v : Object.entries(v).map(([key, text]) => (

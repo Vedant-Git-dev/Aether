@@ -1,12 +1,6 @@
-// A connected service: its face, what it exposes, a functional switch, and
-// its live status as plain text. The switch and Configure button both point
-// at chat — the walk owns the keys, so from here they're signposts.
 import Icon from "./Icon.jsx";
 import { Card } from "./ui.jsx";
-import { useToast } from "./Toasts.jsx";
 import { statusColor } from "../lib/status.js";
-
-export const CONFIG_TOAST = "Change this from chat — /apps connects an app, /config changes settings.";
 
 export function BrandLogo({ icon, imgSrc }) {
   if (imgSrc) return <img src={imgSrc} alt="" className="h-9 w-9 rounded-lg object-contain" />;
@@ -17,23 +11,7 @@ export function BrandLogo({ icon, imgSrc }) {
   );
 }
 
-function Switch({ on, title, onClick }) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={on}
-      title={title}
-      onClick={onClick}
-      className="aether-switch aether-switch-button shrink-0"
-    />
-  );
-}
-
-export default function IntegrationCard({ logo, name, subtitle, enabled, permission, statusText, statusTone, onConfigure, action = "Configure", children, ...rest }) {
-  const toast = useToast();
-  const configure = onConfigure || (() => toast(CONFIG_TOAST));
-
+export default function IntegrationCard({ logo, name, subtitle, settings, permission, statusText, statusTone, onConfigure, disabled, action = "Configure", children, ...rest }) {
   return (
     <Card className="flex flex-col gap-3 p-5" {...rest}>
       <div className="flex items-center gap-3">
@@ -42,23 +20,23 @@ export default function IntegrationCard({ logo, name, subtitle, enabled, permiss
           <div role="heading" className="text-[13px] font-medium text-ink">{name}</div>
           <p className="text-[11.5px] text-ink-3">{subtitle}</p>
         </div>
-        <div className="ml-auto">
-          <Switch on={enabled} title={onConfigure ? `${action} ${name}` : `${name} — ${CONFIG_TOAST}`} onClick={configure} />
-        </div>
       </div>
-      <div className="flex items-center gap-1.5 text-[11.5px] text-ink-3">
+      {permission && <div className="flex items-center gap-1.5 text-[11.5px] text-ink-3">
         <Icon name="lock" className="h-3.5 w-3.5" />
         <span>{permission}</span>
-      </div>
+      </div>}
       <div className="mt-auto flex items-center justify-between gap-2">
         <span className={`text-[11.5px] font-medium ${statusColor(statusTone)}`}>{statusText}</span>
-        <button
+        {settings ? (
+          <a href={`#/settings/${settings}`} className="text-sm underline underline-offset-4">Settings</a>
+        ) : <button
           type="button"
-          onClick={configure}
-          className="inline-flex items-center gap-1 text-xs text-accent hover:underline"
+          disabled={disabled}
+          onClick={onConfigure}
+          className="inline-flex min-h-9 items-center gap-1 text-sm text-accent hover:underline disabled:opacity-50"
         >
           {action} <Icon name="arrow" className="h-3 w-3" />
-        </button>
+        </button>}
       </div>
       {children}
     </Card>
