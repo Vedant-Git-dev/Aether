@@ -87,9 +87,9 @@ Owner transfers can be up to 64 MiB, subject to the platform and available quota
 Automatic contact downloads keep their separate 20 MiB ceiling.
 Aether stores the original bytes in encrypted PostgreSQL storage under the
 existing media quota. The separate file record includes the filename, message
-reference, date and available text or description. Aether can use that record
-in the **same owner chat** after a restart without a one-hour timer. Re-linking
-a new WhatsApp device or changing the enrolled account can end access.
+reference, date and available text or description. Open saved originals in
+**Files & Media** or ask about them in either private owner chat, even after a restart. Switching channels shares your uploaded files.
+Conversation history, synced messages and contact attachments keep their own permissions.
 
 For a video, Aether starts with a short overview. Ask “What was the first
 speaker's last sentence?” or “What happens at 35 seconds?” to request a closer
@@ -99,7 +99,7 @@ establish what was said. Reopening depends on the original still being stored,
 current permissions, provider support and available budget. A description can
 remain searchable even after the original is gone. If several files match,
 reply directly to the one you mean. To get the bytes back, ask “Send me the
-original” in the same private chat.
+original” in either private owner chat.
 
 For example, ask about your slot in a schedule, then ask “And for Alexandra?”
 On WhatsApp or Telegram, a further question like “Room numbers?” can use the same schedule

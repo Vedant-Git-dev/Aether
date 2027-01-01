@@ -380,7 +380,9 @@ undo completed actions or retract data already sent to a provider.
 #### Owner uploads
 
 A confirmed owner upload uses the encrypted media store and a scoped file event.
-WhatsApp uploads are separate from mirrored messages: file access follows the
+The panel and both private owner channels can open stored owner uploads.
+Cross-channel search uses file content and separate file references, excluding
+the original request and chat history. Within WhatsApp, direct replies follow the
 owner, account, chat and enrolled link, not the rotating socket generation or
 permission counter. The current live guard still verifies access. Memory revision
 changes prevent reuse of older context. Telegram keeps its existing
@@ -819,8 +821,9 @@ quota eviction, not deliberate forgetting. Removing an original cascades to its
 pieces, source links, analysis and jobs. Clearing library search data leaves the
 original and separate conversation memory intact.
 
-The **Files & Media** panel lists panel-visible files only, never private chat or
-contact files. Search document contents, select multiple files to compare previews,
+The **Files & Media** panel includes Telegram and WhatsApp owner uploads.
+Mirrored chat attachments and contact files remain excluded. Search document
+contents, select multiple files to compare previews,
 download originals, look for visually similar images, keep files or repeat local
 processing. Edited media remembers its input originals. Similarity is perceptual,
 not identity recognition. Visual sampling can miss events; use a timestamp for a

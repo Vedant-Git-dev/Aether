@@ -1,12 +1,19 @@
-"""Bounded excerpts of encrypted files shared in this owner chat."""
+"""Bounded excerpts of encrypted files shared by the owner."""
 
 from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from ..scope import current_scope, require_access, upload_scope, visible_event
+from ..scope import (
+    UPLOAD_CHANNELS,
+    current_scope,
+    require_access,
+    upload_scope,
+    visible_event,
+    visible_upload,
+)
 from .lexical import tokenize
 from .topics import Topic
 
@@ -77,7 +84,22 @@ def media_excerpt(text, terms, limit):
 
 
 def source_message(row):
+    if not visible_event(row) and visible_upload(row):
+        # A foreign message ID must never resolve as a local quote.
+        return f"upload:{row.id}"
     return row.meta.get("source_message") or row.payload.get("source_message")
+
+
+def file_only(row):
+    if visible_event(row):
+        return row
+    # A WhatsApp quote may include the owner's question and chat identifiers.
+    payload = {
+        k: v
+        for k, v in row.payload.items()
+        if k not in {"caption", "request_message", "source_message", "chat_ref"}
+    }
+    return replace(row, payload=payload, meta={**row.meta, "source_message": source_message(row)})
 
 
 def file_kind(row):
@@ -194,9 +216,9 @@ async def scoped_uploads(store, memory_revision, *, refs=(), question=""):
             rows = list(by_id.values())
         await require_access()
         return [
-            row
+            file_only(row)
             for row in rows
-            if visible_event(row)
+            if visible_upload(row)
             and row.kind in UPLOAD_KINDS
             and isinstance(row.payload, dict)
             and row.meta.get("memory_revision") == memory_revision
@@ -285,7 +307,7 @@ def select_excerpts(rows, message, *, prior_refs=(), previous=(), missing=False,
                     "format": payload.get("media_type", ""),
                     "coverage": "saved excerpt" if excerpt else "contents unavailable",
                     **({"media id": payload["media_id"]} if payload.get("media_id") else {}),
-                    "channel": message.surface,
+                    "channel": UPLOAD_CHANNELS.get(row.source, message.surface),
                     **(
                         {"file caption": payload["file_caption"]}
                         if payload.get("file_caption")

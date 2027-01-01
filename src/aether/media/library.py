@@ -7,7 +7,7 @@ from dataclasses import replace
 from ..memory import storage
 from ..memory.lexical import tokenize
 from ..memory.uploads import UPLOAD_KINDS, searchable, source_message
-from ..scope import visible_event
+from ..scope import visible_upload
 from .pieces import read_bytes
 from .reader import decode, document_parts, evidence, segments
 
@@ -164,7 +164,7 @@ async def archive(events, question, refs, rev):
             event = events._to_event(row)
             if (
                 event.kind not in UPLOAD_KINDS
-                or not visible_event(event)
+                or not visible_upload(event)
                 or event.meta.get("memory_revision") != rev
             ):
                 continue
@@ -206,7 +206,7 @@ async def catalogue(store, question="", kind="", similar=None, offset=0):
         if (
             not meta
             or meta.get("origin") in ("whatsapp", "contact_upload")
-            or not store._visible(meta)
+            or not store._visible(meta, panel=True)
         ):
             continue
         report = (

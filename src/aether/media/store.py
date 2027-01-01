@@ -38,6 +38,7 @@ from ..scope import (
     owner_source,
     require_access,
     scope_key,
+    shared_upload,
     upload_scope,
 )
 from .pieces import blocks, read_bytes, seal_original
@@ -335,7 +336,7 @@ class MediaStore:
         meta = self._meta(row, media_id) if row else None
         if (
             not meta
-            or not self._visible(meta)
+            or not self._visible(meta, panel=True)
             or meta.get("origin") in ("contact_upload", "whatsapp")
         ):
             return None
@@ -422,7 +423,9 @@ class MediaStore:
         return summaries
 
     @staticmethod
-    def _visible(meta):
+    def _visible(meta, *, panel=False):
+        if shared_upload(meta.get("origin"), meta.get("scope"), panel=panel):
+            return True
         # Owner files follow enrollment, not a rotating socket lease.
         if meta.get("origin") == "whatsapp_upload" or meta.get("owner_file"):
             with upload_scope():

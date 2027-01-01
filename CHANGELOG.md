@@ -11,8 +11,10 @@ Notable changes to Aether are grouped by release. This project follows
   read-only caption questions. Presentation previews now follow slide order.
   Owner transfers allow up to 64 MiB where the platform supports it. Update the
   WhatsApp bridge with Aether for the larger transfers.
-- Browse panel-visible originals in Files & Media, compare previews, find similar
-  images and protect files from quota cleanup. Private chat files stay private.
+- Browse saved Telegram and WhatsApp uploads in Files & Media and open them
+  from either private owner chat. Existing originals appear without re-uploading.
+  Compare previews, find similar images and protect files from quota cleanup.
+  Synced conversations and contact attachments keep their existing permissions.
 - Upgrade with the normal Aether installer (or reinstall the project with pip) and
   restart. Required Python media readers ship as dependencies. No separate service,
   database extension or system FFmpeg is required for reading files. The database

@@ -32,7 +32,14 @@ import asyncpg
 
 from ..authz.audit import AuditLog
 from ..config import ContactsConfig
-from ..scope import current_scope, in_model_context, require_access, scope_key, visible_event
+from ..scope import (
+    current_scope,
+    in_model_context,
+    require_access,
+    scope_key,
+    visible_event,
+    visible_upload,
+)
 from ..whatsapp_identity import contact, phone
 from .access import at_revision, revision
 from .commitments import OPEN, Commitment, Commitments
@@ -1152,7 +1159,7 @@ class EventStore:
         if self._index is not None:
             return self._index.recent_uploads(UPLOAD_KINDS)
         return [
-            e for e in await self.recent(limit=200) if e.kind in UPLOAD_KINDS and visible_event(e)
+            e for e in await self.recent(limit=200) if e.kind in UPLOAD_KINDS and visible_upload(e)
         ][:16]
 
     async def recent(self, limit: int = 50, offset: int = 0) -> list[Event]:

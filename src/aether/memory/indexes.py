@@ -23,7 +23,7 @@ from typing import Any
 
 import asyncpg
 
-from ..scope import in_model_context, visible_event
+from ..scope import in_model_context, visible_event, visible_upload
 from .crypto import Cipher, CryptoError
 
 log = logging.getLogger("aether.memory.indexes")
@@ -188,7 +188,7 @@ class MemoryIndex:
         out = []
         for _, event_id in reversed(self._order):
             event = self._events[event_id]
-            if event.kind in kinds and visible_event(event):
+            if event.kind in kinds and visible_upload(event):
                 out.append(event)
                 if len(out) == limit:
                     break

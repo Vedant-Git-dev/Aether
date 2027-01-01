@@ -56,7 +56,7 @@ export default function FilesPage() {
   }
   const comparing = selected.length > 1;
   return <div>
-    <PageHead eyebrow="Library" title="Files & Media" sub="Browse files available to the panel. Private chat files stay in their chat." />
+    <PageHead eyebrow="Library" title="Files & Media" sub="Browse your uploads from Telegram and WhatsApp. You can open them in either chat." />
     {!connected ? <Card><NoToken /></Card> : <>
       <div className="aether-toolbar mb-4 flex flex-wrap items-center gap-2 p-3">
         <Field type="search" placeholder="Search names and document contents" aria-label="Search files" value={query} onChange={(e) => { setQuery(e.target.value); setOffset(0); }} className="min-w-48 flex-1" />

@@ -17,6 +17,7 @@ from test_attachments import MINIMAL_PDF
 from aether.api.routes import router
 from aether.authz.audit import AuditLog
 from aether.config import ContactsConfig, MediaConfig
+from aether.connectors.base import InboundMessage
 from aether.media.frames import LocalFrames
 from aether.media.library import catalogue, index_next, link_old_sources
 from aether.media.pieces import PIECE
@@ -26,7 +27,8 @@ from aether.memory.access import LEGACY
 from aether.memory.budget import DailyBudget
 from aether.memory.crypto import Cipher, generate_key_b64
 from aether.memory.events import EventStore
-from aether.memory.uploads import scoped_uploads
+from aether.memory.indexes import MemoryIndex
+from aether.memory.uploads import scoped_uploads, select_excerpts, source_message
 from aether.scope import RecallScope, upload_scope, use_scope
 
 
@@ -154,6 +156,8 @@ async def test_old_file_scope_and_revision(db, channel):
                 owner_chat=True,
                 payload={
                     "text": "Preview",
+                    "filename": "notes.txt" if not i else f"other-{i}.txt",
+                    "caption": "private question",
                     "media_id": mid if not i else None,
                     "source_message": str(i),
                 },
@@ -168,6 +172,32 @@ async def test_old_file_scope_and_revision(db, channel):
         rows = await scoped_uploads(events, 0, question="azurite")
         assert any("azurite" in row.payload["text"] for row in rows)
         assert not await scoped_uploads(events, 1, question="azurite")
-    assert not await catalogue(store)
+    assert [item["id"] for item in await catalogue(store)] == [mid]
+    summary, stream = await store.panel_original(mid)
+    data = b"".join([part async for part in stream(0, summary.size)])
+    assert data.endswith(b"azurite 12345")
+    assert await store.get(mid) is None
+    other = "whatsapp" if channel == "telegram" else "telegram"
+    events._index = MemoryIndex()
+    await events._index.rebuild(db, store._cipher)
+    with use_scope(RecallScope(other, "peer", "bot", "peer", "live", 2)):
+        assert (await store.get(mid)).data == data
+        assert [item.media_id for item in await store.recent()] == [mid]
+        assert await events.recent_uploads()
+        rows = await scoped_uploads(events, 0, question="azurite")
+        match = next(row for row in rows if "azurite" in row.payload["text"])
+        assert source_message(match) != "0"
+        assert "caption" not in match.payload
+        request = InboundMessage(other, "owner", "Open notes.txt", "peer", message_id="0")
+        selected = select_excerpts([match], request)
+        assert selected.media_ids == {mid}
+        assert channel in selected.prompt and "private question" not in selected.prompt
+        assert not select_excerpts([match], request, missing=True).prompt
+        restored = await scoped_uploads(events, 0, refs=selected.refs, question="and tomorrow?")
+        assert match.id in {row.id for row in restored}
+        assert not await scoped_uploads(events, 1, question="azurite")
+    with use_scope(None):
+        assert await store.get(mid) is None
+        assert not await scoped_uploads(events, 0, question="azurite")
     with use_scope(RecallScope(channel, "other", "account", "other", "live", 1)):
         assert not await scoped_uploads(events, 0, question="azurite")

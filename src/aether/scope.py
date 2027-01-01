@@ -180,6 +180,35 @@ def eligible(key: str | None, *, owner_wide: bool = False) -> bool:
     return key == scope_key() if key else owner_wide
 
 
+UPLOAD_CHANNELS = {"telegram": "telegram", "whatsapp_upload": "whatsapp"}
+
+
+def shared_upload(source, key, *, panel=False):
+    """Only explicit owner uploads can cross private channel boundaries."""
+    channel = UPLOAD_CHANNELS.get(source)
+    if not channel:
+        return False
+    if panel:
+        return True
+    scope = bound_scope()
+    if not (
+        scope
+        and scope.account
+        and scope.owner
+        and scope.owner == scope.conversation
+        and scope.work_key
+        and scope.surface in UPLOAD_CHANNELS.values()
+    ):
+        return False
+    # Within the source channel keep the existing account and link checks.
+    return scope.surface != channel or (source == "telegram" and not key)
+
+
+def visible_upload(event):
+    """For file retrieval only. General chat and memory lookups stay scoped."""
+    return visible_event(event) or shared_upload(event.source, event.meta.get("scope"))
+
+
 def visible_event(event) -> bool:
     return eligible(
         event.meta.get("scope"),
