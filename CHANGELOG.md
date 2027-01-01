@@ -6,6 +6,9 @@ Notable changes to Aether are grouped by release. This project follows
 
 ## [Unreleased]
 
+- Apps no longer asks you to reconnect Google when it returns full permission
+  URLs for email and profile access. Existing connections work after a restart.
+
 - The panel now groups audit and decision history under Activity. Tasks, Memory,
   Apps and Settings open one section at a time, with links that survive reloads.
   On phones, wide tables stack into labelled rows. Attachments load when you

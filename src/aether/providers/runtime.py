@@ -978,7 +978,13 @@ class ProviderRuntime:
         if connection is None or connection.auth_mode != "oauth" or not connection.scopes:
             return requested, (), ()
         granted = tuple(dict.fromkeys(connection.scopes.split()))
-        missing = tuple(scope for scope in requested if scope not in granted)
+        effective = set(granted)
+        if provider.key == "google":
+            # Google can return the OpenID Connect aliases as userinfo URLs.
+            for alias in ("email", "profile"):
+                if f"https://www.googleapis.com/auth/userinfo.{alias}" in effective:
+                    effective.add(alias)
+        missing = tuple(scope for scope in requested if scope not in effective)
         return requested, granted, missing
 
     async def _poll_failing(self, provider: str, app: AppDefinition) -> bool:

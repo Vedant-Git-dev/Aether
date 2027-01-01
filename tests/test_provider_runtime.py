@@ -569,6 +569,35 @@ def test_a_narrower_grant_is_audited_as_missing() -> None:
     assert missing == ()
 
 
+@pytest.mark.parametrize("include_files", [True, False])
+async def test_google_feed_recognizes_expanded_identity_scopes(include_files: bool) -> None:
+    scopes = [
+        "openid",
+        "https://www.googleapis.com/auth/userinfo.email",
+        "https://www.googleapis.com/auth/userinfo.profile",
+    ]
+    for app in GOOGLE_PROVIDER.apps:
+        if include_files or app.key in {"gmail", "calendar"}:
+            scopes.extend(app.scopes)
+    runtime = _runtime(
+        FakeStore(ProviderConnection("google", "oauth", scopes=" ".join(scopes))),
+        FakeOAuth(),
+        lambda request: httpx.Response(200),
+        definitions=[GOOGLE_PROVIDER],
+    )
+
+    apps = (await runtime.feed())["apps"]
+    assert {app["key"] for app in apps} == {"gmail", "calendar", "drive", "docs"}
+    for app in apps:
+        if not include_files and app["key"] in {"drive", "docs"}:
+            assert app["missing_scopes"] == ("https://www.googleapis.com/auth/drive.file",)
+            assert app["actions"] == 0
+        else:
+            assert app["missing_scopes"] == ()
+            assert not app["scope_note"]
+            assert app["actions"] > 0
+
+
 async def test_a_missing_scope_is_named_in_plain_words_in_the_feed() -> None:
     connection = ProviderConnection(
         provider="demo",
