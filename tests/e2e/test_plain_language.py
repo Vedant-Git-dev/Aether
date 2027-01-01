@@ -22,6 +22,7 @@ PAGES = [
     "tasks",
     "alerts",
     "memory",
+    "files",
     "audit",
     "traces",
     "policy",
@@ -988,3 +989,14 @@ def test_discussion_preview_is_editable_and_never_saves_on_open(page, live_serve
         and changes[0]["topic_review"] == "a" * 64
     )
     assert "Arrange the meeting" not in region.inner_text()
+
+
+def test_files_show_plain_names_and_comparison(page, live_server, token):
+    page.add_init_script(f"localStorage.setItem('aether_token', '{token}')")
+    page.goto(f"{live_server}/#/files")
+    page.get_by_text("the-plan.png", exact=True).first.wait_for()
+    page.get_by_role("checkbox", name="Compare the-plan.png").check()
+    page.get_by_role("checkbox", name="Compare site-tour.mp4").check()
+    page.get_by_text("Download original", exact=True).first.wait_for()
+    assert page.get_by_text("Download original", exact=True).count() == 2
+    _scan(page.locator("body").inner_text(), "Files")

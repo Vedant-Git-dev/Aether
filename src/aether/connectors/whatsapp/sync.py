@@ -17,7 +17,7 @@ from ...memory import storage
 from ...memory.enrich import heuristic_floor
 from ...memory.events import IngestResult
 from ...whatsapp_identity import direct, number, phone
-from ..attachments import MAX_ATTACHMENT_BYTES, scoped_document
+from ..attachments import MAX_ATTACHMENT_BYTES, MAX_CONTACT_BYTES, scoped_document
 from ..base import Attachment, classify_attachment
 from .access import Access, group_key, group_label, verified
 from .pairing import PairError, masked
@@ -666,7 +666,7 @@ class Sync:
                         extra["wire_chat"] = old["extra"].get("wire_chat", wire_chat)
                 elif msg.attachments:
                     item = msg.attachments[0]
-                    pending = (item.size or 0) <= MAX_ATTACHMENT_BYTES
+                    pending = (item.size or 0) <= MAX_CONTACT_BYTES
                     payload["file"] = "Waiting" if pending else "Too large"
                     if pending:
                         extra["attachment"] = item.model_dump()
@@ -898,16 +898,18 @@ class Sync:
             if not await self.authorized():
                 raise StaleSession
             item = msg.attachments[0] if msg.attachments else msg.quote.file
-            data = await self._fetch_bytes(access, chat, item.model_dump())
+            data = await self._fetch_bytes(
+                access, chat, item.model_dump(), limit=MAX_ATTACHMENT_BYTES
+            )
             if not data:
                 return None
             mime = sniff_media_type(data)
             name = _filename(item.filename)
             return Attachment(classify_attachment(name, mime), name, mime, bytes(data))
 
-    async def _fetch_bytes(self, access, wire, item):
+    async def _fetch_bytes(self, access, wire, item, *, limit=MAX_CONTACT_BYTES):
         """Caller holds the transfer lock. Verify every chunk and the complete file."""
-        if (item["size"] or 0) > MAX_ATTACHMENT_BYTES:
+        if (item["size"] or 0) > limit:
             return b""
         data = bytearray()
         try:
@@ -930,11 +932,7 @@ class Sync:
                     ):
                         raise ProtocolError
                     chunk = base64.b64decode(part.chunk, validate=True)
-                    if (
-                        not chunk
-                        or len(chunk) != part.byte_count
-                        or len(data) + len(chunk) > MAX_ATTACHMENT_BYTES
-                    ):
+                    if not chunk or len(chunk) != part.byte_count or len(data) + len(chunk) > limit:
                         return b""
                     data.extend(chunk)
                     if part.end:

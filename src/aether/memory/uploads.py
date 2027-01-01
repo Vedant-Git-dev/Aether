@@ -170,10 +170,10 @@ async def available_uploads(store, message, *, refs=()):
     if not message.scope or message.scope != current_scope() or message.reply_file_context:
         return []
     refs = {ref for ref in (*refs, message.reply_to_id) if ref}
-    return await scoped_uploads(store, message.memory_revision, refs=refs)
+    return await scoped_uploads(store, message.memory_revision, refs=refs, question=message.text)
 
 
-async def scoped_uploads(store, memory_revision, *, refs=()):
+async def scoped_uploads(store, memory_revision, *, refs=(), question=""):
     with upload_scope():
         await require_access()
         rows = await store.recent_uploads()
@@ -187,6 +187,11 @@ async def scoped_uploads(store, memory_revision, *, refs=()):
             # Revalidate the binding in PostgreSQL, including after a cold start.
             rows = [r for r in rows if source_message(r) not in refs]
             rows.extend(await store.whatsapp_uploads(refs))
+        if question and current_scope() and hasattr(store, "matching_uploads"):
+            by_id = {row.id: row for row in rows}
+            for row in await store.matching_uploads(question, refs, memory_revision):
+                by_id[row.id] = row
+            rows = list(by_id.values())
         await require_access()
         return [
             row
@@ -304,11 +309,18 @@ def select_excerpts(rows, message, *, prior_refs=(), previous=(), missing=False,
         item
         for item in ranked
         if item[0][:3] == best[:3] and (comparison or not best[3] or item[0][3])
-    ][:2]
+    ]
+    if comparison or best[0] or best[1] or len(prior_refs) > 2:
+        budget = max(600, 16000 // len(chosen))
+        for _, _, _, entry in chosen:
+            if len(entry["excerpt"]) > budget:
+                entry["excerpt"] = media_excerpt(entry["excerpt"], terms, budget)
+    else:
+        chosen = chosen[:2]
     return FileContext(
         json.dumps([entry for _, _, _, entry in chosen], ensure_ascii=False),
         tuple(dict.fromkeys(source for _, source, _, _ in chosen if source)),
-        tuple(text for _, _, text, _ in chosen if text),
+        tuple(entry["excerpt"] for _, _, text, entry in chosen if text),
         chosen[0][3].get("latest row selection", "") if len(chosen) == 1 else "",
         media_ids=frozenset(
             mid

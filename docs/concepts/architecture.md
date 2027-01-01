@@ -388,8 +388,9 @@ account-bound scope. The same bytes in the same file scope reuse the blob.
 
 Conversation retrieval checks up to 16 recent visible uploads in the resident
 event index, rebuilt from PostgreSQL at startup. The current message or selected
-reply takes precedence over filename, prior exchange and content matches. At most
-two excerpts of 3,200 characters each accompany a follow-up, as untrusted data.
+reply takes precedence over filename, prior exchange and content matches. Both
+chats can search older scoped uploads through encrypted passage indexes. Explicit
+comparisons share a bounded evidence budget across their selected files.
 WhatsApp exchanges keep the source message references, not raw files or
 file-derived answers. Telegram keeps the references alongside the delivered
 reply in its encrypted transcript. They are only read in the same chat and
@@ -803,6 +804,29 @@ approval records or execution history.
 
 ### Media
 
+`media_blobs` remains the original catalogue. Above 1 MiB new originals use sealed
+pieces and an authenticated manifest. Earlier single-envelope originals remain
+readable. Panel downloads support single byte ranges. Connectors and providers
+still accept whole files and enforce their own transfer limits.
+
+Leased PostgreSQL jobs build encrypted previews, passage locations and search
+data after intake. Missing Python readers fail startup. Decoding uses short-lived
+subprocesses with time and output limits, plus Linux memory and CPU limits.
+The worker uses the existing background budget; no extra service, model call or
+system multimedia installation is needed. The media quota counts original bytes,
+not indexes, database overhead or backups. Allow disk headroom. Pinning blocks
+quota eviction, not deliberate forgetting. Removing an original cascades to its
+pieces, source links, analysis and jobs. Clearing library search data leaves the
+original and separate conversation memory intact.
+
+The **Files & Media** panel lists panel-visible files only, never private chat or
+contact files. Search document contents, select multiple files to compare previews,
+download originals, look for visually similar images, keep files or repeat local
+processing. Edited media remembers its input originals. Similarity is perceptual,
+not identity recognition. Visual sampling can miss events; use a timestamp for a
+closer check. Numeric summaries cover literal numeric cells including subtotals;
+formulas are preserved but not executed.
+
 `src/aether/media/` keeps shared and generated media encrypted in Postgres under a quota
 with least-recently-used eviction. Quota checks serialize writers and exclude
 WhatsApp owner uploads and referenced imported WhatsApp attachments. Owner
@@ -816,15 +840,14 @@ A quoted or selected upload takes precedence over automatic work and app recall.
 The reasoning model sees the type, source reference, caption and a bounded
 excerpt. Video intake asks for a short overview rather than a transcript.
 For a read-only question requiring a closer look or spoken evidence, the
-selector can request inspection regardless of wording or language. With one
-selected original and an available viewer, the loop runs the ordinary authorized
+selector can request inspection regardless of wording or language. With selected originals and an available viewer, the loop runs the ordinary authorized
 read before answering, under the same timeout and audit checks. The answer
 model gets the result as untrusted evidence. Other file requests can still
 use the authorized inspection tool. For these detail-only follow-ups, the tool gate
 limits inspection to the selected file IDs and excludes unrelated searches,
 even if inspection fails. Sharing a video does not establish ownership
 or why it was recorded. Speech questions can use a separate audio track extracted
-in the configured sandbox under the media job budget. No track or no clear
+locally from the recording. No track or no clear
 words is not a quote. If the independent check cannot run, the video model may
 still inspect the original. Sampled frames provide no speech evidence. A
 successful inspection supplies evidence to the answer checker for that turn;

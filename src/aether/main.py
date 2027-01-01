@@ -55,8 +55,10 @@ from .llm.model_list import ModelCatalog, is_sentinel
 from .llm.registry import ProviderRegistry, settings_with_resolved_keys
 from .logging_setup import configure_logging
 from .media.editing import MediaEditor
-from .media.frames import FrameWatcher
+from .media.frames import LocalFrames
 from .media.generate import ImageGenerator
+from .media.library import maintain
+from .media.reader import verify_readers
 from .media.store import MediaStore
 from .media.voice import GroqTranscriber
 from .memory.budget import DailyBudget
@@ -165,6 +167,7 @@ def create_app(
         problems = startup_problems(settings, config, require_keys=False)
         if problems:
             raise StartupError(format_startup_problems(problems))
+        verify_readers()
         cipher = _build_cipher(settings)
         try:
             token_keyring = TokenKeyring.from_values(
@@ -315,9 +318,8 @@ def create_app(
             )
             return await run_workbench(replace(spec, limits=limits), ladder)
 
-        # the perception ladder's frames rung — the same job ladder every
-        # other sandbox job travels, under the media job budget
-        frame_watcher = FrameWatcher(_run_job, counters, config.media)
+        # Perception is local. Video editing still uses the workbench.
+        frame_watcher = LocalFrames()
 
         # --- vector memory: free embeddings make recall semantic ----------
         # best effort, same as the providers — without a key the layer is a
@@ -954,7 +956,14 @@ def create_app(
             "".join(f", {c.name}" for c in connectors),
         )
 
-        yield
+        import asyncio
+
+        indexing = asyncio.create_task(maintain(media_store, events, budget))
+        try:
+            yield
+        finally:
+            indexing.cancel()
+            await asyncio.gather(indexing, return_exceptions=True)
 
         await proactive_worker.stop()
         await worker.stop()

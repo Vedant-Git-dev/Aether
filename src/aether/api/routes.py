@@ -14,13 +14,14 @@ import base64
 import hmac
 import json
 import logging
+import re
 import secrets
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .. import restart
@@ -213,6 +214,42 @@ _INLINE_MEDIA_TYPES = frozenset(
 )
 
 
+@router.get("/api/library")
+async def library(
+    request: Request,
+    response: Response,
+    q: str = "",
+    kind: str = "",
+    similar: int | None = None,
+    offset: int = 0,
+):
+
+    if not _authorized(request, None):
+        raise HTTPException(401, "Please connect to Aether.")
+    response.headers["Cache-Control"] = "no-store"
+    access = request.app.state.memory_control.access
+    rev, prefs = await access.read()
+    if prefs.restricted:
+        raise HTTPException(403, "Your current memory settings pause the file library.")
+    items = await request.app.state.media_store.catalogue(q[:300], kind, similar, max(0, offset))
+    if (rev, prefs) != await access.read():
+        raise HTTPException(403, "Your memory settings changed. Please reload.")
+    return items
+
+
+@router.post("/api/library/{media_id}/{action}")
+async def manage_file(request: Request, media_id: int, action: str):
+    if not _authorized(request, None):
+        raise HTTPException(401, "Please connect to Aether.")
+    _, prefs = await request.app.state.memory_control.access.read()
+    if prefs.restricted or not await request.app.state.media_store.manage(media_id, action):
+        raise HTTPException(
+            409,
+            "This file is unavailable or still needed. Check your memory settings, saved messages and pending tasks.",
+        )
+    return Response(status_code=204)
+
+
 @router.get("/api/media/{media_id}")
 async def get_media(request: Request, media_id: int, token: str | None = None) -> Response:
     """One stored file, for the panel to render. A gone blob is the same
@@ -220,7 +257,11 @@ async def get_media(request: Request, media_id: int, token: str | None = None) -
     if not _authorized(request, token):
         raise HTTPException(status_code=401, detail="bad or missing token")
     store = getattr(request.app.state, "media_store", None)
-    record = await store.get(media_id) if store is not None else None
+    stream = None
+    if hasattr(store, "panel_original"):
+        record, stream = await store.panel_original(media_id) or (None, None)
+    else:
+        record = await store.get(media_id) if store is not None else None
     if record is None:
         raise HTTPException(status_code=404, detail="that file is no longer stored")
     headers = {
@@ -228,14 +269,33 @@ async def get_media(request: Request, media_id: int, token: str | None = None) -
         "Content-Security-Policy": "sandbox; default-src 'none'",
         "Cache-Control": "no-store",
     }
-    if record.media_type in _INLINE_MEDIA_TYPES:
-        return Response(content=record.data, media_type=record.media_type, headers=headers)
-    # not renderable inline: octet-stream + a disposition, with a
-    # header-safe name — stored filenames are user input, and a quote or
-    # newline must never reach the header
-    safe_name = record.filename.replace('"', "").replace("\n", "").replace("\r", "") or "file"
-    headers["Content-Disposition"] = f'attachment; filename="{safe_name}"'
-    return Response(content=record.data, media_type="application/octet-stream", headers=headers)
+    mime = record.media_type
+    if mime not in _INLINE_MEDIA_TYPES:
+        mime = "application/octet-stream"
+        name = re.sub(r"[^ -!#-~]", "", record.filename).replace(chr(92), "") or "file"
+        headers["Content-Disposition"] = f'attachment; filename="{name}"'
+    if not stream:
+        return Response(content=record.data, media_type=mime, headers=headers)
+    size = record.size
+    start, stop = 0, size
+    headers["Accept-Ranges"] = "bytes"
+    status = 200
+    if requested := request.headers.get("range"):
+        match = re.fullmatch(r"bytes=(\d{0,18})-(\d{0,18})", requested)
+        if match and any(match.groups()):
+            start = int(match[1]) if match[1] else max(0, size - int(match[2]))
+            if match[1] and match[2]:
+                stop = min(stop, int(match[2]) + 1)
+        else:
+            start = size
+        if start >= stop:
+            return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
+        status = 206
+        headers["Content-Range"] = f"bytes {start}-{stop - 1}/{size}"
+    headers["Content-Length"] = str(stop - start)
+    return StreamingResponse(
+        stream(start, stop), status_code=status, media_type=mime, headers=headers
+    )
 
 
 def _card_key(request: Request) -> bytes:

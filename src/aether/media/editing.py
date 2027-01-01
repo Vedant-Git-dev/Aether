@@ -384,9 +384,11 @@ class MediaEditor:
             await self._counters.release(day, "sandbox_jobs")
             log.info("edit job found no workbench: %s", exc)
             return EditOutcome(reason="no cloud sandbox could take the job")
-        return await self._outcome(result, record)
+        return await self._outcome(
+            result, record, (record.media_id, other.media_id) if second else (record.media_id,)
+        )
 
-    async def _outcome(self, result: JobResult, record: MediaRecord) -> EditOutcome:
+    async def _outcome(self, result: JobResult, record: MediaRecord, parents=()) -> EditOutcome:
         """A finished job as an outcome — the script's own stdout report
         first (its reasons are already plain words), then the one output
         artifact. A timed-out or failed job is a real result, never a
@@ -414,7 +416,9 @@ class MediaEditor:
         stem = (record.filename or "video").rsplit(".", 1)[0]
         ext = name.split(".", 1)[1]
         try:
-            ref = await self._media.put(data, filename=f"{stem}-edited.{ext}", origin="edit")
+            ref = await self._media.put(
+                data, filename=f"{stem}-edited.{ext}", origin="edit", parents=parents
+            )
         except MediaStoreFull:
             return EditOutcome(reason="media storage is full — the edited file could not be kept")
         return EditOutcome(media_ref=ref)

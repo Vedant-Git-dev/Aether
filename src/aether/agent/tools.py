@@ -1022,12 +1022,12 @@ def register_native_tools(
         if limit is None:
             return ToolOutcome.refused("find_media: limit must be a number.")
         await require_access()
-        rows = await media.recent(40)
+        rows = await media.recent(None)
         content_matches = set()
         if match and current_scope() and current_origin().kind == OriginKind.OWNER_MESSAGE:
             terms = set(tokenize(match))
             if terms:
-                for upload in await scoped_uploads(events, revision()):
+                for upload in await scoped_uploads(events, revision(), question=match):
                     if terms.issubset(tokenize(searchable(upload))):
                         content_matches.add(upload.payload.get("media_id"))
         picked = [

@@ -6,6 +6,7 @@ const NAV_ITEMS = [
   ["tasks", "Tasks"],
   ["alerts", "Alerts"],
   ["memory", "Memory & Context"],
+  ["files", "Files"],
   ["audit", "Audit Log"],
   ["traces", "Decision Traces"],
   ["policy", "Authorization & Policies"],
@@ -61,7 +62,7 @@ export default function Sidebar({ page, collapsed, navOpen, onCollapse, onNaviga
                 ${collapsed ? "min-[901px]:justify-center min-[901px]:px-0" : ""}
                 ${active ? "aether-nav-active font-medium text-ink" : "text-ink-2 hover:bg-subtle hover:text-ink"}`}
             >
-              <Icon name={id} className="h-4.5 w-4.5 shrink-0 opacity-75" />
+              <Icon name={id === "files" ? "folder" : id} className="h-4.5 w-4.5 shrink-0 opacity-75" />
               <span className={`min-w-0 truncate ${collapsed ? "min-[901px]:hidden" : ""}`}>{label}</span>
             </a>
           );

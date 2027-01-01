@@ -576,6 +576,28 @@ class FakeMediaStore:
             },
         }
 
+    async def catalogue(self, question, kind, similar, offset):
+        return [
+            {
+                "id": mid,
+                "title": row["filename"],
+                "kind": row["media_type"].split("/")[0],
+                "created": "2026-10-10T10:24:36+00:00",
+                "size": row["size"],
+                "origin": "generated" if mid == 1 else "edit",
+                "plain": "",
+                "pinned": False,
+                "working": False,
+                "prepared": False,
+                "preview": None,
+                "comparable": False,
+                "duration": None,
+                "parents": [],
+            }
+            for mid, row in self.rows.items()
+            if question in row["filename"] and (not kind or row["media_type"].startswith(kind))
+        ][offset : offset + 25]
+
     async def get(self, media_id: int):
         row = self.rows.get(media_id)
         if row is None:

@@ -394,8 +394,12 @@ class MemoryControl:
             await conn.execute("DELETE FROM events WHERE id=$1", event_id)
             if event.source == "whatsapp_upload":
                 await self._forget_file_focus(conn, event)
-                if media_id := event.payload.get("media_id"):
-                    await self._release_upload(conn, media_id)
+            if (
+                event.source in ("whatsapp_upload", "telegram")
+                and event.kind in ("shared_image", "shared_doc", "shared_audio", "shared_video")
+                and (media_id := event.payload.get("media_id"))
+            ):
+                await self._release_upload(conn, media_id, event.source)
         if event.source == "whatsapp_upload" and self._events.whatsapp:
             self._events.whatsapp.invalidate_history()
             self._events.whatsapp.resume_downloads()
@@ -434,11 +438,13 @@ class MemoryControl:
             if focus.get("file_scope") == scope and source in focus["files"]:
                 await conn.execute("DELETE FROM chat_messages WHERE id=$1", row["id"])
 
-    async def _release_upload(self, conn, media_id):
+    async def _release_upload(self, conn, media_id, source):
         # Different owner messages can share a blob. References are sealed, so
         # only an explicit Forget pays for this scan, not every download.
         await lock_media(conn)
-        token = self._cipher.blind_token("source", "whatsapp_upload")
+        if await conn.fetchval("SELECT 1 FROM media_sources WHERE media_id=$1", media_id):
+            return
+        token = self._cipher.blind_token("source", source)
         if not await conn.fetchval(
             "SELECT 1 FROM media_blobs WHERE id=$1 AND origin_token=$2", media_id, token
         ):

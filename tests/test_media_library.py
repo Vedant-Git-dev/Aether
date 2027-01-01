@@ -1,0 +1,173 @@
+"""Real decoder and PostgreSQL tests, without network credentials or model downloads."""
+
+import base64
+import io
+import wave
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import av
+import httpx
+import pytest
+from fastapi import FastAPI
+from openpyxl import Workbook
+from PIL import Image
+from test_attachments import MINIMAL_PDF
+
+from aether.api.routes import router
+from aether.authz.audit import AuditLog
+from aether.config import ContactsConfig, MediaConfig
+from aether.media.frames import LocalFrames
+from aether.media.library import catalogue, index_next, link_old_sources
+from aether.media.pieces import PIECE
+from aether.media.reader import decode, document_parts, evidence
+from aether.media.store import MediaStore
+from aether.memory.access import LEGACY
+from aether.memory.budget import DailyBudget
+from aether.memory.crypto import Cipher, generate_key_b64
+from aether.memory.events import EventStore
+from aether.memory.uploads import scoped_uploads
+from aether.scope import RecallScope, upload_scope, use_scope
+
+
+async def test_complete_document_and_specific_page():
+    data = b"Introduction.\n" + b"something else\n" * 2500 + b"Settlement value: 4321"
+    parts = await document_parts(data, "application/octet-stream", "report.txt")
+    assert "4321" in evidence(parts, "What is the settlement value?")
+    assert "4321" not in evidence(parts, "What is the introduction?")
+    assert not evidence([("page 13", "unrelated")], "Check page 1")
+    assert "hello world" in str(await document_parts(MINIMAL_PDF, "application/pdf", "x.pdf"))
+    page = await decode(MINIMAL_PDF, "page", page=1)
+    assert base64.b64decode(page["image"]).startswith(b"\xff\xd8")
+
+
+async def test_real_workbook_addresses_and_calculations():
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Costs"
+    sheet.append(["Name", "Amount"])
+    sheet.append(["Jane", 2.4])
+    sheet.append(["Max", 3.1])
+    sheet.append(["Formula", "=SUM(B2:B3)"])
+    data = io.BytesIO()
+    book.save(data)
+    parts = await document_parts(data.getvalue(), "application/zip", "money.xlsx")
+    assert ("Costs row 3", "A3 (Name): Max | B3 (Amount): 3.1") in parts
+    assert "sum 5.5" in evidence(parts, "Total?")
+    assert "=SUM(B2:B3)" in evidence(parts, "Formula?")
+
+
+async def test_real_audio_and_sampled_video():
+    data = io.BytesIO()
+    with wave.open(data, "wb") as out:
+        out.setparams((1, 2, 16000, 0, "NONE", ""))
+        out.writeframes(b"\x00\x00" * 16000)
+    sound = await decode(data.getvalue(), "audio", mime="audio/wav", at=0)
+    assert base64.b64decode(sound["audio"]).startswith(b"RIFF")
+    video = io.BytesIO()
+    with av.open(video, "w", format="mp4") as movie:
+        stream = movie.add_stream("mpeg4", rate=4)
+        stream.codec_context.width = 64
+        stream.codec_context.height = 64
+        for i in range(64):
+            for packet in stream.encode(
+                av.VideoFrame.from_image(
+                    Image.new("RGB", (64, 64), "white" if 30 <= i < 34 else "black")
+                )
+            ):
+                movie.mux(packet)
+        for packet in stream.encode():
+            movie.mux(packet)
+    reader = LocalFrames()
+    check = await reader.watch(video.getvalue(), "video/mp4", "test", at=8)
+    assert 8 in [float(x) for x in check.frames]
+    assert await reader.audio_track(video.getvalue(), "video/mp4") == b""
+
+
+def storage(pool):
+    cipher = Cipher.from_b64(generate_key_b64())
+    return (
+        MediaStore(pool, cipher, MediaConfig()),
+        SimpleNamespace(read=AsyncMock(return_value=(0, LEGACY))),
+        DailyBudget(None, 10**9, 1000),
+    )
+
+
+@pytest.mark.integration
+async def test_library_ranges_visibility_and_cleanup(db):
+    store, access, budget = storage(db)
+    data = b"x" * (PIECE - 5) + b"boundary sample"
+    mid = (await store.put(data, filename="demo.txt", origin="web")).media_id
+    assert (await store.get(mid)).data == data
+    assert await db.fetchval("SELECT count(*) FROM media_pieces") == 2
+    assert await index_next(store, access, budget)
+    assert not await index_next(store, access, budget)
+    assert b"boundary sample" not in await db.fetchval(
+        "SELECT body_enc FROM media_segments ORDER BY ordinal DESC LIMIT 1"
+    )
+    app = FastAPI()
+    app.include_router(router)
+    app.state.settings = SimpleNamespace(api_token="abc")
+    app.state.memory_control = SimpleNamespace(access=access)
+    app.state.media_store = store
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        assert (await client.get("/api/library")).status_code == 401
+        client.headers["x-aether-token"] = "abc"
+        items = (await client.get("/api/library?q=sample")).json()
+        assert len(items) == 1 and "sample" in items[0]["plain"]
+        response = await client.get(
+            f"/api/media/{mid}", headers={"Range": f"bytes={PIECE - 5}-{PIECE + 2}"}
+        )
+        assert response.status_code == 206 and response.content == b"boundary"
+        assert (
+            await client.get(f"/api/media/{mid}", headers={"Range": "bytes=-0"})
+        ).status_code == 416
+        assert (await client.post(f"/api/library/{mid}/keep")).status_code == 204
+        assert not await store.manage(mid, "remove")
+        assert await store.manage(mid, "unpin")
+    await db.execute("DELETE FROM media_pieces WHERE ordinal=1")
+    assert await store.get(mid) is None
+    assert await store.manage(mid, "remove")
+    for table in ("media_pieces", "media_segments", "media_jobs"):
+        assert not await db.fetchval(f"SELECT count(*) FROM {table}")
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("channel", ["telegram", "whatsapp"])
+async def test_old_file_scope_and_revision(db, channel):
+    store, access, budget = storage(db)
+    events = EventStore(db, store._cipher, AuditLog(db), ContactsConfig())
+    home = RecallScope(channel, "me", "account", "me", "live", 1)
+    source = "whatsapp_upload" if channel == "whatsapp" else channel
+    with use_scope(home), upload_scope():
+        mid = (
+            await store.put(
+                b"filler " * 4000 + b"azurite 12345", filename="notes.txt", origin=source
+            )
+        ).media_id
+        for i in range(22):
+            await events.ingest(
+                source=source,
+                kind="shared_doc",
+                owner_chat=True,
+                payload={
+                    "text": "Preview",
+                    "media_id": mid if not i else None,
+                    "source_message": str(i),
+                },
+                meta={"source_message": str(i), "memory_revision": 0},
+                dedup_key=f"doc-{i}",
+            )
+    await db.execute("DELETE FROM media_sources")
+    await link_old_sources(events, budget)
+    assert await db.fetchval("SELECT count(*) FROM media_sources") == 1
+    assert await index_next(store, access, budget)
+    with use_scope(home):
+        rows = await scoped_uploads(events, 0, question="azurite")
+        assert any("azurite" in row.payload["text"] for row in rows)
+        assert not await scoped_uploads(events, 1, question="azurite")
+    assert not await catalogue(store)
+    with use_scope(RecallScope(channel, "other", "account", "other", "live", 1)):
+        assert not await scoped_uploads(events, 0, question="azurite")

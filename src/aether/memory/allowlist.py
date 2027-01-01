@@ -223,6 +223,10 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
             "key_version",
         }
     ),
+    "media_pieces": frozenset({"media_id", "ordinal"}),
+    "media_segments": frozenset({"media_id", "ordinal"}),
+    "media_sources": frozenset({"media_id", "event_id"}),
+    "media_jobs": frozenset({"media_id", "attempts", "ready_at", "pinned"}),
     "media_blobs": frozenset(
         {"id", "size", "dedup_mac", "origin_token", "created_at", "last_used_at", "key_version"}
     ),
@@ -389,6 +393,9 @@ SEALED_COLUMNS: dict[str, frozenset[str]] = {
             "telegram_card_enc",
         }
     ),
+    "media_pieces": frozenset({"bytes_enc"}),
+    "media_segments": frozenset({"body_enc"}),
+    "media_jobs": frozenset({"report_enc", "search_enc"}),
     "media_blobs": frozenset({"bytes_enc", "meta_enc"}),
     "provider_connections": frozenset(
         {"access_enc", "refresh_enc", "account_label_enc", "account_id_enc", "last_error_enc"}

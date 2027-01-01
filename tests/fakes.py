@@ -719,6 +719,7 @@ class FakeMediaStore:
         *,
         filename: str = "",
         origin: str = "",
+        parents=(),
         width: int | None = None,
         height: int | None = None,
         duration_s: float | None = None,

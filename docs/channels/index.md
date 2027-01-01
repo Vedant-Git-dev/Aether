@@ -80,9 +80,11 @@ With memory enabled, send a file in your private Telegram chat, or
 to your dedicated WhatsApp account. In **Message yourself**, add `/a` as the
 file caption, or reply to the file with `/a` and your question. Ordinary files
 in **Message yourself** aren't imported. A direct WhatsApp upload saves the
-file; its caption doesn't run a command or grant approval. Ask your question
-in a separate message. Forwarded commands and disappearing media are excluded.
+file. End a caption question with a question mark for a read-only answer, or ask
+in a separate message. A caption never runs a command or grants approval. Forwarded commands and disappearing media are excluded.
 
+Owner transfers can be up to 64 MiB, subject to the platform and available quota.
+Automatic contact downloads keep their separate 20 MiB ceiling.
 Aether stores the original bytes in encrypted PostgreSQL storage under the
 existing media quota. The separate file record includes the filename, message
 reference, date and available text or description. Aether can use that record
@@ -91,7 +93,7 @@ a new WhatsApp device or changing the enrolled account can end access.
 
 For a video, Aether starts with a short overview. Ask “What was the first
 speaker's last sentence?” or “What happens at 35 seconds?” to request a closer
-look at the original. An audio check may use a sandbox job and a separate
+look at the original. An audio check may use local audio extraction and a separate
 transcription or audio model. A thumbnail or a set of still frames cannot
 establish what was said. Reopening depends on the original still being stored,
 current permissions, provider support and available budget. A description can
@@ -104,8 +106,9 @@ On WhatsApp or Telegram, a further question like “Room numbers?” can use the
 and the most recent names without having to quote the file again. Aether checks
 numbers against the text it received. Reply to the file or name
 it with its extension if several schedules match. This works without semantic
-memory. The search preview is limited to 20,000 characters; scans and unsupported
-formats may have no readable text. A full store can leave only text. Older
+memory. The preview is limited to 20,000 characters, but both chats can search
+older uploads and select relevant pages, slides and rows beyond the preview. Ask
+about a scanned PDF page by number for a visual check with an image model. A full store can leave only text. Older
 files on other channels can be evicted, but quota cleanup skips saved WhatsApp
 originals. If a new WhatsApp upload cannot fit, Aether warns you. Free space
 and quote it again to save the missing original if WhatsApp still has it.
@@ -126,7 +129,7 @@ messages by sender, name, caption, extracted document text, image or video
 description, or transcript. Direct replies and mail threads provide context.
 An adjacent message within two minutes from the same sender in the same chat
 is only a hint. A note between two files is not assigned to either by timing.
-The file search checks the newest 1,000 source messages, not a full archive.
+File search reads older authorized attachment messages in batches.
 
 Files up to 20 MiB share the encrypted storage quota. Analysis depends on the
 format and configured models and can send the media and accompanying text to

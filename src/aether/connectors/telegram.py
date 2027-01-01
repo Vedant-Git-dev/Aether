@@ -24,7 +24,12 @@ from ..authz.approvals import APPROVED, DENIED
 from ..origin import chat_origin
 from ..outbound import is_deliverable
 from ..scope import plain_delivery, require_access
-from .attachments import MAX_ATTACHMENT_BYTES, actual_size_exceeds_cap, reported_size_exceeds_cap
+from .attachments import (
+    MAX_ATTACHMENT_BYTES,
+    MAX_CONTACT_BYTES,
+    actual_size_exceeds_cap,
+    reported_size_exceeds_cap,
+)
 from .base import (
     TASK_VERDICT_LABELS,
     TASK_VERDICTS,
@@ -254,7 +259,9 @@ class TelegramConnector(MessagingConnector):
                 unavailable=unavailable,
                 reply_to_text=reply_to_text,
                 attachments=tuple(attachments),
-                load_files=(lambda: self._collect_attachments(message)) if deferred else None,
+                load_files=(lambda: self._collect_attachments(message, MAX_CONTACT_BYTES))
+                if deferred
+                else None,
                 message_id=str(message_id),
                 sent_at=getattr(message, "date", None),
                 forwarded=bool(getattr(message, "forward_origin", None)),
@@ -285,7 +292,9 @@ class TelegramConnector(MessagingConnector):
             return getattr(audio, "file_name", None) or "audio.mp3"
         return None
 
-    async def _collect_attachments(self, message: Any) -> list[Attachment]:
+    async def _collect_attachments(
+        self, message: Any, limit: int | None = None
+    ) -> list[Attachment]:
         """Photos and files the user sent, downloaded now — the connector is
         the one holding the platform credentials. A file that can't be
         downloaded (oversize, network) is logged and skipped; it must never
@@ -293,14 +302,14 @@ class TelegramConnector(MessagingConnector):
         out: list[Attachment] = []
         photos = list(getattr(message, "photo", None) or [])
         if photos:  # sizes ascending — the last is the largest
-            data = await self._download(photos[-1])
+            data = await self._download(photos[-1], limit)
             if data is not None:
                 out.append(Attachment("image", "photo.jpg", "image/jpeg", data))
         animation = getattr(message, "animation", None)
         sticker = getattr(message, "sticker", None)
         if animation or sticker:
             item = animation or sticker
-            data = await self._download(item)
+            data = await self._download(item, limit)
             if data:
                 name = getattr(item, "file_name", None) or (
                     "animation.mp4" if animation else "sticker.webp"
@@ -313,19 +322,19 @@ class TelegramConnector(MessagingConnector):
         if document is not None:
             name = getattr(document, "file_name", None) or "file"
             media = getattr(document, "mime_type", None) or ""
-            data = await self._download(document)
+            data = await self._download(document, limit)
             if data is not None:
                 out.append(Attachment(classify_attachment(name, media), name, media, data))
         # voice notes and video notes have their own fields — without these
         # they arrived as empty messages and were silently dropped
         voice = getattr(message, "voice", None)
         if voice is not None:
-            data = await self._download(voice)
+            data = await self._download(voice, limit)
             if data is not None:
                 out.append(Attachment("audio", "voice.ogg", "audio/ogg", data))
         video_note = getattr(message, "video_note", None)
         if video_note is not None:
-            data = await self._download(video_note)
+            data = await self._download(video_note, limit)
             if data is not None:
                 out.append(Attachment("video", "video_note.mp4", "video/mp4", data))
         # a video sent as a video (not a note) and a music file ride their
@@ -333,25 +342,25 @@ class TelegramConnector(MessagingConnector):
         # a captioned video was answered text-only, as if unsent
         video = getattr(message, "video", None)
         if video is not None:
-            data = await self._download(video)
+            data = await self._download(video, limit)
             if data is not None:
                 out.append(Attachment("video", "video.mp4", "video/mp4", data))
         audio = getattr(message, "audio", None)
         if audio is not None:
             name = getattr(audio, "file_name", None) or "audio.mp3"
             media = getattr(audio, "mime_type", None) or "audio/mpeg"
-            data = await self._download(audio)
+            data = await self._download(audio, limit)
             if data is not None:
                 out.append(Attachment("audio", name, media, data))
         return out
 
-    async def _download(self, telegram_file: Any) -> bytes | None:
+    async def _download(self, telegram_file: Any, limit: int | None = None) -> bytes | None:
+        if limit is None:
+            limit = MAX_ATTACHMENT_BYTES
         # the log lines below never carry the filename — a file the user
         # sent is sensitive data, and "which file was too big" is a count,
         # never a name
-        if reported_size_exceeds_cap(
-            getattr(telegram_file, "file_size", None), MAX_ATTACHMENT_BYTES
-        ):
+        if reported_size_exceeds_cap(getattr(telegram_file, "file_size", None), limit):
             log.warning("telegram file over the size cap — skipped")
             return None
         try:
@@ -359,7 +368,7 @@ class TelegramConnector(MessagingConnector):
             # getFile's own file_size is Telegram's more authoritative word
             # on the file now that a file_path exists — still just a hint
             # (also Optional per the Bot API), never trusted on its own
-            if reported_size_exceeds_cap(getattr(file, "file_size", None), MAX_ATTACHMENT_BYTES):
+            if reported_size_exceeds_cap(getattr(file, "file_size", None), limit):
                 log.warning("telegram file over the size cap — skipped")
                 return None
             data = bytes(await file.download_as_bytearray())
@@ -368,7 +377,7 @@ class TelegramConnector(MessagingConnector):
             return None
         # the one check that can't be lied to: whatever either size claimed,
         # a file that's actually too big is never kept in memory
-        if actual_size_exceeds_cap(data, MAX_ATTACHMENT_BYTES):
+        if actual_size_exceeds_cap(data, limit):
             log.warning(
                 "telegram file exceeded the size cap after download (%d bytes) — discarded",
                 len(data),

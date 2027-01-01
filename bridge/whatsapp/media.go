@@ -13,7 +13,7 @@ import (
 	"go.mau.fi/whatsmeow"
 )
 
-const maxMedia = 20 << 20
+const maxMedia = 64 << 20
 
 // Whatsmeow authenticates and decrypts in place. Never expose the sink before it succeeds.
 type sink struct {

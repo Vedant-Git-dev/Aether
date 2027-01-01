@@ -1811,3 +1811,25 @@ async def test_unresolved_restored_file_never_offers_unrelated_actions(chat, db)
     await loop._tick()
     assert len(answer.calls) == 2
     assert {spec.name for spec in answer.calls[-1][2]} == {"message__send", "message__ask"}
+
+
+@pytest.mark.parametrize("chat", [True, False], indirect=True)
+async def test_owner_caption_can_ask_about_file_but_cannot_run_actions(chat):
+    wa, b, kit, writes = chat
+    kit.loop._events = wa.sync.events
+    provider = FakeProvider([Turn(text="The schedule says Friday.")])
+    b.data = b"Schedule: Friday"
+    kit.loop._providers = FakeRegistry(provider)
+    kit.loop._attachments = AttachmentProcessor(
+        kit.loop._providers, wa.sync.events, media=wa.sync.media
+    )
+    prefix = "/a " if wa.identity.owner == ACCOUNT else ""
+    await wa.sync.receive(
+        wa.access,
+        incoming(
+            wa, "question", prefix + "When is it?", flags=["caption"], attachments=[file(b.data)]
+        ),
+    )
+    await kit.loop._tick()
+    assert not writes and len(provider.calls) == 1 and not provider.calls[0][2]
+    assert "Friday" in b.sent[-1].text

@@ -183,7 +183,7 @@ Resolve short replies to clarification questions using the preceding request.
 A file remains the subject of questions about its contents, problems, setting,
 people or dialogue without requiring any matching words. Matching words alone
 are not identity. Return to an older topic only for a specific reference to it.
-Choose a supplied number, [first,second] for explicit comparison, "new" for a new
+Choose a supplied number, a list of distinct supplied numbers for explicit comparison, "new" for a new
 subject or -1 only if genuinely unclear which object the owner means.
 local=true when the selected material alone can answer. Use false for new
 lookups, verification against other sources, or actions (including sending).
@@ -300,12 +300,20 @@ async def _choose(provider, groups, text, matches, kinds):
         return unclear, usage
     if (
         isinstance(n, list)
-        and len(n) == 2
-        and n[0] != n[1]
+        and 2 <= len(n) <= len(groups)
         and all(type(i) is int and 1 <= i <= len(groups) for i in n)
+        and len(set(n)) == len(n)
     ):
+        inspection = (
+            inspect if inspect != "none" and all(groups[i - 1][-1].files for i in n) else ""
+        )
         return Conversation(
-            groups[n[0] - 1] + groups[n[1] - 1], local=local, comparison=True, semantic=True
+            tuple(t for i in n for t in groups[i - 1]),
+            local=local,
+            comparison=True,
+            file_detail=bool(inspection),
+            inspection=inspection,
+            semantic=True,
         ), usage
     if n == "new":
         return Conversation(semantic=True), usage

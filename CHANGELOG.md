@@ -6,6 +6,19 @@ Notable changes to Aether are grouped by release. This project follows
 
 ## [Unreleased]
 
+- Search older Telegram and WhatsApp owner uploads and check relevant pages,
+  spreadsheet cells, image regions and recording intervals. WhatsApp can answer
+  read-only caption questions. Presentation previews now follow slide order.
+  Owner transfers allow up to 64 MiB where the platform supports it. Update the
+  WhatsApp bridge with Aether for the larger transfers.
+- Browse panel-visible originals in Files & Media, compare previews, find similar
+  images and protect files from quota cleanup. Private chat files stay private.
+- Upgrade with the normal Aether installer (or reinstall the project with pip) and
+  restart. Required Python media readers ship as dependencies. No separate service,
+  database extension or system FFmpeg is required for reading files. The database
+  migration adds encrypted file pieces, local search data and resumable work.
+  Allow extra disk space as existing originals are indexed in the background.
+
 ## [0.3.0] - 2027-01-01
 
 You can now chat with Aether on WhatsApp, revisit earlier conversations,
