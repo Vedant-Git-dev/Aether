@@ -35,7 +35,14 @@ from ..memory.contact_files import ContactFiles
 from ..memory.lexical import tokenize
 from ..memory.timewindow import zone
 from ..memory.topics import Topic, relevant_vectors
-from ..memory.uploads import UPLOAD_KINDS, media_excerpt, scoped_uploads, searchable, upload_text
+from ..memory.uploads import (
+    UPLOAD_KINDS,
+    media_excerpt,
+    scoped_uploads,
+    searchable,
+    source_message,
+    upload_text,
+)
 from ..message_catalog import render as render_message
 from ..origin import OriginKind, current_origin
 from ..scope import (
@@ -1026,6 +1033,7 @@ def register_native_tools(
         topic = Topic.for_turn(match)
         terms = topic.subject or topic.terms
         evidence = {}
+        refs = {}
         if (
             match
             and terms
@@ -1055,6 +1063,8 @@ def register_native_tools(
                 mid = upload.payload.get("media_id")
                 if not mid:
                     continue
+                if ref := source_message(upload):
+                    refs.setdefault(mid, ref)
                 body = searchable(upload)
                 matched = terms.intersection(tokenize(body))
                 hit = semantic.get(upload.id)
@@ -1087,6 +1097,10 @@ def register_native_tools(
                 "they mean — never guess a media id."
             )
         lines = ["Stored files, best matches first:" if match else "Stored files, newest first:"]
+        if picked:
+            lines.append(
+                "For these stored files use only media_id. Omit event_id even when inspecting a document."
+            )
         for row in picked:
             bits = [
                 f"- media id {row.media_id}: {_article(_kind_of(row.media_type))} "
@@ -1112,7 +1126,11 @@ def register_native_tools(
             "question naming both — never guess, and never send a file the "
             "user didn't ask for."
         )
-        return "\n".join(lines)
+        return ToolOutcome(
+            "ok",
+            "\n".join(lines),
+            owner_files=tuple((row.media_id, refs.get(row.media_id, "")) for row in picked),
+        )
 
     async def open_original(params):
         await require_access()
@@ -2150,7 +2168,7 @@ def register_native_tools(
                         "Inspect an original image, video, audio recording or document. "
                         "For exact dialogue, a speaker's last line or a timestamp, "
                         "pass the selected file's media_id and a precise question. "
-                        "Perception only.",
+                        "Omit event_id for owner uploads. Perception only.",
                         {
                             "event_id": {
                                 "type": "integer",

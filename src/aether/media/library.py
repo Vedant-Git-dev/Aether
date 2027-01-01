@@ -146,7 +146,7 @@ async def file_parts(pool, cipher, mid, query="", lookup=None):
     ]
 
 
-async def archive(events, question, refs, rev):
+async def archive(events, question, refs, revisions):
     """Scope and revision first. Enrich ephemeral copies only, never the hot event cache."""
     pool, cipher = events._pool, events._cipher
     before = 2**63 - 1
@@ -165,7 +165,7 @@ async def archive(events, question, refs, rev):
             if (
                 event.kind not in UPLOAD_KINDS
                 or not visible_upload(event)
-                or event.meta.get("memory_revision") != rev
+                or event.meta.get("memory_revision") not in revisions
             ):
                 continue
             mid = row["media_id"] if row["media_id"] == event.payload.get("media_id") else None

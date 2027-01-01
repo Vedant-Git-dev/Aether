@@ -328,7 +328,9 @@ PLAINTEXT_ALLOWLIST: dict[str, frozenset[str]] = {
             "key_version",
         }
     ),
-    "memory_access": frozenset({"id", "revision", "key_version", "attention_key_version"}),
+    "memory_access": frozenset(
+        {"id", "revision", "upload_revision", "key_version", "attention_key_version"}
+    ),
     # a forgotten event's tombstone: two keyed blind tokens and a stamp
     "forgotten_events": frozenset({"dedup_mac", "source_token", "forgotten_at"}),
     # the inbound ledger: the surface name and the status word are config

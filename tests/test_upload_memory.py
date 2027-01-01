@@ -138,3 +138,50 @@ async def test_implicit_fact_after_restart_with_no_filename_or_keyword_overlap(d
     await kit.loop._tick()
     prompt = answer.calls[0][1][-1].text
     assert "Member ID: ZX-056" in prompt and "scan-0.txt" in prompt and "Draft" not in prompt
+
+
+async def test_profile_correction_keeps_old_file_and_selects_owner_row(db):
+    from test_agent_loop import _msg
+    from test_introduction import chat, plan
+
+    from aether.media.library import index_next
+    from aether.memory.budget import DailyBudget
+
+    world = await _world(db)
+    events = world.events
+    events._indexer = None
+    media = MediaStore(db, events._cipher, AppConfig().media)
+    processor = AttachmentProcessor(FakeRegistry(None), events, media=media)
+    scope = RecallScope("telegram", "1", "test", "1", "1")
+    text = (
+        "Name | Membership No.\n"
+        + "".join(f"Other Person | PR-{i}\n" for i in range(1200))
+        + "Rivera Sam | ZX-056\nRivera Joan | NC-999"
+    )
+    with use_scope(scope):
+        item = Attachment("doc", "roster.txt", "text/plain", text.encode())
+        (result,) = await processor.process(
+            replace(
+                _msg("save"),
+                attachments=(item,),
+                message_id="original",
+                scope=scope,
+                memory_revision=0,
+            )
+        )
+        assert result.ingested.stored
+    assert await index_next(media, world.control.access, DailyBudget(None, 10**9, 1000))
+    ws, kit, send = await chat(db, plan(), world=world)
+    await ws.finish_bootstrap()
+    kit.loop._events = events
+    await send(10, "/profile Full name: Sam Rivera")
+    await send(11, "/profile Language: English")
+    await send(12, "whats my membership number?")
+    prompt = kit.loop._providers.for_role("reasoning").calls[-1][1][-1].text
+    assert "Sam Rivera" in prompt and "ZX-056" in prompt and "NC-999" not in prompt
+    async with world.control.access.change(invalidate=True):
+        pass
+    with use_scope(scope):
+        assert not await upload_context(
+            events, replace(_msg("open roster.txt"), scope=scope, memory_revision=3)
+        )

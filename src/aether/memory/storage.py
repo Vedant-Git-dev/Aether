@@ -796,9 +796,12 @@ class MemoryAccess:
                 new.model_dump(), aad=f"memory_access:controls_enc:1:{rev + 1}"
             )
             await conn.execute(
-                "UPDATE memory_access SET revision=revision+1, controls_enc=$1,key_version=$2, attention_enc=NULL,attention_key_version=NULL WHERE id=1",
+                "UPDATE memory_access SET revision=revision+1, controls_enc=$1,key_version=$2,"
+                " upload_revision=CASE WHEN $3 THEN COALESCE(upload_revision,revision) END,"
+                " attention_enc=NULL,attention_key_version=NULL WHERE id=1",
                 blob,
                 self.cipher.key_id,
+                profile and new == old and not new.restricted,
             )
             if profile:
                 # Work, attachments and owner choices are primary records.

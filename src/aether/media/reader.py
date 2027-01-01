@@ -121,17 +121,28 @@ def evidence(parts, question, limit=5600):
     last = bool(re.search(r"\b(last|final|end|ending|conclusion)\b", question, re.I))
     aggregate = bool(re.search(r"\b(total|sum|average|mean|count)\b", question, re.I))
 
+    overlaps = [terms.intersection(tokenize(label + " " + text)) for label, text in pieces]
+
     def rank(i):
-        label, text = pieces[i]
+        label, _ = pieces[i]
         return (
             aggregate and " column " in label,
-            len(terms.intersection(tokenize(label + " " + text))),
+            len(overlaps[i]),
             i if last else -i,
         )
 
+    # Cover distinct requested terms before filling the budget with repeated
+    # headings. This matters for rows on distant pages of the same document.
+    order = sorted(range(len(pieces)), key=rank, reverse=True)
+    covered = set()
+    primary, rest = [], []
+    for i in order:
+        hits = overlaps[i]
+        (primary if hits - covered else rest).append(i)
+        covered.update(hits)
     selected = []
     left = limit - 90
-    for i in sorted(range(len(pieces)), key=rank, reverse=True):
+    for i in primary + rest:
         label, text = pieces[i]
         line = f"[{label}] {text}" if label else text
         if len(line) + 1 <= left:

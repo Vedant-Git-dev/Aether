@@ -6,6 +6,16 @@ Notable changes to Aether are grouped by release. This project follows
 
 ## [Unreleased]
 
+- Set up a shared owner profile in Telegram or WhatsApp. Add a full name for
+  document lookups separately from your preferred name, plus work or study
+  details, interests and reply preferences. Existing users can run `/setup`
+  again, or `/a /setup` in WhatsApp self-chat. Confirmed answers are kept.
+- Personal file questions can match your row in earlier documents. File
+  inspections retain the selected owner upload for follow-ups and can find
+  several names across pages. Restart after upgrading to apply the database
+  change that keeps uploads available across future profile edits. Earlier
+  privacy boundaries remain in place.
+
 - Ask about facts in earlier owner uploads without naming the file. Aether can
   look for alternate wording in saved text, image descriptions and transcripts,
   and show the source. Explicit file searches rank matching files and include

@@ -1147,10 +1147,18 @@ class EventStore:
         )
         return [self._to_event(row) for row in rows]
 
-    async def matching_uploads(self, question, refs, rev):
+    async def upload_revisions(self, rev):
+        if rev is None:
+            return (None,)
+        first = await self._pool.fetchval(
+            "SELECT upload_revision FROM memory_access WHERE id=1 AND revision=$1", rev
+        )
+        return range(first if first is not None else rev, rev + 1)
+
+    async def matching_uploads(self, question, refs, revisions):
         from ..media.library import archive
 
-        return await archive(self, question, refs, rev)
+        return await archive(self, question, refs, revisions)
 
     async def recent_uploads(self):
         """Only owner files in the current file scope, newest first."""

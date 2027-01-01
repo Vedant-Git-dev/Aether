@@ -284,3 +284,36 @@ async def test_semantic_file_hit_requires_live_upload_and_revision(db):
         await db.execute("DELETE FROM events WHERE id=$1", item.event_id)
         with at_revision(0):
             assert "ZX-056" not in await kit.run("find_media", query)
+
+
+def test_same_heading_cannot_crowd_out_distinct_rows():
+    parts = [(f"page {i}", "Roster | Number\n" + "line " * 230) for i in range(30)]
+    for page, name in [(0, "Jamie"), (12, "River"), (23, "Clare"), (28, "Sky")]:
+        parts[page] = (f"page {page}", parts[page][1] + name)
+    excerpt = evidence(parts, "Roster numbers for Jamie, River, Clare and Sky")
+    assert all(name in excerpt for name in ("Jamie", "River", "Clare", "Sky"))
+
+
+def test_owner_row_preserves_conflicts_and_separate_field_values():
+    from datetime import UTC, datetime
+
+    request = InboundMessage(
+        "telegram", "me", "What is my membership number?", "me", message_id="new"
+    )
+    row = SimpleNamespace(
+        id=1,
+        source="telegram",
+        kind="shared_doc",
+        meta={"source_message": "old"},
+        occurred_at=datetime.now(UTC),
+        payload={
+            "filename": "record.pdf",
+            "media_id": 7,
+            "text": "Membership number\nMay Lake | 0056\nMay Lake | 0072\nLakes May | 9999",
+        },
+    )
+    hit = select_excerpts([row], request, owner="May Lake")
+    assert "0056" in hit.prompt and "0072" in hit.prompt and "9999" not in hit.prompt
+    assert "multiple matching lines" in hit.prompt
+    row.payload["text"] = "Name: May Lake\nClub: East\nMembership number: 0056"
+    assert "0056" in select_excerpts([row], request, owner="May Lake").prompt

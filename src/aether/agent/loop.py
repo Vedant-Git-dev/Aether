@@ -165,7 +165,7 @@ from .apps_wizard import AppsWizard
 from .composer import compose_answer, deterministic_compose, unresolved
 from .config_wizard import ConfigWizard
 from .config_wizard import coerce_config_value as _coerce_config_value
-from .introduction import Progress, introduction
+from .introduction import Progress, introduction, record_name
 from .leaks import LeakGuard, collect_internal_values, strip_source_tags, strip_values
 from .outcomes import (
     OUTCOME_SUMMARIES,
@@ -2640,9 +2640,15 @@ class AgentLoop:
 
     async def _personal_setup(self, message, *, record=None, resume=False, offer=False):
         """Only a verified owner in an unrestricted private profile chat reaches here."""
-        if message.surface != "telegram" or message.forwarded or not message.scope:
+        if (
+            message.surface not in ("telegram", "whatsapp")
+            or message.forwarded
+            or not message.scope
+        ):
             return False
         text = message.text.strip().casefold()
+        if message.whatsapp and (message.reply_file or message.preview_only or message.unavailable):
+            return False
         start = resume or text in ("/setup", "/start")
         if start:
             self._wizard = self._apps_walk = self._profile_confirm = None
@@ -2672,7 +2678,12 @@ class AgentLoop:
                 await require_access()
                 await self._workspace.advance_setup(marker, Progress().marker())
                 await send(
-                    "If you'd like, I can get to know how you work. Ask me to start your personal setup, or send /setup."
+                    "I can remember your full name for document lookups and how you like to work. "
+                    + (
+                        "Send /a /setup to start."
+                        if message.whatsapp and message.whatsapp.account == message.whatsapp.owner
+                        else "Send /setup to start."
+                    )
                 )
                 return True
             step = await introduction(
@@ -2816,13 +2827,7 @@ class AgentLoop:
             self._wizard = None
             self._apps_walk = None
             parts = text.split(maxsplit=1)
-            if (
-                len(parts) == 2
-                and self.memory_access
-                and self._workspace
-                and profile_key(parts[1])
-                and message.surface != "whatsapp"
-            ):
+            if len(parts) == 2 and self.memory_access and self._workspace and profile_key(parts[1]):
                 await self._standing_entry(message, parts[1])
                 return True
             refs = await self._surfaces.send_to_user(
@@ -3033,6 +3038,9 @@ class AgentLoop:
             )
         confirmed = await self._workspace.profile()
         pending = await self._workspace.pending_profile()
+        if pending and message.whatsapp:
+            shown = "\n".join(f"- {e.text}" for e in confirmed) or "No confirmed details yet."
+            return f"{shown}\nReview suggested details in Memory & Context."
         if pending:
             self._profile_confirm = (message.surface, message.chat_ref, [e.id for e in pending])
             listed = "\n".join(f"{i}. {e.text}" for i, e in enumerate(pending, start=1))
@@ -3912,7 +3920,20 @@ class AgentLoop:
                 refs = {ref for t in candidates for ref in t.file_refs}
                 refs.update(ref for t in archive for ref in t.files)
                 queries = plan.file_queries if plan and not message.forwarded else ()
-                uploads = await available_uploads(self._events, message, refs=refs, queries=queries)
+                personal = bool(
+                    (queries or re.search(r"\b(my|mine|our)\b", message.text, re.I))
+                    and not (
+                        message.forwarded or message.reply_file_context or message.reply_to_text
+                    )
+                )
+                owner = ""
+                if personal and self._workspace and message.scope:
+                    await require_access()
+                    owner = await record_name(self._workspace)
+                    await require_access()
+                uploads = await available_uploads(
+                    self._events, message, refs=refs, queries=(*queries, owner)
+                )
                 permitted = {source_message(row) for row in uploads}
                 archive = [
                     t for t in archive if t.key != message.message_id and set(t.files) <= permitted
@@ -3955,8 +3976,15 @@ class AgentLoop:
                 rows = [r for r in rows if not r.get("failed") and r.get("exchange") not in failed]
                 # Do not let an incidental filename/keyword hit replace a resolved
                 # conversation without a file. Explicit uploads still take priority.
+                repeated = personal and any(
+                    t.question.strip().casefold() == message.text.strip().casefold()
+                    for t in conversation.turns
+                )
                 if not conversation.ambiguous and not (
-                    conversation.semantic and conversation.turns and not conversation.files
+                    conversation.semantic
+                    and conversation.turns
+                    and not conversation.files
+                    and not repeated
                 ):
                     files = select_excerpts(
                         uploads,
@@ -3965,6 +3993,7 @@ class AgentLoop:
                         previous=[t.question for t in conversation.turns],
                         comparison=conversation.comparison,
                         queries=queries,
+                        owner=owner,
                     )
                 # WhatsApp does not run request planning for tool permissions.
                 # On an unresolved personal lookup use only its search phrases.
@@ -3974,7 +4003,7 @@ class AgentLoop:
                     and uploads
                     and not files.prompt
                     and not (
-                        conversation.turns
+                        (conversation.turns and not repeated)
                         or conversation.ambiguous
                         or message.forwarded
                         or message.attachments
@@ -3996,9 +4025,11 @@ class AgentLoop:
                         raise AccessChanged
                     if hint_plan.file_queries:
                         matches = await available_uploads(
-                            self._events, message, queries=hint_plan.file_queries
+                            self._events, message, queries=(*hint_plan.file_queries, owner)
                         )
-                        files = select_excerpts(matches, message, queries=hint_plan.file_queries)
+                        files = select_excerpts(
+                            matches, message, queries=hint_plan.file_queries, owner=owner
+                        )
                 if message.reply_media_ids and message.reply_to_id:
                     files = FileContext(
                         refs=(message.reply_to_id,), media_ids=message.reply_media_ids
@@ -4395,6 +4426,8 @@ class AgentLoop:
         # so hiding a tool is not a security boundary — it is the shape of
         # the prompt.
         loaded: dict[str, str] = {}
+        found_files = {}
+        inspected_refs = set()
         # An active file is already selected. Offer inspection directly, but
         # still use normal provider limits, policy, provenance and execution.
         file_context = bool(messages and (saved_file or messages[0].reply_file_context))
@@ -4717,11 +4750,11 @@ class AgentLoop:
                         )
                     # Bind a read to the selected upload, not an association guessed by
                     # the model. Never remap a different file, a write or a contact ID.
-                    if tool.spec.id == "media.view" and files.media_ids:
+                    if tool.spec.id == "media.view" and (files.media_ids or found_files):
                         if len(files.media_ids) == 1 and len(files.refs) == 1:
                             arguments.setdefault("media_id", next(iter(files.media_ids)))
                         mid = arguments.get("media_id")
-                        if type(mid) is int and mid in files.media_ids:
+                        if type(mid) is int and (mid in files.media_ids or mid in found_files):
                             arguments.pop("event_id", None)
                     ready = await self._tools.prepare(tool, arguments)
                     if (
@@ -4851,7 +4884,18 @@ class AgentLoop:
                 cursor=cursors.get(call.id),
                 refresh=call.id in refreshes,
             )
+            if tool.spec.id == "media.find" and result.outcome and result.status == "ok":
+                found_files.update(result.outcome.owner_files)
             if tool.spec.id == "media.view":
+                args = prepared[call.id].arguments
+                if (
+                    result.status == "ok"
+                    and result.outcome
+                    and result.outcome.observations
+                    and "event_id" not in args
+                    and (ref := found_files.get(args["media_id"]))
+                ):
+                    inspected_refs.add(ref)
                 note = (
                     "Checked the original file for more detail."
                     if result.outcome and result.outcome.observations
@@ -5031,6 +5075,9 @@ class AgentLoop:
             else:
                 guidance += " Saved conversations with you are unavailable here."
         file_facts = (
+            "Use the confirmed owner name to match the same person's row even if surname comes first. "
+            "Never use a prior failed search as evidence of absence. If multiple rows might match, "
+            "ask for a distinguishing detail. Never include unrelated credentials or adjacent records. "
             "For personal facts, verify the value in the actual excerpt or inspect the original. "
             "Preserve exact spelling, punctuation and leading zeros. Cite the filename and page or "
             "location when available. A question, caption or filename alone cannot prove a value. "
@@ -5346,7 +5393,9 @@ class AgentLoop:
                         if messages[0].reply_file_context and messages[0].reply_to_id
                         else ()
                         if conversation.comparison
-                        else files.refs or conversation.files
+                        else files.refs
+                        or conversation.files
+                        or (tuple(inspected_refs) if len(inspected_refs) == 1 else ())
                     )
                     episode = None
                     if (
@@ -5433,6 +5482,7 @@ class AgentLoop:
                             ""
                             if scoped_version is not None
                             or saved_file
+                            or file_refs
                             or messages[0].reply_file_context
                             else reply,
                             background=background_sources,

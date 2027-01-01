@@ -208,3 +208,85 @@ async def test_missed_question_and_old_quotes_cannot_capture_answers(db, monkeyp
     assert [e.text for e in await ws.profile()] == ["Name: Liv"]
     assert await send(5, "Use that", reply_to_id="m2") == ["Task handled."]
     assert len(await ws.profile()) == 1
+
+
+async def test_exact_profile_for_new_and_completed_setup(db):
+    ws, _, send = await chat(
+        db,
+        result(
+            "answer",
+            name="Sam",
+            occupation="engineering student",
+            organization="North College",
+            tone="concise",
+            language="French",
+            focus="project planning",
+            projects="Orion",
+            location="Paris",
+            timezone="Europe/Paris",
+            interests="cycling",
+            instructions="Use metric units",
+        ),
+        result("answer", full_name="Sam Rivera", name="Rivera"),
+    )
+    assert "full name" in (await send(1, "/setup"))[0]
+    await send(
+        2,
+        "Call me Sam, engineering student at North College in Paris (Europe/Paris). French, concise, project planning, Orion, cycling. Use metric units.",
+    )
+    assert not await ws.setup_marker()
+    assert "full name" in (await send(3, "/setup"))[0]
+    await send(4, "My full name is Sam Rivera")
+    assert {e.text for e in await ws.profile()} == {
+        "Name: Sam",
+        "Full name: Sam Rivera",
+        "Occupation: engineering student",
+        "Organization: North College",
+        "Location: Paris",
+        "Time zone: Europe/Paris",
+        "Focus: project planning",
+        "Language: French",
+        "Tone: concise",
+        "Projects: Orion",
+        "Interests: cycling",
+        "Custom instructions: Use metric units",
+    }
+    assert not await ws.setup_marker()
+
+
+async def test_mixed_answer_repairs_only_the_inexact_spans(db):
+    ws, kit, send = await chat(
+        db,
+        result(
+            "answer",
+            name="May",
+            full_name="May Lake",
+            occupation="student",
+            focus="physics",
+            tone="brief",
+        ),
+        Turn(text='{"occupation":"study physics","name":"invented"}'),
+    )
+    await send(1, "/setup")
+    await send(2, "I am May Lake, call me May. I study physics. Be brief.")
+    assert {e.text for e in await ws.profile()} == {
+        "Full name: May Lake",
+        "Name: May",
+        "Occupation: study physics",
+        "Focus: physics",
+        "Tone: brief",
+    }
+    assert len(kit.loop._planner.calls) == 2
+
+
+async def test_record_lookup_excludes_suggestions_and_conflicting_names(db):
+    from aether.agent.introduction import record_name
+
+    ws, _, _ = await chat(db)
+    await ws.remember("Name: Mimi", "profile", source="user")
+    await ws.remember("Full name: Someone Else", "profile")
+    assert not await record_name(ws)
+    await ws.remember("Full name: Mira Stone", "profile", source="user")
+    assert await record_name(ws) == "Mira Stone"
+    await ws.remember("Legal name: Mia Stone", "profile", source="user")
+    assert not await record_name(ws)

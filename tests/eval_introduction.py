@@ -58,8 +58,11 @@ async def exercise():
             if n in (2, 3, 4):
                 assert profile == ["Name: Zuri"]
             if n >= 5:
-                assert len(profile) == 3 and not await ws.needs_bootstrap()
-                assert any(work in line and help_with in line for line in profile)
+                fields = dict(line.split(": ", 1) for line in profile)
+                assert len(fields) == len(profile) and not await ws.needs_bootstrap()
+                assert fields["Name"] == "Zuri" and help_with in fields["Focus"]
+                assert fields["Tone"] and work in (fields.get("Occupation", "") + fields["Focus"])
+                assert all(value in details for key, value in fields.items() if key != "Name")
             if n == 6:
                 assert len(replies) == 1 and "Zuri" in replies[0] and work in replies[0].lower()
             await model.client.aio.aclose()

@@ -114,6 +114,16 @@ def searchable(row):
     return " ".join((str(data.get("filename", "")), str(caption), upload_text(data, full=True)))
 
 
+def _record_lines(text, name):
+    """Find whole name components on the same row, including surname-first lists."""
+    parts = set(re.findall(r"[^\W_]+", name.casefold()))
+    if not parts:
+        return []
+    return [
+        line for line in text.splitlines() if parts <= set(re.findall(r"[^\W_]+", line.casefold()))
+    ]
+
+
 def _prior_selection(text, terms, previous):
     """Identify the last on-file question about rows, not a column correction."""
     if not previous:
@@ -199,6 +209,11 @@ async def available_uploads(store, message, *, refs=(), queries=()):
 async def scoped_uploads(store, memory_revision, *, refs=(), question="", semantic_ids=()):
     with upload_scope():
         await require_access()
+        revisions = (
+            await store.upload_revisions(memory_revision)
+            if hasattr(store, "upload_revisions")
+            else (memory_revision,)
+        )
         rows = await store.recent_uploads()
         if refs and current_scope() and current_scope().surface == "telegram":
             # Existing rows without a token remain eligible through the recent path.
@@ -215,7 +230,7 @@ async def scoped_uploads(store, memory_revision, *, refs=(), question="", semant
             for event_id in semantic_ids:
                 if event_id not in by_id and (event := await store.get(event_id)):
                     by_id[event_id] = event
-            for row in await store.matching_uploads(question, refs, memory_revision):
+            for row in await store.matching_uploads(question, refs, revisions):
                 by_id[row.id] = row
             rows = list(by_id.values())
         await require_access()
@@ -225,7 +240,7 @@ async def scoped_uploads(store, memory_revision, *, refs=(), question="", semant
             if visible_upload(row)
             and row.kind in UPLOAD_KINDS
             and isinstance(row.payload, dict)
-            and row.meta.get("memory_revision") == memory_revision
+            and row.meta.get("memory_revision") in revisions
         ]
 
 
@@ -244,7 +259,15 @@ async def select_uploads(store, message, *, prior_refs=(), previous=(), missing=
 
 
 def select_excerpts(
-    rows, message, *, prior_refs=(), previous=(), missing=False, comparison=False, queries=()
+    rows,
+    message,
+    *,
+    prior_refs=(),
+    previous=(),
+    missing=False,
+    comparison=False,
+    queries=(),
+    owner="",
 ):
     topic = Topic.for_turn(message.text)
     alternatives = []
@@ -299,7 +322,25 @@ def select_excerpts(
         alternate = max((len(words) for words in alternatives if words <= content), default=0)
         if not topic.names <= content:
             alternate = 0
-        if not (direct or active or named or alternate or topic.relevance(body, kind=row.kind)):
+        records = _record_lines(text, owner) if owner else []
+        # A label may abbreviate its last word. Require both the named row
+        # and a substantive field clue. Identity by itself never selects a file.
+        labeled = bool(
+            records
+            and not topic.constrained
+            and topic.names <= content
+            and len(topic.subject - content) <= 1
+            and next((t for t in tokenize(message.text) if t in topic.subject), "") in content
+            and any(len(t) >= 5 for t in topic.subject & content)
+        )
+        if not (
+            direct
+            or active
+            or named
+            or alternate
+            or labeled
+            or topic.relevance(body, kind=row.kind)
+        ):
             continue
         single = (
             len(topic.subject) == coverage == 1
@@ -312,6 +353,7 @@ def select_excerpts(
             or named
             or typed
             or alternate
+            or labeled
             or single
             or hits >= 2
             or hits
@@ -323,17 +365,37 @@ def select_excerpts(
             named and not comparison,
             active,
             typed,
+            bool(records),
             max(coverage, alternate),
             coverage,
             hits,
             row.occurred_at,
         )
         focus = ""
-        if kind == "document":
+        if (
+            records
+            and kind == "document"
+            and len(text.splitlines()) > 2
+            and all(
+                len(line) <= 600 and re.search(r"[|\t\d]", re.sub(r"^\[[^]]+\]", "", line))
+                for line in records
+            )
+        ):
+            # Keep every matching row within the budget. Never silently resolve
+            # duplicate names by row order or copy a neighboring person's value.
+            headings = [
+                line
+                for line in text.splitlines()
+                if len(line) <= 300
+                and terms.intersection(tokenize(line))
+                and not any(ch.isdigit() for ch in re.sub(r"^\[[^]]+\]", "", line))
+            ]
+            excerpt = "\n".join([*headings[:2], *records])[:3200]
+        elif kind == "document":
             focus, prior = _prior_selection(text, terms, previous if active else ())
-            excerpt = _excerpt(text, terms, 3200, prior)
+            excerpt = _excerpt(text, terms | set(tokenize(owner)), 3200, prior)
         else:
-            excerpt = media_excerpt(text, terms, 3200)
+            excerpt = media_excerpt(text, terms | set(tokenize(owner)), 3200)
         ranked.append(
             (
                 score,
@@ -341,6 +403,8 @@ def select_excerpts(
                 excerpt,
                 {
                     "file": name,
+                    **({"confirmed owner name": owner} if owner else {}),
+                    **({"multiple matching lines": True} if len(records) > 1 else {}),
                     "type": "File type: " + kind,
                     "format": payload.get("media_type", ""),
                     "coverage": "saved excerpt" if excerpt else "contents unavailable",
@@ -368,7 +432,9 @@ def select_excerpts(
     chosen = [
         item
         for item in ranked
-        if item[0][:3] == best[:3] and (comparison or not best[3] or item[0][3])
+        if item[0][:3] == best[:3]
+        and (comparison or not best[3] or item[0][3])
+        and (comparison or best[0] or best[1] or best[2] or not best[4] or item[0][4])
     ]
     if comparison or best[0] or best[1] or len(prior_refs) > 2:
         budget = max(600, 16000 // len(chosen))

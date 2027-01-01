@@ -83,25 +83,32 @@ files, and release updates, see the [wizard guide](start/setup-wizard.md).
 
 ## Your first conversation
 
-Say hello in your private Telegram chat. Aether asks what to call you,
-what you work on or want help with, and how you like replies. Answer in your own
-words, one question at a time or all together. For example:
+In a verified private Telegram or WhatsApp chat, say hello or send `/setup`.
+In WhatsApp self-chat, prefix each message with `/a`, including commands such as
+`/a /setup`. You can answer together, skip a question or stop at any time.
 
-> Call me Jules. I run a bookshop and need help with supplier follow-ups.
-> Keep replies short.
+1. Give the name you prefer and, optionally, your full name as it appears in
+   records. Aether can use that name to look for your row in shared documents.
+2. Describe your work or studies, organization, projects, interests and goals.
+3. Choose a language, tone and level of detail. Include your city, time zone
+   or other instructions for replies if useful.
 
-Direct answers become profile defaults right away, not permissions or scheduled
-work. Check them with `/profile`, or edit and remove them in **Memory & Context**.
-Setup uses your configured reasoning model, which may be hosted remotely. Don't
-share credentials. Unconfirmed suggestions stay separate.
+For example, “Call me Jules. My full name is Jules Tan. I run a bookshop
+and want help following up with suppliers. Keep replies short.”
 
-Need something first? Ask for it. Aether answers first and offers setup once.
-You can ask to skip a question, stop altogether or pick this up another time.
-Changing the subject or leaving a question unanswered for 15 minutes pauses the
-conversation without reminders. Ask to resume personal setup or send `/setup`.
-Pausing or stopping doesn't erase answers already saved. Setup requires the
-workspace and unrestricted memory. It doesn't run in forwarded messages or
-WhatsApp's isolated chat.
+Already set up? Send `/setup` again to add missing details, or use
+`/profile Full name: Jules Tan` to set or correct a specific field.
+In WhatsApp self-chat use `/a /profile Full name: Jules Tan`. Check saved
+answers with `/profile` or edit them in **Memory & Context**. Confirmed
+profile details apply across both private owner chats. They change neither
+permissions nor schedules. Setup uses your configured reasoning model, which
+may be hosted remotely. Keep credentials out of your profile.
+
+If you start with a task, Aether answers first and offers setup once.
+Changing the subject or leaving a question unanswered for 15 minutes pauses
+setup. Pausing or stopping keeps answers already saved. Setup requires the
+workspace and unrestricted memory. Forwarded messages and file captions
+cannot provide setup answers.
 
 ## Finding a past conversation
 

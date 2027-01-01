@@ -69,7 +69,7 @@ async def db():
     await run_migrations(pool)
     await pool.execute(f"TRUNCATE {_TABLES} RESTART IDENTITY")
     await pool.execute(
-        "UPDATE memory_access SET revision=0, controls_enc=NULL, key_version=NULL, attention_enc=NULL, attention_key_version=NULL"
+        "UPDATE memory_access SET revision=0, upload_revision=NULL, controls_enc=NULL, key_version=NULL, attention_enc=NULL, attention_key_version=NULL"
     )
     yield pool
     await pool.execute(f"TRUNCATE {_TABLES} RESTART IDENTITY")

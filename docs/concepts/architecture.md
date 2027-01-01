@@ -385,7 +385,10 @@ Cross-channel search uses file content and separate file references, excluding
 the original request and chat history. Within WhatsApp, direct replies follow the
 owner, account, chat and enrolled link, not the rotating socket generation or
 permission counter. The current live guard still verifies access. Memory revision
-changes prevent reuse of older context. Telegram keeps its existing
+changes that affect access prevent reuse of older context. Profile-only edits
+retain the earliest eligible owner upload revision in the memory access row.
+A privacy change or invalidation resets that boundary. Upgrades begin at the
+current revision because the reason for earlier changes is unknown. Telegram keeps its existing
 account-bound scope. The same bytes in the same file scope reuse the blob.
 
 Conversation retrieval checks up to 16 recent visible uploads in the resident
@@ -407,6 +410,15 @@ Explicit file searches combine subject words, filenames and optional vector
 matches. Each vector candidate must resolve to a visible upload at the current
 memory revision and a visible original. Only saved excerpts count as evidence.
 The model is asked to cite the file, preserve exact values and clarify conflicts.
+For a personal lookup, the file selector can use a confirmed full name or an
+older multi-part Name entry. It searches for the field and the name together
+and favors same-line matches in either name order. The name alone cannot
+select a document. Repeating a question can reopen file search after an earlier
+miss. Within a turn, file search passes trusted owner references directly to
+inspection. Contact attachments retain their separate message checks. A
+successful read of one resolved owner file can carry its reference into a
+follow-up. Passage ranking favors coverage of distinct terms across pages.
+
 Unrecognized image text, missing transcripts and discarded originals can still
 limit answers.
 
@@ -749,11 +761,19 @@ receipt. A missing row means finished or declined. Only an explicit restart can
 reopen it. A paused introduction uses the ordinary request planner to recognize a
 request to resume. No background job revisits it.
 
-During first contact or an active question, one bounded, tool-free reasoning call
+Both Telegram and WhatsApp support setup in a verified private owner chat.
+Existing users can reopen it explicitly to add missing details. The encrypted
+profile keeps preferred and full names separate and can store occupation,
+organization, focus, projects, interests, location, time zone, language, tone
+and standing instructions.
+
+During first contact or an active question, a bounded, tool-free reasoning call
 interprets the current text and proposes conversational wording. It sees the
 missing field names, not inbox data or past messages. A task still goes through
 normal planning and authorization. Direct answers must be exact spans of the
-owner's message, pass the profile checks and fill missing fields. Misinterpretation
+owner's message, pass the profile checks and fill missing fields. If some
+fields are exact and others are paraphrased, one retry within the original
+deadline can correct only the paraphrased fields. Misinterpretation
 is possible; check **Memory & Context**. Progress and new entries commit together
 under the workspace lock and profile revision guard. Replies and setup answers
 handled at ingress bypass ordinary event and transcript storage. No app connection,
