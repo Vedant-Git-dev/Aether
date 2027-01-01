@@ -201,3 +201,86 @@ async def test_old_file_scope_and_revision(db, channel):
         assert not await scoped_uploads(events, 0, question="azurite")
     with use_scope(RecallScope(channel, "other", "account", "other", "live", 1)):
         assert not await scoped_uploads(events, 0, question="azurite")
+
+
+@pytest.mark.parametrize(
+    "kind,field",
+    [
+        ("shared_doc", "text"),
+        ("shared_image", "text_visible"),
+        ("shared_audio", "transcript"),
+        ("shared_video", "text_spoken"),
+    ],
+)
+def test_personal_question_recovers_evidence_without_file_hint(kind, field):
+    from datetime import UTC, datetime
+
+    def record(mid, value, name="scan"):
+        return SimpleNamespace(
+            id=mid,
+            source="telegram",
+            kind=kind,
+            meta={"source_message": str(mid)},
+            occurred_at=datetime(2024, 1, mid, tzinfo=UTC),
+            payload={"filename": name, "media_id": mid, field: [value]},
+        )
+
+    rows = [
+        record(1, "a " * 9000 + "Locker: BX-051" + " b" * 9000),
+        record(2, "Locker: CX-222"),
+        record(3, "Other details", "locker"),
+    ]
+    message = InboundMessage("telegram", "me", "whats my locker no", "me", message_id="new")
+    selected = select_excerpts(rows, message)
+    assert selected.media_ids == {1, 2}
+    assert "BX-051" in selected.prompt and "CX-222" in selected.prompt
+    assert len(selected.prompt) < 8000
+    assert not select_excerpts(rows[2:], message).prompt
+
+
+@pytest.mark.integration
+async def test_semantic_file_hit_requires_live_upload_and_revision(db):
+    from datetime import UTC, datetime
+
+    from test_native_tools import NativeKit
+
+    from aether.memory.access import at_revision
+    from aether.memory.vectors import MemoryHit
+    from aether.origin import owner_message, use_origin
+
+    store, _, _ = storage(db)
+    events = EventStore(db, store._cipher, AuditLog(db), ContactsConfig())
+    scope = RecallScope("telegram", "1", "bot", "1", "1")
+    with use_scope(scope), use_origin(owner_message()):
+        mid = (
+            await store.put(b"Member ID: ZX-056", filename="scan.txt", origin="telegram")
+        ).media_id
+        item = await events.ingest(
+            source="telegram",
+            kind="shared_doc",
+            owner_chat=True,
+            payload={"filename": "scan.txt", "media_id": mid, "text": "Cover"},
+            meta={"source_message": "older", "memory_revision": 0},
+        )
+        hit = MemoryHit(
+            item.event_id,
+            1,
+            "telegram",
+            "shared_doc",
+            "scan.txt",
+            "page 2",
+            "Member ID: ZX-056",
+            0.95,
+            datetime.now(UTC),
+        )
+        vectors = SimpleNamespace(enabled=True, search=AsyncMock(return_value=[hit]))
+        kit = NativeKit(events=events, media=store, vectors=vectors)
+        query = {"match": "membership identifier"}
+        with at_revision(0):
+            result = await kit.run("find_media", query)
+            assert "ZX-056" in result and f"media id {mid}" in result
+        with at_revision(1):
+            assert "ZX-056" not in await kit.run("find_media", query)
+        await db.execute("DELETE FROM events WHERE id=$1", item.event_id)
+        with at_revision(0):
+            assert "ZX-056" not in await kit.run("find_media", query)

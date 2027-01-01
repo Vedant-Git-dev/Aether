@@ -6,6 +6,12 @@ Notable changes to Aether are grouped by release. This project follows
 
 ## [Unreleased]
 
+- Ask about facts in earlier owner uploads without naming the file. Aether can
+  look for alternate wording in saved text, image descriptions and transcripts,
+  and show the source. Explicit file searches rank matching files and include
+  relevant excerpts. WhatsApp may use an extra planning call when a personal
+  question has no direct match.
+
 - Search older Telegram and WhatsApp owner uploads and check relevant pages,
   spreadsheet cells, image regions and recording intervals. WhatsApp can answer
   read-only caption questions. Presentation previews now follow slide order.

@@ -93,3 +93,48 @@ async def test_telegram_file_followups_survive_a_fresh_agent_each_turn(db):
         assert "latest row selection" in prompt
         assert "Jamie 81051" not in prompt
     assert "workshops.txt" not in await ask("50", "What is the weather in Madrid?", "New topic.")
+
+
+async def test_implicit_fact_after_restart_with_no_filename_or_keyword_overlap(db):
+    from fakes import FakeProvider
+    from test_agent_loop import _msg
+    from test_memory_access import _chat
+
+    from aether.llm.types import Turn
+
+    world = await _world(db)
+    world.events._indexer = None
+    media = MediaStore(db, world.events._cipher, AppConfig().media)
+    processor = AttachmentProcessor(FakeRegistry(None), world.events, media=media)
+    scope = RecallScope("telegram", "1", "test", "1", "1")
+    with use_scope(scope):
+        for n in range(20):
+            data = b"Member ID: ZX-056" if n == 0 else f"Draft {n}".encode()
+            item = Attachment("doc", f"scan-{n}.txt", "text/plain", data)
+            message = replace(
+                _msg("Save"),
+                attachments=(item,),
+                message_id=f"old-{n}",
+                scope=scope,
+                memory_revision=0,
+            )
+            (result,) = await processor.process(message)
+            assert result.ingested.stored
+    world.events._index = MemoryIndex()
+    await world.events._index.rebuild(db, world.events._cipher)
+    answer = FakeProvider([Turn(text="ZX-056 from scan-0.txt")])
+    kit = _chat(world, db, answer)
+    kit.loop._events = world.events
+    kit.loop._planner = FakeProvider(
+        [
+            Turn(
+                text='{"context":"ordinary","destination":"conversation","lookup":true,"change":"","file_queries":["member id"]}'
+            )
+        ]
+    )
+    await kit.loop.handle_inbound(
+        replace(_msg("What is my membership identifier?"), message_id="new")
+    )
+    await kit.loop._tick()
+    prompt = answer.calls[0][1][-1].text
+    assert "Member ID: ZX-056" in prompt and "scan-0.txt" in prompt and "Draft" not in prompt

@@ -393,6 +393,23 @@ event index, rebuilt from PostgreSQL at startup. The current message or selected
 reply takes precedence over filename, prior exchange and content matches. Both
 chats can search older scoped uploads through encrypted passage indexes. Explicit
 comparisons share a bounded evidence budget across their selected files.
+
+A personal question can resolve a single label in extracted text, including
+visible image text and saved transcripts. Search considers the entire saved
+transcript before selecting bounded excerpts. The request planner can supply up
+to three alternate labels. Telegram uses its existing planning call. On WhatsApp
+an unresolved English personal question with available uploads can trigger a
+separate planning call using only the current question. Search phrases supply
+neither facts nor permissions. Explicit replies and selected conversations take
+priority. With planning unavailable, direct content matching still works.
+
+Explicit file searches combine subject words, filenames and optional vector
+matches. Each vector candidate must resolve to a visible upload at the current
+memory revision and a visible original. Only saved excerpts count as evidence.
+The model is asked to cite the file, preserve exact values and clarify conflicts.
+Unrecognized image text, missing transcripts and discarded originals can still
+limit answers.
+
 WhatsApp exchanges keep the source message references, not raw files or
 file-derived answers. Telegram keeps the references alongside the delivered
 reply in its encrypted transcript. They are only read in the same chat and

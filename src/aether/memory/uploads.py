@@ -46,7 +46,7 @@ def _lines(value):
     return lines
 
 
-def upload_text(payload):
+def upload_text(payload, *, full=False):
     """Both structured uploads and plain/legacy WhatsApp perception text."""
     parts = []
     for key in (
@@ -71,7 +71,7 @@ def upload_text(payload):
             parts.append("Visible text (not speech):")
         parts.extend(lines)
     text = "\n".join(parts)
-    return text if len(text) <= 20_000 else text[:14995] + " … " + text[-5000:]
+    return text if full or len(text) <= 20_000 else text[:14995] + " … " + text[-5000:]
 
 
 def media_excerpt(text, terms, limit):
@@ -111,7 +111,7 @@ def searchable(row):
     # A WhatsApp quote stores the request itself under caption. It isn't
     # evidence of the file's subject; index the actual file caption instead.
     caption = data.get("file_caption", data.get("caption", ""))
-    return " ".join((str(data.get("filename", "")), str(caption), upload_text(data)))
+    return " ".join((str(data.get("filename", "")), str(caption), upload_text(data, full=True)))
 
 
 def _prior_selection(text, terms, previous):
@@ -187,15 +187,16 @@ async def upload_context(store, message, *, prior_refs=(), missing=False):
     return selected.prompt
 
 
-async def available_uploads(store, message, *, refs=()):
+async def available_uploads(store, message, *, refs=(), queries=()):
     """One bounded access-checked snapshot for topic matching and excerpt selection."""
     if not message.scope or message.scope != current_scope() or message.reply_file_context:
         return []
     refs = {ref for ref in (*refs, message.reply_to_id) if ref}
-    return await scoped_uploads(store, message.memory_revision, refs=refs, question=message.text)
+    question = " ".join((message.text, *queries))
+    return await scoped_uploads(store, message.memory_revision, refs=refs, question=question)
 
 
-async def scoped_uploads(store, memory_revision, *, refs=(), question=""):
+async def scoped_uploads(store, memory_revision, *, refs=(), question="", semantic_ids=()):
     with upload_scope():
         await require_access()
         rows = await store.recent_uploads()
@@ -211,6 +212,9 @@ async def scoped_uploads(store, memory_revision, *, refs=(), question=""):
             rows.extend(await store.whatsapp_uploads(refs))
         if question and current_scope() and hasattr(store, "matching_uploads"):
             by_id = {row.id: row for row in rows}
+            for event_id in semantic_ids:
+                if event_id not in by_id and (event := await store.get(event_id)):
+                    by_id[event_id] = event
             for row in await store.matching_uploads(question, refs, memory_revision):
                 by_id[row.id] = row
             rows = list(by_id.values())
@@ -239,9 +243,19 @@ async def select_uploads(store, message, *, prior_refs=(), previous=(), missing=
     return select_excerpts(rows, message, prior_refs=prior_refs, previous=previous, missing=missing)
 
 
-def select_excerpts(rows, message, *, prior_refs=(), previous=(), missing=False, comparison=False):
+def select_excerpts(
+    rows, message, *, prior_refs=(), previous=(), missing=False, comparison=False, queries=()
+):
     topic = Topic.for_turn(message.text)
-    terms = topic.terms
+    alternatives = []
+    if not (
+        topic.constrained or message.attachments or message.reply_to_id or prior_refs or missing
+    ):
+        for query in queries:
+            words = Topic.for_turn(query).subject
+            if words and (len(words) > 1 or any(len(word) >= 4 for word in words)):
+                alternatives.append(words)
+    terms = topic.terms.union(*alternatives)
     names = {
         term
         for word in message.text.split()
@@ -262,34 +276,58 @@ def select_excerpts(rows, message, *, prior_refs=(), previous=(), missing=False,
             missing or message.attachments or (not active and (message.reply_to_id or prior_refs))
         ):
             continue
-        text = upload_text(payload)
+        text = upload_text(payload, full=True)
         if missing and not text and not payload.get("media_id"):
             continue
         name = str(payload.get("filename") or "file")[:255]
         named = bool(
             len(name) > 2
+            and ("." in name or name.casefold() == message.text.strip().casefold() or topic.media)
             and re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", message.text, re.I)
         )
         body = searchable(row)
-        if not (direct or active or named) and not topic.relevance(body, kind=row.kind):
-            continue
         hits = topic.matches(body)
         kind = file_kind(row)
         # A file type plus a subject is a stronger clue than an isolated noun.
         typed = row.kind in topic.media and bool(topic.subject.intersection(tokenize(body)))
-        # One ordinary word cannot revive an unrelated document. A distinct
-        # name in a short question can still identify a row after restart.
+        # Short personal questions can reduce to one label. Require evidence
+        # in the contents themselves, never just a filename or prior request.
+        content = set(tokenize(text))
+        coverage = len(topic.subject & content)
+        # Planner phrases are search hints only. Each must match in full
+        # inside one piece of authorized evidence, never just a caption.
+        alternate = max((len(words) for words in alternatives if words <= content), default=0)
+        if not topic.names <= content:
+            alternate = 0
+        if not (direct or active or named or alternate or topic.relevance(body, kind=row.kind)):
+            continue
+        single = (
+            len(topic.subject) == coverage == 1
+            and bool(re.search(r"\b(?:my|our|mine)\b", message.text, re.I))
+            and any(len(word) >= 3 for word in topic.subject)
+        )
         if not (
             direct
             or active
             or named
             or typed
+            or alternate
+            or single
             or hits >= 2
             or hits
-            and names.intersection(tokenize(text))
+            and names.intersection(content)
         ):
             continue
-        score = (direct, named and not comparison, active, typed, hits, row.occurred_at)
+        score = (
+            direct,
+            named and not comparison,
+            active,
+            typed,
+            max(coverage, alternate),
+            coverage,
+            hits,
+            row.occurred_at,
+        )
         focus = ""
         if kind == "document":
             focus, prior = _prior_selection(text, terms, previous if active else ())

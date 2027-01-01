@@ -1833,3 +1833,35 @@ async def test_owner_caption_can_ask_about_file_but_cannot_run_actions(chat):
     await kit.loop._tick()
     assert not writes and len(provider.calls) == 1 and not provider.calls[0][2]
     assert "Friday" in b.sent[-1].text
+
+
+async def test_personal_fact_from_saved_file_after_reconnect(chat):
+    wa, bridge, kit, _ = chat
+    loop = kit.loop
+    loop._events = wa.sync.events
+    answers = FakeProvider([Turn(text="ZX-056")])
+    loop._providers = FakeRegistry(answers)
+    loop._attachments = AttachmentProcessor(loop._providers, wa.sync.events, media=wa.sync.media)
+    bridge.data = b"Member ID: ZX-056"
+    prefix = "/a " if wa.identity.owner == ACCOUNT else ""
+    await wa.sync.receive(
+        wa.access,
+        incoming(wa, "upload", prefix + "save", flags=["caption"], attachments=[file(bridge.data)]),
+    )
+    await loop._tick()
+    assert "File saved" in bridge.sent[-1].text
+    await wa.stop()
+    await wa.resume_link()
+    loop._planner = FakeProvider(
+        [
+            Turn(
+                text='{"context":"ordinary","destination":"conversation","lookup":true,"change":"","file_queries":["member id"]}'
+            )
+        ]
+    )
+    await wa.sync.receive(
+        wa.access, incoming(wa, "later", prefix + "What is my membership identifier?")
+    )
+    await loop._tick()
+    assert loop._planner.calls
+    assert "Member ID: ZX-056" in answers.calls[-1][1][-1].text

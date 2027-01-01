@@ -3911,7 +3911,8 @@ class AgentLoop:
                         log.warning("Earlier discussions unavailable; using recent exchanges.")
                 refs = {ref for t in candidates for ref in t.file_refs}
                 refs.update(ref for t in archive for ref in t.files)
-                uploads = await available_uploads(self._events, message, refs=refs)
+                queries = plan.file_queries if plan and not message.forwarded else ()
+                uploads = await available_uploads(self._events, message, refs=refs, queries=queries)
                 permitted = {source_message(row) for row in uploads}
                 archive = [
                     t for t in archive if t.key != message.message_id and set(t.files) <= permitted
@@ -3963,7 +3964,41 @@ class AgentLoop:
                         prior_refs=conversation.files,
                         previous=[t.question for t in conversation.turns],
                         comparison=conversation.comparison,
+                        queries=queries,
                     )
+                # WhatsApp does not run request planning for tool permissions.
+                # On an unresolved personal lookup use only its search phrases.
+                if (
+                    private_chat
+                    and self._planner
+                    and uploads
+                    and not files.prompt
+                    and not (
+                        conversation.turns
+                        or conversation.ambiguous
+                        or message.forwarded
+                        or message.attachments
+                        or message.reply_to_id
+                        or message.reply_to_text
+                        or message.reply_file_context
+                    )
+                    and re.search(r"\b(my|our|mine)\b", message.text, re.I)
+                ):
+                    await require_access()
+                    hint_plan, usage = await plan_request(
+                        self._planner,
+                        message.text,
+                        timeout=min(10, self._config.agent.turn_timeout_seconds),
+                    )
+                    plan_usage = plan_usage + usage
+                    await require_access()
+                    if scoped_memory.version != chat_version:
+                        raise AccessChanged
+                    if hint_plan.file_queries:
+                        matches = await available_uploads(
+                            self._events, message, queries=hint_plan.file_queries
+                        )
+                        files = select_excerpts(matches, message, queries=hint_plan.file_queries)
                 if message.reply_media_ids and message.reply_to_id:
                     files = FileContext(
                         refs=(message.reply_to_id,), media_ids=message.reply_media_ids
@@ -4995,10 +5030,17 @@ class AgentLoop:
                 )
             else:
                 guidance += " Saved conversations with you are unavailable here."
+        file_facts = (
+            "For personal facts, verify the value in the actual excerpt or inspect the original. "
+            "Preserve exact spelling, punctuation and leading zeros. Cite the filename and page or "
+            "location when available. A question, caption or filename alone cannot prove a value. "
+            "If records disagree or ownership is unclear, explain the ambiguity and ask for clarification. "
+            "A saved reference alone does not verify that the original is still available. "
+        )
         if file_context:
-            guidance += (
+            guidance += file_facts + (
                 "\nStay with the selected file, including when the owner clarifies who or what they mean. "
-                "For identification, availability or an overview answer directly from the supplied file context. "
+                "For identification or an overview answer directly from the supplied file context. "
                 "No pending check will run after delivery. If a read failed, report that limitation rather than promising to check later. "
                 "Do not look up conversation history or repeat the analysis just to confirm receipt. "
                 "Sharing a file does not imply ownership or participation. Don't congratulate the "
@@ -5060,8 +5102,7 @@ class AgentLoop:
                     "specific details or speech require a fresh check. Never infer deletion. "
                     "Never show internal IDs or tool names.\n" + context
                 )
-                if files.media_ids:
-                    conversation_system += "\nAether has the original saved in this chat. No lookup is needed to establish availability."
+                conversation_system += "\n" + file_facts
 
         async def inspect_selected():
             nonlocal hidden, system
