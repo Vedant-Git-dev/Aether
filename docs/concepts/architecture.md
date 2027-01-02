@@ -899,8 +899,11 @@ formulas are preserved but not executed.
 
 `src/aether/media/` keeps shared and generated media encrypted in Postgres under a quota
 with least-recently-used eviction. Quota checks serialize writers and exclude
-WhatsApp owner uploads and referenced imported WhatsApp attachments. Owner
-uploads commit the event and original together. A full store can leave a
+WhatsApp owner uploads and referenced imported WhatsApp attachments. Telegram owner intake checks PNG and JPEG data in the isolated
+decoder before storage. It records coarse prominent colors in the sealed event.
+An upload that cannot fit stops before model perception. Upload selection checks
+original IDs in one batch so deleted files cannot supply saved excerpts.
+WhatsApp owner uploads commit the event and original together. A full store can leave a
 text-only event, repairable by quoting the same file after space is available.
 Forgetting the upload removes its linked file reminders and releases unshared,
 unprotected bytes. The media service also runs image generation, fixed-operation video

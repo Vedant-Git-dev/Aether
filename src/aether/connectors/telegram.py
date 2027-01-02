@@ -69,6 +69,10 @@ CAPTION_CAP_CHARS = 1000
 MESSAGE_CAP_CHARS = 4000
 
 
+class _RejectedUpload(Exception):
+    """Report a local owner upload limit without retaining the rejected bytes."""
+
+
 class TelegramConnector(MessagingConnector):
     name = "telegram"
 
@@ -190,10 +194,15 @@ class TelegramConnector(MessagingConnector):
         if not self._owner_id or not user.id or chat_ref != str(user.id) or not message_id:
             return
         origin = chat_origin(self.name, user.id, chat_ref, str(message_id), self._owner_id)
-        attachments = await self._collect_attachments(message) if origin else []
+        rejected = ""
+        try:
+            attachments = await self._collect_attachments(message) if origin else []
+        except _RejectedUpload as exc:
+            rejected = str(exc)
+            attachments = []
         # the user's words live in the caption when the message carries a file
         text = message.text or getattr(message, "caption", None) or ""
-        unavailable = (
+        unavailable = rejected or (
             "file" if origin and not attachments and self._replied_file_name(message) else ""
         )
         deferred = not origin and self._replied_file_name(message) is not None
@@ -208,15 +217,21 @@ class TelegramConnector(MessagingConnector):
             message_id,
             len(attachments),
         )
-        reply_to = getattr(message, "reply_to_message", None) if origin else None
+        reply_to = getattr(message, "reply_to_message", None) if origin and not rejected else None
         reply_to_text = ""
         reply_id = str(getattr(getattr(message, "reply_to_message", None), "message_id", "") or "")
         reply_sender = "unknown"
         reply_file = None
         selected = getattr(getattr(message, "quote", None), "text", "") or ""
-        if origin and (
-            getattr(message, "external_reply", None)
-            or (reply_to is not None and str(getattr(reply_to, "chat_id", chat_ref)) != chat_ref)
+        if (
+            origin
+            and not rejected
+            and (
+                getattr(message, "external_reply", None)
+                or (
+                    reply_to is not None and str(getattr(reply_to, "chat_id", chat_ref)) != chat_ref
+                )
+            )
         ):
             unavailable = "message"
         elif reply_to is not None:
@@ -234,7 +249,8 @@ class TelegramConnector(MessagingConnector):
             )
             name = self._replied_file_name(reply_to)
             if name is not None:
-                files = await self._collect_attachments(reply_to)
+                # A failed quote can still resolve to an authorized saved copy.
+                files = await self._collect_attachments(reply_to, MAX_ATTACHMENT_BYTES)
                 if files and files[0].data:
                     reply_file = files[0]
                 else:
@@ -355,34 +371,40 @@ class TelegramConnector(MessagingConnector):
         return out
 
     async def _download(self, telegram_file: Any, limit: int | None = None) -> bytes | None:
-        if limit is None:
+        owner_upload = limit is None
+        if owner_upload:
             limit = MAX_ATTACHMENT_BYTES
+
+        def oversize():
+            log.warning("Telegram file over the size cap.")
+            if owner_upload:
+                raise _RejectedUpload("oversize")
+            return None
+
         # the log lines below never carry the filename — a file the user
         # sent is sensitive data, and "which file was too big" is a count,
         # never a name
         if reported_size_exceeds_cap(getattr(telegram_file, "file_size", None), limit):
-            log.warning("telegram file over the size cap — skipped")
-            return None
+            return oversize()
         try:
             file = await telegram_file.get_file()
             # getFile's own file_size is Telegram's more authoritative word
             # on the file now that a file_path exists — still just a hint
             # (also Optional per the Bot API), never trusted on its own
             if reported_size_exceeds_cap(getattr(file, "file_size", None), limit):
-                log.warning("telegram file over the size cap — skipped")
-                return None
+                return oversize()
             data = bytes(await file.download_as_bytearray())
+        except _RejectedUpload:
+            raise
         except Exception:
-            log.warning("telegram file couldn't be downloaded — continuing", exc_info=True)
+            log.warning("Telegram file could not be downloaded.")
             return None
         # the one check that can't be lied to: whatever either size claimed,
         # a file that's actually too big is never kept in memory
         if actual_size_exceeds_cap(data, limit):
-            log.warning(
-                "telegram file exceeded the size cap after download (%d bytes) — discarded",
-                len(data),
-            )
-            return None
+            return oversize()
+        if not data and owner_upload:
+            raise _RejectedUpload("empty")
         return data or None
 
     async def _remember_card(self, card: str, item_id: int, buttons: set[str], *, task=False):

@@ -54,6 +54,9 @@ async def test_stored_upload_gate_after_restart(db):
     with use_scope(scope):
         assert not await upload_context(events, replace(question, reply_to_id="new"))
         assert "Thursday" in await upload_context(events, question)
+        # An index rebuild is not required to invalidate an evicted original.
+        await db.execute("DELETE FROM media_blobs WHERE id=(SELECT min(id) FROM media_blobs)")
+        assert not await upload_context(events, replace(question, reply_to_id="old"))
 
 
 async def test_telegram_file_followups_survive_a_fresh_agent_each_turn(db):

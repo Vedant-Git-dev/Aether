@@ -1028,6 +1028,7 @@ async def test_telegram_oversize_and_failed_downloads_skip_not_die() -> None:
         _tg_file_update(b"x" * 5, caption="too big", size=MAX_ATTACHMENT_BYTES + 1), None
     )
     assert received[-1].text == "too big"
+    assert received[-1].unavailable == "oversize"
     assert received[-1].attachments == ()
 
     # a download that raises is skipped the same way
@@ -1051,11 +1052,12 @@ async def test_telegram_oversize_and_failed_downloads_skip_not_die() -> None:
     assert received[-1].text == "try again"
     assert received[-1].attachments == ()
 
-    # and a message with neither words nor a file still emits nothing
+    # A zero-byte document gets a specific rejection even with no caption.
     await app.handlers[0].callback(
         _tg_file_update(b"", caption="", photo=False, document=None), None
     )
     assert len(received) == 3
+    assert received[-1].unavailable == "empty"
 
 
 async def test_telegram_missing_or_lying_size_metadata_does_not_bypass_the_cap(monkeypatch) -> None:
@@ -1074,6 +1076,7 @@ async def test_telegram_missing_or_lying_size_metadata_does_not_bypass_the_cap(m
     for size in (None, 0, 5):  # missing, zero, and an undercounted report
         await app.handlers[0].callback(_tg_file_update(oversized, caption="x", size=size), None)
         assert received[-1].attachments == (), f"size={size} must not bypass the cap"
+        assert received[-1].unavailable == "oversize"
 
 
 async def test_telegram_download_cap_is_exact_at_the_boundary(monkeypatch) -> None:

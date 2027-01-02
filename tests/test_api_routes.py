@@ -255,6 +255,25 @@ async def test_screen_capture_accepts_the_upload() -> None:
     assert vision.calls == [(b"png-bytes", "keep an eye on this")]
 
 
+async def test_screen_capture_never_spools_plaintext(monkeypatch):
+    import tempfile
+
+    def reject_rollover(self):
+        pytest.fail("unsealed screenshot spooled to disk")
+
+    monkeypatch.setattr(tempfile.SpooledTemporaryFile, "rollover", reject_rollover)
+    vision = FakeScreenVision()
+    async with _client(_app(vision)) as client:
+        for size, status in [(2 << 20, 202), (22 << 20, 413)]:
+            response = await client.post(
+                "/api/screen-capture",
+                headers={"x-aether-token": "secret"},
+                files={"file": ("screen.png", b"x" * size, "image/png")},
+            )
+            assert response.status_code == status
+    assert len(vision.calls) == 1
+
+
 async def test_screen_capture_token_via_header() -> None:
     vision = FakeScreenVision()
     async with _client(_app(vision)) as client:

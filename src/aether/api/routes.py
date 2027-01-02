@@ -20,9 +20,11 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field
+from starlette.datastructures import UploadFile
+from starlette.formparsers import MultiPartException, MultiPartParser
 
 from .. import restart
 from ..agent.settings import Directions
@@ -31,6 +33,7 @@ from ..agent.traces import panel_payload
 from ..apps_catalog import CATALOG, recipe_for
 from ..config import is_legacy_composio_server
 from ..connectors.whatsapp.pairing import PairError
+from ..media.store import MediaStoreFull
 from ..memory.access import MemoryPreferences
 from ..memory.crypto import CryptoError
 from ..memory.storage import OutputUnavailable
@@ -146,8 +149,6 @@ class MemoryForgetBody(BaseModel):
 async def screen_capture(
     request: Request,
     token: str | None = None,
-    file: UploadFile = File(...),
-    note: str = Form(""),
 ) -> dict:
     """The companion's upload point. Perception-only: the screenshot becomes
     a described, encrypted memory event — no action tools come from it."""
@@ -159,12 +160,46 @@ async def screen_capture(
             status_code=503,
             detail="screen vision is not configured (no vision-capable provider)",
         )
-    png = await file.read(MAX_CAPTURE_BYTES + 1)
+    # FastAPI file parameters parse before the handler, spilling larger
+    # multipart bodies to disk before we can authorize or cap the stream.
+    # Bound the whole request including the note and multipart overhead.
+    maximum = MAX_CAPTURE_BYTES + (1 << 20)
+
+    async def bounded_body():
+        received = 0
+        async for chunk in request.stream():
+            received += len(chunk)
+            if received > maximum:
+                raise MultiPartException("capture too large")
+            yield chunk
+
+    parser = MultiPartParser(request.headers, bounded_body(), max_files=1, max_fields=1)
+    # Starlette renamed the spool threshold in 0.46.
+    parser.spool_max_size = parser.max_file_size = maximum
+    try:
+        form = await parser.parse()
+    except MultiPartException as exc:
+        if exc.message == "capture too large":
+            raise HTTPException(status_code=413, detail="screenshot too large") from None
+        raise HTTPException(status_code=400, detail="invalid screenshot upload") from None
+    try:
+        file = form.get("file")
+        note = form.get("note", "")
+        if not isinstance(file, UploadFile) or not isinstance(note, str):
+            raise HTTPException(status_code=422, detail="expected a screenshot and optional note")
+        png = await file.read(MAX_CAPTURE_BYTES + 1)
+    finally:
+        await form.close()
     if len(png) > MAX_CAPTURE_BYTES:
         raise HTTPException(status_code=413, detail="screenshot too large")
     if not png:
         raise HTTPException(status_code=400, detail="empty upload")
-    result = await screen_vision.record(png, note)
+    try:
+        result = await screen_vision.record(png, note)
+    except MediaStoreFull:
+        raise HTTPException(
+            status_code=507, detail="File storage is full. Free space and resend the screenshot."
+        ) from None
     if result is None:  # defensive — record() only returns None pre-check
         raise HTTPException(status_code=503, detail="no vision provider")
     # fresh eyes for the agent: wake the loop so the capture is observed now

@@ -13,7 +13,7 @@ import logging
 from ..llm.json_utils import extract_json
 from ..llm.registry import ProviderRegistry
 from ..llm.types import ImageBlock, Message
-from ..media.store import MediaStore, MediaStoreFull
+from ..media.store import MediaStore
 from ..memory.events import EventStore, IngestResult
 
 log = logging.getLogger("aether.connectors.screenvision")
@@ -53,6 +53,11 @@ class ScreenVision:
             log.warning("screen capture dropped: no vision-capable provider configured")
             return None
 
+        kept = (
+            await self._media.put(png, filename="screen.png", origin="screen")
+            if self._media is not None
+            else None
+        )
         turn = await provider.complete(
             SYSTEM_PROMPT,
             [
@@ -81,10 +86,7 @@ class ScreenVision:
         payload = {k: v for k, v in described.items() if v not in (None, "", [])}
         if note:
             payload["user_note"] = note
-        if self._media is not None:
-            try:
-                kept = await self._media.put(png, filename="screen.png", origin="screen")
-                payload["media_id"] = kept.media_id
-            except MediaStoreFull:
-                log.warning("media store full — the capture is kept as text only")
+        payload.pop("media_id", None)
+        if kept is not None:
+            payload["media_id"] = kept.media_id
         return await self._events.ingest(source="screen", kind="screen_capture", payload=payload)

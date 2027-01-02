@@ -16,7 +16,7 @@ import base64
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +48,12 @@ MAX_ATTACHMENT_BYTES = 64 * 1024 * 1024
 # stored chars of extracted document text — the payload is read by salience
 # once and clipped per turn, so this costs tokens exactly once per document
 DOC_TEXT_CAP = 20_000
+
+
+EMPTY_FILE_NOTE = "That file is empty. Please send a nonempty copy."
+OVERSIZE_FILE_NOTE = (
+    f"That file is too large. Please send a file up to {MAX_ATTACHMENT_BYTES // 2**20} MiB."
+)
 
 
 def reported_size_exceeds_cap(size: int | None, cap: int) -> bool:
@@ -246,6 +252,7 @@ class AttachmentProcessor:
         self._media = media
         self._voice = voice
         self._frames = frames
+        self._image_decoders = asyncio.Semaphore(2)
 
     async def process(self, message: InboundMessage) -> list[AttachmentResult]:
         """Every attachment in one message climbs its ladder at the same
@@ -261,8 +268,23 @@ class AttachmentProcessor:
     async def _process_one(
         self, attachment: Attachment, message: InboundMessage
     ) -> AttachmentResult:
-        if not 0 < len(attachment.data) <= MAX_ATTACHMENT_BYTES:
-            return AttachmentResult(None, note="I couldn't read an empty or oversized file.")
+        if not attachment.data:
+            return AttachmentResult(None, note=EMPTY_FILE_NOTE)
+        if len(attachment.data) > MAX_ATTACHMENT_BYTES:
+            return AttachmentResult(None, note=OVERSIZE_FILE_NOTE)
+        mime = sniff_media_type(attachment.data)
+        kind = mime.partition("/")[0]
+        # Container signatures alone cannot distinguish WebM audio from
+        # video, or identify every MP4 and Ogg track.
+        if mime in {"video/webm", "video/mp4", "audio/ogg"} and attachment.kind in {
+            "audio",
+            "video",
+        }:
+            kind, mime = attachment.kind, attachment.media_type
+        if kind in {"image", "video", "audio"} or mime == "application/pdf":
+            attachment = replace(
+                attachment, kind="doc" if mime == "application/pdf" else kind, media_type=mime
+            )
         role = attachment.kind if attachment.kind in ("image", "audio", "video") else "reasoning"
         provider = self._providers.for_role(role)
         log.info(
@@ -271,13 +293,17 @@ class AttachmentProcessor:
             role,
             provider.model if provider is not None else "none",
         )
-        if attachment.kind == "image":
-            return await self._image(attachment, message)
-        if attachment.kind == "audio":
-            return await self._audio(attachment, message)
-        if attachment.kind == "video":
-            return await self._video(attachment, message)
-        return await self._doc(attachment, message)
+        try:
+            handler = {"image": self._image, "audio": self._audio, "video": self._video}.get(
+                attachment.kind, self._doc
+            )
+            return await handler(attachment, message)
+        except MediaStoreFull:
+            log.warning("media store full — owner upload refused")
+            return AttachmentResult(
+                None,
+                note="File storage is full. I couldn't save the file. Free up space or increase the storage limit and resend it.",
+            )
 
     async def contact_files(self, attachments, context):
         """Keep contact content on the sealed parent, never as an owner upload."""
@@ -755,11 +781,9 @@ class AttachmentProcessor:
         }
 
     async def _keep(
-        self, attachment: Attachment, surface: str, *, transaction=None
+        self, attachment: Attachment, surface: str, *, transaction=None, required=False
     ) -> MediaRef | None:
-        """Store the bytes before the ingest, so the event can point at
-        them. A full store degrades to an event without a media_id —
-        never a dropped message and never a crash."""
+        """Owner intake must not acknowledge a failed write as a retained upload."""
         if self._media is None:
             return None
         try:
@@ -770,13 +794,25 @@ class AttachmentProcessor:
                 transaction=transaction,
             )
         except MediaStoreFull:
+            if required:
+                raise
             # the filename never rides the log — a file the user sent is
             # sensitive data, and the store's own event carries the name
             log.warning("media store full — the file is kept as text only")
             return None
 
     async def _image(self, attachment: Attachment, message: InboundMessage) -> AttachmentResult:
-        kept = await self._keep(attachment, message.surface)
+        colors = []
+        if sniff_media_type(attachment.data) in {"image/png", "image/jpeg"}:
+            async with self._image_decoders:
+                info = await decode(attachment.data, "picture", palette=True)
+            if "colors" not in info:
+                return AttachmentResult(
+                    None,
+                    note="I couldn't read this image. It may be damaged or unsupported. Please resend it as a PNG or JPEG.",
+                )
+            colors = info["colors"]
+        kept = await self._keep(attachment, message.surface, required=True)
         provider = self._providers.for_role("image")
         if provider is None or not provider.supports_vision:
             # no eyes right now — still remember that the image arrived and
@@ -789,6 +825,7 @@ class AttachmentProcessor:
                     "filename": attachment.filename,
                     "media_type": attachment.media_type,
                     "media_id": kept.media_id,
+                    "colors": colors,
                     "seen_note": (
                         "not seen yet — no vision model is set; the user was "
                         "already told this in chat, so answer what they "
@@ -833,6 +870,8 @@ class AttachmentProcessor:
             payload = {}
         if not payload:
             payload["seen_note"] = "Image analysis unavailable."
+        if colors:
+            payload["colors"] = colors
         payload["filename"] = attachment.filename
         payload["media_type"] = attachment.media_type
         if kept is not None:
@@ -855,7 +894,7 @@ class AttachmentProcessor:
         through), then transcription, then the plain fact in the payload —
         the agent says what's missing in its own words, never a canned
         note here."""
-        kept = await self._keep(attachment, message.surface)
+        kept = await self._keep(attachment, message.surface, required=True)
         payload: dict[str, Any] = {
             "filename": attachment.filename,
             "media_type": attachment.media_type,
@@ -888,11 +927,11 @@ class AttachmentProcessor:
                     ],
                     tools=[],
                 )
-            except ProviderError as exc:
+            except ProviderError:
                 # the configured model can't take audio — its own answer,
                 # discovered at call time; the ladder falls through
                 refused = True
-                log.info("the audio model refused the audio: %s", exc)
+                log.info("The audio model refused the audio.")
             else:
                 described = _vision_payload(turn, speech=True)
                 if described is not None:
@@ -942,7 +981,7 @@ class AttachmentProcessor:
         the image model over locally sampled frames, then the plain
         fact in the payload — the agent says what's missing in its own
         words, never a canned note here."""
-        kept = await self._keep(attachment, message.surface)
+        kept = await self._keep(attachment, message.surface, required=True)
         payload: dict[str, Any] = {
             "filename": attachment.filename,
             "media_type": attachment.media_type,
@@ -974,10 +1013,10 @@ class AttachmentProcessor:
                     ],
                     tools=[],
                 )
-            except ProviderError as exc:
+            except ProviderError:
                 # the configured model can't take video — its own answer,
                 # discovered at call time; the ladder falls through
-                log.info("the video model refused the video: %s", exc)
+                log.info("The video model refused the video.")
             else:
                 described = _vision_payload(turn, speech=True)
                 if described is not None:
@@ -1072,7 +1111,7 @@ class AttachmentProcessor:
         return AttachmentResult(ingested=ingested)
 
     async def _doc(self, attachment: Attachment, message: InboundMessage) -> AttachmentResult:
-        kept = await self._keep(attachment, message.surface)
+        kept = await self._keep(attachment, message.surface, required=True)
         parts = await document_parts(
             attachment.data, sniff_media_type(attachment.data), attachment.filename
         )

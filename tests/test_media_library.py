@@ -28,8 +28,57 @@ from aether.memory.budget import DailyBudget
 from aether.memory.crypto import Cipher, generate_key_b64
 from aether.memory.events import EventStore
 from aether.memory.indexes import MemoryIndex
-from aether.memory.uploads import scoped_uploads, select_excerpts, source_message
+from aether.memory.uploads import scoped_uploads, select_excerpts, source_message, visual_match
 from aether.scope import RecallScope, upload_scope, use_scope
+
+
+def test_color_needs_corroboration_and_never_replaces_a_filename():
+    def image(name, color):
+        return SimpleNamespace(
+            kind="shared_image",
+            payload={"filename": name, "colors": [color], "description": "Library receipt"},
+        )
+
+    first = image("old.png", "purple")
+    second = image("new.png", "orange")
+    rows = [first, second]
+    assert visual_match(rows, "Which code is on the purple receipt?") is first
+    assert not visual_match(rows, "What about purple flowers?")
+    assert not visual_match(rows, "What about the purple receipt in new.png?")
+    assert not visual_match(rows + [image("more.png", "purple")], "Which purple receipt?")
+
+
+@pytest.mark.integration
+async def test_legacy_colors_are_read_from_sealed_thumbnail_only_on_demand(db):
+    store, access, budget = storage(db)
+    events = EventStore(db, store._cipher, AuditLog(db), ContactsConfig())
+    scope = RecallScope("telegram", "me", "account", "me", "live")
+    image = io.BytesIO()
+    Image.new("RGB", (64, 64), "purple").save(image, format="PNG")
+    with use_scope(scope), upload_scope():
+        mid = (await store.put(image.getvalue(), filename="old.png", origin="telegram")).media_id
+        await events.ingest(
+            source="telegram",
+            kind="shared_image",
+            owner_chat=True,
+            payload={"media_id": mid, "filename": "old.png", "description": "Library receipt"},
+            meta={"source_message": "5", "memory_revision": 0},
+        )
+        assert await index_next(store, access, budget)
+        # Simulate a pre-colour report using the real encrypted thumbnail.
+        aad = f"media_jobs:{mid}"
+        report = store._cipher.decrypt_json(
+            await db.fetchval("SELECT report_enc FROM media_jobs WHERE media_id=$1", mid), aad
+        )
+        assert report.pop("colors") == ["purple"]
+        await db.execute(
+            "UPDATE media_jobs SET report_enc=$2 WHERE media_id=$1",
+            mid,
+            store._cipher.encrypt_json(report, aad),
+        )
+        rows = await scoped_uploads(events, 0, question="purple receipt")
+        assert rows[0].payload["colors"] == ["purple"]
+        assert "colors" not in (await scoped_uploads(events, 0, question="receipt"))[0].payload
 
 
 async def test_complete_document_and_specific_page():

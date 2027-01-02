@@ -73,14 +73,15 @@ async def test_the_capture_bytes_are_kept_beside_the_event() -> None:
     assert kept.media_type == "image/png"
 
 
-async def test_a_full_store_still_describes_the_screen() -> None:
+async def test_a_full_store_refuses_capture_before_perception() -> None:
+    import pytest
+
+    from aether.media.store import MediaStoreFull
+
     media = FakeMediaStore()
     media.full = True
-    sv = ScreenVision(
-        FakeRegistry(FakeProvider([Turn(text='{"app": "git", "summary": "a diff"}')])),
-        FakeEventStore(),
-        media=media,
-    )
-    result = await sv.record(b"\x89PNG\r\n\x1a\n" + b"fake-capture")
-    assert result is not None and result.stored is True
-    assert "media_id" not in sv._events.ingested[0]["payload"]  # text only, no crash
+    provider = FakeProvider([])
+    sv = ScreenVision(FakeRegistry(provider), FakeEventStore(), media=media)
+    with pytest.raises(MediaStoreFull):
+        await sv.record(b"\x89PNG\r\n\x1a\n" + b"fake-capture")
+    assert not provider.calls and not sv._events.ingested

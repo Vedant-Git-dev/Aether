@@ -1147,6 +1147,37 @@ class EventStore:
         )
         return [self._to_event(row) for row in rows]
 
+    async def preview_colors(self, ids):
+        """Read only already scoped, encrypted previews. Never rewrite an old event."""
+        import base64
+
+        from ..media.reader import decode
+        from .crypto import CryptoError
+
+        rows = await self._pool.fetch(
+            "SELECT media_id,report_enc FROM media_jobs WHERE media_id=ANY($1::bigint[]) AND report_enc IS NOT NULL",
+            list(ids),
+        )
+        result = {}
+        for row in rows:
+            mid = row["media_id"]
+            try:
+                report = self._cipher.decrypt_json(row["report_enc"], f"media_jobs:{mid}")
+                if "colors" not in report and report.get("image"):
+                    data = base64.b64decode(report["image"], validate=True)
+                    report = await decode(data, "picture", palette=True)
+                if report.get("colors"):
+                    result[mid] = report["colors"]
+            except (CryptoError, ValueError):
+                continue
+        return result
+
+    async def existing_media(self, ids):
+        rows = await self._pool.fetch(
+            "SELECT id FROM media_blobs WHERE id=ANY($1::bigint[])", list(ids)
+        )
+        return {row["id"] for row in rows}
+
     async def upload_revisions(self, rev):
         if rev is None:
             return (None,)

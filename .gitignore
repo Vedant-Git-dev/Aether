@@ -20,3 +20,6 @@ build/
 # web panel — Vite build output (source lives in webapp/)
 /src/aether/web/
 /webapp/node_modules/
+
+# Local synthetic and private media fixtures
+/test_media/

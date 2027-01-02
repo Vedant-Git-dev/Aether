@@ -63,9 +63,11 @@ def _message(*attachments: Attachment, text: str = "") -> InboundMessage:
 
 
 def _image() -> Attachment:
-    # a real PNG magic — the store sniffs, so a truncated signature would
-    # store as a download-only blob, not an image
-    return Attachment("image", "cat.png", "image/png", b"\x89PNG\r\n\x1a\n" + b"fake")
+    from PIL import Image
+
+    stream = io.BytesIO()
+    Image.new("RGB", (8, 8), "purple").save(stream, format="PNG")
+    return Attachment("image", "cat.png", "image/png", stream.getvalue())
 
 
 def _voice_note() -> Attachment:
@@ -122,17 +124,20 @@ class FakeFrameWatcher:
 
 class OverlapProbeProvider(FakeProvider):
     """Counts how many attachment turns were in flight at once — each turn
-    yields once so a sibling can enter beside it."""
+    waits for its sibling, even when decoding takes different amounts of time."""
 
     def __init__(self, turns: list[Turn]) -> None:
         super().__init__(turns)
         self.in_flight = 0
         self.max_in_flight = 0
+        self.both_entered = asyncio.Event()
 
     async def complete(self, system, messages, tools) -> Turn:
         self.in_flight += 1
         self.max_in_flight = max(self.max_in_flight, self.in_flight)
-        await asyncio.sleep(0)
+        if self.in_flight == 2:
+            self.both_entered.set()
+        await asyncio.wait_for(self.both_entered.wait(), timeout=5)
         self.in_flight -= 1
         return await super().complete(system, messages, tools)
 
@@ -211,10 +216,30 @@ class TestImages:
         payload = processor._events.ingested[0]["payload"]
         record = await media.get(payload["media_id"])
         assert record is not None
-        assert (
-            record.data == b"\x89PNG\r\n\x1a\n" + b"fake"
-        )  # the bytes round-trip, not just the description
+        assert record.data == _image().data  # the bytes round-trip, not just the description
         assert record.media_type == "image/png"  # sniffed, never the declared MIME
+
+    async def test_broken_image_rejected_before_storage_and_perception(self):
+        provider = FakeProvider([])
+        processor = AttachmentProcessor(
+            FakeRegistry(provider), FakeEventStore(), media=FakeMediaStore()
+        )
+        broken = Attachment("image", "broken.png", "image/png", _image().data[:18])
+        result = await processor.process(_message(broken))
+        assert "damaged" in attachments_note(result)
+        assert not provider.calls and not processor._events.ingested
+        assert await processor._media.get(1) is None
+
+    async def test_content_overrides_filename(self):
+        processor = AttachmentProcessor(
+            FakeRegistry(FakeProvider([Turn(text="photo")])), FakeEventStore()
+        )
+        await processor.process(
+            _message(Attachment("doc", "photo.txt", "text/plain", _image().data))
+        )
+        row = processor._events.ingested[0]
+        assert row["kind"] == "shared_image"
+        assert row["payload"]["colors"] == ["purple"]
 
     async def test_a_doc_keeps_its_bytes_too(self) -> None:
         media = FakeMediaStore()
@@ -227,15 +252,16 @@ class TestImages:
         assert record is not None
         assert record.data == b"remember the milk"
 
-    async def test_a_full_store_degrades_to_text_only(self) -> None:
+    async def test_a_full_store_refuses_before_perception(self) -> None:
         provider = FakeProvider([Turn(text='{"description": "a cat"}')])
         media = FakeMediaStore()
         media.full = True
         processor = AttachmentProcessor(FakeRegistry(provider), FakeEventStore(), media=media)
         results = await processor.process(_message(_image()))
 
-        assert results[0].blind is False  # still seen, still remembered
-        assert "media_id" not in processor._events.ingested[0]["payload"]
+        assert "storage is full" in attachments_note(results)
+        assert not processor._events.ingested
+        assert not provider.calls
 
     async def test_a_blind_image_still_stores_its_bytes(self) -> None:
         media = FakeMediaStore()
@@ -247,7 +273,7 @@ class TestImages:
         assert record["kind"] == "shared_image"
         payload = record["payload"]
         kept = await media.get(payload["media_id"])
-        assert kept is not None and kept.data == b"\x89PNG\r\n\x1a\n" + b"fake"
+        assert kept is not None and kept.data == _image().data
         assert "not seen yet" in payload["seen_note"]
         assert payload["caption"] == "my new bike"
 
@@ -609,8 +635,8 @@ class TestBursts:
             [Turn(text='{"description": "one"}'), Turn(text='{"description": "two"}')]
         )
         processor = AttachmentProcessor(FakeRegistry(provider), FakeEventStore())
-        first = Attachment("image", "a.png", "image/png", b"\x89PNG\r\n\x1a\none")
-        second = Attachment("image", "b.png", "image/png", b"\x89PNG\r\n\x1a\ntwo")
+        first = Attachment("image", "a.png", "image/png", _image().data)
+        second = Attachment("image", "b.png", "image/png", _image().data)
 
         results = await processor.process(_message(first, second, text="both at once"))
 

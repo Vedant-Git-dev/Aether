@@ -6,6 +6,16 @@ Notable changes to Aether are grouped by release. This project follows
 
 ## [Unreleased]
 
+- Companion screenshots are parsed in bounded memory after authorization.
+  A full store returns a storage error before image analysis.
+
+- Owner uploads now report empty files, size limits, unreadable PNG or JPEG
+  images and full storage directly. Aether checks file signatures, records
+  approximate prominent colors inside encrypted image events and checks
+  that stored originals still exist before reusing upload excerpts.
+  A request to return one selected original can use the existing owner
+  delivery checks even when restricted to saved sources.
+
 - Questions about saved files can use alternate search terms to find uploads
   by their contents. A link to earlier work no longer turns a standalone
   information request into a question about which source Aether used.

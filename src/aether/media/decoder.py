@@ -15,11 +15,42 @@ def jpeg(image, width):
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
+def palette(image):
+    """Coarse names for large areas of saturated colour, independent of OCR."""
+    import colorsys
+
+    samples = image.convert("RGBA").resize((48, 48))
+    counts = {}
+    for r, g, b, alpha in samples.getdata():
+        hue, saturation, value = colorsys.rgb_to_hsv(r, g, b)
+        if alpha < 128 or saturation < 0.4 or value < 32:
+            continue
+        name = next(
+            name
+            for end, name in (
+                (15, "red"),
+                (45, "orange"),
+                (70, "yellow"),
+                (160, "green"),
+                (200, "cyan"),
+                (255, "blue"),
+                (315, "purple"),
+                (345, "pink"),
+                (361, "red"),
+            )
+            if hue * 360 < end
+        )
+        counts[name] = counts.get(name, 0) + 1
+    return [name for name, count in counts.items() if count >= 48 * 48 * 0.05]
+
+
 def picture(data, options):
     from PIL import Image, ImageOps
 
     with Image.open(io.BytesIO(data)) as source:
         image = ImageOps.exif_transpose(source)
+        if options.get("palette"):
+            return {"colors": palette(image)}
         w, h = image.size
         x, y = options.get("region", [0, 0])
         if x or y:
@@ -37,6 +68,7 @@ def picture(data, options):
             "width": w,
             "height": h,
             "fingerprint": fingerprint,
+            "colors": palette(image),
             "image": jpeg(image, 2048 if x or y else 320),
         }
 

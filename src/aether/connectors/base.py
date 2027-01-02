@@ -130,7 +130,7 @@ class InboundMessage:
     reply_file_context: str = field(default="", repr=False)
     reply_unread: bool = False
     reply_media_ids: frozenset[int] = field(default=frozenset(), repr=False)
-    unavailable: Literal["", "message", "file"] = ""
+    unavailable: Literal["", "message", "file", "oversize", "empty"] = ""
     sent_at: datetime | None = None
     load_files: Callable[[], Awaitable[list[Attachment]]] | None = field(
         default=None, repr=False, compare=False

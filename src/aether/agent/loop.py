@@ -44,7 +44,12 @@ from ..chat.search import align_chat_search, dialogue_lookup
 from ..config import TOOL_ROUTES, AppConfig, PollTool, ToolRoute, is_legacy_composio_server
 from ..config_store import ConfigManager
 from ..config_store import actions_word as _actions_word
-from ..connectors.attachments import AttachmentProcessor, attachments_note
+from ..connectors.attachments import (
+    EMPTY_FILE_NOTE,
+    OVERSIZE_FILE_NOTE,
+    AttachmentProcessor,
+    attachments_note,
+)
 from ..connectors.base import (
     Attachment,
     ConnectorUnavailableError,
@@ -107,6 +112,7 @@ from ..memory.uploads import (
     select_excerpts,
     select_uploads,
     source_message,
+    visual_match,
 )
 from ..memory.vectors import MemoryHit, VectorMemory
 from ..memory.verify import (
@@ -2210,7 +2216,11 @@ class AgentLoop:
                 reply_file_context="Only the caption is available. The file itself could not be read.",
             )
         text = (
-            "I couldn't save or read the original file. Check the file storage limit before sharing it again."
+            OVERSIZE_FILE_NOTE
+            if missing == "oversize"
+            else EMPTY_FILE_NOTE
+            if missing == "empty"
+            else "I couldn't save or read the original file. Check the file storage limit before sharing it again."
             if message.original_unsaved
             else "I couldn't read that file. Please resend it or paste the relevant text here."
             if missing == "file"
@@ -2478,7 +2488,6 @@ class AgentLoop:
                     with use_scope(message.scope, lambda m=message: self._current(m)):
                         self._spawn_scoring(result.event_id)
                     self._last_event_id = max(self._last_event_id, result.event_id)
-                records.append(record)
                 # (b2) files the user shared: described (images) or extracted
                 # (documents) into memory here — past the allowlist, before the
                 # observation list is built, so they reach this same tick's turn
@@ -2488,7 +2497,7 @@ class AgentLoop:
                             await require_access()
                             results = await self._attachments.process(message)
                     except Exception:
-                        log.exception("attachment processing failed — continuing")
+                        log.warning("Attachment processing failed. Continuing with the message.")
                         results = []
                     for one in results:
                         if (
@@ -2502,7 +2511,16 @@ class AgentLoop:
                         # solicited — the user just shared something, so it never
                         # waits out quiet hours
                         with use_scope(message.scope, lambda m=message: self._current(m)):
-                            await self._surfaces.send_to_user(note, only={message.surface})
+                            refs = await self._surfaces.send_to_user(note, only={message.surface})
+                        if not any(r.ingested or r.blind for r in results):
+                            await self._settle_inbound(
+                                [record],
+                                answered=bool(refs),
+                                refs=refs,
+                                reason="File rejection not delivered",
+                            )
+                            continue
+                records.append(record)
                 if self._transcript is not None:
                     try:
                         with use_scope(message.scope, lambda m=message: self._current(m)):
@@ -4049,6 +4067,23 @@ class AgentLoop:
                     and intent.current_information
                     and intent.file_queries
                     and conversation.files
+                    and not (
+                        len(files.refs) == 1
+                        # Alternate content labels lose upload order and
+                        # cannot disambiguate an already resolved pronoun.
+                        and (
+                            re.search(
+                                r"\b(this|that) (one|file|image|document|video|photo|recording)\b",
+                                message.text,
+                                re.I,
+                            )
+                            or re.search(
+                                r"\b(first|earliest|oldest|latest|newest)\b[^.?!]{0,80}\b(uploaded|shared|sent|file|photo|image|document|video|audio)\b",
+                                message.text,
+                                re.I,
+                            )
+                        )
+                    )
                     and implicit
                 ):
                     # Re-rank all eligible sources without the inferred file's
@@ -4073,6 +4108,19 @@ class AgentLoop:
                     files = select_excerpts(
                         matches, message, queries=hint_plan.file_queries, owner=owner
                     )
+                if (
+                    implicit
+                    and intent
+                    and intent.current_information
+                    and not intent.return_file
+                    and len(uploads) > 1
+                    and (match := visual_match(uploads, message.text))
+                ):
+                    ref = source_message(match)
+                    linked = tuple(t for t in turns if t.files == (ref,))
+                    if ref and linked:
+                        conversation = Conversation(linked, local=True, file_detail=True)
+                        files = select_excerpts([match], message, prior_refs=(ref,))
                 if message.reply_media_ids and message.reply_to_id:
                     files = FileContext(
                         refs=(message.reply_to_id,), media_ids=message.reply_media_ids
@@ -4518,7 +4566,7 @@ class AgentLoop:
             messages
             and not messages[0].forwarded
             and not conversation.ambiguous
-            and not conversation.inspection
+            and (return_file or not conversation.inspection)
             and not conversation.comparison
             and (
                 return_file or conversation.return_file or file_queries or conversation.related_work
@@ -4590,14 +4638,18 @@ class AgentLoop:
         read_only = plan and plan.scope == "read"
         # Only the selected originals can establish their visual or spoken details.
         # A failed inspection is not a reason to search other files or chats.
-        file_detail = len(messages) == 1 and (
-            conversation.file_detail
-            or (
-                conversation.local
-                and bool(conversation.files)
-                and not conversation.comparison
-                and not recover_file
-                and not messages[0].reply_to_id
+        file_detail = (
+            len(messages) == 1
+            and not (recover_file and return_file)
+            and (
+                conversation.file_detail
+                or (
+                    conversation.local
+                    and bool(conversation.files)
+                    and not conversation.comparison
+                    and not recover_file
+                    and not messages[0].reply_to_id
+                )
             )
         )
         if not reminder and not saved_only and not file_detail and not conversation.ambiguous:
@@ -4636,6 +4688,19 @@ class AgentLoop:
         def offer(ids):
             if conversation.ambiguous:
                 return outcome_tools
+            # Restrict sources to saved data without suppressing an explicit
+            # owner delivery. Preflight still binds the ID and checks policy.
+            if (
+                saved_only
+                and recover_file
+                and return_file
+                and not reminder
+                and not plan.unavailable
+                and len(files.media_ids) == len(files.refs) == 1
+                and "media.share" in ids
+                and "media.share" not in hidden
+            ):
+                return self._tools.schemas({"media.share"}) + outcome_tools
             if (
                 saved_only
                 and not file_detail
@@ -4881,7 +4946,7 @@ class AgentLoop:
                             and len(batch) == 1
                             and recover_file
                             and return_file
-                            and found_files
+                            and (found_files or len(files.media_ids) == len(files.refs) == 1)
                             and not ambiguous_files
                             and not delivery_reminded
                             and "media.share" in offered
@@ -5829,6 +5894,27 @@ class AgentLoop:
                     else "verification.file_not_identified",
                     locale=self._config.agent.locale,
                 )
+                proposed_episode = None
+            if (
+                len(messages) == 1
+                and (saved_only or read_only)
+                and not (
+                    delivered or parked or unresolved or reply_was_fallback or plan.unavailable
+                )
+                and not (
+                    messages[0].attachments or messages[0].reply_to_id or messages[0].forwarded
+                )
+                and not (file_context or found_files or contact_matches or pipeline_result)
+                and not any(c.get("status") == "ok" for c in calls)
+                and re.search(
+                    r"^\s*(?:please\s+)?(?:read|open|reopen|inspect|check)\b[^?\n]*?\b[\w.-]+\.(?:pdf|docx|xlsx|pptx|txt|csv|png|jpe?g|webp|heic|mp4|wav|ogg|mp3)[.?!]?\s*$",
+                    messages[0].text,
+                    re.I,
+                )
+            ):
+                # A terminal reply cannot promise a future search or quote a
+                # named file when no evidence was loaded and no work is pending.
+                reply = "I couldn't verify that file here. Please resend it or check the filename."
                 proposed_episode = None
             if messages and not delivered and not parked:
                 # Some replies bypass memory verification. Keep citations intact

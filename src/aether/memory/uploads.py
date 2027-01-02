@@ -70,6 +70,8 @@ def upload_text(payload, *, full=False):
         if lines and key == "text_visible":
             parts.append("Visible text (not speech):")
         parts.extend(lines)
+    if colors := _lines(payload.get("colors")):
+        parts.append("Prominent colors (approximate): " + ", ".join(colors))
     text = "\n".join(parts)
     return text if full or len(text) <= 20_000 else text[:14995] + " … " + text[-5000:]
 
@@ -258,7 +260,7 @@ async def scoped_uploads(
                 by_id[row.id] = row
             rows = list(by_id.values())
         await require_access()
-        return [
+        visible = [
             file_only(row)
             for row in rows
             if visible_upload(row)
@@ -266,6 +268,67 @@ async def scoped_uploads(
             and isinstance(row.payload, dict)
             and row.meta.get("memory_revision") in revisions
         ]
+
+        # Old text-only events never had originals. Keep those, but don't
+        # resurrect excerpts from a deleted or evicted original via the index.
+        ids = {mid for row in visible if type(mid := row.payload.get("media_id")) is int}
+        if ids and hasattr(store, "existing_media"):
+            existing = await store.existing_media(ids)
+            await require_access()
+            missing = ids - existing
+            visible = [row for row in visible if row.payload.get("media_id") not in missing]
+        if hasattr(store, "preview_colors") and set(tokenize(question)) & {
+            "red",
+            "orange",
+            "yellow",
+            "green",
+            "cyan",
+            "blue",
+            "purple",
+            "pink",
+        }:
+            # Limit legacy thumbnail reads to recent candidates. These are
+            # temporary copies, never additions to the hot index or SQL.
+            legacy = [
+                row.payload["media_id"]
+                for row in visible
+                if row.kind == "shared_image"
+                and not row.payload.get("colors")
+                and type(row.payload.get("media_id")) is int
+            ][:8]
+            if legacy:
+                colors = await store.preview_colors(set(legacy))
+                await require_access()
+                visible = [
+                    replace(row, payload={**row.payload, "colors": colors[row.payload["media_id"]]})
+                    if row.kind == "shared_image"
+                    and row.payload.get("media_id") in colors
+                    and not row.payload.get("colors")
+                    else row
+                    for row in visible
+                ]
+        return visible
+
+
+def visual_match(rows, question):
+    """A colour alone cannot select an image or override a named file."""
+    topic = Topic.for_turn(question)
+    if topic.identifiers or topic.references or (topic.media and "shared_image" not in topic.media):
+        return None
+    matches = []
+    for row in rows:
+        name = row.payload.get("filename")
+        if name and name.casefold() in question.casefold():
+            return None
+        if row.kind != "shared_image":
+            continue
+        colors = topic.subject.intersection(_lines(row.payload.get("colors")))
+        if not colors:
+            continue
+        words = set(tokenize(upload_text(row.payload)))
+        if topic.names <= words and (topic.media or (topic.subject - colors) & words):
+            matches.append(row)
+    return matches[0] if len(matches) == 1 else None
 
 
 def upload_matches(rows, terms):

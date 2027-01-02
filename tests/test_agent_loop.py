@@ -3510,6 +3510,19 @@ async def test_a_filtered_senders_files_are_never_processed() -> None:
     assert kit.connector.sent == []  # and nothing was said back
 
 
+async def test_empty_file_rejection_is_the_only_reply():
+    from dataclasses import replace
+
+    provider = FakeProvider([Turn(text="unexpected second answer")])
+    kit = LoopKit(provider)
+    kit.loop._attachments = AttachmentProcessor(FakeRegistry(provider), kit.events)
+    msg = _shared_image_message("describe it")
+    kit.loop.submit_message(replace(msg, attachments=(replace(msg.attachments[0], data=b""),)))
+    await kit.loop._tick()
+    assert len(kit.connector.sent) == 1 and "empty" in kit.connector.sent[0]
+    assert not provider.calls
+
+
 class _ExplodingProcessor:
     async def process(self, message) -> list:
         raise RuntimeError("boom")

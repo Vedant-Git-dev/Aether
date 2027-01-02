@@ -109,7 +109,8 @@ numbers against the text it received. Reply to the file or name
 it with its extension if several schedules match. This works without semantic
 memory. The preview is limited to 20,000 characters, but both chats can search
 older uploads and select relevant pages, slides and rows beyond the preview. Ask
-about a scanned PDF page by number for a visual check with an image model. A full store can leave only text. Older
+about a scanned PDF page by number for a visual check with an image model. Telegram refuses an upload when the original cannot fit.
+Free space and resend the file. A WhatsApp upload may retain only text. Older
 files on other channels can be evicted, but quota cleanup skips saved WhatsApp
 originals. If a new WhatsApp upload cannot fit, Aether warns you. Free space
 and quote it again to save the missing original if WhatsApp still has it.
@@ -350,6 +351,10 @@ The Contacts page in the panel edits the same values.
 There is no action API for the screen. The companion captures an image, Aether describes
 it with the image model, and stores the description as memory. Any later action
 proposed from what it saw goes through the same policy gate as everything else.
+
+The companion accepts a PNG up to 20 MiB. Aether checks authorization
+before parsing the upload in memory. If file storage is full, it returns a
+storage error before image analysis. Free space and capture again.
 
 Requirements:
 
