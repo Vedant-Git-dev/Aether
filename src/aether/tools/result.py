@@ -70,6 +70,7 @@ class ToolOutcome:
     # model arguments, or excerpts, and never include them in the wire envelope.
     owner_files: tuple[tuple[int, str], ...] = field(default=(), repr=False, compare=False)
 
+    matched_image_id: int | None = field(default=None, repr=False, compare=False)
     file_candidates: tuple[tuple[int, str, bool], ...] = field(
         default=(), repr=False, compare=False
     )

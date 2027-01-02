@@ -328,7 +328,8 @@ async def test_delivery_uses_search_evidence_and_records_actual_inputs(chat, db,
             assert "document I used" not in bridge.sent[-1].text
 
 
-async def test_unverified_source_claim_cannot_survive_recheck(chat, db):
+@pytest.fixture
+async def previous_upload(chat, db, request):
     from fakes import FakeProvider, FakeRegistry
     from test_whatsapp_owner import incoming, with_history
     from test_whatsapp_sync import file
@@ -339,29 +340,134 @@ async def test_unverified_source_claim_cannot_survive_recheck(chat, db):
     wa, bridge, kit, _ = chat
     loop = with_history(wa, kit, db)
     loop._events, loop._media = wa.sync.events, wa.sync.media
-    loop._attachments = AttachmentProcessor(
-        FakeRegistry(FakeProvider([])), loop._events, media=loop._media
+    count = getattr(request, "param", 0)
+    vision = FakeProvider(
+        [Turn(text="Class schedule, weekly grid") for _ in range(count)]
+        + [Turn(text="Drawing at noon in room 401.")]
     )
+    providers = FakeRegistry(vision)
+    loop._attachments = AttachmentProcessor(providers, loop._events, media=loop._media)
     loop._tools = NativeKit(
-        events=loop._events, media=loop._media, surfaces=loop._surfaces
+        events=loop._events, media=loop._media, surfaces=loop._surfaces, providers=providers
     ).registry
-    bridge.data = b"Travel budget, Dalston"
+    for n in range(count or 1):
+        bridge.data = b"\xff\xd8\xff" + bytes(500 + n) if count else b"Travel budget, Dalston"
+        await wa.sync.receive(
+            wa.access,
+            incoming(
+                wa,
+                f"upload-{n}",
+                "save",
+                flags=["caption"],
+                attachments=[file(bridge.data, filename="" if count else "costs.txt")],
+            ),
+        )
+        await loop._tick()
+    return wa, bridge, loop, count
+
+
+@pytest.mark.parametrize("previous_upload", [0, 1, 2], indirect=True)
+async def test_current_timetable_lookup_keeps_present_answer(previous_upload):
+    from fakes import FakeProvider, FakeRegistry
+    from test_whatsapp_owner import incoming
+
+    from aether.llm.types import Turn
+
+    wa, bridge, loop, count = previous_upload
+    loop._planner = FakeProvider(
+        [
+            Turn(
+                text='{"choice":"new","local":false,"file_queries":["timetable"],"related_work":"lecture scheduling"}'
+            ),
+            Turn(
+                text='{"destination":"conversation","context":"priorities","lookup":true,"change":"","current_information":true,"file_queries":["class schedule"]}'
+            ),
+        ]
+    )
+    reply = [
+        "I couldn’t find today’s timetable. Which class should I check?",
+        "Drawing at noon in room 401.",
+        "Which of the two class schedules should I check?",
+    ][count]
+    answers = FakeProvider([Turn(text=reply)])
+    loop._providers = FakeRegistry(answers)
+    await wa.sync.receive(wa.access, incoming(wa, "today", "have the timetable for today?"))
+    await loop._tick()
+    trace = (await loop._traces.recent(1))[0].payload
+    assert trace["calls"][0]["name"] == "media__find"
+    assert trace["calls"][0]["status"] == ("ok" if count else "empty")
+    inspections = [c for c in trace["calls"] if c["name"] == "media__view"]
+    assert len(inspections) == (1 if count == 1 else 0)
+    if count == 1:
+        assert inspections[0]["status"] == "ok"
+        assert any("room 401" in msg.text for msg in answers.calls[0][1])
+    assert bridge.sent[-1].text == reply
+    assert len(answers.calls) == 1
+
+
+async def test_named_subject_rechecks_implicit_file_and_refines_miss(previous_upload):
+    from fakes import FakeProvider, FakeRegistry
+    from test_whatsapp_owner import incoming
+    from test_whatsapp_sync import file
+
+    from aether.llm.types import Turn
+
+    wa, bridge, loop, _ = previous_upload
+    bridge.data = b"Market research notes"
     await wa.sync.receive(
         wa.access,
         incoming(
             wa,
-            "upload",
+            "latest",
             "save",
             flags=["caption"],
-            attachments=[file(bridge.data, filename="costs.txt")],
+            attachments=[file(bridge.data, filename="market.txt")],
         ),
     )
     await loop._tick()
     loop._planner = FakeProvider(
         [
+            Turn(text='{"choice":"current","local":true,"inspect":"detail"}'),
+            Turn(
+                text='{"destination":"conversation","context":"ordinary","lookup":true,"change":"","current_information":true,"file_queries":["travel expense","trip costs"]}'
+            ),
+        ]
+    )
+    answers = FakeProvider([Turn(text="Dalston")])
+    loop._providers = FakeRegistry(answers)
+    await wa.sync.receive(
+        wa.access, incoming(wa, "question", "Which location is in my travel expense report?")
+    )
+    await loop._tick()
+    trace = (await loop._traces.recent(1))[0].payload
+    assert [c["status"] for c in trace["calls"] if c["name"] == "media__find"] == ["empty", "ok"]
+    assert not any(c["name"] == "media__view" for c in trace["calls"])
+    context = " ".join(m.text for m in answers.calls[0][1])
+    assert "Travel budget, Dalston" in context
+    assert "Market research notes" not in context
+    assert bridge.sent[-1].text == "Dalston"
+
+
+@pytest.mark.parametrize("history_hint", [True, False])
+async def test_unverified_source_claim_cannot_survive_recheck(previous_upload, history_hint):
+    from fakes import FakeProvider, FakeRegistry
+    from test_whatsapp_owner import incoming
+
+    from aether.llm.types import Turn
+
+    wa, bridge, loop, _ = previous_upload
+    loop._planner = FakeProvider(
+        [
             Turn(
                 text='{"choice":"current","local":false,"file_queries":["Dalston"],"related_work":"travel budget"}'
+                if history_hint
+                else '{"choice":"new","local":false,"file_queries":["Dalston"]}'
+            ),
+            Turn(
+                text='{"destination":"conversation","context":"ordinary","lookup":true,"change":"","asks_origin":true}'
             )
+            if not history_hint
+            else Turn(text="invalid"),
         ]
     )
     answers = FakeProvider(
@@ -376,3 +482,52 @@ async def test_unverified_source_claim_cannot_survive_recheck(chat, db):
     assert "couldn’t verify" in bridge.sent[-1].text
     assert "default prices" not in bridge.sent[-1].text
     assert not bridge.data_file
+
+
+@pytest.mark.parametrize("previous_upload", [0, 2], indirect=True)
+async def test_file_reply_reviews_failed_search_and_internal_options(previous_upload):
+    from fakes import FakeProvider, FakeRegistry
+    from test_whatsapp_owner import incoming
+
+    from aether.llm.types import ToolCall, Turn
+
+    wa, bridge, loop, count = previous_upload
+    loop._planner = FakeProvider(
+        [
+            Turn(text='{"choice":"new","local":false,"file_queries":["class schedule"]}'),
+            Turn(
+                text='{"destination":"conversation","context":"ordinary","lookup":true,"change":"","current_information":true,"file_queries":["class schedule"]}'
+            ),
+        ]
+    )
+
+    def propose(name, **args):
+        return Turn(
+            tool_calls=[
+                ToolCall(str(len(turns)), name, {**args, "_plain": "Checking your request."})
+            ]
+        )
+
+    turns = []
+    if count:
+        turns.append(
+            propose(
+                "message__ask",
+                question="Which one?",
+                options=["First (media id 1)", "Second (media_id 2)"],
+            )
+        )
+        turns.append(propose("message__ask", question="Which class?", options=["Drawing", "Music"]))
+    else:
+        turns.append(propose("memory__search", query="classes", source="conversation"))
+        turns.append(propose("message__send", text="Your chats have no results."))
+        turns.append(propose("message__send", text="I couldn't check your chats."))
+    answers = FakeProvider(turns)
+    loop._providers = FakeRegistry(answers)
+    await wa.sync.receive(wa.access, incoming(wa, "which", "What is my class schedule?"))
+    await loop._tick()
+    assert len(answers.calls) == len(turns)
+    if count:
+        assert "Drawing" in bridge.sent[-1].text and "media" not in bridge.sent[-1].text
+    else:
+        assert bridge.sent[-1].text == "I couldn't check your chats."

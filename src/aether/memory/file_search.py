@@ -21,6 +21,35 @@ from .uploads import (
 log = logging.getLogger(__name__)
 
 
+def _subject_words(text, terms):
+    return (
+        word
+        for word, stem in zip(tokenize(text, stem=False), tokenize(text), strict=True)
+        if stem in terms
+    )
+
+
+def content_queries(text, rewrites, contextual):
+    """Keep the owner's subject in its original order alongside model paraphrases."""
+    subject = " ".join(_subject_words(text, Topic.for_turn(text).subject))
+    literal = (subject,) if 2 <= len(subject) <= 80 else ()
+    return (*literal, *rewrites, *contextual)
+
+
+def retry_terms(topic, rewrites, queries):
+    """On a miss, try individual subject words shared by owner and planner.
+
+    These are discovery leads only. Keep identifier, type and name constraints
+    intact by leaving constrained retries to the caller.
+    """
+    if topic.constrained or topic.names:
+        return ()
+    shared = topic.subject.intersection(tokenize(" ".join(rewrites)))
+    return tuple(
+        dict.fromkeys(word for word in _subject_words(topic.query, shared) if word not in queries)
+    )[:4]
+
+
 async def _semantic(vectors, topics, floor, hits):
     """One bounded batch of queries. Never use an embedding as an access grant."""
     if not vectors or not vectors.enabled:
@@ -115,4 +144,14 @@ async def rank_files(rows, queries, events, vectors, floor, links):
             continue
         ranked.append(((exact, named, score[1], score[0], *score[2:]), row, excerpt))
     ranked.sort(key=lambda item: item[0], reverse=True)
-    return ranked, refs
+    # A name, vector similarity or historical association alone is not a
+    # reason to send an image for inspection. Require a full subject match
+    # in the actual scoped excerpt and uniqueness before applying any limit.
+    image_id = None
+    if len(ranked) == 1 and queries:
+        _, row, excerpt = ranked[0]
+        if row.media_type.startswith("image/") and excerpt and refs.get(row.media_id):
+            content = file_words(excerpt, focus)
+            if any(wanted and wanted <= content for wanted in terms.values()):
+                image_id = row.media_id
+    return ranked, refs, image_id

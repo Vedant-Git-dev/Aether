@@ -180,7 +180,8 @@ even if no file format is specified. Set local=false, inspect=none for delivery.
 Do not select an unrelated recent upload just because the owner is asking for a file.
 For requests to recover a stored original, including a correction to a failed
 lookup, also provide file_queries (one to three short alternate names, spellings
-or distinctive contents). For a source behind earlier work include related_work
+or distinctive contents). Leave related_work empty for self-contained questions
+about file contents. Only for a source behind earlier work include related_work
 (short keywords identifying the activity). Use only the owner's words and their
 equivalents. Never invent details. Only for a direct request to send back a file
 in the current message, set return_file to the exact phrase asking for delivery.

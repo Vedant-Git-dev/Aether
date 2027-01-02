@@ -1033,7 +1033,7 @@ def register_native_tools(
         links = await related_files(work, transcript, traces, approvals) if work else {}
         if work and not queries:
             queries = (work.lower(),)
-        ranked, refs = await rank_files(
+        ranked, refs, image_id = await rank_files(
             rows, queries, events, vectors, relevance_vector_floor, links
         )
         picked = ranked[:limit]
@@ -1091,6 +1091,7 @@ def register_native_tools(
         return ToolOutcome(
             "ok",
             "\n".join(lines),
+            matched_image_id=image_id if not linked else None,
             file_candidates=tuple(
                 (row.media_id, row.filename, links.get(refs.get(row.media_id)) == VERIFIED_INPUT)
                 for _, row, _ in picked

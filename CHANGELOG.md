@@ -6,6 +6,12 @@ Notable changes to Aether are grouped by release. This project follows
 
 ## [Unreleased]
 
+- Questions about saved files can use alternate search terms to find uploads
+  by their contents. A link to earlier work no longer turns a standalone
+  information request into a question about which source Aether used.
+  A unique image match in saved text can trigger a new read of the original
+  by your configured vision provider, which may incur a charge.
+
 - Aether can find older originals by their contents, alternate descriptions
   and earlier work, even after a restart. File requests distinguish returning the
   original from answering a question about it. New encrypted decisions record

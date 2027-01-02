@@ -413,6 +413,20 @@ Equivalent phrases share one embedding batch. If embeddings are unavailable,
 word and filename searches still work. Contact originals remain bound to
 their authorized source messages.
 
+For standalone content questions the planner keeps the owner's subject alongside
+alternate labels, even when the request also concerns commitments or priorities.
+An inferred recent file is reconsidered for a named subject. Explicit quotes
+and comparisons keep their original bindings. On a miss, an unconstrained
+query can retry individual subject words shared with the planner. These
+partial matches are leads for verification and cannot trigger an automatic
+image read. A related exchange alone cannot turn a standalone information
+request into a question about past sources.
+If the initial search finds one owner image and no competing file, a complete
+subject or alternate label in its saved excerpt can trigger a fresh visual read.
+This uses the existing permission checks and sends the original, the question
+and the local date to the configured vision provider. It can incur a model
+charge. A filename or similarity score alone cannot trigger this automatic read.
+
 When permitted, a search for earlier work can follow references from the
 current conversation's archived exchanges and encrypted decision records.
 New action records distinguish files present before a tool round, files
