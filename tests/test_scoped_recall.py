@@ -33,6 +33,7 @@ async def conversation(db, monkeypatch):
     async with access.change(LEGACY.model_copy(update={"continuity": "learning"})):
         pass
     workspace = Workspace(db, cipher=access.cipher)
+    discussions = []
     fetch = AsyncMock(
         return_value=FetchedPage(
             "Report", URL, "Cobalt calibration: 001.20", False, "text/plain", public=True
@@ -45,6 +46,7 @@ async def conversation(db, monkeypatch):
         kit = _chat(world, db, provider)
         kit.connector._ids = number - 1
         loop = kit.loop
+        discussions.append(loop._transcript.discussions)
         loop._workspace = workspace
         loop._work = WorkStore(access, enabled=True)
         loop._focus = loop._work.focus
@@ -72,7 +74,12 @@ async def conversation(db, monkeypatch):
         await loop._tick()
         return provider, kit
 
-    return run, fetch, WorkStore(access, enabled=True)
+    yield run, fetch, WorkStore(access, enabled=True)
+    # Index maintenance inherits the turn's access checks. Let those reads
+    # finish before the database fixture takes exclusive locks for cleanup.
+    for index in discussions:
+        if index.task:
+            await index.task
 
 
 def lookup():

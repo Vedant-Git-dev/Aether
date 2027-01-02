@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 
 from ..memory.crypto import CryptoError
 from ..memory.lexical import tokenize
-from ..memory.storage import discussion_rows
+from ..memory.storage import archived_pairs, discussion_rows
 from ..memory.topic_state import TopicStore
 from ..scope import current_scope, require_access, whatsapp_history_key
 
@@ -202,6 +202,20 @@ class DiscussionIndex:
             result.append(turn)
         return result
 
+    async def archive(self, key, surface):
+        """Targeted lookups may need rows outside the bounded topic index."""
+        token = self.cipher.blind_token("chat.scope", key)
+        before = 2**63 - 1
+        while True:
+            await require_access()
+            rows = await archived_pairs(self.pool, token, before)
+            if not rows:
+                return
+            before = rows[-1]["id"]
+            for row in rows:
+                if turn := self._open(row, key, surface):
+                    yield turn
+
     async def search(self, text, *, exclude, limit, episodes=False):
         """Read matched topics, never private file turns or general unscoped notes."""
         from ..memory.conversation import Conversation
@@ -213,6 +227,18 @@ class DiscussionIndex:
         for turn in await self.recall(text, ()):
             if turn.key not in exclude and not turn.files:
                 groups.setdefault(turn.root, []).append(turn)
+        scope = current_scope()
+        key = (
+            whatsapp_history_key() if scope and scope.surface == "whatsapp" else scope and scope.key
+        )
+        if key:
+            known = {turn.key for group in groups.values() for turn in group}
+            async for turn in self.archive(key, scope.surface):
+                if turn.key in known or turn.key in exclude or turn.files:
+                    continue
+                if words & _terms(turn.question + " " + turn.answer):
+                    groups.setdefault(turn.root, []).insert(0, turn)
+            await require_access()
         ranked = []
         for turns in groups.values():
             matched = set()

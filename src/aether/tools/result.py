@@ -70,6 +70,12 @@ class ToolOutcome:
     # model arguments, or excerpts, and never include them in the wire envelope.
     owner_files: tuple[tuple[int, str], ...] = field(default=(), repr=False, compare=False)
 
+    file_candidates: tuple[tuple[int, str, bool], ...] = field(
+        default=(), repr=False, compare=False
+    )
+    contact_matches: tuple[tuple[int, int], ...] = field(default=(), repr=False, compare=False)
+    ambiguous_files: tuple[int, ...] = field(default=(), repr=False, compare=False)
+
     def __post_init__(self) -> None:
         if self.status not in STATUSES or not self.message.strip():
             raise ValueError("invalid tool status or empty message")

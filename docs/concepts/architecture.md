@@ -400,15 +400,31 @@ comparisons share a bounded evidence budget across their selected files.
 A personal question can resolve a single label in extracted text, including
 visible image text and saved transcripts. Search considers the entire saved
 transcript before selecting bounded excerpts. The request planner can supply up
-to three alternate labels. Telegram uses its existing planning call. On WhatsApp
-an unresolved English personal question with available uploads can trigger a
-separate planning call using only the current question. Search phrases supply
-neither facts nor permissions. Explicit replies and selected conversations take
-priority. With planning unavailable, direct content matching still works.
+to three alternate labels. WhatsApp can resolve a return request alongside
+conversation selection or ask the planner about the current message alone.
+Search phrases are leads only. An explicit delivery request lets the model
+propose returning a file to the requester through the normal authorization
+and destination checks. A correction alone can prompt a new lookup.
 
-Explicit file searches combine subject words, filenames and optional vector
-matches. Each vector candidate must resolve to a visible upload at the current
-memory revision and a visible original. Only saved excerpts count as evidence.
+Targeted file searches check the encrypted upload archive in pages. They
+combine filename and content matches with optional embeddings from all
+eligible upload chunks, including those outside the in-memory vector cache.
+Equivalent phrases share one embedding batch. If embeddings are unavailable,
+word and filename searches still work. Contact originals remain bound to
+their authorized source messages.
+
+When permitted, a search for earlier work can follow references from the
+current conversation's archived exchanges and encrypted decision records.
+New action records distinguish files present before a tool round, files
+inspected in earlier rounds and validated file inputs. An approval must
+have executed to count as a completed action. These references cannot
+reopen a deleted or inaccessible file. A file appearing alongside a
+decision does not establish that its contents were used. Older decisions
+without references cannot establish that connection retroactively.
+A separate model check can reject unsupported attribution in a reply or
+attachment note. A neutral caption goes through validation and policy again.
+The owner must request delivery in the current message. A text reply cannot
+stand in for a successful attachment receipt.
 The model is asked to cite the file, preserve exact values and clarify conflicts.
 For a personal lookup, the file selector can use a confirmed full name or an
 older multi-part Name entry. It searches for the field and the name together

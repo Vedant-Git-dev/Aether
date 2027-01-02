@@ -14,7 +14,7 @@ from ..scope import (
     visible_event,
     visible_upload,
 )
-from .lexical import tokenize
+from .lexical import fold_text, tokenize
 from .topics import Topic
 
 UPLOAD_KINDS = frozenset({"shared_doc", "shared_image", "shared_audio", "shared_video"})
@@ -104,6 +104,27 @@ def file_only(row):
 
 def file_kind(row):
     return row.kind.removeprefix("shared_").replace("doc", "document")
+
+
+def file_words(text, wanted):
+    """Match joined query words only across adjacent heading or filename parts."""
+    words = set(tokenize(text))
+    if "_" in text:
+        words.update(tokenize(text.replace("_", " ")))
+    missing = wanted - words
+    if missing:
+        previous, end = "", 0
+        folded = fold_text(text)
+        for part in re.finditer(r"[^\W_]+", folded):
+            word = part.group()
+            if (
+                previous
+                and previous + word in missing
+                and re.fullmatch(r"[\s_-]+", folded[end : part.start()])
+            ):
+                words.add(previous + word)
+            previous, end = word, part.end()
+    return words
 
 
 def searchable(row):
@@ -206,7 +227,9 @@ async def available_uploads(store, message, *, refs=(), queries=()):
     return await scoped_uploads(store, message.memory_revision, refs=refs, question=question)
 
 
-async def scoped_uploads(store, memory_revision, *, refs=(), question="", semantic_ids=()):
+async def scoped_uploads(
+    store, memory_revision, *, refs=(), question="", semantic_ids=(), rank_chunks=None
+):
     with upload_scope():
         await require_access()
         revisions = (
@@ -230,7 +253,8 @@ async def scoped_uploads(store, memory_revision, *, refs=(), question="", semant
             for event_id in semantic_ids:
                 if event_id not in by_id and (event := await store.get(event_id)):
                     by_id[event_id] = event
-            for row in await store.matching_uploads(question, refs, revisions):
+            options = {"rank_chunks": rank_chunks} if rank_chunks else {}
+            for row in await store.matching_uploads(question, refs, revisions, **options):
                 by_id[row.id] = row
             rows = list(by_id.values())
         await require_access()

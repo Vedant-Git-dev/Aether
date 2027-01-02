@@ -438,6 +438,10 @@ class FakeTraces:
     async def get(self, trace_id: int) -> Trace | None:
         return next((t for t in self.traces if t.id == trace_id), None)
 
+    async def archive(self):
+        for trace in reversed(self.traces):
+            yield trace
+
     async def recent(self, limit: int = 20) -> list[Trace]:
         return list(reversed(self.traces))[:limit]
 

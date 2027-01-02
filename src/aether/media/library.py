@@ -6,7 +6,7 @@ from dataclasses import replace
 
 from ..memory import storage
 from ..memory.lexical import tokenize
-from ..memory.uploads import UPLOAD_KINDS, searchable, source_message
+from ..memory.uploads import UPLOAD_KINDS, file_words, searchable, source_message
 from ..scope import visible_upload
 from .pieces import read_bytes
 from .reader import decode, document_parts, evidence, segments
@@ -146,7 +146,7 @@ async def file_parts(pool, cipher, mid, query="", lookup=None):
     ]
 
 
-async def archive(events, question, refs, revisions):
+async def archive(events, question, refs, revisions, *, rank_chunks=None):
     """Scope and revision first. Enrich ephemeral copies only, never the hot event cache."""
     pool, cipher = events._pool, events._cipher
     before = 2**63 - 1
@@ -154,6 +154,14 @@ async def archive(events, question, refs, revisions):
     terms = set(tokenize(question))
     if not terms and not refs:
         return []
+    # Old indexes contain individual words. Only expand a compound when
+    # both parts occur in the index; verify adjacency against actual text.
+    splits = [
+        (word[:i], word[i:])
+        for word in terms
+        if word.isalpha() and len(word) <= 64
+        for i in range(2, len(word) - 1)
+    ]
     while True:
         rows = await storage.upload_archive_batch(pool, before)
         if not rows:
@@ -170,6 +178,11 @@ async def archive(events, question, refs, revisions):
                 continue
             mid = row["media_id"] if row["media_id"] == event.payload.get("media_id") else None
             batch.append((event, mid if event.kind == "shared_doc" else None))
+        # Score only live, permitted uploads. The resident vector cache may no
+        # longer contain any of these chunks. Do not confuse a hit with a quote.
+        semantic = (
+            await rank_chunks([event.id for event, _ in batch]) if rank_chunks and batch else set()
+        )
         ids = {mid for _, mid in batch if mid}
         indexes = (
             {
@@ -181,17 +194,24 @@ async def archive(events, question, refs, revisions):
         )
         for event, mid in batch:
             direct = source_message(event) in refs
-            hit = direct or bool(terms.intersection(tokenize(searchable(event))))
+            hit = direct or bool(terms & file_words(searchable(event), terms))
+            passage_query = question
             lookup = indexes.get(mid)
             if lookup and not hit:
                 index = cipher.decrypt_json(lookup, f"media_jobs:search:{mid}")
-                hit = not terms.isdisjoint(index)
+                variants = {
+                    part for pair in splits if all(word in index for word in pair) for part in pair
+                }
+                variants.update(f"{a}_{b}" for a, b in splits if f"{a}_{b}" in index)
+                if variants:
+                    passage_query += " " + " ".join(sorted(variants))
+                hit = bool(variants) or not terms.isdisjoint(index)
             if mid in indexes and (hit or not lookup):
-                parts = await file_parts(pool, cipher, mid, question, lookup)
-                if parts and (text := evidence(parts, question, 10000)):
+                parts = await file_parts(pool, cipher, mid, passage_query, lookup)
+                if parts and (text := evidence(parts, passage_query, 10000)):
                     event = replace(event, payload={**event.payload, "text": text})
-                    hit = hit or bool(terms.intersection(tokenize(text)))
-            if hit:
+                    hit = hit or bool(terms & file_words(text, terms))
+            if hit or event.id in semantic:
                 result.append(event)
     return result
 

@@ -6,7 +6,7 @@ from ..origin import OriginKind, current_origin
 from ..scope import current_scope, require_access
 from .access import revision
 from .lexical import tokenize
-from .uploads import media_excerpt
+from .uploads import file_words, media_excerpt
 
 
 def _text(event):
@@ -133,14 +133,20 @@ class ContactFiles:
         await require_access()
         return events
 
-    async def find(self, match, kind, limit):
+    async def find(self, match, kind, limit, *, alternatives=(), matched_refs=None):
         groups = {}
         events = sorted(await self._messages(), key=lambda e: (e.occurred_at, e.id), reverse=True)
         for e in events:
             groups.setdefault(_thread(e), []).append(e)
+        queries = (match, *alternatives)
         wa_matches = set()
         if match and any(e.source == "whatsapp" for e in events):
-            wa_matches = {e.id for e in await self.events.whatsapp.search(match, limit=limit)}
+            for query in queries:
+                wa_matches.update(
+                    e.id for e in await self.events.whatsapp.search(query, limit=limit)
+                )
+        terms = [query.casefold().split() for query in queries]
+        focus = set(tokenize(" ".join(queries)))
         hits = []
         for e in events:
             for f in _files(e):
@@ -156,20 +162,27 @@ class ContactFiles:
                 head = f"{role} {name} from {_sender(e)} on {e.source} ({e.occurred_at:%d %b %Y %H:%M UTC})"
                 message = _text(e)
                 search = f"{head} {message} {context} {detail}".casefold()
-                if e.id not in wa_matches and not all(
-                    t in search for t in match.casefold().split()
-                ):
+                present = file_words(search, focus)
+                matches = [
+                    words for words in terms if all(t in search or t in present for t in words)
+                ]
+                if e.id not in wa_matches and not matches:
                     continue
                 mid = f.get("media_id")
                 if mid and not await self.media.stored(mid):
                     mid = None
                 ref = f"media id {mid}, event id {e.id}" if mid else "Original unavailable"
-                hits.append(
-                    f"{ref}: {head}. Message: {message[:900]} {context} Contents: {media_excerpt(detail, set(tokenize(match)), 1600)}"
-                )
-                if len(hits) >= limit:
-                    return hits
-        return hits
+                score = (len(matches), len(focus & present))
+                line = f"{ref}: {head}. Message: {message[:900]} {context} Contents: {media_excerpt(detail, focus, 1600)}"
+                hits.append((score, line, e.id, mid))
+                if not match and len(hits) >= limit:
+                    break
+            if not match and len(hits) >= limit:
+                break
+        selected = sorted(hits, key=lambda item: item[0], reverse=True)[:limit]
+        if matched_refs is not None:
+            matched_refs.extend((event, mid) for _, _, event, mid in selected if mid)
+        return [line for _, line, _, _ in selected]
 
     async def allowed(self, event_id, media_id):
         return any(

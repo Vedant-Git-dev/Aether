@@ -33,6 +33,7 @@ import asyncpg
 from ..memory.crypto import Cipher
 from ..memory.storage import guard_write
 from ..message_catalog import render
+from ..scope import require_access
 from ..tools.result import STATUSES, is_queued
 
 log = logging.getLogger("aether.agent.traces")
@@ -103,6 +104,22 @@ class Traces:
             trace_id,
         )
         return self._to_trace(row) if row else None
+
+    async def archive(self):
+        """Stream encrypted decisions in pages for targeted owner lookups."""
+        before = 2**63 - 1
+        while True:
+            await require_access()
+            rows = await self._pool.fetch(
+                "SELECT id, kind, label_enc, trace_enc, created_at FROM decision_traces"
+                " WHERE id < $1 ORDER BY id DESC LIMIT 64",
+                before,
+            )
+            if not rows:
+                return
+            before = rows[-1]["id"]
+            for row in rows:
+                yield self._to_trace(row)
 
     async def recent(self, limit: int = 20) -> list[Trace]:
         """Newest first — the explain tool's and the web panel's view."""

@@ -1155,10 +1155,10 @@ class EventStore:
         )
         return range(first if first is not None else rev, rev + 1)
 
-    async def matching_uploads(self, question, refs, revisions):
+    async def matching_uploads(self, question, refs, revisions, *, rank_chunks=None):
         from ..media.library import archive
 
-        return await archive(self, question, refs, revisions)
+        return await archive(self, question, refs, revisions, rank_chunks=rank_chunks)
 
     async def recent_uploads(self):
         """Only owner files in the current file scope, newest first."""

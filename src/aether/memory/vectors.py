@@ -51,7 +51,7 @@ from .access import at_revision
 from .budget import DailyBudget
 from .crypto import Cipher
 from .mail import MAIL_KIND, parse_addresses, strip_quoted
-from .storage import guard_write
+from .storage import guard_write, upload_vectors
 
 log = logging.getLogger("aether.memory.vectors")
 
@@ -667,6 +667,68 @@ class VectorMemory:
         return len(rows)
 
     # -- retrieval -----------------------------------------------------------------
+
+    async def upload_ranker(self, queries, floor):
+        """Embed once, then stream the best passage per query and authorized upload."""
+        if not self.enabled:
+            return None
+        await require_access()
+        vectors = np.asarray(
+            await self._embedder.embed(list(queries), task="query"), dtype=np.float32
+        )
+        await require_access()
+        vectors /= np.maximum(
+            np.linalg.norm(vectors, axis=1, keepdims=True), np.finfo(np.float32).eps
+        )
+        token = self._cipher.blind_token("embed_model", self._embedder.model)
+
+        async def rank(ids):
+            best = {}
+            before = 2**63 - 1
+            while True:
+                await require_access()
+                rows = await upload_vectors(self._pool, ids, token, before)
+                if not rows:
+                    break
+                before = rows[-1]["id"]
+                for row in rows:
+                    doc = self._open_vector(row)
+                    if doc is None or len(doc) != vectors.shape[1]:
+                        continue
+                    scores = (vectors @ doc) / (np.linalg.norm(doc) or 1.0)
+                    for i in np.flatnonzero(scores >= floor):
+                        key = (queries[i], row["event_id"])
+                        score = float(scores[i])
+                        if key in best and best[key][0] >= score:
+                            continue
+                        best[key] = score, row
+            hits = []
+            for (query, event_id), (score, row) in best.items():
+                meta = self._chunk_meta(row)
+                if not meta or not visible_chunk(chunk_scope(meta)):
+                    continue
+                text = self._cipher.decrypt_text(
+                    row["text_enc"], aad=f"chunks:text_enc:{row['id']}"
+                )
+                hits.append(
+                    (
+                        query,
+                        MemoryHit(
+                            event_id,
+                            row["id"],
+                            meta.get("source", ""),
+                            meta.get("kind", ""),
+                            meta.get("filename", ""),
+                            meta.get("location", ""),
+                            text,
+                            score,
+                            _meta_time(meta.get("occurred_at")),
+                        ),
+                    )
+                )
+            return hits
+
+        return rank
 
     async def search(
         self, query: str, limit: int = 8, min_similarity: float = 0.35

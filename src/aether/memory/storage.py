@@ -229,6 +229,12 @@ _DISCUSSION_PAIRS = """SELECT d.id,d.payload_enc, q.id AS request_id, q.payload_
  ) q ON true WHERE d.scope_token=$1 AND d.direction='out' AND d.exchange_token IS NOT NULL """
 
 
+async def archived_pairs(pool, token, before):
+    return await pool.fetch(
+        _DISCUSSION_PAIRS + " AND d.id<$2 ORDER BY d.id DESC LIMIT 128", token, before
+    )
+
+
 async def discussion_rows(
     pool: asyncpg.Pool, token: bytes, *, after: int = 0, selected: list[int] | None = None
 ) -> list[asyncpg.Record]:
@@ -1591,6 +1597,17 @@ async def read_media_passages(conn, mid, wanted):
         "SELECT ordinal,body_enc FROM media_segments WHERE media_id=$1 AND ($2::integer[] IS NULL OR ordinal=ANY($2)) ORDER BY ordinal",
         mid,
         wanted,
+    )
+
+
+async def upload_vectors(pool, ids, model, before):
+    return await pool.fetch(
+        """SELECT id,event_id,embedding_enc,meta_enc,text_enc FROM memory_chunks
+        WHERE event_id=ANY($1::bigint[]) AND embed_model_token=$2
+        AND embedding_enc IS NOT NULL AND id<$3 ORDER BY id DESC LIMIT 256""",
+        ids,
+        model,
+        before,
     )
 
 

@@ -6,6 +6,11 @@ Notable changes to Aether are grouped by release. This project follows
 
 ## [Unreleased]
 
+- Aether can find older originals by their contents, alternate descriptions
+  and earlier work, even after a restart. File requests distinguish returning the
+  original from answering a question about it. New encrypted decisions record
+  which uploads were available, inspected or supplied to an action.
+
 - **Review privacy and costs before upgrading.** The first startup turns off
   private chat, enables all memory sources and raises ongoing work and its
   ceiling to Delegation, even for existing owners. Changes to memory choices
